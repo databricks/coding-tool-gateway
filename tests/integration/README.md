@@ -152,6 +152,12 @@ successful off result; it still rejects an initial denial or any other failed ca
 File-read tasks use six-character hidden values. Offline Copilot evidence checks
 reject truncated final answers and tool-result echoes; they do not measure live copying reliability.
 
+Windows global Desktop publication has component coverage in
+`../test_desktop_mdm_windows.py`. Registry/ACL boundaries are simulated there; those tests
+do not establish native global OAuth, connector deduplication, or UI lifecycle coverage.
+The native Windows accessibility experiments remain on a separate test branch. Workspace
+skill delivery is deferred from the Windows global implementation.
+
 Smart Router preserves the parent's native streamed response, including its synthesis
 of subagent results. It does not inject an animal-labeled answer or replace parent prose.
 Native component checks cover original text/thinking chunks, tool calls, errors,
