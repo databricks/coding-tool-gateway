@@ -11,15 +11,24 @@ import pytest
 
 from ucode.databricks import (
     build_shared_base_urls,
-    fetch_ai_gateway_claude_models,
-    fetch_codex_models,
-    fetch_gemini_models,
+    discover_model_services,
     get_databricks_token,
 )
 from ucode.ui import normalize_workspace_url
 
 # Live suites have their own configuration and must be selected explicitly.
 collect_ignore = ["integration", "e2e_cuj", "native_claude", "connector_behavior"]
+
+
+@pytest.fixture(autouse=True)
+def _reset_selected_workspace(monkeypatch):
+    """Start every test with no multi-workspace host selected, as a fresh process would."""
+    import ucode.workspace as workspace_mod
+
+    monkeypatch.setattr(workspace_mod, "_active_host", None)
+    monkeypatch.setattr(workspace_mod, "_active_workspace_id", None)
+    monkeypatch.setattr(workspace_mod, "_pinned", False)
+    monkeypatch.setattr(workspace_mod, "_host_types", {})
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +39,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch):
     it can never touch the developer's real ~/.ucode/state.json or invoke the
     privileged writer for an OS-managed agent config.
     """
+    import ucode.agents as agents_mod
     import ucode.config_io as config_io_mod
     import ucode.databricks as databricks_mod
     import ucode.managed_config as managed_config_mod
@@ -40,8 +50,11 @@ def _isolate_ucode_state(tmp_path, monkeypatch):
     from ucode.agents import antigravity as antigravity_mod
     from ucode.agents import claude as claude_mod
     from ucode.agents import codex as codex_mod
+    from ucode.agents import copilot as copilot_mod
     from ucode.agents import vscode as vscode_mod
     from ucode.agents.desktop import claude as desktop_mod
+    from ucode.agents.desktop import cowork as cowork_mod
+    from ucode.agents.desktop import mdm as mdm_mod
 
     state_dir = tmp_path / ".ucode"
     state_dir.mkdir()
@@ -49,11 +62,19 @@ def _isolate_ucode_state(tmp_path, monkeypatch):
     monkeypatch.setattr(config_io_mod, "APP_DIR", state_dir)
     monkeypatch.setattr(codex_mod, "_otel_service_path", lambda: state_dir / "otel.service")
     monkeypatch.setattr(desktop_mod, "APP_DIR", state_dir)
+    monkeypatch.setattr(cowork_mod, "_code_config_root", lambda: tmp_path / ".claude")
+    monkeypatch.setattr(agents_mod, "_vscode_with_copilot", True)
     # No test may run the developer's `code` or look at their installed VS Code extensions.
     monkeypatch.setattr(vscode_mod, "find_code", lambda: None)
     monkeypatch.setattr(vscode_mod, "_find_command", lambda command: None)
     monkeypatch.setattr(
         vscode_mod, "extensions_dir", lambda folder: tmp_path / folder / "extensions"
+    )
+    # Revert edits the user settings.json there.
+    monkeypatch.setattr(
+        vscode_mod,
+        "user_dir",
+        lambda insiders: tmp_path / "vscode-user" / ("Code - Insiders" if insiders else "Code"),
     )
     monkeypatch.setattr(desktop_auth_mod, "_AUTH_LOCK_PATH", state_dir / "claude-desktop-auth.lock")
     # Antigravity's customization root is shared with the developer's Antigravity app and CLI.
@@ -102,19 +123,37 @@ def _isolate_ucode_state(tmp_path, monkeypatch):
         managed_files_mod, "MANAGED_BACKUP_MANIFEST_PATH", backup_dir / "manifest.json"
     )
     monkeypatch.setattr(managed_files_mod, "_config_scope", "global")
+    monkeypatch.setattr(managed_files_mod, "_machine_wide_only", False)
     # `ug configure` and `ug revert` set this for the rest of the process; start each test as a
     # launch-like run.
     monkeypatch.setattr(managed_files_mod, "_explicit_managed_command", None)
+    monkeypatch.setattr(managed_files_mod, "_machine_wide_only", False)
+    # The test interpreter lives in a developer's checkout; tests of the check itself override this.
+    monkeypatch.setattr("ucode.cli._require_shared_installation", lambda: None)
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
     # Launch seeds Claude's feature cache in `.claude.json`; never touch the developer's copy.
     monkeypatch.setattr(claude_mod, "CLAUDE_CODE_CONFIG_PATH", tmp_path / ".claude.json")
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     # The header mod installs beside the real managed file; tests opt in with a tmp root.
     monkeypatch.setattr(claude_mod, "claude_header_mod_root", lambda: None)
+    monkeypatch.setattr(managed_files_mod, "claude_desktop_org_plugin_path", lambda: None)
+    monkeypatch.setattr(mdm_mod, "MDM_ROOT", tmp_path / "desktop-mdm")
+    monkeypatch.setattr(mdm_mod, "POLICY_PATH", tmp_path / "desktop-policy.plist")
     monkeypatch.setattr(
         codex_mod, "CODEX_MODEL_CATALOG_PATH", state_dir / "codex-model-catalog.json"
     )
     monkeypatch.setattr(codex_mod, "CODEX_CONFIG_PATH", tmp_path / ".codex" / "ucode.config.toml")
+    # MCP writes and revert edit Copilot's user config and delete the legacy side file.
+    monkeypatch.setattr(
+        copilot_mod, "COPILOT_MCP_CONFIG_PATH", tmp_path / ".copilot" / "mcp-config.json"
+    )
+    monkeypatch.setattr(
+        copilot_mod, "LEGACY_MCP_CONFIG_PATH", tmp_path / ".copilot" / "ucode-mcp-config.json"
+    )
+    monkeypatch.setattr(
+        copilot_mod, "LEGACY_MCP_BACKUP_PATH", state_dir / "copilot-ucode-mcp-config.backup.json"
+    )
+    monkeypatch.delenv("COPILOT_HOME", raising=False)
 
     def reject_privileged_write(path, _desired_text):
         pytest.fail(
@@ -123,6 +162,9 @@ def _isolate_ucode_state(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(managed_files_mod, "_sudo_replace", reject_privileged_write)
+    # Never shell out to the host's sudo from the password-note check; assume it would prompt.
+    monkeypatch.setattr(managed_files_mod, "_sudo_needs_password", lambda: True)
+    databricks_mod.clear_gateway_probe_cache()
     # Windows CI runners are elevated; never let an unmocked test write C:\Program Files.
     monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: False)
     monkeypatch.setattr(managed_files_mod, "_windows_replace", reject_privileged_write)
@@ -189,9 +231,8 @@ def e2e_state_for(workspace: str) -> dict:
     command mints a fresh token per call, so a token key would miss and fetch a second snapshot.
     A failed fetch raises and is not cached."""
     token = get_databricks_token(workspace)
-    claude_models = fetch_ai_gateway_claude_models(workspace, token)
-    gemini_models = fetch_gemini_models(workspace, token)
-    codex_models = fetch_codex_models(workspace, token)
+    # UC model services, like `ug configure`: new models answer only to their `system.ai.*` names.
+    claude_models, codex_models, gemini_models, _, _ = discover_model_services(workspace, token)
 
     opencode_models: dict = {}
     if claude_models:
