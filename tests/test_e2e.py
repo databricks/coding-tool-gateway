@@ -436,9 +436,11 @@ E2E_MODEL_SKIP_HARNESSES: dict[str, frozenset[str]] = {
     "gpt-5-3-codex": frozenset({"codex", "pi"}),
     # Bedrock Grok rejects request/tool shapes from these harnesses.
     "grok": frozenset({"codex", "copilot", "pi"}),
+    # gpt-oss rejects Codex's `parallel_tool_calls` on the Responses API.
+    "gpt-oss": frozenset({"codex"}),
     # These Gemini endpoints hang OpenCode well past its E2E timeout.
-    "databricks-gemini-3-1-flash-lite": frozenset({"opencode"}),
-    "databricks-gemini-3-7-flash": frozenset({"opencode"}),
+    "gemini-3-1-flash-lite": frozenset({"opencode"}),
+    "gemini-3-7-flash": frozenset({"opencode"}),
     # Image-only Gemini endpoints reject function calling, which Pi's launch smoke requires.
     "flash-lite-image": frozenset({"pi"}),
     # These endpoints do not support Copilot's MLflow chat route.
@@ -796,7 +798,7 @@ class TestAnthropicNonRelayMps:
     def _messages_request(workspace: str, token: str, model: str) -> httpx.Response:
         body = {
             "model": model,
-            "max_tokens": 16,
+            "max_tokens": 64,  # Leave room to finish without truncating the greeting.
             "stream": False,
             "messages": [{"role": "user", "content": "say hi in 5 words or less"}],
         }
@@ -825,7 +827,13 @@ class TestAnthropicNonRelayMps:
         resp = self._messages_request(e2e_workspace, e2e_token, CI_ANTHROPIC_MODEL)
         self._skip_if_unusable(resp)
         assert resp.status_code == 200, f"HTTP {resp.status_code}: {resp.text[:300]}"
-        assert resp.json().get("model") == CI_ANTHROPIC_MODEL
+        message = resp.json()
+        assert message["type"] == "message" and message["role"] == "assistant"
+        assert message["model"] == CI_ANTHROPIC_MODEL
+        assert message["stop_reason"] == "end_turn"
+        assert "".join(
+            part["text"] for part in message["content"] if part["type"] == "text"
+        ).strip()
 
     def test_rejects_model_outside_allowlist(self, e2e_workspace, e2e_token):
         # The MPS enforces its allowlist up front: a model it doesn't declare is refused.

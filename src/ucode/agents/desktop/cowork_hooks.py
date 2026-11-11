@@ -1,10 +1,9 @@
 """Cowork plugin hooks that keep Claude informed about Unity Gateway connectors.
 
-Cowork connects plugin MCP servers lazily and drops them when a session sits idle,
-then tells Claude they disconnected. These hooks cannot make Cowork reconnect
-sooner, but they refresh the Databricks token every proxy mints, wake each upstream
-MCP server, and tell Claude which connectors answered. They run on SessionStart and
-on UserPromptSubmit after an idle gap.
+Cowork may drop idle MCP connections and report them as disconnected. These hooks
+cannot make Cowork reconnect sooner, but they refresh Databricks credentials,
+probe upstream MCP servers, and provide recovery guidance. They run on SessionStart
+and on UserPromptSubmit after an idle gap.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ from ucode.mcp_proxy import (
     _httpx,
 )
 from ucode.ug_headers import ug_headers
+from ucode.workspace import workspace_headers
 
 SESSION_START_PROBE_TIMEOUT_SECONDS = 15.0
 # UserPromptSubmit blocks the prompt and has a 30-second default timeout.
@@ -193,7 +193,7 @@ def _is_sign_in_error(exc: BaseException) -> bool:
 
 async def _probe(url: str, token: str, timeout: float) -> None:
     httpx = _httpx()
-    headers = {**ug_headers(), "Authorization": f"Bearer {token}"}
+    headers = {**ug_headers(), **workspace_headers(url), "Authorization": f"Bearer {token}"}
     async with httpx.AsyncClient(headers=headers, timeout=timeout) as client:
         async with streamable_http_client(url, http_client=client) as streams:
             async with ClientSession(streams[0], streams[1]) as session:
