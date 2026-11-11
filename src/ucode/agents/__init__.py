@@ -711,7 +711,11 @@ def request_vscode_with_copilot(requested: bool = True) -> None:
 
 
 def configure_vscode(state: dict, *, provider: str | None, parent_schema: str | None) -> None:
-    """Set up Copilot Chat in VS Code with the models the Copilot CLI was configured with."""
+    """Set up Copilot Chat in VS Code with the models the Copilot CLI was configured with, or remove
+    an earlier setup when the workspace's managed config turns VS Code off."""
+    if state.get("copilot_vscode_integration") is False:
+        _remove_vscode_for_managed_config()
+        return
     if not _vscode_with_copilot:
         return
     if is_dry_run():
@@ -720,6 +724,19 @@ def configure_vscode(state: dict, *, provider: str | None, parent_schema: str | 
     from . import vscode
 
     vscode.configure(state, provider=provider, location=parent_schema)
+
+
+def _remove_vscode_for_managed_config() -> None:
+    if is_dry_run():
+        print_note("Dry run: VS Code isn't changed.")
+        return
+    from . import vscode
+
+    removed = vscode.revert() == "removed"
+    print_note(
+        "This workspace's managed configuration turns off GitHub Copilot in VS Code, so "
+        + ("the VS Code extension was removed." if removed else "VS Code was skipped.")
+    )
 
 
 def configure_single_tool(
@@ -805,6 +822,7 @@ def configure_selected_tools(
     *,
     install_ai_tools: bool = True,
     parent_schemas: dict[str, str] | None = None,
+    providers: dict[str, str] | None = None,
 ) -> dict:
     """Configure the given tools. Caller is responsible for ensuring each tool
     is available on the workspace.
@@ -820,10 +838,14 @@ def configure_selected_tools(
     configured: list[str] = []
     with managed_write_batch(_managed_settings_displays(tools)):
         for tool in tools:
+            # An explicit provider displaces a saved model location, as on the picker.
+            explicit_provider = (providers or {}).get(tool)
             parent_schema = (parent_schemas or {}).get(tool) or _persisted_model_location(
-                tool, state, None
+                tool, state, explicit_provider
             )
-            provider = None if parent_schema else get_provider_service(state, tool)
+            provider = (
+                None if parent_schema else explicit_provider or get_provider_service(state, tool)
+            )
             try:
                 state = _configure_one(tool, state, provider, parent_schema=parent_schema)
             except Exception as exc:  # noqa: BLE001 -- surface any harness failure as a warning
