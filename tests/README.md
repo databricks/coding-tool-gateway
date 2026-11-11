@@ -2383,3 +2383,15 @@ The Claude and Codex back-on TUI journeys in `tests/integration/test_ug_smart_ro
 the live validate request that turning routing on sends (HTTP 200, `is_supported: true`), and CUJ 4
 checks the live startup request for both agents. These component tests
 do not establish live Gateway or classifier compatibility.
+
+`skip-security-scan` label has no effect. Gates poll every two minutes for up to 20 minutes
+(with a 25-minute job budget). Public API limits still
+fail closed; retry after the reported quota reset. A static scan does not replace human
+authorization for credentialed integration.
+
+Native Windows global deployment validation (separate test branch):
+[run 42948740241](https://github.com/databricks/unity-gateway/actions/runs/42948740241)
+passed public configure/reconfigure, standard-user read/execute and write denial,
+provisioning-credential rejection, connector/tracing withdrawal, locked-file failure/retry,
+and revert with unrelated policy/profile preservation. Live consuming-user OAuth, global
+UI inference, and MCP calls/deduplication are not covered by this deployment test.
