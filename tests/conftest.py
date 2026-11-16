@@ -326,6 +326,8 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         "PUBLISHED_AGENT_CONFIG_MARKER_PATH",
         tmp_path / "etc" / "agents-state.json",
     )
+
+    monkeypatch.setattr("ucode.cli._require_windows_elevation", lambda: None)
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
     monkeypatch.setattr(claude_mod, "_managed_settings_path", lambda: None)
     # Launch seeds Claude's feature cache in `.claude.json`; never touch the developer's copy.
