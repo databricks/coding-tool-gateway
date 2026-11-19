@@ -5,6 +5,8 @@ and subagent routing with provider catalogs and managed static lists. Component 
 verify subscription credential precedence, user-scope exclusion, MCP forwarding,
 provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
 These use controlled transport and process boundaries; they do not establish live inference.
+Executable lookup is stubbed in these launcher cases so Windows unit runs need no installed
+Claude binary; native Windows executable resolution is covered in `test_agent_claude.py`.
 
 CUJ4 covers Codex's native Auto row appearing first, main-model and reasoning-effort
 choices, and completed gateway inference on the selected model and effort. This live
