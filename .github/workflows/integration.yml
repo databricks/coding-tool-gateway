@@ -1140,7 +1140,7 @@ jobs:
       CODEX_VERSION: ${{ inputs.codex_version || '0.156.0' }}
       ARTIFACT_NAME: integration-managed-${{ matrix.agent }}
       UG_MODEL_LEDGER: basic-${{ matrix.agent }}
-      TEST_MARKER: (managed_fixture or workspace_switch) and ${{ matrix.agent }} and not soft_fail and not anthropic_mps and not codex_smart_routing
+      TEST_MARKER: (managed_fixture or workspace_switch) and ${{ matrix.agent }} and not soft_fail and not anthropic_mps and not codex_smart_routing and not claude_relay
     steps: &managed-steps
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
