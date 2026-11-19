@@ -1,5 +1,11 @@
 # Test suites and user journeys
 
+`test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
+and subagent routing with provider catalogs and managed static lists. Component checks
+verify subscription credential precedence, user-scope exclusion, MCP forwarding,
+provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
+These use controlled transport and process boundaries; they do not establish live inference.
+
 CUJ4 covers Codex's native Auto row appearing first, main-model and reasoning-effort
 choices, and completed gateway inference on the selected model and effort. This live
 journey has not been run locally.

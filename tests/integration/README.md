@@ -1,5 +1,11 @@
 # Integration tests
 
+Relayed Claude smart-routing launcher coverage is currently component-level in
+`../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,
+provider/static catalogs, subscription credentials, and proxy cleanup/fallback.
+`test_ug_claude_relayed.py` exercises live relay and hybrid inference without smart routing;
+an automated live relay-plus-smart-routing journey remains a coverage gap.
+
 Startup compatibility validation has component coverage in `../test_route_validation.py`,
 the smart-routing launch tests, and the native Claude mod suite. They control the validation
 response or transport. CUJ 4 adds one live supported journey for Claude and one for Codex: with
