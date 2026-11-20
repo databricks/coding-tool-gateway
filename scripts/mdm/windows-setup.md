@@ -34,7 +34,7 @@ On the package-building Windows computer, open **Windows PowerShell as administr
 
 ```powershell
 New-Item -ItemType Directory -Force -Path C:\UGPackage, C:\UGTools, C:\UGOutput | Out-Null
-Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/databricks/unity-gateway/48bacf1473b0cbd3e870ea38013911d29a8ad1ca/scripts/mdm/windows-provision.ps1' -OutFile C:\UGPackage\windows-provision.ps1
+Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/databricks/unity-gateway/577890916743d8c1c175667063b9bbd77aae84a2/scripts/mdm/windows-provision.ps1' -OutFile C:\UGPackage\windows-provision.ps1
 Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/microsoft/Microsoft-Win32-Content-Prep-Tool/master/IntuneWinAppUtil.exe' -OutFile C:\UGTools\IntuneWinAppUtil.exe
 ```
 
@@ -90,7 +90,7 @@ Choose **Command line** as the installer type if the selector appears. In **Inst
 replace `<workspace-url>`, `<client-id>`, and `<client-secret>`. Keep the quoted `-UgRef` value:
 
 ```text
-C:\Windows\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\windows-provision.ps1" -Workspace "<workspace-url>" -ClientId "<client-id>" -ClientSecret "<client-secret>" -UgRef "48bacf1473b0cbd3e870ea38013911d29a8ad1ca"
+C:\Windows\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\windows-provision.ps1" -Workspace "<workspace-url>" -ClientId "<client-id>" -ClientSecret "<client-secret>" -UgRef "577890916743d8c1c175667063b9bbd77aae84a2"
 ```
 
 The workspace URL is the complete `https://` origin without a trailing path. Enter the populated
