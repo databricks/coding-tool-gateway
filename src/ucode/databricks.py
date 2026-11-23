@@ -3907,7 +3907,7 @@ def model_service_destination_models(service: dict) -> list[str] | None:
 
 
 class RelayLookup(Enum):
-    """Whether a model service routes to a Claude subscription relay."""
+    """Whether a model service routes to the requested subscription provider."""
 
     RELAYED = "relayed"
     NOT_RELAYED = "not_relayed"
@@ -3919,8 +3919,8 @@ _RELAY_LOOKUP_TIMEOUT_S = 5
 _RELAY_LOOKUP_RETRY_AFTER_S = 60
 
 # Service kinds keep model-service answers separate from provider-wide answers.
-_RELAY_BACKED_MODEL_SERVICES_CACHE: dict[tuple[str, str, str], bool] = {}
-_RELAY_LOOKUP_FAILED_AT: dict[tuple[str, str, str], float] = {}
+_RELAY_BACKED_MODEL_SERVICES_CACHE: dict[tuple[str, str, str, str], bool] = {}
+_RELAY_LOOKUP_FAILED_AT: dict[tuple[str, str, str, str], float] = {}
 
 
 def _custom_model_parts(model: str) -> list[str]:
@@ -3943,7 +3943,7 @@ def subscription_relay_candidates(models: list[str]) -> list[str]:
     return [model for model in models if _custom_model_parts(model)]
 
 
-def model_service_relay_lookup(workspace: str, token: str, model: str) -> RelayLookup:
+def model_service_relay_lookup(workspace: str, token: str, model: str, *, provider_type: str = ANTHROPIC_PROVIDER_TYPE) -> RelayLookup:
     """Whether a model service or provider-qualified target needs Claude subscription auth.
 
     Model services must have a live primary destination on a relayed Anthropic MPS.
@@ -3959,7 +3959,7 @@ def model_service_relay_lookup(workspace: str, token: str, model: str) -> RelayL
         return RelayLookup.NOT_RELAYED
     name = ".".join(parts)
     service_kind = "model_provider_service" if len(parts) == 4 else "model_service"
-    key = (workspace, service_kind, ".".join(parts[:3]))
+    key = (workspace, service_kind, ".".join(parts[:3]), provider_type)
     if key in _RELAY_BACKED_MODEL_SERVICES_CACHE:
         return (
             RelayLookup.RELAYED
@@ -3969,7 +3969,7 @@ def model_service_relay_lookup(workspace: str, token: str, model: str) -> RelayL
     failed_at = _RELAY_LOOKUP_FAILED_AT.get(key)
     if failed_at is not None and time.monotonic() - failed_at < _RELAY_LOOKUP_RETRY_AFTER_S:
         return RelayLookup.UNKNOWN
-    lookup = _fetch_model_service_relay_lookup(name, workspace, token)
+    lookup = _fetch_model_service_relay_lookup(name, workspace, token, provider_type)
     if lookup is RelayLookup.UNKNOWN:
         _RELAY_LOOKUP_FAILED_AT[key] = time.monotonic()
     else:
@@ -3978,16 +3978,19 @@ def model_service_relay_lookup(workspace: str, token: str, model: str) -> RelayL
     return lookup
 
 
-def model_services_need_subscription_relay(workspace: str, token: str, models: list[str]) -> bool:
-    """True when any model in ``models`` routes to a Claude subscription relay. An unknown answer
+def model_services_need_subscription_relay(
+    workspace: str, token: str, models: list[str], *, provider_type: str = ANTHROPIC_PROVIDER_TYPE
+) -> bool:
+    """True when any model in ``models`` routes to the requested subscription provider. An unknown answer
     counts as not relayed, which keeps the gateway-auth behavior."""
     return any(
-        model_service_relay_lookup(workspace, token, model) is RelayLookup.RELAYED
+        model_service_relay_lookup(workspace, token, model, provider_type=provider_type)
+        is RelayLookup.RELAYED
         for model in models
     )
 
 
-def _fetch_model_service_relay_lookup(name: str, workspace: str, token: str) -> RelayLookup:
+def _fetch_model_service_relay_lookup(name: str, workspace: str, token: str, provider_type: str) -> RelayLookup:
     parts = _custom_model_parts(name)
     if len(parts) == 3:
         service, reason = get_model_service(name, workspace, token, timeout=_RELAY_LOOKUP_TIMEOUT_S)
@@ -4005,7 +4008,7 @@ def _fetch_model_service_relay_lookup(name: str, workspace: str, token: str) -> 
         if entry is None:
             _debug("relay detection", f"{provider}: {reason}")
             lookup = RelayLookup.UNKNOWN
-        elif entry.get("relayed") and entry.get("provider_type") == "anthropic":
+        elif entry.get("relayed") and entry.get("provider_type") == provider_type:
             return RelayLookup.RELAYED
     return lookup
 
