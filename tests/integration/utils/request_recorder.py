@@ -93,6 +93,7 @@ class TuiRequestRecorder:
         self._condition = threading.Condition()
         self._requests: list[RecordedRequest] = []
         self._responses: dict[int, RecordedResponse] = {}
+        self._stream_timings: dict[int, dict[str, Any]] = {}
         self._in_flight = 0
         self._client: httpx.Client | None = None
         self._server: _Server | None = None
@@ -165,6 +166,11 @@ class TuiRequestRecorder:
         """Return the requests recorded after a session boundary."""
         with self._condition:
             return tuple(request for request in self._requests if request.sequence > checkpoint)
+
+    def stream_timings(self) -> list[dict[str, Any]]:
+        """Snapshot body-chunk timing without recording request or response content."""
+        with self._condition:
+            return [row.copy() for row in self._stream_timings.values()]
 
     def expect_request(
         self,
@@ -240,6 +246,15 @@ class TuiRequestRecorder:
                 body=body,
             )
             self._requests.append(request)
+            self._stream_timings[request.sequence] = {
+                "sequence": request.sequence,
+                "status_code": None,
+                "is_sse": None,
+                "time_to_first_byte_ms": None,
+                "max_inter_chunk_gap_ms": None,
+                "chunk_count": 0,
+                "complete": False,
+            }
             self._condition.notify_all()
 
         forwarded_headers = {
@@ -247,6 +262,8 @@ class TuiRequestRecorder:
             for name, value in handler.headers.items()
             if name.lower() not in _STRIPPED_HEADERS
         }
+        started = time.monotonic()
+        last_chunk = None
         try:
             with self._client.stream(
                 handler.command,
@@ -254,6 +271,13 @@ class TuiRequestRecorder:
                 headers=forwarded_headers,
                 content=body,
             ) as response:
+                with self._condition:
+                    timing = self._stream_timings[request.sequence]
+                    timing["status_code"] = response.status_code
+                    timing["is_sse"] = (
+                        response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                        == "text/event-stream"
+                    )
                 handler.send_response(response.status_code)
                 for name, value in response.headers.items():
                     if name.lower() not in _STRIPPED_HEADERS:
@@ -262,6 +286,17 @@ class TuiRequestRecorder:
                 response_body = bytearray()
                 connected = True
                 for chunk in response.iter_raw():
+                    now = time.monotonic()
+                    with self._condition:
+                        timing["chunk_count"] += 1
+                        if last_chunk is None:
+                            timing["time_to_first_byte_ms"] = (now - started) * 1000
+                        else:
+                            gap = (now - last_chunk) * 1000
+                            timing["max_inter_chunk_gap_ms"] = max(
+                                timing["max_inter_chunk_gap_ms"] or 0, gap
+                            )
+                    last_chunk = now
                     response_body.extend(chunk)
                     if connected:
                         try:
@@ -270,6 +305,7 @@ class TuiRequestRecorder:
                         except (BrokenPipeError, ConnectionResetError):
                             connected = False
                 with self._condition:
+                    timing["complete"] = True
                     self._responses[request.sequence] = RecordedResponse(
                         status_code=response.status_code,
                         headers={
@@ -477,6 +513,7 @@ def record_claude_response_protocol(session, workspace: str) -> Iterator[TuiRequ
     finally:
         try:
             session.record("claude-response-protocol.json", recorder._claude_response_protocol())
+            session.record("stream-timings.json", recorder.stream_timings())
             overloads = recorder._overload_responses()
             if overloads:
                 session.record("overload-responses.json", overloads)

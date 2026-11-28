@@ -2,6 +2,7 @@ import gzip
 import json
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -66,6 +67,52 @@ def test_records_request_and_response(recorder):
     assert recorder.requests_after(checkpoint) == (request,)
     assert_request(request)
     assert_response(recorder.response_for(request))
+
+
+def test_records_stream_timing_in_protocol_evidence(protocol_session):
+    first_received = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", "18")
+            self.end_headers()
+            time.sleep(0.08)
+            self.wfile.write(b"data: a\n\n")
+            self.wfile.flush()
+            first_received.wait(5)
+            time.sleep(0.08)
+            self.wfile.write(b"data: b\n\n")
+            self.wfile.flush()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        upstream = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with request_recorder.record_claude_response_protocol(
+                protocol_session, upstream
+            ) as proxy:
+                with httpx.stream("POST", proxy.url + _MESSAGES_PATH, json={}) as response:
+                    chunks = response.iter_raw()
+                    first = next(chunks)
+                    first_received.set()
+                    assert first + b"".join(chunks) == b"data: a\n\ndata: b\n\n"
+        finally:
+            server.shutdown()
+            thread.join()
+
+    evidence = json.loads((protocol_session.artifacts / "stream-timings.json").read_text())
+    assert evidence[0]["time_to_first_byte_ms"] >= 60
+    assert evidence[0]["max_inter_chunk_gap_ms"] >= 60
+    assert evidence[0]["chunk_count"] >= 2
+    assert evidence[0]["complete"] is True
+    assert evidence[0]["is_sse"] is True
 
 
 def test_rejected_inference_reports_tool_setup_without_conversation():
