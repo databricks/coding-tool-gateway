@@ -338,9 +338,78 @@ def session_path(t: Target, agent: str) -> Path:
     return SESSION_DIR / (hashlib.sha256(key.encode()).hexdigest() + ".json")
 
 
+def codex_command(args: list[str]) -> str | None:
+    """Locate a command after known ug/Codex options without scanning prompt text.
+
+    Keep argv unchanged for the remote launcher. Unknown options are ambiguous
+    (they may consume the next token), so do not infer a command past them.
+    """
+    value_options = {
+        "--model",
+        "-m",
+        "--config",
+        "-c",
+        "--profile",
+        "-p",
+        "--sandbox",
+        "-s",
+        "--ask-for-approval",
+        "-a",
+        "--cd",
+        "-C",
+        "--image",
+        "-i",
+        "--add-dir",
+        "--enable",
+        "--disable",
+        "--local-provider",
+        "--remote-auth-token-env",
+        # Options consumed by ug before forwarding to native Codex.
+        "--provider",
+        "--model-location",
+        "--client-id",
+        "--redirect-url",
+        "--scopes",
+        "--smart-router-feedback",
+    }
+    switches = {
+        "--search",
+        "--oss",
+        "--full-auto",
+        "--approve-for-me",
+        "--strict-config",
+        "--no-alt-screen",
+        "--no-daemon",
+        "--worktree",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--dangerously-bypass-hook-trust",
+        "--refresh",
+        "--skip-preflight",
+        "--enable-smart-routing",
+        "--disable-smart-routing",
+    }
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            return None  # All remaining tokens are positional prompt text.
+        if not arg.startswith("-"):
+            return arg
+        flag, separator, _ = arg.partition("=")
+        if flag in value_options:
+            index += 1 if separator else 2
+        elif arg in switches:
+            index += 1
+        elif not arg.startswith("--") and len(arg) > 2 and arg[:2] in value_options:
+            index += 1  # Attached short option, e.g. -mMODEL or -cKEY=VALUE.
+        else:
+            return None
+    return None
+
+
 def native_session_requested(agent: str, args: list[str]) -> bool:
     if agent == "codex":
-        return bool(args and args[0] in {"resume", "fork"})
+        return codex_command(args) in {"resume", "fork"}
     return any(
         a.split("=", 1)[0]
         in {"-r", "--resume", "-c", "--continue", "--session-id", "--fork-session"}
@@ -378,6 +447,8 @@ def choose_previous(
             f"Run ug cloud {agent} to start a new one."
         )
     sandboxes = json.loads(checked(t, t.cli("list", "--json")))
+    if sandboxes is None:
+        sandboxes = []  # Databricks CLI serializes an empty Sandbox list as null.
     if not isinstance(sandboxes, list):
         raise RuntimeError("Cannot check previous Sandbox: unexpected sandbox list response.")
     if not any(isinstance(row, dict) and row.get("sandboxId") == sid for row in sandboxes):
@@ -508,7 +579,7 @@ def launch(ctx: typer.Context, agent: str) -> None:
         )
     headless = (
         agent == "claude" and any(a in ("-p", "--print") or a.startswith("--print=") for a in args)
-    ) or (agent == "codex" and args[:1] in (["exec"], ["e"], ["review"]))
+    ) or (agent == "codex" and codex_command(args) in {"exec", "e", "review"})
     if t.resume and headless:
         raise typer.BadParameter(
             "--resume is for interactive conversations. Use --sandbox <id> for a headless job in an existing Sandbox."

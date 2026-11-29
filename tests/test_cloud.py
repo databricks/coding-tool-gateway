@@ -89,6 +89,82 @@ def test_codex_exec_reuses_sandbox(setup):
     ]
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--model", "example-model", "exec", "hello"],
+        ["--model=example-model", "e", "hello"],
+        ["-m", "example-model", "review", "--uncommitted"],
+        ["-mexample-model", "exec", "hello"],
+        ["-c", 'model="example-model"', "--search", "exec", "hello"],
+        ["--config=model=example-model", "exec", "hello"],
+        ["--profile", "exec", "--enable", "review", "exec", "hello"],
+        ["--provider", "catalog.schema.provider", "--skip-preflight", "exec", "hello"],
+        ["--model-location", "catalog.schema", "--disable-smart-routing", "exec", "hello"],
+        ["--sandbox", "workspace-write", "--cd", "/tmp/project", "exec", "hello"],
+    ],
+)
+@pytest.mark.parametrize("reused", [False, True])
+@pytest.mark.parametrize("tty", [False, True])
+def test_codex_headless_options_preserve_transport_and_cleanup(
+    setup, monkeypatch, args, reused, tty
+):
+    """Options before a Codex command must retain headless IO and ownership-based cleanup."""
+    run, execute = setup
+    monkeypatch.setattr(cloud, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: tty)))
+    handoff = Mock()
+    monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
+    selection = ["--sandbox", "existing"] if reused else []
+    result = CliRunner().invoke(cloud.app, ["--profile", "test", *selection, "codex", *args])
+    assert result.exit_code == 0, result.output
+    remote = execute.call_args.args[0]
+    assert "-T" in remote and "-tt" not in remote
+    assert shlex.split(remote[-1].split(" && exec ")[1])[-len(args) :] == args
+    assert any("delete" in call.args[0] for call in run.call_args_list) is not reused
+    handoff.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--model", "exec"],
+        ["--model", "example-model", "Explain exec"],
+        ["--profile", "review", "Explain this code"],
+        ["--model", "example-model", "--", "review"],
+    ],
+)
+def test_codex_option_values_and_prompts_do_not_become_headless_commands(setup, args):
+    run, _ = setup
+    result = CliRunner().invoke(cloud.app, ["--profile", "test", "codex", *args])
+    assert result.exit_code != 0
+    assert "needs a terminal" in result.output
+    run.assert_not_called()
+
+
+def test_codex_leading_passthrough_separator_keeps_headless_behavior(setup):
+    run, execute = setup
+    result = CliRunner().invoke(
+        cloud.app, ["--profile", "test", "codex", "--", "--model", "m", "exec", "hello"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "-T" in execute.call_args.args[0]
+    assert any("delete" in call.args[0] for call in run.call_args_list)
+
+
+@pytest.mark.parametrize("command", ["resume", "fork"])
+def test_codex_resume_after_options_still_requires_explicit_sandbox(setup, monkeypatch, command):
+    run, _ = setup
+    monkeypatch.setattr(cloud.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    with pytest.raises(cloud.typer.Exit):
+        cloud.launch(
+            SimpleNamespace(
+                obj=(None, "test", None, "/tmp/project"), args=["--model", "m", command, "--last"]
+            ),
+            "codex",
+        )
+    run.assert_not_called()
+
+
 def test_create_failure_does_not_launch(setup):
     run, execute = setup
     run.side_effect = None
@@ -274,7 +350,8 @@ def test_create_success_preserves_json(monkeypatch):
     assert json.loads(cloud.create_sandbox(t, "claude")) == {"sandboxId": "created"}
 
 
-def test_headless_failure_preserves_status_and_cleans_up(setup):
+@pytest.mark.parametrize("args", [["claude", "-p", "hi"], ["codex", "--model", "m", "exec", "hi"]])
+def test_headless_failure_preserves_status_and_cleans_up(setup, args):
     run, _ = setup
     original = run.side_effect
 
@@ -284,7 +361,7 @@ def test_headless_failure_preserves_status_and_cleans_up(setup):
         return original(args, **kwargs)
 
     run.side_effect = response
-    result = CliRunner().invoke(cloud.app, ["--profile", "test", "claude", "-p", "hi"])
+    result = CliRunner().invoke(cloud.app, ["--profile", "test", *args])
     assert result.exit_code == 7
     assert "Deleted Sandbox test-sbx" in result.output
 
@@ -377,10 +454,11 @@ def test_explicit_resume_without_saved_sandbox_does_not_create(setup, monkeypatc
     execute.assert_not_called()
 
 
-def test_explicit_resume_of_deleted_sandbox_fails_without_creation(setup, monkeypatch):
+@pytest.mark.parametrize("empty_list", ["[]", "null"])
+def test_explicit_resume_of_deleted_sandbox_fails_without_creation(setup, monkeypatch, empty_list):
     target = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project", True)
     cloud.atomic_write_json(cloud.session_path(target, "claude"), {"sandbox": "deleted"})
-    checked = Mock(return_value="[]")
+    checked = Mock(return_value=empty_list)
     monkeypatch.setattr(cloud, "checked", checked)
     with pytest.raises(RuntimeError, match="no longer exists"):
         cloud.choose_previous(target, "claude", [])

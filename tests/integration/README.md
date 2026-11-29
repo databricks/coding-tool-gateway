@@ -2585,3 +2585,9 @@ reconciliation behavior retains existing component coverage; terminal appearance
 Cloud startup component tests also cover compact status output, warning deduplication,
 visible errors/prompts, and scoped resume hints printed only on exit. Live terminal
 coverage must separately verify the remote image adapter and native agent output.
+
+Codex cloud component coverage checks global options before `exec`, `e`, `review`,
+`resume` and `fork`, preserves the original arguments, and verifies non-PTY transport
+and cleanup only for newly created headless Sandboxes. Option values and prompt text
+are not treated as commands. Resume handles both `[]` and `null` empty CLI listings.
+These are component assertions; current live results are recorded separately in the PR.

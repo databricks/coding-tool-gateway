@@ -20,6 +20,7 @@ Requires a Sandbox-capable Databricks CLI, OpenSSH, and a Sandbox image with ug 
 | `ug cloud delete ID` | Delete with confirmation; add `--yes` for unattended cleanup |
 
 Cloud options go before `claude`/`codex`; native agent arguments go after it.
+Codex global options may precede its command, for example `ug cloud codex --model MODEL exec "task"`.
 Use `--directory /absolute/remote/path` to select a remote project. Local files are not uploaded.
 
 Interactive Sandboxes are retained. A plain launch always creates a new Sandbox and conversation.

@@ -21,7 +21,8 @@ selection is not supported by this preview. Workspace selectors must not silentl
 The launcher registers the existing/generated Sandbox SSH key, creates a Sandbox, prints its ID,
 creates `/home/sandbox-agent/project`, and starts remote ug. Interactive launches use OpenSSH plus remote util-linux `script` to allocate a PTY;
 Claude `-p` and Codex `exec` use a non-PTY SSH connection. The SSH/agent exit status reaches your shell.
-Setup messages go to stderr. Remote ug/harness output is forwarded without filtering.
+Setup messages go to stderr. Routine remote ug status is hidden and repeated warnings
+are shown once; harness output, errors, and prompts remain visible.
 
 ## Return to the same environment
 

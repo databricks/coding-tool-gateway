@@ -57,7 +57,7 @@ def main():
             timeout=60,
             check=True,
         )
-        return {row["sandboxId"] for row in json.loads(result.stdout)}
+        return {row["sandboxId"] for row in (json.loads(result.stdout) or [])}
 
     prompt = "Use Python to compute sum([10,20,30]). Then reply CLOUD_OK_60."
     variants = {
