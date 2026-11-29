@@ -3350,6 +3350,7 @@ def test_live_shard_times_verifies_coverage_and_records(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     output = json.loads(recorded.read_text())
     assert set(output) == {lane for lane, _ in lanes}
+    assert all(output[lane][system]["shards"] == total for (lane, system), total in lanes.items())
 
     def fake_record(total):
         return {

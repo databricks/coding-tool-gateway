@@ -79,7 +79,7 @@ def main() -> None:
         for report, cases in sorted(
             shard_reports, key=lambda entry: shard.parse(entry[0]["shard"])
         ):
-            expected = report["expected"]
+            expected_by_file = report["expected"]
             ran = Counter()
             for case in cases:
                 test = nodeid(case)
@@ -91,7 +91,7 @@ def main() -> None:
                 entry = by_file.setdefault(path, [0.0, 0])
                 entry[0] += seconds
                 entry[1] += 1
-            for path, owned in expected.items():
+            for path, owned in expected_by_file.items():
                 marker_dropped = report["marker_deselected"].get(path, 0)
                 if ran[path] != owned - marker_dropped:
                     problems.append(
@@ -99,7 +99,7 @@ def main() -> None:
                         f"{owned - marker_dropped} owned, marker-deselected cases"
                     )
             for path in ran:
-                if path not in expected:
+                if path not in expected_by_file:
                     problems.append(f"{label} shard {report['shard']}: ran foreign file {path}")
         owned = Counter()
         for report, _ in shard_reports:
