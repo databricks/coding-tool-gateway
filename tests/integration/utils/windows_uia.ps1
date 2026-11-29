@@ -229,15 +229,21 @@ function Invoke-Action($action, $argsList) {
                 $focusClock = [Diagnostics.Stopwatch]::StartNew()
                 $hasFocus = $script:composer.Current.HasKeyboardFocus
                 $script:metrics.composer_focus_before_wait = [int]$hasFocus
+                $refocuses = 0
                 try {
                     while (-not $hasFocus) {
                         $sinceClick = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:composerClickedAt) / [Diagnostics.Stopwatch]::Frequency
-                        if ($sinceClick -ge 60) { throw 'The composer did not receive keyboard focus' }
+                        # Python stops waiting for type at 60 s; fail first so this error and its metrics reach the report.
+                        if ($sinceClick -ge 45) { throw 'The composer did not receive keyboard focus' }
+                        # The app can keep focus elsewhere while it re-renders after its app-server restart.
+                        $script:composer.SetFocus()
+                        $refocuses++
                         Start-Sleep -Milliseconds 250
                         $hasFocus = $script:composer.Current.HasKeyboardFocus
                     }
                 } finally {
                     $script:metrics.composer_focus_wait_ms = $focusClock.Elapsed.TotalMilliseconds
+                    $script:metrics.composer_refocuses = $refocuses
                 }
             }
             $focused = $automation::FocusedElement.Current.ProcessId

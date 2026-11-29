@@ -215,6 +215,7 @@ def test_powershell_uia_commands_use_one_live_helper_against_stub_controls(
         assert helper.last_metrics["composer_focus_before_wait"] == 0
         assert helper.last_metrics["composer_focus_at_first_key"] == 1
         assert helper.last_metrics["composer_focus_wait_ms"] >= 0
+        assert helper.last_metrics["composer_refocuses"] == 1
         assert helper.last_metrics["click_to_first_key_ms"] >= 0
         assert helper.request("wait", "ControlType.Edit", "abcdefghijklmnop", "5") == "1"
         image = tmp_path / "screenshot.png"
@@ -227,6 +228,7 @@ def test_powershell_uia_commands_use_one_live_helper_against_stub_controls(
         "invoke",
         "focus",
         "focus-check",
+        "focus",
         "focus-check",
         "focus-check",
         "type",
