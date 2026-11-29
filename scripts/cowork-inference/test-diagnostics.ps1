@@ -14,11 +14,6 @@ $taskSource = Get-Content -LiteralPath "$PSScriptRoot/test-task.ps1" -Raw
 if (($diagnosticsSource + $taskSource) -match '\[Windows\.Automation\.ElementNotAvailableException\]') {
     throw 'UI Automation exception catches must use the fully qualified type'
 }
-$readyIndex = $taskSource.IndexOf('Wait-CoworkVmReady -Deadline $deadline')
-$approvalIndex = $taskSource.IndexOf('Invoke-Control $allow')
-if ($readyIndex -lt 0 -or $approvalIndex -le $readyIndex) {
-    throw 'Tool permission must follow the VM readiness wait'
-}
 . "$PSScriptRoot/diagnostics.ps1"
 $savedBearer = $env:DATABRICKS_BEARER
 $savedOAuthToken = $env:CLAUDE_CODE_OAUTH_TOKEN

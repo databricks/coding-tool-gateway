@@ -199,10 +199,7 @@ def matches_installed_skill(copy, source):
 
 
 def prepare_mcp_task(task, desktop):
-    profile_path = (
-        Path.home() / "Library/Application Support/Claude-3p/configLibrary/"
-        "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
-    )
+    profile_path = Path.home() / desktop.DESKTOP_PROFILE
     profile = json.loads(profile_path.read_text())
     servers = [
         server

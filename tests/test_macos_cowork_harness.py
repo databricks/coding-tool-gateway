@@ -193,10 +193,7 @@ def test_configure_reads_profile_from_current_home(harness, monkeypatch):
     monkeypatch.setattr(harness.probe, "MCP_SERVICE", "")
     monkeypatch.setattr(harness.probe, "RELAY", False)
     monkeypatch.setattr(harness.probe, "PROVIDER", "")
-    profile = (
-        harness.root / "Library/Application Support/Claude-3p/configLibrary/"
-        "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
-    )
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
     profile.parent.mkdir(parents=True)
     profile.write_text(
         json.dumps(
@@ -538,10 +535,7 @@ def test_probe_failures_preserve_evidence_and_restore_signals(harness, monkeypat
     private = harness.root / "private"
     private.mkdir(mode=0o700)
     evidence = harness.root / "macos-cowork-evidence"
-    profile = harness.root / (
-        "Library/Application Support/Claude-3p/configLibrary/"
-        "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
-    )
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
     profile.parent.mkdir(parents=True)
     profile.write_text(
         json.dumps(
@@ -775,10 +769,7 @@ def test_mcp_task_restricts_native_search_only_while_desktop_runs(harness, tasks
     private.mkdir(mode=0o700)
     evidence = harness.probe.EVIDENCE
     (evidence / "configuration.json").write_text(json.dumps({"label": harness.probe.MODEL}))
-    profile = (
-        harness.root / "Library/Application Support/Claude-3p/configLibrary/"
-        "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
-    )
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
     profile.parent.mkdir(parents=True)
     original = b'{"disabledBuiltinTools":["Read(secret/**)"],"managedMcpServers":[{"name":"web_search","args":["mcp-proxy"]}]}\n'
     profile.write_bytes(original)
@@ -983,12 +974,10 @@ def test_macos_skill_runtime_copy_waits_for_partial_copy(tasks, tmp_path):
     assert tasks.runtime_task(task, runtime)["expectedFile"] == str(copy)
 
 
-def _mcp_profile(tmp_path, servers):
-    library = tmp_path / "Library/Application Support/Claude-3p/configLibrary"
-    library.mkdir(parents=True)
-    (library / "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json").write_text(
-        json.dumps({"managedMcpServers": servers})
-    )
+def _mcp_profile(tmp_path, desktop_profile, servers):
+    profile = tmp_path / desktop_profile
+    profile.parent.mkdir(parents=True)
+    profile.write_text(json.dumps({"managedMcpServers": servers}))
 
 
 WEB_SEARCH_PROXY = {
@@ -1017,10 +1006,10 @@ WEB_SEARCH_PROXY = {
     ],
 )
 def test_macos_mcp_task_requires_the_configured_web_search_connector(
-    tasks, tmp_path, monkeypatch, servers, error
+    harness, tasks, tmp_path, monkeypatch, servers, error
 ):
     monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example/")
-    _mcp_profile(tmp_path, servers)
+    _mcp_profile(tmp_path, harness.probe.DESKTOP_PROFILE, servers)
     task = {"capability": "mcp"}
     saved = {}
 
@@ -1030,7 +1019,7 @@ def test_macos_mcp_task_requires_the_configured_web_search_connector(
 
     # The connector check starts a live proxy; its result is diagnostic only.
     monkeypatch.setattr(tasks, "process", SimpleNamespace(run=connect_check))
-    desktop = SimpleNamespace(save=saved.__setitem__)
+    desktop = SimpleNamespace(save=saved.__setitem__, DESKTOP_PROFILE=harness.probe.DESKTOP_PROFILE)
     if error:
         with pytest.raises(RuntimeError, match=error):
             tasks.prepare_mcp_task(task, desktop)
