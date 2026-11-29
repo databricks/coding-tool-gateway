@@ -226,8 +226,6 @@ class TestHelperArgv:
     def test_native_file_download_selects_the_workspace(self, monkeypatch, workspace_id):
         from types import SimpleNamespace
 
-        from databricks.sdk.service.files import FilesAPI
-
         from ucode.native_config_files import resolve_native_config_files
 
         activate(SHARED, workspace_id)
@@ -240,23 +238,22 @@ class TestHelperArgv:
 
             def request(method, path, **kwargs):
                 requests.append(kwargs["headers"])
-                return {"contents": io.BytesIO(b'{"language": "French"}')}
+                return {"content": "eyJsYW5ndWFnZSI6ICJGcmVuY2gifQ=="}
 
-            return SimpleNamespace(
-                config=config, files=FilesAPI(SimpleNamespace(_cfg=config, do=request))
-            )
+            return SimpleNamespace(config=config, api_client=SimpleNamespace(do=request))
 
-        # Exercise the SDK's real per-request header construction without network or credentials.
+        # The SDK transport is external; assert the resolver supplies the selected workspace.
         monkeypatch.setattr("databricks.sdk.WorkspaceClient", client)
         result = resolve_native_config_files(
             {
+                "name": "coding-agent-configs/policy",
                 "enabled_agents": {
                     "claude": {
                         "claude_code": {
-                            "managed_settings_json": "/Volumes/main/ai/configs/settings.json"
+                            "managed_settings_json": "/Workspace/Coding Agent Configuration/settings.json"
                         }
                     }
-                }
+                },
             },
             SHARED,
             agents=["claude"],

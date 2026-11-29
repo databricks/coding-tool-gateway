@@ -1,16 +1,17 @@
 """Resolve native settings files before building a managed installation.
 
-Published configurations reference ordinary UC Volume files read as the configuring principal.
+Published configurations reference Workspace files read through the CAC API as the configuring principal.
 Draft previews read local files relative to the draft, without authenticating to a workspace.
 """
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import tomllib
-from contextlib import closing
 from pathlib import Path
+from urllib.parse import quote
 
 from ucode.workspace import workspace_headers
 
@@ -21,20 +22,18 @@ _NATIVE_FILE_ROLES = {
 }
 
 
-def validate_volume_file_path(path: object) -> str:
-    """Return a canonical, complete UC Volume file path or raise ValueError."""
+def validate_workspace_file_path(path: object) -> str:
+    """Return a canonical Workspace file path or raise ValueError."""
     if (
         not isinstance(path, str)
         or len(path) > 4096
-        or not path.startswith("/Volumes/")
-        or len(path.split("/")) < 6
+        or not path.startswith("/Workspace/")
+        or len(path.split("/")) < 3
         or any(part in ("", ".", "..") for part in path.split("/")[1:])
         or "\\" in path
         or any(ord(char) < 32 or ord(char) == 127 for char in path)
     ):
-        raise ValueError(
-            "expected /Volumes/<catalog>/<schema>/<volume>/<file> without empty, . or .. segments"
-        )
+        raise ValueError("expected /Workspace/<file> without empty, . or .. segments")
     return path
 
 
@@ -97,7 +96,17 @@ def resolve_native_config_files(
                     with local.open("rb") as stream:
                         data = stream.read(MAX_NATIVE_CONFIG_FILE_BYTES + 1)
                 else:
-                    validate_volume_file_path(path)
+                    validate_workspace_file_path(path)
+                    name = manifest.get("name")
+                    if (
+                        not isinstance(name, str)
+                        or not name.startswith("coding-agent-configs/")
+                        or len(name.split("/")) != 2
+                        or name.split("/")[1] in ("", ".", "..")
+                    ):
+                        raise ValueError(
+                            "published file references require a coding agent configuration name"
+                        )
                     if client is None:
                         if token is None:
                             raise OSError("workspace credentials are required to read native files")
@@ -110,16 +119,31 @@ def resolve_native_config_files(
                             auth_type="pat",
                             custom_headers=selection,
                         )
-                        # FilesAPI supplies its own workspace header, which outranks custom headers.
+                        # Pin the selected workspace even when the environment contains another ID.
                         client.config.workspace_id = selection.get("X-Databricks-Workspace-Id", "")
                     from databricks.sdk.errors import DatabricksError
 
                     try:
-                        response = client.files.download(path)
-                        if response.contents is None:
-                            raise OSError("Files API returned no contents")
-                        with closing(response.contents) as stream:
-                            data = stream.read(MAX_NATIVE_CONFIG_FILE_BYTES + 1)
+                        api_role = {
+                            "managed_settings_json": "CODING_AGENT_NATIVE_FILE_ROLE_CLAUDE_MANAGED_SETTINGS_JSON",
+                            "config_toml": "CODING_AGENT_NATIVE_FILE_ROLE_CODEX_CONFIG_TOML",
+                            "requirements_toml": "CODING_AGENT_NATIVE_FILE_ROLE_CODEX_REQUIREMENTS_TOML",
+                        }[reference]
+                        response = client.api_client.do(
+                            "GET",
+                            f"/api/ai-gateway/v2/coding-agent-configs/{quote(name.split('/')[1], safe='')}"
+                            f"/native-files/{api_role}",
+                            query={"expected_path": path},
+                            headers=workspace_headers(workspace),
+                        )
+                        if not isinstance(response, dict):
+                            raise ValueError("CAC file download returned an invalid response")
+                        content = response.get("content")
+                        if not isinstance(content, str):
+                            raise ValueError("CAC file download returned no content")
+                        if len(content) > ((MAX_NATIVE_CONFIG_FILE_BYTES + 2) // 3) * 4:
+                            raise ValueError(f"file exceeds {MAX_NATIVE_CONFIG_FILE_BYTES} bytes")
+                        data = base64.b64decode(content, validate=True)
                     except DatabricksError as exc:
                         raise OSError(str(exc)) from exc
                     except OSError as exc:

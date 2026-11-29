@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import base64
 import copy
-import io
 from types import SimpleNamespace
 
 import pytest
@@ -11,12 +11,12 @@ import pytest
 from ucode import native_config_files as files
 
 WS = "https://example.cloud.databricks.com"
-VOLUME_FILE = "/Volumes/main/ai/configs/settings.json"
+WORKSPACE_FILE = "/Workspace/Coding Agent Configuration/settings.json"
 
 
 def _manifest(tool="claude", **native):
     variant = "claude_code" if tool == "claude" else "codex"
-    return {"enabled_agents": {tool: {variant: native}}}
+    return {"name": "coding-agent-configs/policy", "enabled_agents": {tool: {variant: native}}}
 
 
 def _resolve(manifest, **kwargs):
@@ -28,7 +28,10 @@ def _remote(monkeypatch, download):
     monkeypatch.setattr(
         "databricks.sdk.WorkspaceClient",
         lambda **kwargs: SimpleNamespace(
-            config=SimpleNamespace(workspace_id="stale"), files=SimpleNamespace(download=download)
+            config=SimpleNamespace(workspace_id="stale"),
+            api_client=SimpleNamespace(
+                do=lambda method, url, **kwargs: download(kwargs["query"]["expected_path"])
+            ),
         ),
     )
 
@@ -88,10 +91,10 @@ def test_remote_files_are_refetched_at_the_same_path(monkeypatch):
 
     def download(path):
         paths.append(path)
-        return SimpleNamespace(contents=io.BytesIO(next(responses)))
+        return {"content": base64.b64encode(next(responses)).decode()}
 
     _remote(monkeypatch, download)
-    manifest = _manifest(managed_settings_json=VOLUME_FILE)
+    manifest = _manifest(managed_settings_json=WORKSPACE_FILE)
     first = _resolve(manifest, token="test-token")
     second = _resolve(manifest, token="test-token")
     assert first["enabled_agents"]["claude"]["claude_code"]["managed_settings"] == {
@@ -100,27 +103,28 @@ def test_remote_files_are_refetched_at_the_same_path(monkeypatch):
     assert second["enabled_agents"]["claude"]["claude_code"]["managed_settings"] == {
         "cleanupPeriodDays": 7
     }
-    assert paths == [VOLUME_FILE, VOLUME_FILE]
+    assert paths == [WORKSPACE_FILE, WORKSPACE_FILE]
 
 
 @pytest.mark.parametrize(
     "path",
     [
         "",
-        "/Volumes/c/s/v",
-        "/Volumes/c/s/v/",
-        "/Volumes/c/s/v/../x",
-        "/Volumes/c/s/v//x",
-        "/Volumes/c/s/v/./x",
-        "/Volumes/c/s/v/a\\b",
-        "/Volumes/c/s/v/a\n",
+        "/Workspace",
+        "/Workspace/",
+        "/Workspace/../x",
+        "/Workspace//x",
+        "/Workspace/./x",
+        "/Workspace/a\\b",
+        "/Workspace/a\n",
+        "/Volumes/c/s/v/settings.json",
         "https://other.example/settings.json",
         "local.json",
         None,
         12,
     ],
 )
-def test_published_paths_must_identify_a_canonical_volume_file(path, monkeypatch):
+def test_published_paths_must_identify_a_canonical_workspace_file(path, monkeypatch):
     _remote(monkeypatch, lambda path: pytest.fail("invalid reference was downloaded"))
     with pytest.raises(ValueError, match="agent_native_config.claude_code.managed_settings_json"):
         _resolve(_manifest(managed_settings_json=path), token="test-token")
@@ -136,7 +140,7 @@ def test_published_paths_must_identify_a_canonical_volume_file(path, monkeypatch
 )
 def test_inline_and_file_for_one_role_are_rejected(tool, role, reference):
     with pytest.raises(ValueError, match="choose inline"):
-        _resolve(_manifest(tool, **{role: {}, reference: VOLUME_FILE}))
+        _resolve(_manifest(tool, **{role: {}, reference: WORKSPACE_FILE}))
 
 
 @pytest.mark.parametrize(
@@ -166,24 +170,23 @@ def test_local_file_size_is_bounded(tmp_path):
         _resolve(_manifest(managed_settings_json=str(native)), source=str(tmp_path / "draft.json"))
 
 
-def test_remote_size_is_bounded_and_stream_is_closed(monkeypatch):
-    stream = io.BytesIO(b" " * (files.MAX_NATIVE_CONFIG_FILE_BYTES + 1))
-    _remote(monkeypatch, lambda path: SimpleNamespace(contents=stream))
+def test_remote_size_is_bounded(monkeypatch):
+    content = base64.b64encode(b" " * (files.MAX_NATIVE_CONFIG_FILE_BYTES + 1)).decode()
+    _remote(monkeypatch, lambda path: {"content": content})
     with pytest.raises(ValueError, match="exceeds"):
-        _resolve(_manifest(managed_settings_json=VOLUME_FILE), token="test-token")
-    assert stream.closed
+        _resolve(_manifest(managed_settings_json=WORKSPACE_FILE), token="test-token")
 
 
 def test_permission_failure_preserves_the_input(monkeypatch):
     from databricks.sdk.errors import PermissionDenied
 
     def denied(path):
-        raise PermissionDenied("READ VOLUME is required")
+        raise PermissionDenied("File read permission is required")
 
     _remote(monkeypatch, denied)
-    manifest = _manifest(managed_settings_json=VOLUME_FILE)
+    manifest = _manifest(managed_settings_json=WORKSPACE_FILE)
     before = copy.deepcopy(manifest)
-    with pytest.raises(OSError, match="READ VOLUME"):
+    with pytest.raises(OSError, match="File read permission"):
         _resolve(manifest, token="test-token")
     assert manifest == before
 
@@ -197,9 +200,9 @@ def test_missing_local_file_is_a_draft_error(tmp_path):
 
 def test_unselected_agent_files_are_not_read():
     result = files.resolve_native_config_files(
-        _manifest(managed_settings_json=VOLUME_FILE), WS, agents=["codex"]
+        _manifest(managed_settings_json=WORKSPACE_FILE), WS, agents=["codex"]
     )
-    assert result == _manifest(managed_settings_json=VOLUME_FILE)
+    assert result == _manifest(managed_settings_json=WORKSPACE_FILE)
 
 
 def test_inline_settings_and_a_different_file_role_can_coexist(tmp_path):
@@ -211,3 +214,73 @@ def test_inline_settings_and_a_different_file_role_can_coexist(tmp_path):
         "config": {"file_opener": "none"},
         "requirements": {"allowed_approval_policies": ["on-request"]},
     }
+
+
+@pytest.mark.parametrize("response", [{}, [], {"content": None}, {"content": "invalid base64!"}])
+def test_invalid_download_response_preserves_the_manifest(monkeypatch, response):
+    _remote(monkeypatch, lambda path: response)
+    manifest = _manifest(managed_settings_json=WORKSPACE_FILE)
+    before = copy.deepcopy(manifest)
+    with pytest.raises(ValueError):
+        _resolve(manifest, token="test-token")
+    assert manifest == before
+
+
+def test_published_files_require_a_config_name(monkeypatch):
+    _remote(monkeypatch, lambda path: pytest.fail("nameless config downloaded a file"))
+    manifest = _manifest(managed_settings_json=WORKSPACE_FILE)
+    del manifest["name"]
+    with pytest.raises(ValueError, match="configuration name"):
+        _resolve(manifest, token="test-token")
+
+
+@pytest.mark.parametrize(
+    "tool,reference,role,content,expected",
+    [
+        (
+            "claude",
+            "managed_settings_json",
+            "CODING_AGENT_NATIVE_FILE_ROLE_CLAUDE_MANAGED_SETTINGS_JSON",
+            b'{"language":"French"}',
+            {"language": "French"},
+        ),
+        (
+            "codex",
+            "config_toml",
+            "CODING_AGENT_NATIVE_FILE_ROLE_CODEX_CONFIG_TOML",
+            b'file_opener = "none"',
+            {"file_opener": "none"},
+        ),
+        (
+            "codex",
+            "requirements_toml",
+            "CODING_AGENT_NATIVE_FILE_ROLE_CODEX_REQUIREMENTS_TOML",
+            b'allowed_sandbox_modes = ["read-only"]',
+            {"allowed_sandbox_modes": ["read-only"]},
+        ),
+    ],
+)
+def test_download_is_scoped_to_the_published_config_and_role(
+    monkeypatch, tool, reference, role, content, expected
+):
+    requests = []
+
+    def request(method, url, **kwargs):
+        requests.append((method, url, kwargs))
+        return {"content": base64.b64encode(content).decode()}
+
+    monkeypatch.setattr(
+        "databricks.sdk.WorkspaceClient",
+        lambda **kwargs: SimpleNamespace(
+            config=SimpleNamespace(workspace_id=""), api_client=SimpleNamespace(do=request)
+        ),
+    )
+    result = _resolve(_manifest(tool, **{reference: WORKSPACE_FILE}), token="test-token")
+    variant, roles = files._NATIVE_FILE_ROLES[tool]
+    native_role = next(key for key, value in roles.items() if value == reference)
+    assert result["enabled_agents"][tool][variant][native_role] == expected
+    assert requests[0][0:2] == (
+        "GET",
+        f"/api/ai-gateway/v2/coding-agent-configs/policy/native-files/{role}",
+    )
+    assert requests[0][2]["query"] == {"expected_path": WORKSPACE_FILE}
