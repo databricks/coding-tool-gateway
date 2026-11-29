@@ -1281,6 +1281,9 @@ jobs:
           if [[ -n "$DEPENDENCY" ]]; then
             args+=(--dependency "$DEPENDENCY")
           fi
+          if [[ -n "$LIVE_SHARD" ]]; then
+            args+=(--test-shard "$LIVE_SHARD" --shard-lane "$LIVE_SHARD_LANE")
+          fi
           uv run --no-project --python 3.12 python scripts/run_integration.py \
             --python 3.12 --ug-version "$UG_VERSION" --entry-point "$ENTRY_POINT" \
             --default-index "$PACKAGE_INDEX" --output "$RUNNER_TEMP/ug-integration" \
@@ -1310,15 +1313,30 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # Both shards run at once; that requires managed-workspace GPT-6 Sol/Luna
+      # ITPM of at least 1M: the lane's replayed Sol peak is 383k tokens per 60 s
+      # on one runner, so two concurrent shards need about 766k.
+      matrix:
+        include:
+          - agent: codex
+            shard: "1/2"
+            shard_index: 1
+          - agent: codex
+            shard: "2/2"
+            shard_index: 2
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Managed config · Codex · Smart routing
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: codex
       CODEX_VERSION: '0.171.0'
-      ARTIFACT_NAME: integration-managed-codex-smart-routing
+      ARTIFACT_NAME: integration-managed-codex-smart-routing${{ matrix.shard && '-shard' || '' }}${{ matrix.shard_index || '' }}
       UG_MODEL_LEDGER: smart
       TEST_MARKER: (managed_fixture or workspace_switch) and codex and not soft_fail and not anthropic_mps and codex_smart_routing
+      LIVE_SHARD: ${{ matrix.shard || '' }}
+      LIVE_SHARD_LANE: managed-smart
     steps: *managed-steps
 
   dedicated-cuj-plan:
@@ -1441,8 +1459,8 @@ jobs:
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Live shard coverage
-    if: ${{ !cancelled() && needs.full.result == 'success' && needs.full-codex-windows.result == 'success' && needs.anthropic-mps.result == 'success' && needs.dedicated-cuj.result == 'success' }}
-    needs: [full, full-codex-windows, anthropic-mps, dedicated-cuj]
+    if: ${{ !cancelled() && needs.full.result == 'success' && needs.full-codex-windows.result == 'success' && needs.anthropic-mps.result == 'success' && needs.dedicated-cuj.result == 'success' && needs.managed-smart.result == 'success' }}
+    needs: [full, full-codex-windows, anthropic-mps, dedicated-cuj, managed-smart]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1483,6 +1501,13 @@ jobs:
       - name: Mark CUJ-shard download complete
         if: ${{ github.event_name == 'pull_request' }}
         run: echo "BUDGET_COVERAGE_CUJ_DONE=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: integration-managed-codex-smart-routing-shard*
+          path: ${{ runner.temp }}/shards
+      - name: Mark managed-smart-shard download complete
+        if: ${{ github.event_name == 'pull_request' }}
+        run: echo "BUDGET_COVERAGE_MANAGED_SMART_DONE=$(date +%s)" >> "$GITHUB_ENV"
       - *budget-setup-done
       - name: Summarize live-shard setup
         if: ${{ github.event_name == 'pull_request' }}
@@ -1497,7 +1522,8 @@ jobs:
             printf '| Linux-claude-shard artifacts | %s |\n' "$((BUDGET_COVERAGE_LINUX_CLAUDE_DONE - BUDGET_COVERAGE_FULL_DONE))"
             printf '| MPS-shard artifacts | %s |\n' "$((BUDGET_COVERAGE_MPS_DONE - BUDGET_COVERAGE_LINUX_CLAUDE_DONE))"
             printf '| CUJ-shard artifacts | %s |\n' "$((BUDGET_COVERAGE_CUJ_DONE - BUDGET_COVERAGE_MPS_DONE))"
-            printf '| Other setup | %s |\n' "$((BUDGET_RUN_STARTED - BUDGET_COVERAGE_CUJ_DONE))"
+            printf '| Managed-smart-shard artifacts | %s |\n' "$((BUDGET_COVERAGE_MANAGED_SMART_DONE - BUDGET_COVERAGE_CUJ_DONE))"
+            printf '| Other setup | %s |\n' "$((BUDGET_RUN_STARTED - BUDGET_COVERAGE_MANAGED_SMART_DONE))"
             echo 'Intervals include runner scheduling and timing-marker overhead.'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Prove the shards ran every case once and record fresh times

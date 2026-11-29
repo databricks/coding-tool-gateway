@@ -620,6 +620,27 @@ def test_managed_integration_ci_is_blocking():
     ) in routing
 
 
+def test_managed_smart_runs_both_of_its_balanced_shards_at_once():
+    jobs = _integration_jobs()
+    job = jobs["managed-smart"]
+    # Both shards run concurrently, which requires managed-workspace GPT-6 Sol/Luna
+    # ITPM of at least 1M: the lane's replayed Sol peak is 383k tokens per 60 s
+    # on one runner, so two shards need about 766k.
+    assert "max-parallel:" not in job
+    assert "fail-fast: false" in job
+    assert "concurrency:" not in job
+    assert not re.search(r"(?m)^    needs:", job)
+    assert "continue-on-error:" not in job
+    assert "steps: *managed-steps" in job
+    # Each shard still builds and validates its own model ledger against the
+    # desktop lane's models, so the lanes' model sets stay disjoint.
+    assert "UG_MODEL_LEDGER: smart" in job
+    assert "LIVE_SHARD_LANE: managed-smart" in job
+    for gate in ("cujs", "live-shard-times"):
+        needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs[gate]).group(1)
+        assert "managed-smart" in {name.strip() for name in needs.split(",")}
+
+
 WORKFLOW = Path(__file__).parent.parent / ".github/workflows/integration.yml"
 ADVISORY_WORKFLOW = Path(__file__).parent.parent / ".github/workflows/integration-advisory.yml"
 LIVE_STEPS = Path(__file__).parent.parent / ".github/actions/live-steps/action.yml"
@@ -3211,6 +3232,7 @@ LIVE_SHARD_LANES = (
     ("full", "full-claude", "claude", "ubuntu-22.04"),
     ("full-codex-windows", "full-codex", "codex", "windows-latest"),
     ("anthropic-mps", "anthropic-mps-claude", "claude", "windows-latest"),
+    ("managed-smart", "managed-smart", "codex", "ubuntu-22.04"),
 )
 
 
@@ -3272,11 +3294,15 @@ def test_live_shard_matrix_matches_the_recorded_shard_count(job_name, lane, agen
 
     jobs = _integration_jobs()
     total = live_shard.lane_times(lane, _times_os(os_value))["shards"]
-    matrix = "\n".join(
-        leg
-        for leg in jobs[job_name].split("          - os: ")[1:]
-        if leg.startswith(f"{os_value}\n")
-        and (job_name == "anthropic-mps" or f"            agent: {agent}\n" in leg)
+    matrix = (
+        jobs[job_name]
+        if job_name == "managed-smart"
+        else "\n".join(
+            leg
+            for leg in jobs[job_name].split("          - os: ")[1:]
+            if leg.startswith(f"{os_value}\n")
+            and (job_name == "anthropic-mps" or f"            agent: {agent}\n" in leg)
+        )
     )
     legs = re.findall(r'(?m)^            shard: "(\d+)/(\d+)"$', matrix)
     assert legs, (job_name, os_value)
@@ -3557,6 +3583,7 @@ def test_live_shard_coverage_gate_downloads_every_shard_artifact():
         "integration-full-claude-ubuntu-22.04-shard*",
         "integration-anthropic-mps-claude-windows-latest-shard*",
         "e2e-cujs-*shard*",
+        "integration-managed-codex-smart-routing-shard*",
     ):
         assert f"pattern: {pattern}" in job
     assert "python3 scripts/live_shard_times.py" in job
