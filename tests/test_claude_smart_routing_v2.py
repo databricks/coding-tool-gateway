@@ -1315,7 +1315,9 @@ class TestV2Launch:
             else {
                 "validateCommand": [
                     *route_argv[:2],
-                    claude_hooks.ROUTE_VALIDATION_MOD_EVENT,
+                    claude_hooks.AUTO_VALIDATION_MOD_EVENT
+                    if auto_picker
+                    else claude_hooks.ROUTE_VALIDATION_MOD_EVENT,
                     *route_argv[3:],
                 ]
             }
@@ -1340,6 +1342,7 @@ class TestV2Launch:
         # Subagent routing is fully wired; only the first-prompt machinery is absent.
         assert ("UserPromptSubmit" in settings["hooks"]) is auto_picker
         assert "PreToolUse" not in settings["hooks"]
+        assert ("PreModelSwitch" in settings["hooks"]) is auto_picker
         expected_overrides = {"claude-opus-4-8": "system.ai.claude-opus-4-8"}
         if auto_picker:
             expected_overrides[auto["model"]] = "system.ai.claude-opus-4-8"

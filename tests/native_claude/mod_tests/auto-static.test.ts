@@ -57,6 +57,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     beforeOpen?: () => Promise<void>;
     beforeClose?: () => void;
     beforeStore?: () => void;
+    validate?: () => Promise<string>;
   } = {};
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => {
@@ -77,10 +78,12 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     store[e.key] = e.value;
     return { value: undefined };
   });
-  on('fs.read', () => ({ value: '{}' }));
-  on('process.run', ($, e) => {
+  const files: Record<string, string> = {};
+  on('fs.read', ($, e) => ({ value: files[e.path] ?? '{}' }));
+  on('process.run', async ($, e) => {
     runs.push(e.argv);
-    return { value: { exitCode: 0, stderr: '', stdout: '' } };
+    const stdout = e.argv.includes('auto-validation-mod') ? await chooser.validate?.() ?? '' : '';
+    return { value: { exitCode: 0, stderr: '', stdout } };
   });
   on('command.register', () => ({ value: undefined }));
   on('command.run', ($, e) => {
@@ -106,7 +109,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   on('session.start', () => ({ cwd: '/work' }));
   on('session.end', () => ({sessionId:'session'}));
   return {
-    env, writes, runs, opened, closed, toasts, store, commands, clock, chooser,
+    env, writes, runs, opened, closed, toasts, store, commands, clock, chooser, files,
     async picker() {
       return $.ui.mount({
         plugin:'ug-smart-router', component:'Pane', requestId:'auto-models', surface:'terminal',
@@ -635,4 +638,84 @@ test('direct /model auto keeps the entry model without a cache warning', {option
   expect(session.store[AUTO.storeKey]).toBe(OTHER);
   expect(session.opened).toContain('auto-models');
   expect(rows).toEqual([]);
+});
+
+const VALIDATION_OPTIONS = {...OPTIONS, startupValidation:'1', validateCommand:['/ug', 'claude-router-hook', 'auto-validation-mod']};
+const VALIDATION_FILE = '/session/env.validation.json';
+const FAILED_CHECK = {routing_disabled:true, validation_failed:true};
+
+for (const disabled of [false, true]) {
+  test(`Auto reuses a completed startup verdict with routing ${disabled ? 'denied' : 'allowed'}`, {options:VALIDATION_OPTIONS}, async ($, on) => {
+    on('ui.log', () => ({ value:undefined }));
+    const session = staticCatalogSession($, on, DEFAULT_ALIAS, OTHER);
+    session.files[VALIDATION_FILE] = JSON.stringify({routing_disabled:disabled});
+    captureSteps(on);
+    await $.session.start(START);
+    await session.clock.advance(0);
+    expect(session.selected()).toBe(disabled ? OTHER : DEFAULT_ALIAS);
+    await step($, session.selected());
+    expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(disabled ? '0' : '1');
+    expect(session.runs.filter(argv => argv.includes('auto-validation-mod')).length).toBe(0);
+  });
+}
+
+test('Auto selection shares a pending startup failure without starting a retry', {options:VALIDATION_OPTIONS}, async ($, on) => {
+  on('ui.log', () => ({ value:undefined }));
+  const session = staticCatalogSession($, on, MAIN);
+  captureSteps(on);
+  await $.session.start(START);
+  await $.command.run({command:'model', args:'auto'});
+  await appendNativeNotice($, 'Set model to `Auto`');
+  session.files[VALIDATION_FILE] = JSON.stringify(FAILED_CHECK);
+  await session.clock.advance(100);
+  await session.clock.advance(0);
+  expect(session.selected()).toBe(MAIN);
+  expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(session.runs.filter(argv => argv.includes('auto-validation-mod')).length).toBe(0);
+});
+
+for (const {manual, supported} of [{manual:false, supported:false}, {manual:true, supported:false}, {manual:false, supported:true}]) {
+  test(`Auto retries a completed startup failure asynchronously (${manual ? 'new manual choice' : supported ? 'supported retry' : 'failed retry with picker open'})`, {options:VALIDATION_OPTIONS}, async ($, on) => {
+    on('ui.log', () => ({ value:undefined }));
+    on('turn.complete', () => ({ text:'' }));
+    const session = staticCatalogSession($, on, MAIN);
+    captureSteps(on);
+    let finish: (text: string) => void = () => {};
+    const retry = new Promise<string>(resolve => {finish = resolve;});
+    session.chooser.validate = () => retry;
+    session.files[VALIDATION_FILE] = JSON.stringify(FAILED_CHECK);
+    await $.session.start(START);
+    await $.command.run({command:'model', args:'auto'});
+    await appendNativeNotice($, 'Set model to `Auto`');
+    expect(session.selected()).toBe(DEFAULT_ALIAS);
+    await step($, DEFAULT_ALIAS);
+    expect(session.runs.filter(argv => argv.includes('auto-validation-mod')).length).toBe(1);
+    if (manual) await $.command.run({command:'model', args:OTHER});
+    else if (!supported) await $.command.run({command:'model', args:''});
+    finish(JSON.stringify(supported ? {routing_disabled:false} : FAILED_CHECK));
+    await session.clock.advance(0);
+    await step($, session.selected());
+    await $.turn.complete({answer:''});
+    await session.clock.advance(0);
+    expect(session.selected()).toBe(manual ? OTHER : supported ? DEFAULT_ALIAS : MAIN);
+    expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(supported ? '1' : '0');
+    expect(session.runs.filter(argv => argv.includes('auto-validation-mod')).length).toBe(1);
+  });
+}
+
+test('Auto fallback uses a main model chosen after validation rejects during a turn', {options:VALIDATION_OPTIONS}, async ($, on) => {
+  on('ui.log', () => ({ value:undefined }));
+  on('turn.complete', () => ({ text:'' }));
+  const session = staticCatalogSession($, on, DEFAULT_ALIAS);
+  captureSteps(on);
+  await $.session.start(START);
+  await step($, DEFAULT_ALIAS);
+  session.files[VALIDATION_FILE] = JSON.stringify(FAILED_CHECK);
+  await session.clock.advance(100);
+  await $.command.run({command:'auto', args:''});
+  await session.choose(OTHER);
+  await $.turn.complete({answer:''});
+  await session.clock.advance(0);
+  expect(session.selected()).toBe(OTHER);
+  expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
 });

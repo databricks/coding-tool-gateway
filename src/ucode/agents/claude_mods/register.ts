@@ -103,7 +103,7 @@ async function initStaticVariant($: EngineInterface, auto: AutoPicker): Promise<
   auto.variant = auto.models.find(row => row.model === saved)?.model ?? auto.mainModel;
 }
 
-type RoutingSyncState = {model?: string; failedModel?: string};
+type RoutingSyncState = {model?: string; failedModel?: string; denied?: boolean};
 type ManualOffRequest = {autoModel: string; manualModel: string; phase: 'restoring' | 'feedback' | 'committing'};
 type AutoSaveRequest = {
   model: string;
@@ -116,7 +116,7 @@ async function syncAutoRouting($: EngineInterface, options: PluginOptions, auto:
   const model = await selectedModel($, auto);
   if (model === state.failedModel) return;
   try {
-    const enabled = await autoSelected($, auto);
+    const enabled = !state.denied && await autoSelected($, auto);
     const current = isRoutingEnabled(await readSessionEnvironment($));
     // Fresh Auto controls start OFF. Initialize the process too, even when
     // the control file already agrees with a native manual-model selection.
@@ -309,7 +309,7 @@ async function validateToggle($: EngineInterface, command: string[]): Promise<To
   return { disabled: true, failed: true };
 }
 
-async function watchStartupValidation($: EngineInterface, options: PluginOptions): Promise<void> {
+async function watchStartupValidation($: EngineInterface, options: PluginOptions, autoVerdict?: (verdict: ToggleVerdict) => Promise<void>): Promise<void> {
   if (!startStartupValidation()) return;
   try {
     const controls = await $.env.get('UCODE_SESSION_ENV_FILE');
@@ -336,11 +336,17 @@ async function watchStartupValidation($: EngineInterface, options: PluginOptions
       } catch {}
       if (complete) return;
       if (!result || !('routing_disabled' in result)) {
-        if (waited >= VALIDATION_WAIT_MS) finish();
+        if (waited >= VALIDATION_WAIT_MS) {
+          if (autoVerdict) await autoVerdict({disabled:true, failed:true});
+          finish();
+        }
         return;
       }
       complete = true;
-      if (result.routing_disabled === true) {
+      if (autoVerdict) {
+        if (result.routing_disabled === true) void recordRouteValidation($, options, resultPath).catch(() => {});
+        await autoVerdict({disabled:result.routing_disabled === true, failed:result.validation_failed === true});
+      } else if (result.routing_disabled === true) {
         const failed = result.validation_failed === true;
         if (failed) warnValidationFailed();
         else warnUnsupportedModelList();
@@ -378,6 +384,78 @@ async function runInternalModel($: EngineInterface, internalModels: string[], mo
   }
 }
 
+type AutoValidationState = {
+  auto?: AutoPicker;
+  options: PluginOptions;
+  routingSync: RoutingSyncState;
+  internalModels: string[];
+  sessionActive: boolean;
+  turnActive: boolean;
+  selectionGeneration: number;
+  validationVerdict?: ToggleVerdict;
+  autoSelection?: {generation: number; retried: boolean};
+  retry?: Promise<ToggleVerdict>;
+  fallback?: {generation: number};
+};
+
+async function applyAutoVerdict($: EngineInterface, state: AutoValidationState, verdict: ToggleVerdict, generation: number): Promise<void> {
+  if (!state.auto || !state.sessionActive || generation !== state.selectionGeneration) return;
+  state.routingSync.denied = verdict.disabled;
+  if (!verdict.disabled) {
+    await syncAutoRouting($, state.options, state.auto, state.routingSync);
+    return;
+  }
+  await setRouting($, state.options, false, true);
+  if (generation !== state.selectionGeneration) return;
+  if (verdict.failed) warnValidationFailed();
+  else warnUnsupportedModelList();
+  $.ui.log(verdict.failed ? VALIDATION_FAILED_WARNING : UNSUPPORTED_MODEL_LIST_WARNING);
+  $.ui.invalidate('ui.render');
+  if (await autoSelected($, state.auto) && generation === state.selectionGeneration) {
+    state.fallback = {generation};
+    if (!state.turnActive) $.clock.after(0, () => fallbackAuto($, state).catch(error => $.ui.toast(`Could not leave Auto: ${String(error)}. Select a model in /model.`)));
+  }
+}
+
+async function fallbackAuto($: EngineInterface, state: AutoValidationState): Promise<void> {
+  const request = state.fallback;
+  if (!request || !state.auto || !state.sessionActive || state.turnActive) return;
+  const selected = await autoSelected($, state.auto);
+  const model = await mainModel($, state.auto);
+  if (state.fallback !== request || request.generation !== state.selectionGeneration || !selected || !state.sessionActive || state.turnActive) {
+    if (state.fallback === request) state.fallback = undefined;
+    return;
+  }
+  await runInternalModel($, state.internalModels, model);
+  if (state.fallback === request) state.fallback = undefined;
+}
+
+async function validateAutoSelection($: EngineInterface, state: AutoValidationState): Promise<void> {
+  const request = state.autoSelection;
+  if (!state.auto || !request || request.generation !== state.selectionGeneration || !state.validationVerdict) return;
+  if (!state.validationVerdict.failed) {
+    await applyAutoVerdict($, state, state.validationVerdict, request.generation);
+    return;
+  }
+  if (request.retried) return;
+  request.retried = true;
+  state.routingSync.denied = false;
+  await syncAutoRouting($, state.options, state.auto, state.routingSync);
+  const retry = state.retry ??= validateToggle($, state.options.validateCommand as string[]);
+  const verdict = await retry;
+  if (state.retry === retry) {
+    state.retry = undefined;
+    state.validationVerdict = verdict;
+    if (verdict.record) void recordRouteValidation($, state.options, '-', verdict.record).catch(() => {});
+  }
+  await applyAutoVerdict($, state, verdict, request.generation);
+}
+
+async function startupAutoVerdict($: EngineInterface, state: AutoValidationState, verdict: ToggleVerdict): Promise<void> {
+  state.validationVerdict = verdict;
+  await applyAutoVerdict($, state, verdict, state.selectionGeneration);
+}
+
 export function register(on: On, options: PluginOptions): void {
   const auto: AutoPicker | undefined = options.ENABLE_SMART_ROUTER_AUTO_MODE === '1' && options.autoPicker ? JSON.parse(options.autoPicker as string) : undefined;
   const routingSync: RoutingSyncState = {};
@@ -392,6 +470,7 @@ export function register(on: On, options: PluginOptions): void {
   let awaitingModelChoice = false;
   let switchingAuto = false;
   const internalModels: string[] = [];
+  const autoValidation: AutoValidationState = {auto, options, routingSync, internalModels, turnActive:false, selectionGeneration:0, sessionActive:true};
   let sessionActive = true;
   let manualOffRequest: ManualOffRequest | undefined;
   let autoSave: AutoSaveRequest | undefined;
@@ -441,6 +520,7 @@ export function register(on: On, options: PluginOptions): void {
     }
     $.ui.invalidate('ui.render');
     sessionActive = true;
+    autoValidation.sessionActive = true;
     try {
       if (auto) {
         await $.command.register({ name: 'auto', description: 'Customize main agent model', immediate: true });
@@ -454,13 +534,16 @@ export function register(on: On, options: PluginOptions): void {
       }
     } finally {
       // After the launch write, so a disabling result cannot be overwritten by it.
-      await watchStartupValidation($, options);
+      await watchStartupValidation($, options, auto && options.validateCommand?.length ? verdict => startupAutoVerdict($, autoValidation, verdict) : undefined);
     }
     return next(e);
   });
 
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
     sessionActive = false;
+    autoValidation.sessionActive = false;
+    autoValidation.selectionGeneration++;
+    autoValidation.fallback = undefined;
     if (pendingChooser || awaitingModelChoice || autoSave) await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
     resetChooser();
     internalModels.length = 0;
@@ -469,6 +552,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('turn.step', async function* ($, e, next) {
+    if (auto && !e.agentId) autoValidation.turnActive = true;
     if (auto && !e.agentId && !switchingAuto && !manualOffRequest) await syncAutoRouting($, options, auto, routingSync);
     const active = await readOrchestratorState($, options);
     if (active !== orchestratorActive) {
@@ -534,6 +618,7 @@ export function register(on: On, options: PluginOptions): void {
     });
     on('session.append', {door:'prompt'}, async ($, e, next) => {
       if (!e.agentId && !e.message.isMeta) {
+        autoValidation.turnActive = true;
         if (pendingChooser || awaitingModelChoice || autoSave) await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
         resetChooser();
       }
@@ -716,6 +801,10 @@ export function register(on: On, options: PluginOptions): void {
         && (switchingAuto || (e.origin?.kind === 'plugin' && e.origin.name === 'ug-smart-router'));
       let entry: string | undefined;
       if (!internalCommand) {
+        if (e.args.trim().toLowerCase() === 'auto' && autoValidation.validationVerdict?.disabled && !autoValidation.validationVerdict.failed) {
+          await applyAutoVerdict($, autoValidation, autoValidation.validationVerdict, autoValidation.selectionGeneration);
+          return {text:UNSUPPORTED_MODEL_LIST_WARNING};
+        }
         if (pendingChooser || awaitingModelChoice || autoSave) await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
         resetChooser();
         awaitingModelChoice = true;
@@ -783,6 +872,12 @@ export function register(on: On, options: PluginOptions): void {
         ? internalModels.indexOf(selected) : -1;
       const internalSwitch = Boolean(saving) || internalIndex >= 0;
       if (internalIndex >= 0) internalModels.splice(internalIndex, 1);
+      if (!internalSwitch && (setModel || keptModel)) {
+        autoValidation.selectionGeneration++;
+        autoValidation.autoSelection = selected && auto.models.some(row => row.autoModel === selected)
+          ? {generation:autoValidation.selectionGeneration, retried:false} : undefined;
+        if (autoValidation.autoSelection && options.validateCommand?.length) void validateAutoSelection($, autoValidation).catch(() => {});
+      }
       if (setModel || keptModel || cancelledModel) {
         // A public selection of the static Auto row enters it with the main model
         // the /model command started from; switches never change the native row.
@@ -802,8 +897,10 @@ export function register(on: On, options: PluginOptions): void {
       if (!internalSwitch && setModel) manualOffRequest = requested;
       // Close any chooser before forwarding the native confirmation.
       // Forwarding first can dismiss /model and expose the pane for one frame.
-      const dismiss = !internalSwitch && (keptModel || cancelledModel || (setModel && !await autoSelected($, auto)));
+      const validationFallback = internalSwitch && routingSync.denied && setModel && !await autoSelected($, auto);
+      const dismiss = validationFallback || (!internalSwitch && (keptModel || cancelledModel || (setModel && !await autoSelected($, auto))));
       if (dismiss) {
+        if (validationFallback) resetChooser();
         pendingChooser = undefined;
         awaitingModelChoice = false;
         pendingSelection?.cancel();
@@ -996,9 +1093,11 @@ export function register(on: On, options: PluginOptions): void {
   registerSubagentRouting(on, options, auto?.models.map(row => row.autoModel));
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
+    if (auto && !e.agentId) autoValidation.turnActive = false;
     endSubagentRoutingTurn(e.isAborted);
     if (endStatusBandTurn()) $.ui.invalidate('ui.render');
     const result = await next(e);
+    if (auto && !e.agentId) $.clock.after(0, () => fallbackAuto($, autoValidation).catch(error => $.ui.toast(`Could not leave Auto: ${String(error)}. Select a model in /model.`)));
     // Start the reader after turn completion, as the spawn hook does, so a slow read cannot
     // hold up completion or status cleanup.
     void refreshRoutingLogsPane($, options).catch(() => {});

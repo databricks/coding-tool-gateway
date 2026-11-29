@@ -250,6 +250,7 @@ class TestHelperArgv:
 
     def test_claude_router_hook_preserves_selection_and_launch_provider(self, selected):
         from ucode.smart_routing.claude_hooks import (
+            AUTO_VALIDATION_MOD_EVENT,
             ROUTE_SUBAGENT_MOD_EVENT,
             ROUTE_VALIDATION_MOD_EVENT,
             routing_hook_argv,
@@ -261,7 +262,11 @@ class TestHelperArgv:
             "_claude_launch_provider": "new.schema.provider",
             "claude_models": {"0": "system.ai.claude-opus-4-8"},
         }
-        for event in (ROUTE_SUBAGENT_MOD_EVENT, ROUTE_VALIDATION_MOD_EVENT):
+        for event in (
+            ROUTE_SUBAGENT_MOD_EVENT,
+            ROUTE_VALIDATION_MOD_EVENT,
+            AUTO_VALIDATION_MOD_EVENT,
+        ):
             argv = routing_hook_argv(state, event)
             assert argv[argv.index("--workspace-id") + 1] == WSID
             assert argv[argv.index("--provider") + 1] == "new.schema.provider"

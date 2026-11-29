@@ -11,6 +11,11 @@ turning routing on sends:
 exactly one, answered with HTTP 200 and `is_supported: true`.
 No live unsupported or classifier journey is claimed.
 
+Eligible Claude Auto cached-validation reuse, native veto command output with routing off,
+pending-startup sharing, one asynchronous retry, same-model fallback and manual-selection
+races have component coverage in `../test_cli.py` and the native mod suite. Those tests
+control validation results; they do not establish a live Auto alias veto, retry or fallback.
+
 The Codex footer has offline protocol, process-isolation, and launcher coverage in
 `../test_codex_statusline.py` and `../test_codex_smart_routing_v2.py`. Those component
 checks cover green ON/gray OFF badges, nullable snapshots, Python's `-P` provider

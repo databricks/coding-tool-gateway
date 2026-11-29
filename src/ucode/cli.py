@@ -214,10 +214,13 @@ from ucode.skills_state import records_for_scope
 from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
+    AUTO_MODEL_SWITCH_EVENT,
+    AUTO_VALIDATION_MOD_EVENT,
     FIRST_PROMPT_SOCKET_ENV,
     MOD_EVENTS,
     ROUTE_FIRST_PROMPT_EVENT,
     ROUTE_VALIDATION_MOD_EVENT,
+    auto_model_switch_output,
 )
 from ucode.smart_routing.session_env import (
     effective_environment,
@@ -3680,9 +3683,27 @@ def claude_router_hook_cmd(
     import json
     import sys
 
+    if event == AUTO_MODEL_SWITCH_EVENT:
+        try:
+            payload = json.loads(sys.stdin.read() or "{}")
+        except ValueError:
+            return
+        if isinstance(payload, dict):
+            output = auto_model_switch_output(
+                payload, model or [], os.environ.get("UCODE_SESSION_ENV_FILE")
+            )
+            if output is not None:
+                sys.stdout.write(json.dumps(output))
+        return
+
     environment = effective_environment(agent=AGENT_CLAUDE)
     # The toggle validates while the session controls still keep routing off.
-    if event != ROUTE_VALIDATION_MOD_EVENT and not smart_routing_v2.smart_routing_enabled(
+
+    if event not in {
+        ROUTE_VALIDATION_MOD_EVENT,
+        AUTO_VALIDATION_MOD_EVENT,
+        AUTO_MODEL_SWITCH_EVENT,
+    } and not smart_routing_v2.smart_routing_enabled(
         environment, default=False, agent=AGENT_CLAUDE
     ):
         return
@@ -3748,13 +3769,21 @@ def claude_router_hook_cmd(
     token = _router_hook_token(host, profile, use_pat)
     if not token:
         return
-    if event == ROUTE_VALIDATION_MOD_EVENT:
+    if event in {ROUTE_VALIDATION_MOD_EVENT, AUTO_VALIDATION_MOD_EVENT}:
         result = smart_routing_v2.validate_claude_model_list(
             workspace=host,
             token=token,
             available_models=model or [],
             provider=provider,
         )
+        if event == AUTO_VALIDATION_MOD_EVENT:
+            from pathlib import Path
+
+            from ucode.config_io import atomic_write_json
+            from ucode.smart_routing.session_env import validation_result_path
+
+            if controls := os.environ.get("UCODE_SESSION_ENV_FILE"):
+                atomic_write_json(validation_result_path(Path(controls)), result)
         sys.stdout.write(json.dumps(result))
         return
     output = smart_routing_v2.route_claude_subagent(

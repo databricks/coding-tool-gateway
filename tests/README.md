@@ -2171,6 +2171,16 @@ and `ug upgrade` is not run against one.
 
 ## Smart Router startup validation
 
+Eligible Claude Auto launches reuse the session's startup verdict and install a native
+`PreModelSwitch` command hook for cached unsupported lists, including when session routing
+controls are off. `test_cli.py` covers that command boundary. Native mod component cases
+in `auto-static.test.ts` cover supported/unsupported reuse, pending-startup sharing,
+one asynchronous retry after a failed check, retry recovery/fallback, and a newer manual
+selection winning over an old retry. Fallback preserves the underlying main model and
+waits for turn completion while busy. Model list, harness, provider and recipe are fixed
+for the launch; no verdict is reused across launches. These tests control the transport
+result and do not establish a live picker veto or gateway pass.
+
 The check runs at every smart-routed Claude and Codex launch, except two. Launches with
 `ISAAC_LAUNCH_MODE=omni` skip both the startup check and the toggle check until Omnigent shows the
 result: the Claude and Codex launch tests check that no request is sent and the toggle check is not

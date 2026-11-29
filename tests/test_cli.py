@@ -2241,9 +2241,13 @@ class TestSubcommandRouting:
         ],
     )
     @pytest.mark.parametrize("session_routing", ["1", "0"])
+    @pytest.mark.parametrize("auto_retry", [False, True])
     def test_claude_mod_validation_prints_the_verdict_without_recording_it(
-        self, tmp_path, monkeypatch, validation, session_routing
+        self, tmp_path, monkeypatch, validation, session_routing, auto_retry
     ):
+        from ucode.smart_routing.claude_hooks import AUTO_VALIDATION_MOD_EVENT
+        from ucode.smart_routing.session_env import validation_result_path
+
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
         controls = tmp_path / "env.json"
         controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_V2": session_routing}))
@@ -2256,7 +2260,7 @@ class TestSubcommandRouting:
                 app,
                 [
                     "claude-router-hook",
-                    ROUTE_VALIDATION_MOD_EVENT,
+                    AUTO_VALIDATION_MOD_EVENT if auto_retry else ROUTE_VALIDATION_MOD_EVENT,
                     "--host",
                     "https://example.com",
                     "--model",
@@ -2268,6 +2272,10 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert validate.call_args.args[2] == [("system.ai.claude-opus-4-8", "claude")]
         assert result.output == json.dumps(validation)
+        if auto_retry:
+            assert json.loads(validation_result_path(controls).read_text()) == validation
+        else:
+            assert not validation_result_path(controls).exists()
         assert session_log.read_records("claude", "s1", session_log.ROUTE_VALIDATION_TYPE) == []
 
     def test_claude_mod_route_refreshes_through_custom_oauth_client(self, monkeypatch):
@@ -11262,3 +11270,36 @@ class TestSpeculativePickerCatalogJoin:
         assert catalog_calls == [
             ("https://example.databricks.com", {"parent_schema": "main.default"})
         ]
+
+
+@pytest.mark.parametrize(
+    ("verdict", "selected", "denied"),
+    [
+        ({"routing_disabled": True, "logged": True}, "ug-auto-main", True),
+        ({"routing_disabled": False}, "ug-auto-main[1m]", False),
+        ({"routing_disabled": True, "validation_failed": True}, "ug-auto-main", False),
+        ({"pending": True}, "ug-auto-main", False),
+        ({"routing_disabled": True}, "manual", False),
+    ],
+)
+def test_claude_auto_native_veto_reads_cached_verdict_with_routing_off(
+    tmp_path, monkeypatch, verdict, selected, denied
+):
+    from ucode.smart_routing.session_env import validation_result_path
+
+    controls = tmp_path / "env.json"
+    controls.write_text(json.dumps(ROUTING_OFF))
+    validation_result_path(controls).write_text(json.dumps(verdict))
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+    result = runner.invoke(
+        app,
+        ["claude-router-hook", "auto-model-switch", "--model", "ug-auto-main[1m]"],
+        input=json.dumps({"requested_model": selected, "to_model": "resolved-model"}),
+    )
+    assert result.exit_code == 0, result.output
+    if denied:
+        output = json.loads(result.output)["hookSpecificOutput"]
+        assert output["hookEventName"] == "PreModelSwitch"
+        assert output["permissionDecision"] == "deny"
+    else:
+        assert result.output == ""

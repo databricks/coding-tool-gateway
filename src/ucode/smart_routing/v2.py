@@ -76,9 +76,12 @@ from ucode.smart_routing import (
     session_log,
 )
 from ucode.smart_routing.claude_hooks import (
+    AUTO_MODEL_SWITCH_EVENT,
+    AUTO_VALIDATION_MOD_EVENT,
     FIRST_PROMPT_SOCKET_ENV,
     ROUTE_SUBAGENT_MOD_EVENT,
     ROUTE_VALIDATION_MOD_EVENT,
+    _routing_command_hook,
     routing_hook_argv,
     sync_first_prompt_hook,
     sync_smart_routing_hooks,
@@ -1050,6 +1053,29 @@ def launch_claude(
                 )
             if auto_picker:
                 mod_options["autoPicker"] = json.dumps(auto_config)
+                if mod_options.get("validateCommand"):
+                    mod_options["validateCommand"] = routing_hook_argv(
+                        routing_state, AUTO_VALIDATION_MOD_EVENT
+                    )
+
+                settings.setdefault("hooks", {}).setdefault("PreModelSwitch", []).append(
+                    {
+                        "hooks": [
+                            _routing_command_hook(
+                                [
+                                    hook_executable,
+                                    "claude-router-hook",
+                                    AUTO_MODEL_SWITCH_EVENT,
+                                    *[
+                                        part
+                                        for row in auto_config["models"]
+                                        for part in ("--model", row["autoModel"])
+                                    ],
+                                ]
+                            )
+                        ]
+                    }
+                )
                 # Settings env is reapplied when /model saves a native selection.
                 # Keep this pointer process-local, so it cannot revert to a shared default.
                 os.environ["ANTHROPIC_CUSTOM_MODEL_OPTION"] = auto_config["model"]

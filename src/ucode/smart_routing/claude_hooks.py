@@ -17,9 +17,37 @@ ROUTING_HOOK_COMMAND_MARKER = "claude-router-hook"
 ROUTE_FIRST_PROMPT_EVENT = "route-first-prompt"
 ROUTE_SUBAGENT_MOD_EVENT = "route-subagent-mod"
 ROUTE_VALIDATION_MOD_EVENT = "route-validation-mod"
-MOD_EVENTS = frozenset({ROUTE_SUBAGENT_MOD_EVENT, ROUTE_VALIDATION_MOD_EVENT})
+AUTO_MODEL_SWITCH_EVENT = "auto-model-switch"
+AUTO_VALIDATION_MOD_EVENT = "auto-validation-mod"
+MOD_EVENTS = frozenset(
+    {ROUTE_SUBAGENT_MOD_EVENT, ROUTE_VALIDATION_MOD_EVENT, AUTO_VALIDATION_MOD_EVENT}
+)
 FIRST_PROMPT_HOOK_MARKER = f"{ROUTING_HOOK_COMMAND_MARKER} {ROUTE_FIRST_PROMPT_EVENT}"
 FIRST_PROMPT_SOCKET_ENV = "UCODE_CLAUDE_V2_SOCKET"
+
+
+def auto_model_switch_output(payload: dict, models: list[str], controls: str | None) -> dict | None:
+    from pathlib import Path
+
+    from ucode.smart_routing.session_env import read_validation_result
+
+    selected = payload.get("requested_model", payload.get("to_model"))
+    if (
+        not controls
+        or not isinstance(selected, str)
+        or selected.removesuffix("[1m]") not in {model.removesuffix("[1m]") for model in models}
+    ):
+        return None
+    result = read_validation_result(Path(controls))
+    if not result or result.get("routing_disabled") is not True or result.get("validation_failed"):
+        return None
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreModelSwitch",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "Smart routing unsupported for this session's model list.",
+        }
+    }
 
 
 def sync_smart_routing_hooks(doc: dict, state: dict, *, enabled: bool) -> None:
