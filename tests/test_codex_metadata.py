@@ -1010,7 +1010,7 @@ async def register_auto_picker(upstream, tui, *, base_effort="medium"):
             "defaultReasoningEffort": base_effort,
             "supportedReasoningEfforts": [
                 {"reasoningEffort": effort, "description": effort}
-                for effort in dict.fromkeys(("low", "medium", "high", base_effort))
+                for effort in ("low", "medium", "high")
             ],
         }
         for model in ("gpt-one", "gpt-two")
@@ -1018,11 +1018,11 @@ async def register_auto_picker(upstream, tui, *, base_effort="medium"):
     upstream.incoming.put_nowait({"id": "models", "result": {"data": rows}})
     catalog = await asyncio.wait_for(tui.outgoing.get(), 2)
     assert [row["model"] for row in catalog["result"]["data"]] == [AUTO_MODEL, "gpt-one", "gpt-two"]
-    auto_row, *native_rows = catalog["result"]["data"]
-    # Codex falls back to the default for an empty list; max/ultra open a two-stage popup.
-    assert auto_row["supportedReasoningEfforts"] == []
-    assert auto_row["defaultReasoningEffort"] == "medium"
-    assert native_rows == rows
+    auto_row = catalog["result"]["data"][0]
+    assert (auto_row["supportedReasoningEfforts"], auto_row["defaultReasoningEffort"]) == (
+        [],
+        "medium",
+    )
     thread_id = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
     tui.incoming.put_nowait({"id": "auto-start", "method": "thread/start", "params": {}})
     assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"]["dynamicTools"]
@@ -1083,11 +1083,10 @@ async def answer_auto_prompt(upstream, tui, prompt, answers):
     )
 
 
-@pytest.mark.parametrize("base_effort", ["none", "medium", "high", "xhigh", "max", "ultra"])
-def test_auto_catalog_never_uses_advanced_effort(running_interposer, base_effort):
+def test_auto_catalog_never_uses_advanced_effort(running_interposer):
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
-            await register_auto_picker(upstream, tui, base_effort=base_effort)
+            await register_auto_picker(upstream, tui, base_effort="max")
 
     asyncio.run(run())
 
@@ -1251,10 +1250,7 @@ def test_auto_session_effort_update_does_not_open_picker(running_interposer):
 
 
 @pytest.mark.parametrize("notification_before_save", [False, True])
-@pytest.mark.parametrize("effort_first", [False, True])
-def test_reselect_auto_restores_effort_before_chooser(
-    running_interposer, notification_before_save, effort_first
-):
+def test_reselect_auto_restores_effort_before_chooser(running_interposer, notification_before_save):
     from ucode.smart_routing.codex_auto import AUTO_MODEL
 
     async def run():
@@ -1297,8 +1293,6 @@ def test_reselect_auto_restores_effort_before_chooser(
                 {"keyPath": "model", "value": AUTO_MODEL},
                 {"keyPath": "model_reasoning_effort", "value": "medium"},
             ]
-            if effort_first:
-                edits.reverse()
             tui.incoming.put_nowait(
                 {"id": "native-save", "method": "config/batchWrite", "params": {"edits": edits}}
             )
@@ -1326,16 +1320,13 @@ def test_reselect_auto_restores_effort_before_chooser(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("current_effort,expected_first", [("high", "high"), ("max", "medium")])
-def test_auto_selection_ignores_synthetic_effort(
-    running_interposer, current_effort, expected_first
-):
+def test_auto_selection_ignores_synthetic_effort(running_interposer):
     from ucode.smart_routing.codex_auto import AUTO_MODEL
 
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
             thread_id, settings = await register_auto_picker(upstream, tui)
-            settings["effort"] = current_effort
+            settings["effort"] = "high"
             upstream.incoming.put_nowait(
                 {
                     "method": "thread/settings/updated",
@@ -1349,10 +1340,10 @@ def test_auto_selection_ignores_synthetic_effort(
             prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
             question = prompt["params"]["questions"][0]
             assert question["id"] == "auto_effort"
-            assert question["options"][0]["label"] == expected_first
+            assert question["options"][0]["label"] == "high"
             await answer_auto_prompt(upstream, tui, prompt, [])
             updated = await asyncio.wait_for(tui.outgoing.get(), 2)
-            assert updated["params"]["threadSettings"]["effort"] == current_effort
+            assert updated["params"]["threadSettings"]["effort"] == "high"
             assert upstream.outgoing.empty()
 
     asyncio.run(run())

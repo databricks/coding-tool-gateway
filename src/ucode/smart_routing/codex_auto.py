@@ -43,8 +43,7 @@ class CodexAutoPicker:
         self.pending: dict[str, asyncio.Future] = {}
         self.selections: dict[str | int, tuple[str, str | None]] = {}
         self.default_selection: str | None = None
-        self.pending_auto_settings: dict | None = None
-        self.selection_auto_settings: dict | None = None
+        self.effort_before_auto: str | None = None
         self.settings: dict = {}
         self.thread_id: str | None = None
         self.turn_id = ""
@@ -82,25 +81,8 @@ class CodexAutoPicker:
             return False
         if method in ("model/list", "thread/start", "thread/resume"):
             self.requests[request_id] = method
-        # Reselecting the current Auto row can update only the collaboration effort,
-        # then persist the model in a separate request. Remember the pre-update settings
-        # only until that next request, without suppressing ordinary effort controls.
-        collaboration = params.get("collaborationMode")
-        collaboration_settings = (
-            collaboration.get("settings") if isinstance(collaboration, dict) else None
-        )
-        if (
-            method == "thread/settings/update"
-            and params.get("threadId") == self.thread_id
-            and params.get("model") is None
-            and params.get("effort") is not None
-            and isinstance(collaboration_settings, dict)
-            and collaboration_settings.get("model") == AUTO_MODEL
-            and not self.busy
-        ):
-            self.pending_auto_settings = self.settings.copy()
-        elif method not in ("config/batchWrite", "config/value/write"):
-            self.pending_auto_settings = None
+        # Only the request right after a placeholder effort update may be an Auto reselection.
+        effort_before_auto, self.effort_before_auto = self.effort_before_auto, None
         if method == "turn/start" and params.get("threadId") == self.thread_id:
             if self.busy:
                 await self.notify(
@@ -122,7 +104,9 @@ class CodexAutoPicker:
             if isinstance(model, str) and self.main_model and not self.busy:
                 if model == AUTO_MODEL or model in self.models:
                     self.busy = True
-                    self.selections[request_id] = (model, params.get("effort"))
+                    # Auto's effort is only the synthetic row's placeholder.
+                    effort = None if model == AUTO_MODEL else params.get("effort")
+                    self.selections[request_id] = (model, effort)
                     # Accept the native menu action before opening a prompt: the TUI awaits this RPC.
                     params["model"] = self.main_model
                     params.pop("effort", None)
@@ -149,26 +133,30 @@ class CodexAutoPicker:
             settings = collaboration.get("settings")
             if isinstance(settings, dict) and settings.get("model") == AUTO_MODEL:
                 settings["model"] = self.main_model
+                if (
+                    method == "thread/settings/update"
+                    and params.get("threadId") == self.thread_id
+                    and params.get("model") is None
+                    and params.get("effort") is not None
+                    and not self.busy
+                ):
+                    # Reselecting Auto applies the placeholder effort, then saves the model.
+                    self.effort_before_auto = self.settings.get("effort")
         # Native /model also saves defaults. Never persist the synthetic menu ID.
         edits = params.get("edits", []) if method == "config/batchWrite" else []
         if method == "config/value/write":
             edits = [params]
-        if (
-            not self.busy
-            and self.thread_id
-            and self.main_model
-            and any(
-                isinstance(edit, dict)
-                and edit.get("keyPath") == "model"
-                and edit.get("value") == AUTO_MODEL
-                for edit in edits
-            )
-        ):
-            self.busy = True
-            self.selection_auto_settings = self.pending_auto_settings
-            self.selections[request_id] = (AUTO_MODEL, self.settings.get("effort"))
         for edit in edits:
             if isinstance(edit, dict):
+                if (
+                    edit.get("keyPath") == "model"
+                    and edit.get("value") == AUTO_MODEL
+                    and not self.busy
+                    and self.thread_id
+                    and self.main_model
+                ):
+                    self.busy = True
+                    self.selections[request_id] = (AUTO_MODEL, effort_before_auto)
                 if edit.get("keyPath") == "model_reasoning_effort" and self.default_selection:
                     self.selections[request_id] = (self.default_selection, edit.get("value"))
                     self.default_selection = None
@@ -177,9 +165,7 @@ class CodexAutoPicker:
                 ):
                     edit["value"] = self.main_model
                 if edit.get("keyPath") == "model_reasoning_effort" and self.busy:
-                    edit["value"] = (self.selection_auto_settings or self.settings).get("effort")
-        if method in ("config/batchWrite", "config/value/write"):
-            self.pending_auto_settings = None
+                    edit["value"] = effort_before_auto or self.settings.get("effort")
         return False
 
     async def observe(self, message: dict) -> tuple[bool, tuple[str, str | None] | None]:
@@ -223,8 +209,7 @@ class CodexAutoPicker:
                             "displayName": "Auto",
                             "description": "Choose your main model; smart-route subagents.",
                             "isDefault": False,
-                            # Codex falls back to the default for an empty list. Max and
-                            # ultra open an advanced-effort menu instead of selecting the row.
+                            # Codex uses this for an empty list; max/ultra would open its effort popup.
                             "supportedReasoningEfforts": [],
                             "defaultReasoningEffort": "medium",
                         },
@@ -275,7 +260,6 @@ class CodexAutoPicker:
         if choice and "error" in message:
             self.busy = False
             self.default_selection = None
-            self.selection_auto_settings = None
             choice = None
         if choice and choice[0] != AUTO_MODEL and choice[1] is None and self.busy:
             # Enter saves its effort in a later batch write; the session shortcut sends it here.
@@ -320,18 +304,17 @@ class CodexAutoPicker:
 
     async def choose(self, choice: tuple[str, str | None]) -> None:
         selection, requested_effort = choice
-        prior_auto_settings = self.selection_auto_settings if selection == AUTO_MODEL else None
-        old_settings = {**self.settings, **(prior_auto_settings or {})}
+        # For Auto, an effort is the real one its placeholder replaced upstream.
+        restore = selection == AUTO_MODEL and requested_effort is not None
+        old_settings = {**self.settings, **({"effort": requested_effort} if restore else {})}
         old_controls = None
         try:
-            if prior_auto_settings is not None:
-                # The TUI may already have applied the synthetic row's placeholder effort.
-                # Restore the real one before opening the chooser, including on cancellation.
+            if restore:
                 await self.request(
                     "thread/settings/update",
-                    {"threadId": self.thread_id, "effort": old_settings.get("effort")},
+                    {"threadId": self.thread_id, "effort": requested_effort},
                 )
-                self.settings["effort"] = old_settings.get("effort")
+                self.settings["effort"] = requested_effort
             old_controls = json.loads(await asyncio.to_thread(self.router.controls.read_text))
             if not isinstance(old_controls, dict):
                 raise ValueError("Invalid Smart Router session controls.")
@@ -393,9 +376,7 @@ class CodexAutoPicker:
             row = self.models.get(model)
             if row is None:
                 raise ValueError("The selected model is no longer available. Reopen /model.")
-            # Auto's native effort is only a placeholder, not a choice for the real model.
-            effort = old_settings.get("effort") if selection == AUTO_MODEL else requested_effort
-            effort = effort or old_settings.get("effort")
+            effort = requested_effort or old_settings.get("effort")
             supported_efforts = row["supportedReasoningEfforts"]
             if effort not in {option["reasoningEffort"] for option in supported_efforts}:
                 effort = row["defaultReasoningEffort"]
@@ -491,7 +472,6 @@ class CodexAutoPicker:
             )
         finally:
             self.busy = False
-            self.selection_auto_settings = None
             settings = self.settings.copy()
             if await self.ui_enabled():
                 settings["model"] = AUTO_MODEL

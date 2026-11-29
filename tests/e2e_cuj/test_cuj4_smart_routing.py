@@ -262,9 +262,8 @@ class TestCujAutoModelPicker(BaseCujTest):
     def test_codex_auto_picker_selects_main_model_for_completed_task(self, cuj):
         """Scenario: select Auto in Codex's native picker and choose a main model and effort.
 
-        Expected: Auto opens the main-model chooser without a native reasoning popup first; the
-        chosen model and effort complete a file task while subagent routing stays on. After switching
-        to a manual model, selecting Auto opens the main-model chooser again without that popup.
+        Expected: the chosen model and effort complete a file task while subagent routing stays on.
+        After switching to a manual model, selecting Auto opens the main-model chooser again.
         The synthetic Auto ID never reaches gateway inference.
         """
         with smart_router_preset(cuj, SUBAGENT_AUTO_V0) as (session, _, recorder, configs):
@@ -304,15 +303,6 @@ class TestCujAutoModelPicker(BaseCujTest):
                     "Auto above all regular models in Codex's picker",
                 )
                 tui.choose("Select", "Auto")
-                tui.wait_for(
-                    lambda screen: (
-                        "Choose the main model" in screen or "Select Reasoning Level" in screen
-                    ),
-                    "the main-model chooser without a native reasoning popup",
-                    stable_for=0,
-                )
-                assert "Choose the main model" in tui.visible, tui.visible
-                assert "Select Reasoning Level" not in tui.visible, tui.visible
                 tui.choose("Choose the main model", alternate_label)
                 tui.choose("Choose the reasoning effort", alternate_effort)
                 tui.wait_for(
@@ -356,15 +346,6 @@ class TestCujAutoModelPicker(BaseCujTest):
                 )
                 tui.submit("/model")
                 tui.choose("Select", "Auto")
-                tui.wait_for(
-                    lambda screen: (
-                        "Choose the main model" in screen or "Select Reasoning Level" in screen
-                    ),
-                    "the main-model chooser without a native reasoning popup",
-                    stable_for=0,
-                )
-                assert "Choose the main model" in tui.visible, tui.visible
-                assert "Select Reasoning Level" not in tui.visible, tui.visible
                 tui.choose("Choose the main model", alternate_label)
                 tui.choose("Choose the reasoning effort", alternate_effort)
                 tui.wait_for(

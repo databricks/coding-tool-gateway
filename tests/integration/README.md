@@ -41,9 +41,8 @@ validation, not automated CUJ coverage. These cases do not exercise resume or ex
 overrides. Collection alone does not establish a live pass.
 
 Auto picker coverage lives in the read-only workspace CUJs 4 and 7. CUJ4 includes
-Codex's native Auto selection without an initial reasoning popup, explicit reasoning-effort
-choice after choosing the main model, and a completed main-model task with the chosen effort
-on the wire. Offline Auto cancellation, mode-switch,
+Codex's native Auto selection, explicit reasoning-effort choice, and a completed
+main-model task with the chosen effort on the wire. Offline Auto cancellation, mode-switch,
 feedback, and rollback cases use `../test_codex_metadata.py`'s interposer harness, not a
 real TUI or gateway. See the
 [coverage and remaining gaps](../README.md); no Auto managed-config fixture is used.

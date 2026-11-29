@@ -1,12 +1,11 @@
 # Test suites and user journeys
 
-CUJ4 covers Codex's native Auto row appearing first, the main-model chooser opening without
-an initial reasoning popup, the subsequent reasoning-effort choice, and completed gateway
-inference on the selected model and effort. This live journey has not been run locally.
+CUJ4 covers Codex's native Auto row appearing first, main-model and reasoning-effort
+choices, and completed gateway inference on the selected model and effort. This live
+journey has not been run locally.
 `test_codex_metadata.py` enables Auto in the existing interposer wire harness to cover
-synthetic-row effort defaults, restoring the real effort on Auto re-selection, preserving
-ordinary effort updates and the chooser default, interrupt/reopen and effort cancellation,
-Shift+Tab collaboration updates, synthetic-ID
+the Auto row's non-advanced placeholder effort, restoring the real effort when Auto is
+reselected, interrupt/reopen and effort cancellation, Shift+Tab collaboration updates, synthetic-ID
 sanitization, model/effort saves, rejected-update rollback, validation-denied activation,
 and manual-model feedback cancellation and delivery monitoring. These component checks
 do not exercise a real TUI or contact the gateway.
