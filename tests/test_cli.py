@@ -2278,6 +2278,36 @@ class TestSubcommandRouting:
             assert not validation_result_path(controls).exists()
         assert session_log.read_records("claude", "s1", session_log.ROUTE_VALIDATION_TYPE) == []
 
+    @pytest.mark.parametrize("write_error", [OSError, RuntimeError])
+    def test_claude_auto_validation_preserves_verdict_when_cache_write_fails(
+        self, tmp_path, monkeypatch, caplog, write_error
+    ):
+        from ucode.smart_routing.claude_hooks import AUTO_VALIDATION_MOD_EVENT
+
+        validation = {"routing_disabled": False}
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+        monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(tmp_path / "env.json"))
+        with (
+            patch("ucode.smart_routing.route_validation.validate", return_value=validation),
+            patch("ucode.config_io.atomic_write_json", side_effect=write_error("read-only cache")),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "claude-router-hook",
+                    AUTO_VALIDATION_MOD_EVENT,
+                    "--host",
+                    "https://example.com",
+                    "--model",
+                    "system.ai.claude-opus-4-8",
+                ],
+                input='{"session_id":"s1"}',
+                env={"OAUTH_TOKEN": _jwt(time.time() + 300)},
+            )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout) == validation
+        assert "read-only cache" in caplog.text
+
     def test_claude_mod_route_refreshes_through_custom_oauth_client(self, monkeypatch):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
         monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")

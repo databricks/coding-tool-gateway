@@ -58,6 +58,8 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     beforeClose?: () => void;
     beforeStore?: () => void;
     validate?: () => Promise<string>;
+    disable?: () => Promise<string | void>;
+    toast?: () => void;
   } = {};
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => {
@@ -82,6 +84,8 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   on('fs.read', ($, e) => ({ value: files[e.path] ?? '{}' }));
   on('process.run', async ($, e) => {
     runs.push(e.argv);
+    const error = e.argv.includes('--disable-smart-routing') ? await chooser.disable?.() : undefined;
+    if (error) return {value:{exitCode:1, stderr:error, stdout:''}};
     const stdout = e.argv.includes('auto-validation-mod') ? await chooser.validate?.() ?? '' : '';
     return { value: { exitCode: 0, stderr: '', stdout } };
   });
@@ -103,7 +107,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     return { value: undefined };
   });
   on('ui.render', {component:'Pane'}, ($, e) => $.ui.resolve(e).Box({children:[]}));
-  on('ui.toast', ($, e) => { toasts.push(e.text); return {value:undefined}; });
+  on('ui.toast', ($, e) => { toasts.push(e.text); chooser.toast?.(); return {value:undefined}; });
   on('ui.invalidate', () => ({ value: undefined }));
   const clock = mock.clock(on);
   on('session.start', () => ({ cwd: '/work' }));
@@ -718,4 +722,64 @@ test('Auto fallback uses a main model chosen after validation rejects during a t
   await session.clock.advance(0);
   expect(session.selected()).toBe(OTHER);
   expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+});
+
+for (const timeout of [false, true]) {
+  test(`Auto ${timeout ? 'timeout' : 'polled verdict'} settles once when applying controls fails`, {options:VALIDATION_OPTIONS}, async ($, on) => {
+    on('ui.log', () => ({value:undefined}));
+    const session = staticCatalogSession($, on, MAIN);
+    const hint = await hintTail($, on);
+    await $.session.start(START);
+    let started: () => void = () => {};
+    let fail: (error: string) => void = () => {};
+    const entered = new Promise<void>(resolve => {started = resolve;});
+    const controls = new Promise<string>(resolve => {fail = resolve;});
+    const notified = new Promise<void>(resolve => {session.chooser.toast = resolve;});
+    let attempts = 0;
+    session.chooser.disable = () => {attempts++; started(); return controls;};
+    if (!timeout) session.files[VALIDATION_FILE] = JSON.stringify(FAILED_CHECK);
+    const checking = session.clock.advance(timeout ? 11000 : 100);
+    await entered;
+    await session.clock.advance(500);
+    expect(attempts).toBe(1);
+    fail('control write failed');
+    await checking;
+    await notified;
+    expect(session.toasts.length).toBe(1);
+    expect(session.toasts[0]).toContain('Could not apply Smart Router validation');
+    expect(session.toasts[0]).toContain('control write failed');
+    expect(await hint()).toBe('smart router OFF');
+    session.files[VALIDATION_FILE] = '{"routing_disabled":false}';
+    await session.clock.advance(1000);
+    expect(attempts).toBe(1);
+    expect(session.toasts.length).toBe(1);
+    expect(session.runs.filter(argv => argv.includes('auto-validation-mod')).length).toBe(0);
+  });
+}
+
+test('Auto reports a failed retry control write and permits the next explicit retry', {options:VALIDATION_OPTIONS}, async ($, on) => {
+  on('ui.log', () => ({value:undefined}));
+  const session = staticCatalogSession($, on, MAIN);
+  session.files[VALIDATION_FILE] = JSON.stringify(FAILED_CHECK);
+  await $.session.start(START);
+  session.chooser.validate = async () => JSON.stringify(FAILED_CHECK);
+  const notified = new Promise<void>(resolve => {session.chooser.toast = resolve;});
+  session.chooser.disable = async () => 'retry control write failed';
+  await $.command.run({command:'model', args:'auto'});
+  await appendNativeNotice($, 'Set model to `Auto`');
+  await session.clock.advance(0);
+  await notified;
+  expect(session.toasts.length).toBe(1);
+  expect(session.toasts[0]).toContain('Could not apply Smart Router validation');
+  expect(session.toasts[0]).toContain('retry control write failed');
+  expect(session.runs.filter(argv => argv.includes('auto-validation-mod')).length).toBe(1);
+  session.chooser.disable = undefined;
+  session.chooser.validate = async () => '{"routing_disabled":false}';
+  await $.command.run({command:'model', args:'auto'});
+  await appendNativeNotice($, 'Kept model as `Auto`');
+  await session.clock.advance(0);
+  expect(session.runs.filter(argv => argv.includes('auto-validation-mod')).length).toBe(2);
+  expect(session.selected()).toBe(DEFAULT_ALIAS);
+  expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(session.toasts.length).toBe(1);
 });

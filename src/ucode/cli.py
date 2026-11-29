@@ -3666,6 +3666,9 @@ def smart_router_logs_cmd(
     sys.stdout.write(json.dumps({"v": 1, "decision": record}) + "\n")
 
 
+_AUTO_VALIDATION_CACHE_WRITE_WARNING = "Could not cache Auto validation result: %s"
+
+
 @app.command("claude-router-hook", hidden=True)
 def claude_router_hook_cmd(
     event: str,
@@ -3783,7 +3786,10 @@ def claude_router_hook_cmd(
             from ucode.smart_routing.session_env import validation_result_path
 
             if controls := os.environ.get("UCODE_SESSION_ENV_FILE"):
-                atomic_write_json(validation_result_path(Path(controls)), result)
+                try:
+                    atomic_write_json(validation_result_path(Path(controls)), result)
+                except (OSError, RuntimeError) as exc:
+                    logging.getLogger(__name__).warning(_AUTO_VALIDATION_CACHE_WRITE_WARNING, exc)
         sys.stdout.write(json.dumps(result))
         return
     output = smart_routing_v2.route_claude_subagent(

@@ -280,6 +280,7 @@ const VALIDATION_POLL_MS = 100;
 // Longer than the Python check's 10 s deadline, which always publishes its result first.
 const VALIDATION_WAIT_MS = 11000;
 const VALIDATE_COMMAND_TIMEOUT_MS = 16000;
+const VALIDATION_APPLY_ERROR = 'Could not apply Smart Router validation. Select a model in /model or restart ug claude.';
 
 // Persists the unsupported or failed result as a Smart Router logs row; the warning band is transient.
 // A resultPath of '-' reads the result from stdin.
@@ -335,31 +336,33 @@ async function watchStartupValidation($: EngineInterface, options: PluginOptions
         result = JSON.parse(await $.fs.read(resultPath));
       } catch {}
       if (complete) return;
-      if (!result || !('routing_disabled' in result)) {
-        if (waited >= VALIDATION_WAIT_MS) {
-          if (autoVerdict) await autoVerdict({disabled:true, failed:true});
-          finish();
-        }
-        return;
-      }
+      const missing = !result || !('routing_disabled' in result);
+      if (missing && waited < VALIDATION_WAIT_MS) return;
       complete = true;
-      if (autoVerdict) {
-        if (result.routing_disabled === true) void recordRouteValidation($, options, resultPath).catch(() => {});
-        await autoVerdict({disabled:result.routing_disabled === true, failed:result.validation_failed === true});
-      } else if (result.routing_disabled === true) {
-        const failed = result.validation_failed === true;
-        if (failed) warnValidationFailed();
-        else warnUnsupportedModelList();
-        void recordRouteValidation($, options, resultPath).catch(() => {});
-        try {
-          await setRouting($, options, false, false);
-        } catch {}
-        if (await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE) {
-          $.ui.log(SMART_ROUTER_OFF_REPLY);
-          $.ui.log(failed ? VALIDATION_FAILED_WARNING : UNSUPPORTED_MODEL_LIST_WARNING);
+      try {
+        if (missing) {
+          if (autoVerdict) await autoVerdict({disabled:true, failed:true});
+        } else if (autoVerdict) {
+          if (result.routing_disabled === true) void recordRouteValidation($, options, resultPath).catch(() => {});
+          await autoVerdict({disabled:result.routing_disabled === true, failed:result.validation_failed === true});
+        } else if (result.routing_disabled === true) {
+          const failed = result.validation_failed === true;
+          if (failed) warnValidationFailed();
+          else warnUnsupportedModelList();
+          void recordRouteValidation($, options, resultPath).catch(() => {});
+          try {
+            await setRouting($, options, false, false);
+          } catch {}
+          if (await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE) {
+            $.ui.log(SMART_ROUTER_OFF_REPLY);
+            $.ui.log(failed ? VALIDATION_FAILED_WARNING : UNSUPPORTED_MODEL_LIST_WARNING);
+          }
         }
+      } catch (error) {
+        if (autoVerdict) $.ui.toast(`${VALIDATION_APPLY_ERROR} ${String(error)}`);
+      } finally {
+        finish();
       }
-      finish();
     };
     await check();
     if (!complete) {
@@ -876,7 +879,7 @@ export function register(on: On, options: PluginOptions): void {
         autoValidation.selectionGeneration++;
         autoValidation.autoSelection = selected && auto.models.some(row => row.autoModel === selected)
           ? {generation:autoValidation.selectionGeneration, retried:false} : undefined;
-        if (autoValidation.autoSelection && options.validateCommand?.length) void validateAutoSelection($, autoValidation).catch(() => {});
+        if (autoValidation.autoSelection && options.validateCommand?.length) void validateAutoSelection($, autoValidation).catch(error => $.ui.toast(`${VALIDATION_APPLY_ERROR} ${String(error)}`));
       }
       if (setModel || keptModel || cancelledModel) {
         // A public selection of the static Auto row enters it with the main model
