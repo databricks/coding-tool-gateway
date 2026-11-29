@@ -2042,11 +2042,12 @@ commands, lifecycle, and applicable app-server journeys. Cases remain serial
 inside each fresh VM because configure/revert can touch machine-level settings;
 separate runners isolate those writes as well as the PTYs. Full matrix rows run in parallel,
 except ordinary Codex Windows: its own job balances all cases across three runners using
-`tests/live_shard.py` and `tests/live_test_times.json`, with `max-parallel: 2` queueing the
-third shard without cancelling another run. Each shard has about 185 s of recorded tests;
-the two waves take about 370 s of tests plus setup, so this quota-limited plan does not claim
-a five-minute end-to-end result. The Full Claude legs split the same way from recorded
-case times (Windows four shards, Linux two) and stay fully parallel. The native-usage replay and its partial-coverage caveat
+`tests/live_shard.py` and `tests/live_test_times.json`, with all three shards running at
+once. That requires managed-workspace GPT-6 Sol/Luna ITPM of at least 1M: the replayed
+3-shard Luna peak is 492,113 tokens per 60 s. Each shard has about 185 s of recorded tests,
+so one wave replaces the two; the replay estimated the lane's case time going from 368.75 s
+to 185.34 s. The Full Claude legs remain fully parallel (Windows four shards, Linux two).
+The native-usage replay and its partial-coverage caveat
 are documented in the [test guide](../README.md).
 Cases share no workspace state, only inference capacity.
 They share that capacity with each other, the concurrently running agent e2e shards,
