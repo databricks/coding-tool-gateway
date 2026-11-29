@@ -2220,7 +2220,11 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
         assert "ref: ${{ inputs.ref || github.sha }}" in block, block
         assert "persist-credentials: false" in block, block
     for block in caches:
-        assert "enable-cache: ${{ inputs.ref == '' }}" in block, block
+        # `enable-cache: false` touches no cache at all, so it is fork-safe too;
+        # any enabled uv cache must be gated to non-fork runs.
+        assert "enable-cache: ${{ inputs.ref == '' }}" in block or "enable-cache: false" in block, (
+            block
+        )
 
 
 def test_windows_integration_ci_uses_shared_claude_version():

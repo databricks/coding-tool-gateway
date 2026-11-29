@@ -457,7 +457,9 @@ jobs:
         if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
         with:
           version: 0.13.5
-          enable-cache: ${{ inputs.ref == '' }}
+          # uv export --frozen reads only the lockfile, so no uv cache is needed;
+          # disabling it also keeps setup-uv's post-job cache save out of this job.
+          enable-cache: false
       - name: Install desktop runtime dependencies
         if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
         run: |
