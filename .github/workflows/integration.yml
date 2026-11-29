@@ -673,21 +673,21 @@ jobs:
         if: ${{ inputs.ref == '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: ${{ runner.temp }}/cowork-claude-2.1.290
-          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
+          path: ${{ runner.temp }}/cowork-claude-${{ env.CLAUDE_VERSION }}
+          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-${{ env.CLAUDE_VERSION }}
       - name: Install staging pinned Claude CLI
         if: ${{ steps.staging-cli-cache.outputs.cache-hit != 'true' }}
         shell: pwsh
         run: |
-          & npm.cmd install --prefix "$env:RUNNER_TEMP/cowork-claude-2.1.290" --save-exact --no-audit --fund=false `
-            --registry "$env:NPM_REGISTRY" --fetch-retries=0 --fetch-timeout=30000 '@anthropic-ai/claude-code@2.1.290'
+          & npm.cmd install --prefix "$env:RUNNER_TEMP/cowork-claude-$($env:CLAUDE_VERSION)" --save-exact --no-audit --fund=false `
+            --registry "$env:NPM_REGISTRY" --fetch-retries=0 --fetch-timeout=30000 "@anthropic-ai/claude-code@$($env:CLAUDE_VERSION)"
           if ($LASTEXITCODE -ne 0) { throw 'Claude CLI installation failed' }
       - name: Save staging pinned Claude CLI
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.staging-cli-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: ${{ runner.temp }}/cowork-claude-2.1.290
-          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
+          path: ${{ runner.temp }}/cowork-claude-${{ env.CLAUDE_VERSION }}
+          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-${{ env.CLAUDE_VERSION }}
       - name: Restore staging desktop runtime dependencies
         id: staging-runtime-cache
         if: ${{ inputs.ref == '' }}
@@ -701,8 +701,10 @@ jobs:
         run: |
           & python.exe -m venv "$env:RUNNER_TEMP/desktop-ug-runtime"
           if ($LASTEXITCODE -ne 0) { throw 'Could not create UG runtime' }
-          & python.exe -c 'import tomllib; print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"]))' | Set-Content "$env:RUNNER_TEMP/cowork-requirements.txt"
-          if ($LASTEXITCODE -ne 0) { throw 'Could not read UG dependencies' }
+          # Export the lock, not a fresh resolution of the pyproject ranges, so the cached
+          # venv keeps matching uv.lock for the whole life of this cache key.
+          & uv export --frozen --no-dev --no-emit-project --no-hashes -o "$env:RUNNER_TEMP/cowork-requirements.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not export UG dependencies' }
           $env:PIP_EXTRA_INDEX_URL = ''
           & "$env:RUNNER_TEMP/desktop-ug-runtime/Scripts/python.exe" -m pip install --disable-pip-version-check `
             --index-url "$env:PACKAGE_INDEX" -r "$env:RUNNER_TEMP/cowork-requirements.txt"
@@ -729,11 +731,14 @@ jobs:
           try {
             ./scripts/cowork-inference/install-dependencies.ps1 -CachedDependencies
           } finally {
-            $desktopJob | Wait-Job | Receive-Job -ErrorAction Stop
-            if ($desktopJob.State -ne 'Completed') { throw 'Claude Desktop installation failed' }
-            Get-Content -LiteralPath $desktopEnv | Add-Content $env:GITHUB_ENV
-            Remove-Job $desktopJob
+            $desktopJob | Wait-Job | Out-Null
           }
+          # Surfaced after the try block so a checkout failure is reported even when the
+          # Desktop job failed too; its own errors rethrow here on the success path.
+          Receive-Job $desktopJob -ErrorAction Stop
+          if ($desktopJob.State -ne 'Completed') { throw 'Claude Desktop installation failed' }
+          Get-Content -LiteralPath $desktopEnv | Add-Content $env:GITHUB_ENV
+          Remove-Job $desktopJob
           # Desktop's credential helper reruns this, so tokens outlive the one-hour M2M token.
           $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
           $mint = Join-Path $env:GITHUB_WORKSPACE 'scripts/cowork-inference/bearer-token.py'

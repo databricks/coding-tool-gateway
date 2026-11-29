@@ -4082,12 +4082,35 @@ def test_session_artifacts_redact_overlapping_and_json_escaped_credentials(tmp_p
 
 def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
     job = _integration_jobs()["cowork-inference-staging"]
-    assert "name: Restore staging desktop runtime dependencies" in job
-    assert "name: Restore staging pinned Claude CLI" in job
+    for name in (
+        "Restore staging desktop runtime dependencies",
+        "Restore staging pinned Claude CLI",
+        "Save staging desktop runtime dependencies",
+        "Save staging pinned Claude CLI",
+    ):
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        assert "inputs.ref == ''" in step
     for name in ("Save staging desktop runtime dependencies", "Save staging pinned Claude CLI"):
         step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
         assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in step
-        assert "inputs.ref == ''" in step
+    runtime = job.split("      - name: Restore staging desktop runtime dependencies\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "hashFiles('pyproject.toml', 'uv.lock')" in runtime
+    # The cached venv must match uv.lock, not a fresh resolution of the pyproject ranges.
+    install = job.split("      - name: Install staging desktop runtime dependencies\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "uv export --frozen" in install
+    # The pinned CLI version has one source: the workflow's repo-level CLAUDE_VERSION.
+    assert "2.1.290" not in job
+    assert "cowork-claude-${{ env.CLAUDE_VERSION }}" in job
+    dependencies = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/install-dependencies.ps1"
+    ).read_text()
+    assert "2.1.290" not in dependencies
+    assert "$env:CLAUDE_VERSION" in dependencies
+    assert "--no-deps" in dependencies
     assert job.index("name: Save staging desktop runtime dependencies") < job.index(
         "name: Install Claude Desktop and the checkout"
     )
@@ -4107,10 +4130,15 @@ def test_staging_cowork_onboards_each_leg_without_repeating_inference():
         Path(__file__).parent.parent / "scripts/cowork-inference/test-inference.ps1"
     ).read_text()
     assert "[switch]$OnboardingOnly" in inference
-    assert "if (-not $OnboardingOnly) {" in inference
+    assert "if ($OnboardingOnly) {" in inference
     assert inference.index("$report.coworkActivated = $true") < inference.index(
-        "if (-not $OnboardingOnly) {"
+        "if ($OnboardingOnly) {"
     )
-    assert inference.index("if (-not $OnboardingOnly) {") < inference.index(
+    assert inference.index("if ($OnboardingOnly) {") < inference.index(
         "$report.responseAsserted = $true"
     )
+    # Onboarding-only legs must let Desktop persist the completed first-launch flow
+    # before the finally block force-kills it; test-task cannot clear a welcome screen.
+    onboarding = inference.split("if ($OnboardingOnly) {", 1)[1].split("} else {", 1)[0]
+    assert "Write your prompt to Claude" in onboarding
+    assert "$report.onboardingCompleted = $true" in onboarding

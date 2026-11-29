@@ -148,9 +148,9 @@ package sources are approved for this CI job. Python 3.12 is selected explicitly
 Claude Code's native binary selection requires its npm postinstall script.
 Package installation needs no JFrog credentials or GitHub OIDC permission. The staging lane installs the same
 versions through the internal PyPI and npm proxies its CLI tests already use. It restores a pinned CLI and
-a dependency-only Python runtime cache, saved only on main pushes before the checkout is installed. Each
-run installs its own checkout, concurrently with the verified Desktop installation; explicit-ref runs bypass
-the caches.
+a dependency-only Python runtime cache exported from `uv.lock`, saved only on main pushes before the
+checkout is installed. Each run installs its own checkout (`--no-deps`, so the cached dependencies stay
+lock-pinned), concurrently with the verified Desktop installation; explicit-ref runs bypass the caches.
 
 Desktop and CLI versions are upgraded deliberately. For Desktop, update the official
 URL and SHA256 together, keep signature/version checks, and run the native job on each

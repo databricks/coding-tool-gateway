@@ -66,7 +66,12 @@ try {
         throw 'Cowork control has no supported native activation pattern'
     }
     $report.coworkActivated = $true
-    if (-not $OnboardingOnly) {
+    if ($OnboardingOnly) {
+        # The force-kill in finally must not race Desktop's onboarding-state save: the
+        # composer only renders after the first-launch flow has fully completed.
+        [void](Wait-Control -Root $window -Names 'Write your prompt to Claude')
+        $report.onboardingCompleted = $true
+    } else {
         $configuration = Get-Content (Join-Path $OutputDirectory 'configuration.json') -Raw | ConvertFrom-Json
         $report.initialModel = Select-CoworkModel -Root $window -Label $configuration.targetModelLabel
         $report.model = $configuration.targetModel
