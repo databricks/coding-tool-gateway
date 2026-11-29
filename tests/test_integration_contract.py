@@ -4090,6 +4090,10 @@ def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
     ):
         step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
         assert "inputs.ref == ''" in step
+        # The restore/save split matters: plain actions/cache adds an implicit post-job
+        # save, which on PRs would persist whatever the leg resolved.
+        action = "actions/cache/restore@" if name.startswith("Restore") else "actions/cache/save@"
+        assert f"uses: {action}" in step
     # Save steps are pinned to the exact trusted-main condition; an OR'ed pull_request
     # arm would let a PR save a cache every later PR restores.
     for name in ("Save staging desktop runtime dependencies", "Save staging pinned Claude CLI"):
@@ -4100,8 +4104,9 @@ def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
             "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' "
             "&& inputs.ref == '' && steps." + cache_id + ".outputs.cache-hit != 'true' }}"
         )
-    # Restore and save must share one key, or main saves a key PRs never restore.
-    keys = {}
+    # Restore and save must share one key and one path, or main saves a cache PRs never
+    # restore, or restore to the wrong place.
+    cache_facts = {}
     for name in (
         ("Restore staging desktop runtime dependencies", "runtime"),
         ("Save staging desktop runtime dependencies", "runtime"),
@@ -4109,9 +4114,14 @@ def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
         ("Save staging pinned Claude CLI", "cli"),
     ):
         step = job.split(f"      - name: {name[0]}\n", 1)[1].split("      - name: ", 1)[0]
-        keys.setdefault(name[1], []).append(step.split("key: ", 1)[1].split("\n", 1)[0])
-    for key_lines in keys.values():
-        assert len(set(key_lines)) == 1
+        cache_facts.setdefault(name[1], []).append(
+            (
+                step.split("key: ", 1)[1].split("\n", 1)[0],
+                step.split("path: ", 1)[1].split("\n", 1)[0],
+            )
+        )
+    for facts in cache_facts.values():
+        assert len(set(facts)) == 1
     runtime = job.split("      - name: Restore staging desktop runtime dependencies\n", 1)[1].split(
         "      - name: ", 1
     )[0]
@@ -4131,6 +4141,8 @@ def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
     ).read_text()
     assert not re.search(r"claude-code@\d", dependencies)
     assert not re.search(r"cowork-claude-\d", dependencies)
+    # An unset CLAUDE_VERSION must fail loudly, not let npm resolve latest.
+    assert "CLAUDE_VERSION is required" in dependencies
     assert "$env:CLAUDE_VERSION" in dependencies
     assert "--no-deps" in dependencies
     # The splatted arg list must stay an array: a bare if unrolls @('--no-deps') to a
@@ -4164,6 +4176,11 @@ def test_staging_cowork_onboards_each_leg_without_repeating_inference():
     )
     # Onboarding-only legs must let Desktop persist the completed first-launch flow
     # before the finally block force-kills it; test-task cannot clear a welcome screen.
-    onboarding = inference.split("if ($OnboardingOnly) {", 1)[1].split("} else {", 1)[0]
+    branches = inference.split("if ($OnboardingOnly) {", 1)[1]
+    onboarding, full_inference = branches.split("} else {", 1)
     assert "Write your prompt to Claude" in onboarding
     assert "$report.onboardingCompleted = $true" in onboarding
+    full_inference = full_inference.split("\n} catch {", 1)[0]
+    assert "Test-CoworkVmReady" in full_inference
+    assert "if ($report.responseAsserted -and $report.vmReady) { break }" in full_inference
+    assert "if (-not $report.vmReady) { throw" in full_inference

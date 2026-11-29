@@ -5,7 +5,9 @@ $ErrorActionPreference = 'Stop'
 $npmRegistry = if ($env:UG_COWORK_NPM_REGISTRY) { $env:UG_COWORK_NPM_REGISTRY } else { 'https://registry.npmjs.org' }
 $packageIndex = if ($env:UG_COWORK_PACKAGE_INDEX) { $env:UG_COWORK_PACKAGE_INDEX } else { 'https://pypi.org/simple' }
 $runtime = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime'
-# One version source for every lane: the workflow's repo-level CLAUDE_VERSION.
+# One version source for every lane: the workflow's repo-level CLAUDE_VERSION. An empty
+# value would make npm resolve latest and turn the cached CLI path into cowork-claude-.
+if (-not $env:CLAUDE_VERSION) { throw 'CLAUDE_VERSION is required' }
 $claudeSpec = "@anthropic-ai/claude-code@$env:CLAUDE_VERSION"
 if ($CachedDependencies) {
     $cliBin = Join-Path $env:RUNNER_TEMP "cowork-claude-$env:CLAUDE_VERSION/node_modules/.bin"
