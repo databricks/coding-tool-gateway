@@ -4090,9 +4090,28 @@ def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
     ):
         step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
         assert "inputs.ref == ''" in step
+    # Save steps are pinned to the exact trusted-main condition; an OR'ed pull_request
+    # arm would let a PR save a cache every later PR restores.
     for name in ("Save staging desktop runtime dependencies", "Save staging pinned Claude CLI"):
         step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
-        assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in step
+        cache_id = "staging-runtime-cache" if "runtime" in name else "staging-cli-cache"
+        condition = step.split("        if: ", 1)[1].split("\n", 1)[0]
+        assert condition == (
+            "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' "
+            "&& inputs.ref == '' && steps." + cache_id + ".outputs.cache-hit != 'true' }}"
+        )
+    # Restore and save must share one key, or main saves a key PRs never restore.
+    keys = {}
+    for name in (
+        ("Restore staging desktop runtime dependencies", "runtime"),
+        ("Save staging desktop runtime dependencies", "runtime"),
+        ("Restore staging pinned Claude CLI", "cli"),
+        ("Save staging pinned Claude CLI", "cli"),
+    ):
+        step = job.split(f"      - name: {name[0]}\n", 1)[1].split("      - name: ", 1)[0]
+        keys.setdefault(name[1], []).append(step.split("key: ", 1)[1].split("\n", 1)[0])
+    for key_lines in keys.values():
+        assert len(set(key_lines)) == 1
     runtime = job.split("      - name: Restore staging desktop runtime dependencies\n", 1)[1].split(
         "      - name: ", 1
     )[0]
@@ -4103,12 +4122,15 @@ def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
     )[0]
     assert "uv export --frozen" in install
     # The pinned CLI version has one source: the workflow's repo-level CLAUDE_VERSION.
-    assert "2.1.290" not in job
+    # Reject any hardcoded spec or cache directory, not just this version's literal.
+    assert not re.search(r"claude-code@\d", job)
+    assert not re.search(r"cowork-claude-\d", job)
     assert "cowork-claude-${{ env.CLAUDE_VERSION }}" in job
     dependencies = (
         Path(__file__).parent.parent / "scripts/cowork-inference/install-dependencies.ps1"
     ).read_text()
-    assert "2.1.290" not in dependencies
+    assert not re.search(r"claude-code@\d", dependencies)
+    assert not re.search(r"cowork-claude-\d", dependencies)
     assert "$env:CLAUDE_VERSION" in dependencies
     assert "--no-deps" in dependencies
     assert job.index("name: Save staging desktop runtime dependencies") < job.index(
