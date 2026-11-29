@@ -53,6 +53,7 @@ def cuj(request, setup_workspace, tmp_path_factory):
         workspace = Workspace(request.cls.workspace)
         recorder = TuiRequestRecorder(workspace.url)
         session = UserSession(Path(temporary), Path(shutil.which("ug")), artifacts, class_bearer)
+        failure = None
         try:
             with recorder:
                 try:
@@ -72,9 +73,11 @@ def cuj(request, setup_workspace, tmp_path_factory):
                                 record_machine_wide_leak(request)
                 except DatabricksError as error:
                     raise _scrubbed(error) from None
+        except BaseException as error:
+            failure = error
+            raise
         finally:
-            session.record("stream-timings.json", recorder.stream_timings())
-            session.record("claude-response-protocol.json", recorder._claude_response_protocol())
+            recorder.record_evidence(session, failure)
 
 
 @pytest.fixture(autouse=True)

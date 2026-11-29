@@ -172,6 +172,19 @@ class TuiRequestRecorder:
         with self._condition:
             return [row.copy() for row in self._stream_timings.values()]
 
+    def record_evidence(self, session, failure: BaseException | None) -> None:
+        """Write stream timing and protocol evidence without masking `failure`."""
+        try:
+            session.record("stream-timings.json", self.stream_timings())
+            session.record("claude-response-protocol.json", self._claude_response_protocol())
+            overloads = self._overload_responses()
+            if overloads:
+                session.record("overload-responses.json", overloads)
+        except BaseException:
+            if failure is None:
+                raise
+            failure.add_note("Claude response protocol evidence could not be recorded.")
+
     def expect_request(
         self,
         *,
@@ -296,7 +309,6 @@ class TuiRequestRecorder:
                             timing["max_inter_chunk_gap_ms"] = max(
                                 timing["max_inter_chunk_gap_ms"] or 0, gap
                             )
-                    last_chunk = now
                     response_body.extend(chunk)
                     if connected:
                         try:
@@ -304,6 +316,9 @@ class TuiRequestRecorder:
                             handler.wfile.flush()
                         except (BrokenPipeError, ConnectionResetError):
                             connected = False
+                    # Measure gaps from the end of the forward so a slow client reader is not
+                    # reported as an upstream stall.
+                    last_chunk = time.monotonic()
                 with self._condition:
                     timing["complete"] = True
                     self._responses[request.sequence] = RecordedResponse(
@@ -511,16 +526,7 @@ def record_claude_response_protocol(session, workspace: str) -> Iterator[TuiRequ
         failure = error
         raise
     finally:
-        try:
-            session.record("claude-response-protocol.json", recorder._claude_response_protocol())
-            session.record("stream-timings.json", recorder.stream_timings())
-            overloads = recorder._overload_responses()
-            if overloads:
-                session.record("overload-responses.json", overloads)
-        except BaseException:
-            if failure is None:
-                raise
-            failure.add_note("Claude response protocol evidence could not be recorded.")
+        recorder.record_evidence(session, failure)
 
 
 def assert_served(recorder, request, model):

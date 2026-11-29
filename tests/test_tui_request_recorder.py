@@ -746,6 +746,7 @@ def test_claude_protocol_context_preserves_failure_when_record_write_fails(proto
             raise failure
     assert caught.value is failure
     assert failure.__notes__ == ["Claude response protocol evidence could not be recorded."]
+    assert json.loads((protocol_session.artifacts / "stream-timings.json").read_text()) == []
     assert caught.tb.tb_next is None
     assert (
         caught.tb.tb_frame.f_code.co_name
