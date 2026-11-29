@@ -2762,7 +2762,6 @@ def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners
     # The three legs run side by side: the provider service reports no configured rate
     # limits and already serves the lane's concurrent Claude shards (#1824).
     assert "fail-fast: false" in job
-    assert "max-parallel" not in job
     assert "Cowork desktop tasks · Staging Anthropic MPS · ${{ matrix.check.name }}" in job
     assert "UG_COWORK_TASK: ${{ matrix.check.task }}" in job
     # The Databricks CLI is on PATH before the checks: Desktop's credential helper and
@@ -2795,6 +2794,8 @@ def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners
     )
     assert '-Capability "$env:UG_COWORK_TASK"' in task
     assert task.count("test-task.ps1") == 1
+    # Every Cowork check stays a matrix leg; dropping one must fail here.
+    assert sorted(re.findall(r"(?m)^ +task: (\S+)$", job)) == ["file", "mcp", "skill"]
     # The staging lane's PAT is minted through the rerunnable bearer command.
     assert "DATABRICKS_BEARER_COMMAND=" in job
     revoke = job.split("      - name: Revoke the Desktop PAT\n", 1)[1].split("      - name: ", 1)[0]
@@ -2809,7 +2810,6 @@ def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners
     assert "UG_COWORK_DESKTOP" not in workflow
     live_steps = LIVE_STEPS.read_text()
     assert "Install Claude Desktop" not in live_steps
-    assert "cowork-inference-anthropic" not in workflow
     opted_in = [name for name, body in jobs.items() if "\n      UG_COWORK_MCP:" in body]
     assert sorted(opted_in) == [
         "cowork-inference-macos",

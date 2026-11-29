@@ -548,16 +548,14 @@ jobs:
       group: databricks-protected-runner-group
       labels: windows-server-latest
     # Staging rejects GitHub-hosted runners, so this lane keeps the staging MPS provider's
-    # Desktop tasks on the protected group the CLI `anthropic-mps` lane uses.
-    timeout-minutes: 30
+    # Desktop tasks on the protected group the CLI `anthropic-mps` lane uses. The ceiling
+    # matches `cowork-inference-windows`: the step timeouts alone add up to 25 minutes.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      # The four Cowork checks run as parallel legs. The provider service serves the lane's
-      # concurrent Claude shards already (#1824), reports no configured rate limits, and each
-      # check issues only a handful of tiny requests, so the legs run side by side. Every leg
-      # runs the inference check first: it completes Desktop's gateway onboarding on a fresh
-      # runner, and the skill task additionally needs the inference task's Cowork account
-      # directory on the same runner, so it keeps its original place behind inference.
+      # Each leg runs inference first for Desktop onboarding; the skill task also reuses
+      # its Cowork account directory. The provider already serves concurrent Claude shards,
+      # reports no configured rate limits, and each check issues only a few requests.
       matrix:
         check:
           - id: inference-skill
@@ -622,8 +620,7 @@ jobs:
       # `databricks auth profiles`, so the CLI must be on PATH for them — not only configure,
       # whose in-process winget bootstrap never reaches later step processes. The staging
       # lane has no DATABRICKS_BEARER to short-circuit that resolution with. The curl
-      # config bounds setup-cli's download retries; the anchor lives in the live steps
-      # below this job, so the step is inlined here.
+      # config bounds setup-cli's download retries, as in the shared live-steps action.
       - name: Bound Windows Databricks CLI download retries
         shell: pwsh
         run: |
