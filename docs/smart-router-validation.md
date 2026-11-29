@@ -1,24 +1,17 @@
 # Smart Router model-list validation
 
 UG checks whether the configured router supports the session's model list before
-routing tasks. Validation checks the candidate list without selecting a model,
-running a task classifier, or sending a task or prompt. Task routing still uses
-`routes:select`.
+routing tasks. Validation checks the candidate list without sending a task or
+prompt. Task routing uses `routes:select`.
 
 ## When validation runs
 
 Smart-routed `ug claude` and `ug codex` terminal launches start validation in the
-background. The request has a 10-second deadline and does not block agent launch.
-Claude holds its routing banner and Codex withholds its state badge while the
-startup result is pending.
+background without blocking agent launch.
 
 `/smart-router on` in Claude and `$smart-router on` in Codex validate before
 turning routing on, including when routing is already on. Turning routing off
-does not require validation. Validation runs automatically; `UG_ROUTE_VALIDATION`
-and `UG_STARTUP_ROUTE_VALIDATION` are not required.
-
-Omnigent launches skip validation. On POSIX, `ug codex app-server` also skips the
-background startup check because launching the server replaces the UG process.
+does not require validation.
 
 ## Request
 
@@ -43,9 +36,8 @@ Illustrative request body:
 ```
 
 UG uses the session's discovered model options and configured router name.
-`SMART_ROUTER_NAME` overrides the default router, `stable`. Claude options use
-`claude`; Codex options use `codex`. The example model names do not guarantee
-support in a particular workspace or router recipe.
+Claude options use `claude`; Codex options use `codex`. The example model names
+do not guarantee support in a particular workspace or router recipe.
 
 For a Model Provider Service launch, UG includes the resolved
 `Databricks-Model-Provider-Service` header and sends that provider's model IDs.
@@ -78,9 +70,9 @@ UG handles the result as follows:
 
 An HTTP 404 does not establish that the model list is supported. It lets sessions
 continue when the endpoint is unavailable or disabled for the workspace.
-Validation changes session controls, not the saved workspace model configuration.
-An unsupported or failed check does not prevent the agent from continuing with
-routing off.
+Validation affects the current session. The saved workspace model configuration
+stays unchanged. An unsupported or failed check does not prevent the agent from
+continuing with routing off.
 
 ## Diagnostics
 

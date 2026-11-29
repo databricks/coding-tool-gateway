@@ -731,9 +731,8 @@ Routing-enabled responses are buffered until each model step completes.
 
 When smart routing is enabled, `ug claude` and `ug codex` check the session's model
 list with `POST /ai-gateway/routing/v1/routes:validate`. The check runs in the
-background at startup with a 10-second deadline and sends no task or prompt.
+background at startup and sends no task or prompt.
 It also runs before `/smart-router on` in Claude or `$smart-router on` in Codex.
-No extra opt-in environment variable is required. Omnigent launches skip the check.
 
 A supported list keeps routing on. An unsupported list, timeout, network error,
 or unexpected response turns routing off for the session and shows a warning.
