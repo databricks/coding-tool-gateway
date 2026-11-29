@@ -3473,6 +3473,16 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     assert "hashFiles('pyproject.toml', 'uv.lock')" in job
     assert "steps.python.outputs.python-version" in job
     assert "runner.os" in job and "runner.arch" in job
+    # The cached venv must hold exactly the locked dependency set, so a restored
+    # venv matches what an uncached run installs from the same uv.lock.
+    runtime_install_step = job.split("      - name: Install desktop runtime dependencies\n", 1)[
+        1
+    ].split("      - name: ", 1)[0]
+    assert (
+        "uv export --frozen --no-dev --no-emit-project --no-hashes "
+        '-o "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
+    )
+    assert '-r "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
     desktop = (
         Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-desktop.sh"
     ).read_text()

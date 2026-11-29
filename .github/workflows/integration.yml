@@ -453,11 +453,16 @@ jobs:
         with:
           path: ${{ runner.temp }}/macos-desktop-runtime
           key: cowork-runtime-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        with:
+          version: 0.13.5
+          enable-cache: ${{ inputs.ref == '' }}
       - name: Install desktop runtime dependencies
         if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
         run: |
           python -m venv "$RUNNER_TEMP/macos-desktop-runtime"
-          python -c 'import tomllib; print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"]))' > "$RUNNER_TEMP/cowork-requirements.txt"
+          uv export --frozen --no-dev --no-emit-project --no-hashes -o "$RUNNER_TEMP/cowork-requirements.txt"
           PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install \
             --disable-pip-version-check --index-url https://pypi.org/simple -r "$RUNNER_TEMP/cowork-requirements.txt"
       - name: Save desktop runtime dependencies

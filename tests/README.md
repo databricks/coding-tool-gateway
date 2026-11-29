@@ -294,7 +294,8 @@ with pinned dependencies; manual CLI version/dependency inputs apply to CLI jobs
 The macOS job restores the pinned CLI and a dependencies-only runtime from trusted main caches;
 it installs the current checkout after restoring, and saves caches before installing the checkout
 or exposing test credentials. Explicit-ref fork runs do not use these caches. Contract tests
-check the cache ordering and trusted-writer guard.
+check the cache ordering, the trusted-writer guard, and that the runtime installs the locked
+`uv.lock` dependency set.
 Failure, cancellation, and skips fail the integration gate.
 
 `TestSpinner` in `test_ui.py` covers interrupting the animation's frame wait on
