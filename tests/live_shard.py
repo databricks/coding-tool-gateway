@@ -99,31 +99,47 @@ def write_report(path: str, report: dict, marker_deselected: dict) -> None:
     )
 
 
+def junit_nodeid(case, files: dict | None = None) -> str:
+    """JUnit classname ``test_x.TestY`` (or ``tests.test_x.TestY``) and name -> ``test_x.py::TestY::name``.
+
+    ``files`` is the lane's collected files (from the shard report). A suite that runs from
+    the repository root (``tests/test_e2e.py``) collects that path, while tests/integration
+    and tests/e2e_cuj collect without the ``tests/`` prefix, so the nodeid follows the lane.
+    """
+    parts = case.get("classname", "").split(".")
+    candidates = []
+    if parts and parts[0] == "tests":
+        module, *classes = parts[1:]
+        candidates.append("::".join([f"tests/{module}.py", *classes, case.get("name", "")]))
+        parts = parts[1:]
+    module, *classes = parts or [""]
+    candidates.append("::".join([f"{module}.py", *classes, case.get("name", "")]))
+    for candidate in candidates:
+        if files and candidate.split("::", 1)[0] in files:
+            return candidate
+    return candidates[-1]
+
+
 def verify_shard(report_path: str, junit_path: str) -> None:
     """Fail unless one shard's JUnit ran exactly the cases its shard report owns.
 
     CI runs this in every launch-shard leg: the report exists only when the collection
-    hook planned the lane, and its ``expected`` counts are this shard's slice, so a leg
+    hook planned the lane, and its ``owned`` nodeids are this shard's slice, so a leg
     that ran another shard's case, lost one, or never sharded at all fails here. The
-    offline contract tests prove the shards' plans partition the lane, so every case
-    runs exactly once. Reruns write duplicate JUnit cases, so each case counts once.
+    ``All agent tests`` proof (scripts/live_shard_times.py --launch) then checks the
+    shards together ran every case once. Reruns write duplicate JUnit cases, so each
+    case counts once.
     """
     import xml.etree.ElementTree as ElementTree
 
     report = json.loads(Path(report_path).read_text(encoding="utf-8"))
-    ran: dict[str, set[str]] = {}
-    for case in ElementTree.parse(junit_path).getroot().iter("testcase"):
-        parts = case.get("classname", "").split(".")
-        path = "/".join(parts[:2]) + ".py" if parts[:1] == ["tests"] else parts[0] + ".py"
-        ran.setdefault(path, set()).add(case.get("name", ""))
-    problems = []
-    for path, owned in report["expected"].items():
-        marker_dropped = report.get("marker_deselected", {}).get(path, 0)
-        seen = ran.pop(path, set())
-        if len(seen) != owned - marker_dropped:
-            problems.append(f"{path}: ran {len(seen)} of {owned - marker_dropped} owned")
-    for path in ran:
-        problems.append(f"ran foreign file {path}")
+    ran = {
+        junit_nodeid(case, report["files"])
+        for case in ElementTree.parse(junit_path).getroot().iter("testcase")
+    }
+    owned = set(report["owned"])
+    problems = [f"did not run owned case {test}" for test in sorted(owned - ran)]
+    problems += [f"ran case it does not own {test}" for test in sorted(ran - owned)]
     if problems:
         raise SystemExit("::error::Shard ran the wrong cases:\n" + "\n".join(problems))
 

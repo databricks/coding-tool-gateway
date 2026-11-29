@@ -3255,18 +3255,26 @@ def test_e2e_launch_shard_matrix_matches_the_recorded_shard_count():
     )
 
 
-JUNIT_LAUNCH_CASES = (
-    '<?xml version="1.0" encoding="utf-8"?><testsuite name="x" tests="{count}">{cases}</testsuite>'
-)
+LAUNCH_CLASS = "tests/test_e2e.py::TestOpencodeLaunch"
 
 
-def _launch_shard_evidence(tmp_path, report, cases):
+def _launch_shard_evidence(tmp_path, owned, cases):
     junit = tmp_path / "junit.xml"
     body = "".join(
         f'<testcase classname="tests.test_e2e.TestOpencodeLaunch" name="{name}" time="1.0"/>'
         for name in cases
     )
-    junit.write_text(JUNIT_LAUNCH_CASES.format(count=len(cases), cases=body))
+    junit.write_text(JUNIT_CASE.format(count=len(cases), cases=body))
+    report = {
+        "lane": LAUNCH_SHARD_LANE,
+        "os": "Windows",
+        "shard": "1/2",
+        "units": [],
+        "files": {"tests/test_e2e.py": 12},
+        "expected": {"tests/test_e2e.py": len(owned)},
+        "owned": [f"{LAUNCH_CLASS}::{name}" for name in owned],
+        "marker_deselected": {},
+    }
     path = tmp_path / "report.json"
     path.write_text(json.dumps(report), encoding="utf-8")
     return str(path), str(junit)
@@ -3275,41 +3283,26 @@ def _launch_shard_evidence(tmp_path, report, cases):
 def test_live_shard_verify_accepts_the_owned_slice_and_ignores_reruns(tmp_path):
     from tests import live_shard
 
-    report = {
-        "lane": LAUNCH_SHARD_LANE,
-        "os": "Windows",
-        "shard": "1/2",
-        "units": [],
-        "files": {"tests/test_e2e.py": 12},
-        "expected": {"tests/test_e2e.py": 2},
-        "marker_deselected": {},
-    }
-    report_path, junit = _launch_shard_evidence(tmp_path, report, ["a", "b"])
-    live_shard.verify_shard(report_path, junit)
+    live_shard.verify_shard(*_launch_shard_evidence(tmp_path, ["a", "b[x-y.z]"], ["a", "b[x-y.z]"]))
     # A rerun records the case again; it still counts once.
-    live_shard.verify_shard(*_launch_shard_evidence(tmp_path, report, ["a", "a", "b"]))
+    live_shard.verify_shard(*_launch_shard_evidence(tmp_path, ["a", "b"], ["a", "a", "b"]))
 
 
 @pytest.mark.parametrize(
-    ("cases", "report", "message"),
+    ("owned", "cases", "message"),
     [
-        (["a"], {"expected": {"tests/test_e2e.py": 2}}, "ran 1 of 2"),
-        (["a", "b", "c"], {"expected": {"tests/test_e2e.py": 2}}, "ran 3 of 2"),
-        (["a"], {"expected": {"tests/test_e2e.py": 2, "other.py": 1}}, "other.py: ran 0 of 1"),
-        (["a"], {"expected": {"other.py": 1}}, "ran foreign file tests/test_e2e.py"),
-        (
-            ["a", "b"],
-            {"expected": {"tests/test_e2e.py": 2}, "marker_deselected": {"tests/test_e2e.py": 1}},
-            "ran 2 of 1",
-        ),
+        (["a", "b"], ["a"], f"did not run owned case {LAUNCH_CLASS}::b"),
+        (["a", "b"], ["a", "b", "c"], f"ran case it does not own {LAUNCH_CLASS}::c"),
+        # Same count, different cases: a leg that swapped in another shard's cases.
+        (["a", "b"], ["c", "d"], f"did not run owned case {LAUNCH_CLASS}::a"),
+        ([], ["a"], f"ran case it does not own {LAUNCH_CLASS}::a"),
     ],
 )
-def test_live_shard_verify_rejects_wrong_slices(tmp_path, cases, report, message):
+def test_live_shard_verify_rejects_wrong_slices(tmp_path, owned, cases, message):
     from tests import live_shard
 
-    evidence = _launch_shard_evidence(tmp_path, {"marker_deselected": {}, **report}, cases)
     with pytest.raises(SystemExit, match=re.escape(message)):
-        live_shard.verify_shard(*evidence)
+        live_shard.verify_shard(*_launch_shard_evidence(tmp_path, owned, cases))
 
 
 def test_cuj_shards_run_every_case_exactly_once():

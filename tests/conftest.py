@@ -73,7 +73,8 @@ def _keep_launch_lane_shard(config, items) -> None:
     keep, drop, report = live_shard.plan_items(os.environ["UG_E2E_SHARD_LANE"], spec, list(items))
     config.hook.pytest_deselected(items=drop)
     items[:] = keep
-    _launch_shard_report.update(report)
+    # The leg's verify step compares these identities, not just per-file counts.
+    _launch_shard_report.update(report, owned=sorted(item.nodeid for item in keep))
 
 
 def pytest_sessionfinish(session, exitstatus):

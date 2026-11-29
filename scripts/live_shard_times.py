@@ -24,27 +24,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tests import live_shard, shard  # noqa: E402
 
 
-def nodeid(case: ElementTree.Element, files: dict | None = None) -> str:
-    """JUnit classname ``test_x.TestY`` (or ``tests.test_x.TestY``) and name -> ``test_x.py::TestY::name``.
-
-    ``files`` is the lane's collected files (from the shard report). A suite that runs from
-    the repository root (``tests/test_e2e.py``) collects that path, while tests/integration
-    and tests/e2e_cuj collect without the ``tests/`` prefix, so the nodeid follows the lane.
-    """
-    parts = case.get("classname", "").split(".")
-    candidates = []
-    if parts and parts[0] == "tests":
-        module, *classes = parts[1:]
-        candidates.append("::".join([f"tests/{module}.py", *classes, case.get("name", "")]))
-        parts = parts[1:]
-    module, *classes = parts or [""]
-    candidates.append("::".join([f"{module}.py", *classes, case.get("name", "")]))
-    for candidate in candidates:
-        if files and candidate.split("::", 1)[0] in files:
-            return candidate
-    return candidates[-1]
-
-
 def main() -> None:
     args = sys.argv[1:]
     launch = args[:1] == ["--launch"]
@@ -106,7 +85,7 @@ def main() -> None:
             ran = Counter()
             # A rerun repeats the case in the shard's JUnit; keep its last attempt. A case in
             # two shards' JUnit still counts twice below.
-            attempts = {nodeid(case, report["files"]): case for case in cases}
+            attempts = {live_shard.junit_nodeid(case, report["files"]): case for case in cases}
             for test, case in attempts.items():
                 path = shard.file_of(test)
                 ran[path] += 1
