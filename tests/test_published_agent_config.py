@@ -634,28 +634,31 @@ class TestRun:
 
         from databricks.sdk.errors import PermissionDenied
 
-        def denied(path):
-            raise PermissionDenied("READ VOLUME is required")
+        def denied(*args, **kwargs):
+            raise PermissionDenied("Workspace file read access is required")
 
         monkeypatch.setattr(
             "databricks.sdk.WorkspaceClient",
             lambda **kwargs: SimpleNamespace(
-                config=SimpleNamespace(workspace_id="stale"), files=SimpleNamespace(download=denied)
+                config=SimpleNamespace(workspace_id="stale"), api_client=SimpleNamespace(do=denied)
             ),
         )
         with pytest.raises(machine.ManagedRunError) as exc:
             _run(
-                _raw_config(
-                    claude_config={
-                        "claude_code": {
-                            "managed_settings_json": "/Volumes/main/ai/configs/settings.json"
+                {
+                    "name": "coding-agent-configs/test-config",
+                    **_raw_config(
+                        claude_config={
+                            "claude_code": {
+                                "managed_settings_json": "/Workspace/agent-configs/settings.json"
+                            }
                         }
-                    }
-                ),
+                    ),
+                },
                 token="test-token",
             )
         assert exc.value.code == machine.EXIT_FETCH
-        assert "READ VOLUME" in str(exc.value)
+        assert "Workspace file read access" in str(exc.value)
         assert writes == ({}, [])
 
     def test_unsupported_draft_spec_is_refused_before_writes(self, writes):

@@ -83,7 +83,7 @@ written as given, including `null` for Claude Code. Codex drops `null` values, b
 
 ## Native files
 
-A published configuration can reference UTF-8 files in ordinary UC Volumes instead of inline
+A published configuration can reference UTF-8 files in Workspace instead of inline
 objects. File-backed configurations require `spec_version` 3. Each role accepts one source:
 `managed_settings` or `managed_settings_json`, `config` or `config_toml`, and `requirements` or
 `requirements_toml`. Different roles can mix inline and file sources.
@@ -94,8 +94,8 @@ objects. File-backed configurations require `spec_version` 3. Each role accepts 
   "config": {
     "agent_native_config": {
       "codex": {
-        "config_toml": "/Volumes/main/ai/agent_configs/codex/config.toml",
-        "requirements_toml": "/Volumes/main/ai/agent_configs/codex/requirements.toml"
+        "config_toml": "/Workspace/Coding Agent Configuration/550e8400-e29b-41d4-a716-446655440000/config.toml",
+        "requirements_toml": "/Workspace/Coding Agent Configuration/550e8400-e29b-41d4-a716-446655440000/requirements.toml"
       }
     }
   }
@@ -106,10 +106,16 @@ Claude Code uses `agent_native_config.claude_code.managed_settings_json` to refe
 JSON object. Codex files use native TOML. Each file is limited to 1 MiB. The ownership rules
 below apply after parsing, so Unity Gateway's required settings retain precedence.
 
-The configuring user or MDM principal needs `USE CATALOG`, `USE SCHEMA`, and `READ VOLUME`
-for these files. Access to the CAC alone does not grant access to the Volume. Unity Gateway
-reads them through the Databricks SDK Files API using that principal's workspace token.
-It does not upload, copy, delete, or grant permissions on the referenced Volume files.
+Workspace admins upload the JSON/TOML files in the CAC editor. Save automatically provisions
+`/Workspace/Coding Agent Configuration/<upload-id>/`, grants workspace users and service principals
+read access and workspace admins manage access, and publishes the references. Each role has one
+active file. Uploading a replacement and saving replaces that source. Admins can edit a published
+file directly in Workspace. No volume setup is needed.
+
+Unity Gateway reads the files through the CAC file API using the configuring principal's identity.
+The API checks CAC admission and Workspace file read permissions. Existing Workspace references
+supplied through the path-based API require a read grant to that user or installation service
+principal. Volume references are rejected.
 
 Every explicit `ug configure --global` reads selected agents' files again, including when the
 CAC and paths are unchanged. Download and parse failures stop before agent settings, saved policy,
@@ -120,7 +126,7 @@ snapshot without downloading files. These files use the same Linux/macOS managed
 For `--global --dry-run --from-file draft.json`, references name local files. Relative paths resolve
 beside `draft.json`; absolute local paths are also accepted. Native file loading requires no workspace
 credentials in this preview. Point the draft at local copies of your JSON/TOML files. Keep full
-`/Volumes/...` references in the published configuration.
+`/Workspace/...` references in the published configuration.
 
 ## Command
 
