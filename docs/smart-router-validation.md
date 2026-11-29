@@ -87,7 +87,3 @@ and ask the workspace admin to update the managed model configuration if needed.
 Run `ug configure` after a managed configuration change. For a failed check,
 inspect the failure reason and restore workspace connectivity or authentication
 before enabling routing again.
-
-Codex displays a yellow `ERROR` badge when validation disables routing.
-See [Codex Smart Router footer](codex-smart-router-statusline.md) for warning
-lifetime and footer behavior.
