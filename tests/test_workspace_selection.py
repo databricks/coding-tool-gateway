@@ -238,7 +238,10 @@ class TestHelperArgv:
 
             def request(method, path, **kwargs):
                 requests.append(kwargs["headers"])
-                return {"content": "eyJsYW5ndWFnZSI6ICJGcmVuY2gifQ=="}
+                return {
+                    "path": "/Workspace/Coding Agent Configuration/settings.json",
+                    "content": "eyJsYW5ndWFnZSI6ICJGcmVuY2gifQ==",
+                }
 
             return SimpleNamespace(config=config, api_client=SimpleNamespace(do=request))
 

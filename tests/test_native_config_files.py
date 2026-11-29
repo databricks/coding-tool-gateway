@@ -29,9 +29,7 @@ def _remote(monkeypatch, download):
         "databricks.sdk.WorkspaceClient",
         lambda **kwargs: SimpleNamespace(
             config=SimpleNamespace(workspace_id="stale"),
-            api_client=SimpleNamespace(
-                do=lambda method, url, **kwargs: download(kwargs["query"]["expected_path"])
-            ),
+            api_client=SimpleNamespace(do=lambda method, url, **kwargs: download()),
         ),
     )
 
@@ -87,11 +85,9 @@ def test_local_preview_resolves_relative_to_the_draft(
 
 def test_remote_files_are_refetched_at_the_same_path(monkeypatch):
     responses = iter([b'{"cleanupPeriodDays": 14}', b'{"cleanupPeriodDays": 7}'])
-    paths = []
 
-    def download(path):
-        paths.append(path)
-        return {"content": base64.b64encode(next(responses)).decode()}
+    def download():
+        return {"path": WORKSPACE_FILE, "content": base64.b64encode(next(responses)).decode()}
 
     _remote(monkeypatch, download)
     manifest = _manifest(managed_settings_json=WORKSPACE_FILE)
@@ -103,7 +99,6 @@ def test_remote_files_are_refetched_at_the_same_path(monkeypatch):
     assert second["enabled_agents"]["claude"]["claude_code"]["managed_settings"] == {
         "cleanupPeriodDays": 7
     }
-    assert paths == [WORKSPACE_FILE, WORKSPACE_FILE]
 
 
 @pytest.mark.parametrize(
@@ -125,7 +120,7 @@ def test_remote_files_are_refetched_at_the_same_path(monkeypatch):
     ],
 )
 def test_published_paths_must_identify_a_canonical_workspace_file(path, monkeypatch):
-    _remote(monkeypatch, lambda path: pytest.fail("invalid reference was downloaded"))
+    _remote(monkeypatch, lambda: pytest.fail("invalid reference was downloaded"))
     with pytest.raises(ValueError, match="agent_native_config.claude_code.managed_settings_json"):
         _resolve(_manifest(managed_settings_json=path), token="test-token")
 
@@ -172,7 +167,7 @@ def test_local_file_size_is_bounded(tmp_path):
 
 def test_remote_size_is_bounded(monkeypatch):
     content = base64.b64encode(b" " * (files.MAX_NATIVE_CONFIG_FILE_BYTES + 1)).decode()
-    _remote(monkeypatch, lambda path: {"content": content})
+    _remote(monkeypatch, lambda: {"path": WORKSPACE_FILE, "content": content})
     with pytest.raises(ValueError, match="exceeds"):
         _resolve(_manifest(managed_settings_json=WORKSPACE_FILE), token="test-token")
 
@@ -180,7 +175,7 @@ def test_remote_size_is_bounded(monkeypatch):
 def test_permission_failure_preserves_the_input(monkeypatch):
     from databricks.sdk.errors import PermissionDenied
 
-    def denied(path):
+    def denied():
         raise PermissionDenied("File read permission is required")
 
     _remote(monkeypatch, denied)
@@ -218,7 +213,7 @@ def test_inline_settings_and_a_different_file_role_can_coexist(tmp_path):
 
 @pytest.mark.parametrize("response", [{}, [], {"content": None}, {"content": "invalid base64!"}])
 def test_invalid_download_response_preserves_the_manifest(monkeypatch, response):
-    _remote(monkeypatch, lambda path: response)
+    _remote(monkeypatch, lambda: response)
     manifest = _manifest(managed_settings_json=WORKSPACE_FILE)
     before = copy.deepcopy(manifest)
     with pytest.raises(ValueError):
@@ -227,7 +222,7 @@ def test_invalid_download_response_preserves_the_manifest(monkeypatch, response)
 
 
 def test_published_files_require_a_config_name(monkeypatch):
-    _remote(monkeypatch, lambda path: pytest.fail("nameless config downloaded a file"))
+    _remote(monkeypatch, lambda: pytest.fail("nameless config downloaded a file"))
     manifest = _manifest(managed_settings_json=WORKSPACE_FILE)
     del manifest["name"]
     with pytest.raises(ValueError, match="configuration name"):
@@ -267,7 +262,7 @@ def test_download_is_scoped_to_the_published_config_and_role(
 
     def request(method, url, **kwargs):
         requests.append((method, url, kwargs))
-        return {"content": base64.b64encode(content).decode()}
+        return {"path": WORKSPACE_FILE, "content": base64.b64encode(content).decode()}
 
     monkeypatch.setattr(
         "databricks.sdk.WorkspaceClient",
@@ -283,4 +278,19 @@ def test_download_is_scoped_to_the_published_config_and_role(
         "GET",
         f"/api/ai-gateway/v2/coding-agent-configs/policy/native-files/{role}",
     )
-    assert requests[0][2]["query"] == {"expected_path": WORKSPACE_FILE}
+
+
+@pytest.mark.parametrize("returned_path", [None, "/Workspace/replacement.json"])
+def test_changed_or_missing_source_path_stops_before_materializing(monkeypatch, returned_path):
+    _remote(
+        monkeypatch,
+        lambda: {
+            "path": returned_path,
+            "content": base64.b64encode(b'{"language":"French"}').decode(),
+        },
+    )
+    manifest = _manifest(managed_settings_json=WORKSPACE_FILE)
+    before = copy.deepcopy(manifest)
+    with pytest.raises(OSError, match="reference changed"):
+        _resolve(manifest, token="test-token")
+    assert manifest == before

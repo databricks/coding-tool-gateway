@@ -133,7 +133,6 @@ def resolve_native_config_files(
                             "GET",
                             f"/api/ai-gateway/v2/coding-agent-configs/{quote(name.split('/')[1], safe='')}"
                             f"/native-files/{api_role}",
-                            query={"expected_path": path},
                             headers=workspace_headers(workspace),
                         )
                         if not isinstance(response, dict):
@@ -144,6 +143,10 @@ def resolve_native_config_files(
                         if len(content) > ((MAX_NATIVE_CONFIG_FILE_BYTES + 2) // 3) * 4:
                             raise ValueError(f"file exceeds {MAX_NATIVE_CONFIG_FILE_BYTES} bytes")
                         data = base64.b64decode(content, validate=True)
+                        if response.get("path") != path:
+                            raise OSError(
+                                "The published native file reference changed. Run configure again."
+                            )
                     except DatabricksError as exc:
                         raise OSError(str(exc)) from exc
                     except OSError as exc:
