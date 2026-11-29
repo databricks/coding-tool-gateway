@@ -103,7 +103,7 @@ async function initStaticVariant($: EngineInterface, auto: AutoPicker): Promise<
   auto.variant = auto.models.find(row => row.model === saved)?.model ?? auto.mainModel;
 }
 
-type RoutingSyncState = {model?: string; failedModel?: string};
+type RoutingSyncState = {model?: string; failedModel?: string; testValidationRejected?: boolean};
 type ManualOffRequest = {autoModel: string; manualModel: string; phase: 'restoring' | 'feedback' | 'committing'};
 type AutoSaveRequest = {
   model: string;
@@ -116,7 +116,7 @@ async function syncAutoRouting($: EngineInterface, options: PluginOptions, auto:
   const model = await selectedModel($, auto);
   if (model === state.failedModel) return;
   try {
-    const enabled = await autoSelected($, auto);
+    const enabled = !state.testValidationRejected && await autoSelected($, auto);
     const current = isRoutingEnabled(await readSessionEnvironment($));
     // Fresh Auto controls start OFF. Initialize the process too, even when
     // the control file already agrees with a native manual-model selection.
@@ -309,7 +309,7 @@ async function validateToggle($: EngineInterface, command: string[]): Promise<To
   return { disabled: true, failed: true };
 }
 
-async function watchStartupValidation($: EngineInterface, options: PluginOptions): Promise<void> {
+async function watchStartupValidation($: EngineInterface, options: PluginOptions, auto: AutoPicker | undefined, state: RoutingSyncState, internalModels: string[]): Promise<void> {
   if (!startStartupValidation()) return;
   try {
     const controls = await $.env.get('UCODE_SESSION_ENV_FILE');
@@ -319,6 +319,10 @@ async function watchStartupValidation($: EngineInterface, options: PluginOptions
       return;
     }
     const resultPath = controls.replace(/\.json$/, '.validation.json');
+    const testDelay = await $.env.get('UG_TEST_AUTO_VALIDATION_DELAY_SECONDS');
+    const testDelaySeconds = Number(testDelay);
+    const testFallback = Boolean(testDelay?.trim()) && Number.isFinite(testDelaySeconds) && testDelaySeconds >= 0 && testDelaySeconds <= 300;
+    const waitMs = VALIDATION_WAIT_MS + (testFallback ? testDelaySeconds * 1000 : 0);
     let complete = false;
     let waited = 0;
     let poll: { cancel: () => void } | undefined;
@@ -336,18 +340,29 @@ async function watchStartupValidation($: EngineInterface, options: PluginOptions
       } catch {}
       if (complete) return;
       if (!result || !('routing_disabled' in result)) {
-        if (waited >= VALIDATION_WAIT_MS) finish();
+        if (waited >= waitMs) finish();
         return;
       }
       complete = true;
       if (result.routing_disabled === true) {
         const failed = result.validation_failed === true;
+        if (testFallback && !failed) state.testValidationRejected = true;
         if (failed) warnValidationFailed();
         else warnUnsupportedModelList();
         void recordRouteValidation($, options, resultPath).catch(() => {});
         try {
           await setRouting($, options, false, false);
         } catch {}
+        if (testFallback && !failed && auto && await autoSelected($, auto)) {
+          const target = await mainModel($, auto);
+          $.ui.log(`UG_TEST_AUTO_FALLBACK ${new Date().toISOString()} dispatch selected=${await $.session.model()} target=${target}`);
+          try {
+            const reply = await runInternalModel($, internalModels, target);
+            $.ui.log(`UG_TEST_AUTO_FALLBACK ${new Date().toISOString()} return selected=${await $.session.model()} reply=${JSON.stringify(reply)}`);
+          } catch (error) {
+            $.ui.log(`UG_TEST_AUTO_FALLBACK ${new Date().toISOString()} error=${String(error)} selected=${await $.session.model()}`);
+          }
+        }
         if (await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE) {
           $.ui.log(SMART_ROUTER_OFF_REPLY);
           $.ui.log(failed ? VALIDATION_FAILED_WARNING : UNSUPPORTED_MODEL_LIST_WARNING);
@@ -454,7 +469,7 @@ export function register(on: On, options: PluginOptions): void {
       }
     } finally {
       // After the launch write, so a disabling result cannot be overwritten by it.
-      await watchStartupValidation($, options);
+      await watchStartupValidation($, options, auto, routingSync, internalModels);
     }
     return next(e);
   });

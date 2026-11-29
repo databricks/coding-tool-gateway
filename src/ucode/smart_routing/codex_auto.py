@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from uuid import uuid4
@@ -23,6 +24,7 @@ from ucode.smart_routing.session_env import (
     auto_state_path,
     session_routing_enabled,
     set_session_environment,
+    validation_result_path,
 )
 
 
@@ -49,6 +51,74 @@ class CodexAutoPicker:
         self.busy = False
         self.saved_model: str | None = None
         self.upload_tasks: set[asyncio.Task] = set()
+        self.displayed_auto = False
+        self.turn_active = False
+
+    async def watch_test_validation(self) -> None:
+        while True:
+            await asyncio.sleep(0.1)
+            try:
+                result = json.loads(
+                    await asyncio.to_thread(validation_result_path(self.router.controls).read_text)
+                )
+            except (OSError, ValueError):
+                continue
+            if "routing_disabled" not in result:
+                continue
+            if not result["routing_disabled"] or not self.displayed_auto:
+                return
+            if self.busy:
+                continue
+            if not self.thread_id or not self.main_model:
+                return
+            started = time.monotonic()
+            await self.notify(
+                json.dumps(
+                    {
+                        "method": "warning",
+                        "params": {
+                            "threadId": self.thread_id,
+                            "message": f"TEST_AUTO_FALLBACK dispatch model={self.main_model} turn_active={self.turn_active}",
+                        },
+                    }
+                )
+            )
+            try:
+                await self.request(
+                    "thread/settings/update",
+                    {
+                        "threadId": self.thread_id,
+                        "model": self.main_model,
+                        "effort": self.settings.get("effort"),
+                    },
+                )
+                self.displayed_auto = False
+                await self.notify(
+                    json.dumps(
+                        {
+                            "method": "thread/settings/updated",
+                            "params": {
+                                "threadId": self.thread_id,
+                                "threadSettings": self.settings.copy(),
+                            },
+                        }
+                    )
+                )
+                message = f"TEST_AUTO_FALLBACK complete elapsed={time.monotonic() - started:.3f}s turn_active={self.turn_active}; smart routing unsupported"
+            except (OSError, RuntimeError, ValueError, TimeoutError) as exc:
+                message = f"TEST_AUTO_FALLBACK failed: {exc}"
+            await self.notify(
+                json.dumps(
+                    {
+                        "method": "warning",
+                        "params": {
+                            "threadId": self.thread_id,
+                            "message": message,
+                        },
+                    }
+                )
+            )
+            return
 
     async def ui_enabled(self) -> bool:
         try:
@@ -209,18 +279,23 @@ class CodexAutoPicker:
                     "model": result.get("model"),
                     "effort": result.get("reasoningEffort"),
                 }
-                if await self.ui_enabled():
+                self.displayed_auto = await self.ui_enabled()
+                if self.displayed_auto:
                     result["model"] = AUTO_MODEL
         params = message.get("params")
         if isinstance(params, dict) and params.get("threadId") == self.thread_id:
             if message.get("method") == "turn/started":
+                self.turn_active = True
                 turn = params.get("turn")
                 self.turn_id = turn.get("id", "") if isinstance(turn, dict) else ""
+            if message.get("method") == "turn/completed":
+                self.turn_active = False
             if message.get("method") == "thread/settings/updated":
                 settings = params.get("threadSettings")
                 if isinstance(settings, dict):
                     self.settings = settings.copy()
-                    if await self.ui_enabled():
+                    self.displayed_auto = await self.ui_enabled()
+                    if self.displayed_auto:
                         settings["model"] = AUTO_MODEL
         if (
             self.main_model
@@ -450,7 +525,8 @@ class CodexAutoPicker:
         finally:
             self.busy = False
             settings = self.settings.copy()
-            if await self.ui_enabled():
+            self.displayed_auto = await self.ui_enabled()
+            if self.displayed_auto:
                 settings["model"] = AUTO_MODEL
             if {
                 "approvalPolicy",
