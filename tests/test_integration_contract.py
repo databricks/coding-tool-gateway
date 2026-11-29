@@ -4133,6 +4133,9 @@ def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
     assert not re.search(r"cowork-claude-\d", dependencies)
     assert "$env:CLAUDE_VERSION" in dependencies
     assert "--no-deps" in dependencies
+    # The splatted arg list must stay an array: a bare if unrolls @('--no-deps') to a
+    # string, and splatting a string passes its characters, so pip sees '-'.
+    assert "$pipArgs = @(if ($CachedDependencies)" in dependencies
     assert job.index("name: Save staging desktop runtime dependencies") < job.index(
         "name: Install Claude Desktop and the checkout"
     )
