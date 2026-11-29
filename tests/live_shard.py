@@ -21,6 +21,9 @@ from pathlib import Path
 from tests import shard as balance
 
 TIMES = Path(__file__).with_name("live_test_times.json")
+# Lanes the CI workflow's agent-launch tests (tests/test_e2e.py) shard; the CI workflow proves
+# them, and the Integration workflow proves the rest.
+LAUNCH_LANE_PREFIX = "launch-"
 
 
 def lane_times(lane: str, system: str | None = None) -> dict:

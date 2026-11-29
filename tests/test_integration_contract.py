@@ -3172,7 +3172,7 @@ def test_e2e_launch_shards_own_every_recorded_case_once():
 
     The live catalog parametrizes the per-model cases, so the suite cannot be collected
     offline; the in-CI proof is each shard leg's `tests.live_shard verify` step plus the
-    coverage job's recording, and this pins the committed plan they rely on.
+    `All agent tests` proof, and this pins the committed plan they rely on.
     """
     from tests import live_shard
 
@@ -3192,9 +3192,13 @@ def test_e2e_launch_shards_own_every_recorded_case_once():
     assert len(units) == len(set(units))
     owned_cases = sorted(unit[1] for unit in units if unit[0] == "test")
     assert owned_cases == recorded
-    # The cases too fast to schedule individually still get exactly one chunk slot each.
-    chunk_slots = sum(unit[3] for unit in units if unit[0] == "chunk")
-    assert chunk_slots == times["files"][files[0]][1] - len(recorded)
+    # The cases too fast to schedule individually share the file's chunks; each chunk index
+    # is owned exactly once.
+    chunks = sorted((unit[1], unit[2], unit[3]) for unit in units if unit[0] == "chunk")
+    total_chunks = {unit[2] for unit in chunks}
+    assert len(total_chunks) == 1
+    (count,) = total_chunks
+    assert [unit[1] for unit in chunks] == list(range(1, count + 1))
 
 
 def test_e2e_launch_shard_loads_stay_balanced():
@@ -3239,8 +3243,8 @@ def test_e2e_launch_shard_matrix_matches_the_recorded_shard_count():
     assert "UG_E2E_SHARD_LANE: ${{ matrix.shard_lane || '' }}" in job
     assert f"shard_lane: {LAUNCH_SHARD_LANE}" in job
     assert "target: tests/test_e2e.py::TestOpencodeLaunch" in job
-    # Each leg proves it ran exactly its slice and uploads the evidence the coverage
-    # job (live-shard-times in integration.yml) records fresh times from.
+    # Each leg proves it ran exactly its slice and uploads the evidence `All agent tests`
+    # proves and records fresh times from.
     assert (
         'uv run --no-sync python -m tests.live_shard verify "$RUNNER_TEMP/e2e-shard-report.json" '
         '"$RUNNER_TEMP/junit.xml"' in job
@@ -3292,16 +3296,18 @@ def test_live_shard_verify_accepts_the_owned_slice_and_ignores_reruns(tmp_path):
         (["a"], {"expected": {"tests/test_e2e.py": 2}}, "ran 1 of 2"),
         (["a", "b", "c"], {"expected": {"tests/test_e2e.py": 2}}, "ran 3 of 2"),
         (["a"], {"expected": {"tests/test_e2e.py": 2, "other.py": 1}}, "other.py: ran 0 of 1"),
+        (["a"], {"expected": {"other.py": 1}}, "ran foreign file tests/test_e2e.py"),
+        (
+            ["a", "b"],
+            {"expected": {"tests/test_e2e.py": 2}, "marker_deselected": {"tests/test_e2e.py": 1}},
+            "ran 2 of 1",
+        ),
     ],
 )
 def test_live_shard_verify_rejects_wrong_slices(tmp_path, cases, report, message):
     from tests import live_shard
 
-    evidence = _launch_shard_evidence(
-        tmp_path,
-        {**report, "marker_deselected": {}},
-        cases,
-    )
+    evidence = _launch_shard_evidence(tmp_path, {"marker_deselected": {}, **report}, cases)
     with pytest.raises(SystemExit, match=re.escape(message)):
         live_shard.verify_shard(*evidence)
 
@@ -3433,10 +3439,15 @@ def test_live_shard_coverage_gate_downloads_every_shard_artifact():
         "integration-full-claude-ubuntu-22.04-shard*",
         "integration-anthropic-mps-claude-windows-latest-shard*",
         "e2e-cujs-*shard*",
-        "e2e-launch-*",
     ):
         assert f"pattern: {pattern}" in job
     assert "python3 scripts/live_shard_times.py" in job
+    # CI's launch shards are proven by `All agent tests`, the job that waits for them.
+    assert "e2e-launch-" not in job
+    agents = _workflow("ci.yml").split("\n  e2e:\n", 1)[1].split("\n  integration:\n", 1)[0]
+    assert "needs: [security-gate, e2e-shards]" in agents
+    assert "pattern: e2e-launch-*" in agents
+    assert "python3 scripts/live_shard_times.py --launch" in agents
     gate = _workflow_job("cujs", "codex-desktop-macos")
     assert "live-shard-times" in re.search(r"(?m)^    needs: \[([^\]]+)\]$", gate).group(1)
 
@@ -3479,7 +3490,11 @@ def _fake_lane_artifacts(root, lane, system, total):
 def test_live_shard_times_verifies_coverage_and_records(tmp_path):
     from tests import live_shard
 
-    lanes = live_shard.expected_shards()
+    lanes = {
+        (lane, system): shards
+        for (lane, system), shards in live_shard.expected_shards().items()
+        if not lane.startswith(live_shard.LAUNCH_LANE_PREFIX)
+    }
     for (lane, system), total in sorted(lanes.items()):
         _fake_lane_artifacts(tmp_path, lane, system, total)
     recorded = tmp_path / "recorded.json"
@@ -3516,6 +3531,74 @@ def test_live_shard_times_verifies_coverage_and_records(tmp_path):
     )
     assert result.returncode != 0
     assert "full-claude/Windows: shard set is" in result.stderr + result.stdout
+
+
+def _run_live_shard_times(*args):
+    return subprocess.run(
+        [sys.executable, "scripts/live_shard_times.py", *map(str, args)],
+        cwd=Path(__file__).parent.parent,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_live_shard_times_launch_proves_only_the_ci_launch_lanes(tmp_path):
+    """`--launch` proves CI's launch lanes, which Integration's coverage no longer expects."""
+    from tests import live_shard
+
+    launch = {
+        (lane, system): shards
+        for (lane, system), shards in live_shard.expected_shards().items()
+        if lane.startswith(live_shard.LAUNCH_LANE_PREFIX)
+    }
+    assert (LAUNCH_SHARD_LANE, "Windows") in launch
+    for (lane, system), total in sorted(launch.items()):
+        _fake_lane_artifacts(tmp_path / "shards", lane, system, total)
+    recorded = tmp_path / "recorded.json"
+    result = _run_live_shard_times("--launch", tmp_path / "shards", recorded)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert set(json.loads(recorded.read_text())) == {lane for lane, _ in launch}
+    # Without --launch the same artifacts miss every Integration lane.
+    result = _run_live_shard_times(tmp_path / "shards", recorded)
+    assert result.returncode != 0
+    assert "full-claude/Windows: no shard artifacts downloaded" in result.stdout + result.stderr
+
+
+def test_live_shard_times_counts_a_rerun_once_but_not_a_case_in_two_shards(tmp_path):
+    lane, system, total = LAUNCH_SHARD_LANE, "Windows", 2
+    for index in range(1, total + 1):
+        _fake_shard(
+            tmp_path,
+            f"{lane}-shard{index}",
+            {
+                "lane": lane,
+                "os": system,
+                "shard": f"{index}/{total}",
+                "units": [["test", f"tests/test_e2e.py::T::c{index}"]],
+                "files": {"tests/test_e2e.py": total},
+                "expected": {"tests/test_e2e.py": 1},
+                "marker_deselected": {},
+            },
+            # pytest-rerunfailures writes a rerun as a second testcase with the same name.
+            [("tests.test_e2e.T", f"c{index}", "5.0")] * (2 if index == 1 else 1),
+        )
+    recorded = tmp_path / "recorded.json"
+    result = _run_live_shard_times("--launch", tmp_path, recorded)
+    assert result.returncode == 0, result.stdout + result.stderr
+    slow = json.loads(recorded.read_text())[lane][system]["slow"]
+    assert slow == {"tests/test_e2e.py::T::c1": 5.0, "tests/test_e2e.py::T::c2": 5.0}
+    # The second shard running the first shard's case still fails the proof.
+    junit = tmp_path / f"{lane}-shard2" / "junit.xml"
+    junit.write_text(
+        JUNIT_CASE.format(
+            count=1,
+            cases='<testcase classname="tests.test_e2e.T" name="c1" time="5.0"/>',
+        )
+    )
+    result = _run_live_shard_times("--launch", tmp_path, recorded)
+    assert result.returncode != 0
+    assert "case tests/test_e2e.py::T::c1 ran 2 times" in result.stdout + result.stderr
 
 
 def test_checks_run_exactly_the_just_lint_commands():

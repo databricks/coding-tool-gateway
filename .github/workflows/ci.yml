@@ -551,17 +551,30 @@ jobs:
     timeout-minutes: 5
     steps:
       - *budget-start
+      # Checked out on every event: the launch-shard proof below runs the repository's script.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
-        if: ${{ github.event_name == 'pull_request' }}
         with:
           persist-credentials: false
           filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      # This job is the one that waits for every e2e shard, so it proves the sharded
+      # agent-launch lanes (tests/live_shard.py) together ran every case once.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        if: ${{ needs.e2e-shards.result == 'success' }}
+        with:
+          pattern: e2e-launch-*
+          path: ${{ runner.temp }}/shards
       - *budget-setup-done
       - name: Require every e2e shard to pass
         env:
           RESULT: ${{ needs.e2e-shards.result }}
         run: test "$RESULT" = success
+      - name: Prove the launch shards ran every case once and record fresh times
+        run: python3 scripts/live_shard_times.py --launch "$RUNNER_TEMP/shards" "$RUNNER_TEMP/live_test_times.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: live-test-times-launch
+          path: ${{ runner.temp }}/live_test_times.json
       - *budget-check
 
   integration:

@@ -1761,9 +1761,12 @@ invokes the Claude CLI. The Windows OpenCode leg runs as two time-balanced shard
 (`launch-opencode` in `tests/live_test_times.json`, planned by `tests/live_shard.py`
 from recorded case times): each leg collects only `TestOpencodeLaunch`, keeps the
 cases its shard owns, verifies its JUnit ran exactly that slice
-(`python -m tests.live_shard verify`), and uploads the JUnit and shard report the
-`Live shard coverage` job proves and records. The `All agent tests` check requires
-every shard to pass.
+(`python -m tests.live_shard verify`), and uploads its JUnit and shard report. The
+`All agent tests` check requires every shard to pass, then proves the launch shards
+together ran every case once and uploads fresh times as `live-test-times-launch`
+(`scripts/live_shard_times.py --launch`). The proof runs there, not in `Live shard
+coverage`, because the Integration workflow can't wait on CI's shards and
+fork-integration.yml never runs them.
 Copilot's per-model greeting smoke uses Anthropic Messages for Claude, Responses for
 GPT-5+, and Chat Completions for other models. Existing
 Codex-specific, and Grok exclusions remain. `test_agent_copilot.py` covers API
