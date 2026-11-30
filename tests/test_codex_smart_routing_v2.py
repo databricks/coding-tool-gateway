@@ -458,6 +458,11 @@ class TestLaunchCodex:
         monkeypatch.setattr(v2.route_validation, "_http_post_json", validate)
         if omnigent:
             monkeypatch.setenv(ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE)
+
+            def unexpected_validation(*_args, **_kwargs):
+                pytest.fail("Omnigent launches must not schedule route validation")
+
+            monkeypatch.setattr(v2.route_validation, "start", unexpected_validation)
         user_config = tmp_path / "config.toml"
         saved_config = (
             b"[features.multi_agent_v2]\nnon_code_mode_only = true\n"
@@ -531,7 +536,10 @@ class TestLaunchCodex:
             )
 
         assert exc.value.code == 7
-        assert startup_check_sent.wait(3) is not omnigent
+        if omnigent:
+            assert not startup_check_sent.is_set()
+        else:
+            assert startup_check_sent.wait(3)
         validation_body = {
             "route_options": [
                 {"model": "system.ai.gpt-5-6-sol", "harness": "codex"},

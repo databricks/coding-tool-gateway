@@ -53,10 +53,21 @@ def claude_telemetry_debug_summary(path: Path) -> dict:
 
 def assert_no_terminal_api_error(screen: str) -> None:
     """Fail on definitive client errors, not an in-progress transient retry."""
+    # Codex can display an exhausted inner HTTP attempt beneath an active native
+    # reconnect. Ignore only that retryable detail; independent failures and
+    # permanent HTTP errors must still stop the journey.
+    terminal_screen = re.sub(
+        r"(\breconnecting(?:\.{3})?[ \t]+\d+/\d+[^\n]*\besc to interrupt[^\n]*"
+        r"\n[ \t]*└[ \t]*)exceeded retry limit"
+        r"(?=,[ \t]*last status:[ \t]*(?:429|5\d\d)\b)",
+        r"\1",
+        screen,
+        flags=re.IGNORECASE,
+    )
     error = re.search(
         r"unexpected status (?:400|401|403|404|405|409|422)\b|PERMISSION_DENIED"
         r"|exceeded retry limit",
-        screen,
+        terminal_screen,
         re.IGNORECASE,
     )
     assert error is None, "Agent returned a terminal API error:\n" + screen
