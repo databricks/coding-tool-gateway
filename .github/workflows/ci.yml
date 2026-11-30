@@ -349,15 +349,22 @@ jobs:
         with:
           node-version: 22
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-      - name: Prepare managed-policy isolation
-        if: matrix.managed-policy
+      - name: Install Claude and prepare native tests
+        env:
+          MANAGED_POLICY: ${{ matrix.managed-policy }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap
-          sudo install -d -m 755 /etc/claude-code
-          bwrap --die-with-parent --unshare-user --unshare-pid --bind / / --dev /dev --ro-bind /etc/claude-code /etc/claude-code -- python3 -c 'import secrets; secrets.token_bytes(1)'
-      - run: npm install -g "@anthropic-ai/claude-code@$UCODE_TEST_CLAUDE_VERSION"
-      - run: uv lock
+          npm install -g "@anthropic-ai/claude-code@$UCODE_TEST_CLAUDE_VERSION" &
+          npm_pid=$!
+          uv lock &
+          uv_pid=$!
+          if [ "$MANAGED_POLICY" = true ]; then
+            sudo apt-get update -o Acquire::Languages=none
+            sudo apt-get install -y bubblewrap
+            sudo install -d -m 755 /etc/claude-code
+            bwrap --die-with-parent --unshare-user --unshare-pid --bind / / --dev /dev --ro-bind /etc/claude-code /etc/claude-code -- python3 -c 'import secrets; secrets.token_bytes(1)'
+          fi
+          wait "$npm_pid"
+          wait "$uv_pid"
       - *budget-setup-done
       - name: Validate and test the mod entry point
         run: |
