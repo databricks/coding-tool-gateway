@@ -8,7 +8,8 @@ These use controlled transport and process boundaries; they do not establish liv
 Executable lookup is stubbed in these launcher cases so Windows unit runs need no installed
 Claude binary; native Windows executable resolution is covered in `test_agent_claude.py`.
 The setup-fallback regression retains real loopback listeners while injecting a routing setup
-error. It verifies one login/proxy, a stable fallback URL, and port release on exit; native
+error. It verifies one login/proxy, a stable fallback URL, preserved server-side search and
+unrelated permission denies, and port release on exit; native
 process creation is stubbed and no upstream inference is sent.
 
 `integration/test_ug_claude_relayed.py::test_ug_claude_relayed_picker_and_smart_routing`

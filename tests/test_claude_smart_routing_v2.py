@@ -1162,6 +1162,7 @@ class TestV2Launch:
 
     def test_relayed_setup_fallback_reuses_listener_and_releases_port(self, monkeypatch):
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+        monkeypatch.setattr(claude, "native_settings_paths", lambda: ())
         monkeypatch.setattr(claude, "header_mod_active", lambda **_kw: True)
         monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
         login = Mock()
@@ -1173,7 +1174,12 @@ class TestV2Launch:
         )
         claude.CLAUDE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
         claude.CLAUDE_SETTINGS_PATH.write_text(
-            json.dumps({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:0"}})
+            json.dumps(
+                {
+                    "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:0"},
+                    "permissions": {"deny": ["WebSearch", "Bash(rm:*)"]},
+                }
+            )
         )
         saved_ports = []
         monkeypatch.setattr(
@@ -1203,6 +1209,8 @@ class TestV2Launch:
             assert settings["apiKeyHelper"] == ""
             assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "0"
             assert settings["env"][v2.ENABLE_SMART_ROUTING_ENV_VAR] == "0"
+            assert settings["permissions"]["deny"] == ["Bash(rm:*)"]
+            assert {"serverName": claude.WEB_SEARCH_MCP_NAME} in settings["deniedMcpServers"]
             return Mock(wait=lambda: 0)
 
         monkeypatch.setattr(claude.subprocess_cross_os, "popen", native_launch)
@@ -1210,6 +1218,7 @@ class TestV2Launch:
             "workspace": "https://example.com",
             "claude_relayed": True,
             "relayed_proxy_port": 0,
+            "claude_server_side_web_search": True,
         }
         try:
             with pytest.raises(SystemExit) as exc:

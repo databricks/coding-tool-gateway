@@ -3320,11 +3320,20 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
 
 
 def _launch_relayed(
-    state: dict, binary: str, tool_args: list[str], *, settings_override: dict | None = None
+    state: dict,
+    binary: str,
+    tool_args: list[str],
+    *,
+    settings_override: dict | None = None,
+    server_side_web_search: bool = False,
 ) -> None:
     """Spawn and wait so the relay proxy survives until Claude exits."""
     with _claude_launch_argv(
-        binary, tool_args, relayed=True, settings_override=settings_override
+        binary,
+        tool_args,
+        relayed=True,
+        settings_override=settings_override,
+        server_side_web_search=server_side_web_search,
     ) as argv:
         metrics.agent_handoff()
         proc = subprocess_cross_os.popen(argv)
@@ -3518,7 +3527,13 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         settings_override = _merge_claude_settings(settings_override or {}, {"env": fallback_env})
         os.environ.update(fallback_env)
     if relayed:
-        _launch_relayed(state, binary, launch_args, settings_override=settings_override)
+        _launch_relayed(
+            state,
+            binary,
+            launch_args,
+            settings_override=settings_override,
+            server_side_web_search=server_side_search,
+        )
         return
     with _claude_launch_argv(
         binary,

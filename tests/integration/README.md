@@ -6,6 +6,7 @@ provider/static catalogs, subscription credentials, and proxy cleanup/fallback.
 These component cases stub executable lookup and process creation; they do not require an
 installed Claude binary on Windows. Native executable resolution has separate component coverage.
 The setup-fallback regression uses a real local listener to verify reuse and port release,
+plus preservation of server-side search and unrelated permission denies,
 with a stubbed native child and no upstream inference.
 `test_ug_claude_relayed.py` also covers a managed static catalog containing the existing
 subscription-relay MPS (Haiku 5.5) and `system.ai.glm-5-3-flash`: startup validation must accept
