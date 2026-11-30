@@ -16,6 +16,8 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
+from ucode import metrics
+
 if TYPE_CHECKING:
     import questionary
 
@@ -751,6 +753,8 @@ def prompt_for_selection(
 
 
 def prompt_yes_no(prompt: str) -> bool:
+    if sys.stdin.isatty():
+        metrics.mark_interactive_wait()
     while True:
         response = console.input(f"{label(prompt)} {muted('(y/n)')} {muted('›')} ").strip().lower()
         if response in {"y", "yes"}:
@@ -762,6 +766,8 @@ def prompt_yes_no(prompt: str) -> bool:
 
 def prompt_yes_no_default(prompt: str, *, default: bool) -> bool:
     """Empty answer or closed stdin (EOF) takes ``default`` (no abort on piped runs)."""
+    if sys.stdin.isatty():
+        metrics.mark_interactive_wait()
     hint = "(Y/n)" if default else "(y/N)"
     while True:
         try:
