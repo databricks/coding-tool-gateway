@@ -94,7 +94,7 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
             f"model: {json.dumps(model)}\n---\n{AGENT_PROMPT}",
             encoding="utf-8",
         )
-    command = subprocess_cross_os.shell_command(hook_argv(config["workspace"]))
+    command = subprocess_cross_os.bash_command(hook_argv(config["workspace"]))
     command += f' --config "${{CLAUDE_PLUGIN_ROOT}}/{CONFIG_FILENAME}"'
     groups = (hooks or {}).setdefault("hooks", {})
     for event in ("SessionStart", "PreToolUse"):
@@ -197,7 +197,7 @@ def hook_output(payload: object, config: dict) -> dict:
         ),
         model_id_mapper=lambda model: model,
     )
-    if route is None:
+    if route is None or not _enabled(config):
         return {}
     session_log.append_decision(
         "cowork",
