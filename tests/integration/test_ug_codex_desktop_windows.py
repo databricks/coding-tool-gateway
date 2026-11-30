@@ -7,6 +7,7 @@ from utils.codex_desktop import (
     MCP_SERVICE,
     SKILL_NAME,
     assert_desktop_skill_mcp_session,
+    click_windows_setup_continue,
     configure_databricks_token_profile,
     finish_windows_readiness_check,
     wait_for_skill_answer,
@@ -68,7 +69,7 @@ def test_ug_codex_desktop_windows_completes_a_gateway_turn(live_session, workspa
         app.mark_setup_phase("banner-wait-start")
         if wait_for_windows_setup(app):
             app.mark_setup_phase("setup-click-start")
-            app.click("ControlType.Button", "Continue")
+            click_windows_setup_continue(app)
         deadline = time.monotonic() + 180
         wait_for_windows_sandbox(app, timeout=max(0, deadline - time.monotonic()))
         app.mark_setup_phase("sandbox-mode-observed")
@@ -158,7 +159,7 @@ def test_ug_codex_desktop_windows_skill_calls_mcp(live_session, workspace):
             app.mark_setup_phase("banner-wait-start")
             if wait_for_windows_setup(app):
                 app.mark_setup_phase("setup-click-start")
-                app.click("ControlType.Button", "Continue")
+                click_windows_setup_continue(app)
             deadline = time.monotonic() + 180
             wait_for_windows_sandbox(app, timeout=max(0, deadline - time.monotonic()))
             app.mark_setup_phase("sandbox-mode-observed")

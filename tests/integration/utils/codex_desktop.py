@@ -1,5 +1,6 @@
 """User-authored skill input and native rollout evidence for the desktop journeys."""
 
+import subprocess
 import time
 import tomllib
 from pathlib import Path
@@ -91,6 +92,33 @@ def wait_for_windows_setup(app, timeout: float = 60) -> bool:
                 f"{app.name}-tree.json", {"waiting_for": ["ControlType.Text", banner], "tree": tree}
             )
             raise AssertionError(f"{app.name} never showed ControlType.Text {banner!r}")
+        time.sleep(2)
+
+
+def click_windows_setup_continue(app, timeout: float = 60) -> None:
+    """Press the banner's Continue, unless the app finished setup itself and dropped the banner."""
+    deadline = time.monotonic() + timeout
+    while True:
+        # The app can run setup on its own and restart; its saved elevated mode is that outcome.
+        if _windows_sandbox_mode(app.session.home) == "elevated":
+            return
+        tree = app.read_tree()
+        if any(row[0] == "ControlType.Button" and "Continue" in row[1:] for row in tree):
+            try:
+                app.click("ControlType.Button", "Continue")
+            except subprocess.TimeoutExpired:
+                raise  # The UI Automation helper stopped responding; that is not this race.
+            except AssertionError:
+                # The app can also finish setup and restart between the tree read and the click.
+                if _windows_sandbox_mode(app.session.home) != "elevated":
+                    raise
+            return
+        if time.monotonic() >= deadline:
+            app.session.record(
+                f"{app.name}-tree.json",
+                {"waiting_for": ["ControlType.Button", "Continue"], "tree": tree},
+            )
+            raise AssertionError(f"{app.name} neither showed setup's Continue nor finished setup")
         time.sleep(2)
 
 
