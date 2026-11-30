@@ -138,10 +138,11 @@ async function applyAutoRouting(
   state: RoutingSyncState,
   change?: 'picked' | 'validated',
 ): Promise<void> {
-  const model = await selectedModel($, auto);
-  // A new verdict or Auto pick retries an update that failed for this model.
-  if (model === state.failedModel && !change) return;
+  let model: string | undefined;
   try {
+    model = await selectedModel($, auto);
+    // A new verdict or Auto pick retries an update that failed for this model.
+    if (model === state.failedModel && !change) return;
     const selected = await autoSelected($, auto);
     const picked = selected && (change === 'picked' || model !== state.model);
     // Choosing Auto is the retry for a failed check, which routes like a pending one.
@@ -1051,7 +1052,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   // The installed smart-router skill already supplies the slash command.
-  registerRoutingLogs(on, options, launchedEnabled, Boolean(auto));
+  registerRoutingLogs(on, options, launchedEnabled, Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
   // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);

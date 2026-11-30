@@ -374,7 +374,7 @@ function explanationSection(
   return children;
 }
 
-export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnabled: boolean, isAuto: boolean): void {
+export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnabled: boolean, canRetryInAuto: boolean): void {
   // The open decision and its request token: a newer open or a logs rerun retires a load.
   let detail: Detail | null = null;
   let validationDetail: RouteValidation | null = null;
@@ -436,7 +436,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         labeledRow(labelWidth, 'Reason: ', Text({ children: [validationReason(validationDetail)] })),
         labeledRow(labelWidth, 'Validation Time: ', Text({ children: [`${(validationDetail.validation_ms / 1000).toFixed(1)}s`] })),
       ];
-      if (isAuto && validationDetail.validation_failed) children.push(Text({ dimColor: true, children: [AUTO_RETRY_HINT] }));
+      if (canRetryInAuto && validationDetail.validation_failed) children.push(Text({ dimColor: true, children: [AUTO_RETRY_HINT] }));
       if (eligible.length || ineligible.length) {
         children.push(Text({ dimColor: true, children: ['Models'] }));
         for (const option of eligible) {

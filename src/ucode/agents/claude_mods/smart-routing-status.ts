@@ -145,6 +145,9 @@ export const registerStatusBand = (on: On, auto?: AutoPicker): void => {
     const pill = enabled
       ? Text({ bold: true, color: 'black', backgroundColor: 'green', children: [' ON '] })
       : Text({ bold: true, color: 'black', backgroundColor: warning ? 'yellow' : 'gray', children: [' OFF '] })
+    const reenable = auto && validation.isModelListUnsupported
+      ? undefined
+      : Text({ dimColor: true, children: [auto ? "— Reenable with Auto in '/model'" : "— Reenable with '/smart-router on'"] })
     const trailer = warning
       ? Text({ color: 'yellow', children: [`${warning} ${LOGS_DETAILS_HINT}`] })
       : enabled
@@ -153,9 +156,7 @@ export const registerStatusBand = (on: On, auto?: AutoPicker): void => {
           italic: true,
           children: ['— ' + (firstPrompt ? 'routing first prompt + subagents' : 'routing subagents')],
         })
-      : auto && validation.isModelListUnsupported
-      ? undefined
-      : Text({ dimColor: true, children: [auto ? "— Reenable with Auto in '/model'" : "— Reenable with '/smart-router on'"] })
+      : reenable
 
     const line = Box({
       flexDirection: 'row',

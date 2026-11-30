@@ -379,8 +379,8 @@ after 11 seconds records a timeout row). Off Auto, a failed result stays quiet a
 again, while an unsupported list shows a plain OFF band. A later Auto pick reuses the saved result,
 or routes until a pending check fails. Choosing Auto after a failed check routes while the check
 reruns (or stays off with no validate command), and reselecting Auto retries.
-`mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto adds the retry
-hint. These control the validation result and
+`mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto with a validate
+command adds the retry hint. These control the validation result and
 the validate command's reply; the live journeys use the real Gateway.
 A fresh Claude process reads a saved custom Auto alias. Its `/context` output verifies the catalog
 window and an explicit compaction preference.
