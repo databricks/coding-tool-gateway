@@ -327,8 +327,14 @@ def test_savings_launch_survives_failed_rate_refresh(native_binary, tmp_path, di
     assert not _cache_path(root / ".ucode").exists()
 
 
-@pytest.mark.parametrize("turn_off", [False, True], ids=["enabled", "off-before-exit"])
-def test_savings_survive_native_exit_and_new_ug_resume_process(native_binary, tmp_path, turn_off):
+@pytest.mark.parametrize(
+    ("turn_off", "idle_days"),
+    [(False, 0), (True, 0), (False, 29), (True, 40)],
+    ids=["enabled", "off-before-exit", "recent", "expired-after-off"],
+)
+def test_savings_survive_native_exit_and_new_ug_resume_process(
+    native_binary, tmp_path, turn_off, idle_days
+):
     root = tmp_path / "session"
     replies = [
         {
@@ -355,6 +361,10 @@ def test_savings_survive_native_exit_and_new_ug_resume_process(native_binary, tm
         assert usage.is_file(), "Native exit removed the session's accounting"
         initial = _recorded_usage(usage, 1, output_tokens=11)
         assert initial["session_id"] == session_id
+        assert initial["start_model"] == initial["first_main_model"] == MAIN_MODEL
+        if idle_days:
+            modified = time.time() - idle_days * 24 * 60 * 60
+            os.utime(usage, (modified, modified))
 
         with SavingsLaunch(
             native_binary, root, transport, api, resume=session_id, model=ROUTABLE_MODELS[0]
@@ -366,13 +376,17 @@ def test_savings_survive_native_exit_and_new_ug_resume_process(native_binary, tm
                 Path(_assert_launch_options(resumed)["savings_usage_dir"]) / f"{session_id}.json"
             )
             assert resumed_usage == usage
-        continued = _recorded_usage(usage, 2, output_tokens=28)
-        assert continued["start_model"] == initial["start_model"] == MAIN_MODEL
-        assert continued["first_main_model"] == initial["first_main_model"] == MAIN_MODEL
+        expired = idle_days > 30
+        continued = _recorded_usage(usage, 1 if expired else 2, output_tokens=17 if expired else 28)
+        baseline = ROUTABLE_MODELS[0] if expired else MAIN_MODEL
+        assert continued["start_model"] == continued["first_main_model"] == baseline
         assert continued["first_prompt_seen"] is True
-        assert continued["user_switched"] is True
-        assert sum(entry["usage"]["input_tokens"] for entry in continued["entries"]) == 20
-        assert continued["entries"][0] == initial["entries"][0]
+        assert continued["user_switched"] is (not expired)
+        assert sum(entry["usage"]["input_tokens"] for entry in continued["entries"]) == (
+            13 if expired else 20
+        )
+        if not expired:
+            assert continued["entries"][0] == initial["entries"][0]
         before_fresh = usage.read_bytes()
 
         with SavingsLaunch(native_binary, root, transport, api, model=ROUTABLE_MODELS[0]) as fresh:

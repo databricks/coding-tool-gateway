@@ -2304,5 +2304,8 @@ OFF after an optional savings-flag write is denied, version-aware baseline flags
 and visible toggle confirmations and warnings over cached estimates. The malformed-count
 component matrix runs the real pricer entry point in-process; separate subprocess cases
 retain CLI and snapshot-preservation coverage. Native plugin checks use controlled responses,
-not live model calls. A native plugin timeout records its full output and actual worker/CPU
-allocation, then re-raises the original failure without extending the deadline.
+not live model calls. Snapshot loading preserves totals within the 30-day inactivity window
+and starts new accounting after expiry. Unreadable timestamps leave the snapshot untouched
+and hide savings. Real native exit/resume fixtures cover recent and expired files, including
+expiry after routing OFF. Pytest schedules every native mod test file as a separate case;
+each native invocation retains its 30-second deadline and full timeout diagnostics.

@@ -1136,6 +1136,8 @@ export function register(on: On, options: PluginOptions): void {
 // pre-routing model until a manual switch. See docs/claude-mod.md.
 
 const USAGE_VERSION = 2;
+// Match the idle snapshot cleanup in smart_routing/savings.py.
+const USAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const PRICER_TIMEOUT_MS = 20_000;
 const USAGE_SAVE_TIMEOUT_MS = 5_000;
 const TOKEN_KEYS = [
@@ -1299,6 +1301,14 @@ async function loadUsage($: any, state: SessionUsage): Promise<void> {
     const exists = await $.fs.exists(state.usagePath);
     if (state !== sessionUsage) return;
     if (!exists) {
+      state.canPersist = true;
+      return;
+    }
+    const modified = (await $.fs.stat(state.usagePath)).mtimeMs;
+    const now = await savingsNow($);
+    if (state !== sessionUsage || !Number.isFinite(modified) || now === undefined) return;
+    // Do not restore and refresh totals whose inactivity retention already elapsed.
+    if (modified < now - USAGE_RETENTION_MS) {
       state.canPersist = true;
       return;
     }

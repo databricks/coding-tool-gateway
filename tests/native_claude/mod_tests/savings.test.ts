@@ -58,7 +58,7 @@ test('a denied savings read preserves orchestration, startup and model requests'
   expect((await $.turn.complete({ answer: 'done' })).text).toBe('done');
 });
 
-type SavedUsageFile = 'missing' | 'unreadable' | 'malformed' | 'unsupported' | 'invalid_entry' | 'mismatched_session';
+type SavedUsageFile = 'missing' | 'unreadable' | 'unreadable_metadata' | 'unknown_mtime' | 'malformed' | 'unsupported' | 'invalid_entry' | 'mismatched_session';
 type SavingsFixture = {
   incompleteUsage?: boolean;
   pendingSteps?: number;
@@ -66,6 +66,7 @@ type SavingsFixture = {
   legacyChild?: boolean;
   legacySession?: boolean;
   usageFile?: SavedUsageFile;
+  usageAgeMs?: number;
   invalidSavedUsage?: Record<string, unknown>;
   launchOptions?: Record<string, unknown>;
   selectedModel?: string;
@@ -113,6 +114,13 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     return { value: undefined };
   });
   on('fs.exists', (_, e) => ({ value: files.has(e.path) || (e.path === initialPath && usageFile !== 'missing') }));
+  on('fs.stat', (_, e) => {
+    if (e.path === initialPath && usageFile === 'unreadable_metadata') return { deny: 'usage metadata unavailable' };
+    return { value: {
+      kind: 'file', size: 1, isLink: false,
+      mtimeMs: usageFile === 'unknown_mtime' ? NaN : clock.now() - (files.has(e.path) ? 0 : fixture.usageAgeMs ?? 0),
+    } };
+  });
   on('fs.read', (_, e) => {
     if (e.path === '/session/env.validation.json') return { value: JSON.stringify(state.startupVerdict) };
     if (e.path === '/session/env.json') {
@@ -216,7 +224,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
   await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
   const row = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} });
   await clock.advance(1);
-  expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(!incompleteUsage && !pendingSteps && !legacyBaseline && !legacyChild && !legacySession && usageFile === undefined && invalidSavedUsage === undefined);
+  expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(!incompleteUsage && !pendingSteps && !legacyBaseline && !legacyChild && !legacySession && usageFile === undefined && invalidSavedUsage === undefined && (fixture.usageAgeMs ?? 0) < 30 * 24 * 60 * 60 * 1000);
   return { state, clock, row, env, files };
 }
 
@@ -917,7 +925,7 @@ test('renders without an estimate do not read savings controls', { options }, as
 });
 
 
-for (const usageFile of ['unreadable', 'malformed', 'unsupported', 'invalid_entry', 'mismatched_session'] as const) {
+for (const usageFile of ['unreadable', 'unreadable_metadata', 'unknown_mtime', 'malformed', 'unsupported', 'invalid_entry', 'mismatched_session'] as const) {
   test('an ' + usageFile + ' usage snapshot is retained while ordinary requests complete', { options }, async ($, on) => {
     const { state, clock, row } = await savingsRow($, on, { usageFile });
     await $.prompt.submit({ text: 'Continue this session.' });
@@ -961,6 +969,25 @@ for (const snapshot of [
     await $.prompt.submit({ text: 'Continue the saved session.' });
     await clock.advance(1);
     expect(JSON.stringify(state.usage.entries)).toBe(entries);
+    expect(state.usage.incomplete_usage).toBe(false);
+  });
+}
+
+for (const idleDays of [29, 40]) {
+  test(`a snapshot idle for ${idleDays} days restores only unexpired accounting`, { options }, async ($, on) => {
+    const expired = idleDays > 30;
+    const { state, clock } = await savingsRow($, on, {
+      usageAgeMs: idleDays * 24 * 60 * 60 * 1000, selectedModel: 'claude-sonnet-4-6',
+    });
+    await $.prompt.submit({ text: 'Continue after an idle period.' });
+    await $.turn.step({ turnId: 'after-idle', index: 0, messageCount: 1, model: state.selectedModel }).next();
+    await $.turn.complete({ answer: 'done', isAborted: false });
+    await clock.advance(1);
+    expect(state.usage.start_model).toBe(expired ? state.selectedModel : 'claude-opus-4-8');
+    expect(state.usage.first_main_model).toBe(expired ? state.selectedModel : 'claude-opus-4-8');
+    expect(state.usage.user_switched).toBe(!expired);
+    expect(state.usage.entries.length).toBe(expired ? 1 : 2);
+    expect(state.usage.entries.reduce((sum: number, entry: any) => sum + entry.usage.input_tokens, 0)).toBe(expired ? 1 : 101);
     expect(state.usage.incomplete_usage).toBe(false);
   });
 }

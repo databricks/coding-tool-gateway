@@ -66,7 +66,17 @@ def _recorded_usage(path: Path, entry_count: int, *, output_tokens: int = 0) -> 
     pytest.fail(f"savings did not record {entry_count} entries: {recorded}")
 
 
-def test_mod_validation_and_event_forwarding(native_binary, tmp_path):
+_MOD_TEST_ROOT = Path(__file__).with_name("mod_tests")
+
+
+@pytest.mark.parametrize(
+    "test_file",
+    sorted(
+        path for path in _MOD_TEST_ROOT.rglob("*") if path.name.endswith((".test.ts", ".test.tsx"))
+    ),
+    ids=lambda path: str(path.relative_to(_MOD_TEST_ROOT)),
+)
+def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file):
     path = tmp_path / "plugin"
     _write_routed_claude_plugin(path, [])
     manifest = path / ".claude-plugin/plugin.json"
@@ -77,7 +87,10 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path):
         "route-subagent-mod",
     ]
     manifest.write_text(json.dumps(doc))
-    shutil.copytree(Path(__file__).with_name("mod_tests"), path / "tests")
+    # The native command runs files serially; let pytest schedule each file separately.
+    test_path = path / "tests" / test_file.relative_to(_MOD_TEST_ROOT)
+    test_path.parent.mkdir(parents=True)
+    shutil.copyfile(test_file, test_path)
     for command in ("validate", "test"):
         started = time.monotonic()
         try:
@@ -97,6 +110,7 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path):
                 json.dumps(
                     {
                         "native_mod_command": command,
+                        "native_mod_test_file": str(test_file.relative_to(_MOD_TEST_ROOT)),
                         "elapsed_seconds": time.monotonic() - started,
                         "worker": os.environ.get("PYTEST_XDIST_WORKER"),
                         "worker_count": os.environ.get("PYTEST_XDIST_WORKER_COUNT"),
