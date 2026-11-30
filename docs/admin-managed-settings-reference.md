@@ -112,10 +112,11 @@ read access and workspace admins manage access, and publishes the references. Ea
 active file. Uploading a replacement and saving replaces that source. Admins can edit a published
 file directly in Workspace. No volume setup is needed.
 
-Unity Gateway reads the files through the CAC file API using the configuring principal's identity.
-The API checks CAC admission and Workspace file read permissions. Existing Workspace references
-supplied through the path-based API require a read grant to that user or installation service
-principal. Volume references are rejected.
+Unity Gateway downloads each referenced file directly through the Workspace API using the
+configuring principal's identity. The user or installation service principal needs Workspace API
+access and read permission on the files. CAC read access alone does not grant file access.
+Existing Workspace references supplied through the path-based API use the same permissions.
+Volume references are rejected.
 
 Every explicit `ug configure --global` reads selected agents' files again, including when the
 CAC and paths are unchanged. Download and parse failures stop before agent settings, saved policy,

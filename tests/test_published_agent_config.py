@@ -640,7 +640,8 @@ class TestRun:
         monkeypatch.setattr(
             "databricks.sdk.WorkspaceClient",
             lambda **kwargs: SimpleNamespace(
-                config=SimpleNamespace(workspace_id="stale"), api_client=SimpleNamespace(do=denied)
+                config=SimpleNamespace(workspace_id="stale"),
+                workspace=SimpleNamespace(download=denied),
             ),
         )
         with pytest.raises(machine.ManagedRunError) as exc:
