@@ -497,6 +497,8 @@ reads the elevated mode saved by the app after success, without writing native s
 depending on the transient success banner, and retains early MCP/setup diagnostics in evidence.
 The wait for setup's app-server restart counts the app's events from launch, because the app
 can start setup itself before the first onboarding click.
+The Windows app runs in a job object, so teardown ends every process it started, including
+ones whose parent already exited, before requiring the app's log capture to finish.
 After setup's app-server restart, a visible readiness error gets one Try again recheck before
 Send. A persistent error fails; this does not resubmit a task or change sandbox permissions.
 Before sending its prompt, the Windows skill journey waits up to 120 seconds for the app's

@@ -13,7 +13,7 @@ import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .harness import process_group_options, stop_process
+from .harness import WindowsJob, process_group_options, stop_process
 
 UIA_CLIENT = Path(__file__).with_name("windows_uia.ps1")
 # How long each screen gets to show the control a step waits for.
@@ -578,8 +578,12 @@ class WindowsApp:
             windows_sandbox_provisioning_snapshot(self.session.home),
         )
         started = time.monotonic()
+        # A child the app starts can outlive its parent, out of taskkill /T's reach, and keep the
+        # app's stdout open; the job lets teardown end every process the app started.
+        self.job = WindowsJob() if os.name == "nt" else None
+        start = self.job.popen if self.job else subprocess.Popen
         # Chromium exposes its web content to UI Automation only when asked.
-        self.proc = subprocess.Popen(
+        self.proc = start(
             [self.executable, "--force-renderer-accessibility"],
             env=self.session.env,
             stdin=subprocess.DEVNULL,
@@ -613,6 +617,8 @@ class WindowsApp:
             )
         except OSError:
             stop_process(self.proc)
+            if self.job:
+                self.job.close()
             self.reader.join(timeout=5)
             raise
         self.timings.append({"action": "uia_spawn", "seconds": time.monotonic() - started})
@@ -627,7 +633,11 @@ class WindowsApp:
             try:
                 self.uia_process.close()
             finally:
-                stop_process(self.proc)
+                try:
+                    stop_process(self.proc)
+                finally:
+                    if self.job:
+                        self.job.close()
             self.reader.join(timeout=5)
             self.session.record(
                 f"{self.name}-uia-stderr.json",
