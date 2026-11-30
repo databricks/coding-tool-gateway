@@ -231,12 +231,6 @@ jobs:
       AGENT: copilot
       TEST_MARKER: anthropic_mps and copilot
       ARTIFACT_NAME: integration-anthropic-mps-copilot-${{ matrix.os }}
-      # The Cowork Desktop tasks run only in the blocking Windows Claude lane.
-      UG_COWORK_DESKTOP: false
-      UG_COWORK_PROVIDER: main.ucode.dont_delete_ci_company_anthropic_mps
-      UG_COWORK_MODEL: claude-haiku-4-5-20251001
-      UG_COWORK_RELAY: false
-      UG_COWORK_MCP: true
       LIVE_SHARD: ''
     steps:
       - *budget-start
