@@ -414,10 +414,14 @@ def test_managed_quota_probe_runs_once_after_gate_without_blocking_e2e():
         assert "managed-quota-diagnostics" not in _integration_jobs()[name]
 
 
-def test_isolated_sessions_disable_antigravity_updates(tmp_path, monkeypatch):
-    monkeypatch.setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("AGY_CLI_DISABLE_AUTO_UPDATE", "true"), ("CODEX_SPARKLE_ENABLED", "false")],
+)
+def test_isolated_sessions_disable_agent_updates(tmp_path, monkeypatch, name, value):
+    monkeypatch.setenv(name, "1")
 
-    assert clean_environment(tmp_path)["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+    assert clean_environment(tmp_path)[name] == value
 
 
 def test_claude_launch_smoke_does_not_inherit_repo_instructions(tmp_path, monkeypatch):
