@@ -624,9 +624,11 @@ class WindowsApp:
             try:
                 self.uia_process.close()
             finally:
-                stop_process(self.proc)
-                if self.job:
-                    self.job.close()
+                try:
+                    stop_process(self.proc)
+                finally:
+                    if self.job:
+                        self.job.close()
             self.reader.join(timeout=5)
             self.session.record(
                 f"{self.name}-uia-stderr.json",
