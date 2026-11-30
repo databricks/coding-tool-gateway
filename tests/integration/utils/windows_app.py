@@ -529,6 +529,7 @@ class WindowsUIAProcess:
                 "target_snapshot_ms",
                 "picker_new_window_count",
                 "picker_refocuses",
+                "picker_focus_wait_ms",
                 "composer_focus_before_wait",
                 "composer_focus_at_first_key",
                 "composer_focus_wait_ms",

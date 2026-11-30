@@ -257,6 +257,7 @@ def test_picker_enter_waits_until_the_picker_holds_keyboard_focus(tmp_path, monk
         assert helper.last_diagnostics["activation"] == "focus"
         helper.request("type", "", "enter")
         assert helper.last_metrics["picker_refocuses"] == 1
+        assert helper.last_metrics["picker_focus_wait_ms"] >= 0
     finally:
         helper.close()
     # The first focus check fails, so the picker is focused again and checked before any key.

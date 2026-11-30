@@ -251,17 +251,22 @@ function Invoke-Action($action, $argsList) {
                 # The app takes focus back while it reloads models after a restart; Enter must reach the picker.
                 $refocusClock = [Diagnostics.Stopwatch]::StartNew()
                 $refocuses = 0
-                while ($true) {
-                    try {
-                        # A window can vanish mid-lookup while the app reloads; poll again.
-                        $current = Find-Target @(Get-Windows) $script:picker[0] $script:picker[1] $false
-                        if ($current -and $current.Current.HasKeyboardFocus) { break }
-                        if ($current) { $current.SetFocus(); $refocuses++ }
-                    } catch [Windows.Automation.ElementNotAvailableException] { }
-                    if ($refocusClock.Elapsed.TotalSeconds -ge 60) { throw 'The model picker did not keep keyboard focus' }
-                    Start-Sleep -Milliseconds 250
+                try {
+                    while ($true) {
+                        try {
+                            # A window can vanish mid-lookup while the app reloads; poll again.
+                            $current = Find-Target @(Get-Windows) $script:picker[0] $script:picker[1] $false
+                            if ($current -and $current.Current.HasKeyboardFocus) { break }
+                            if ($current) { $current.SetFocus(); $refocuses++ }
+                        } catch [Windows.Automation.ElementNotAvailableException] { }
+                        # Python stops waiting for type at 60 s; fail first so this error and its metrics reach the report.
+                        if ($refocusClock.Elapsed.TotalSeconds -ge 45) { throw 'The model picker did not keep keyboard focus' }
+                        Start-Sleep -Milliseconds 250
+                    }
+                } finally {
+                    $script:metrics.picker_refocuses = $refocuses
+                    $script:metrics.picker_focus_wait_ms = $refocusClock.Elapsed.TotalMilliseconds
                 }
-                $script:metrics.picker_refocuses = $refocuses
                 $script:picker = $null
             }
             $focused = $automation::FocusedElement.Current.ProcessId
