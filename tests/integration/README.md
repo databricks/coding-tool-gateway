@@ -469,6 +469,8 @@ and completion token. Windows completes sandbox setup through the visible Contin
 It waits through a missing or partially written config within the same setup deadline, then
 reads the elevated mode saved by the app after success, without writing native settings or
 depending on the transient success banner, and retains early MCP/setup diagnostics in evidence.
+The Windows app runs in a job object, so teardown ends every process it started, including
+ones whose parent already exited, before requiring the app's log capture to finish.
 After setup's app-server restart, a visible readiness error gets one Try again recheck before
 Send. A persistent error fails; this does not resubmit a task or change sandbox permissions.
 Both platforms wait for the typed draft, click Send, and require the user prompt in the native
