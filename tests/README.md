@@ -1,5 +1,14 @@
 # Test suites and user journeys
 
+CUJ4 covers Codex's native Auto row appearing first, main-model and reasoning-effort
+choices, and completed gateway inference on the selected model and effort. This live
+journey has not been run locally.
+`test_codex_metadata.py` enables Auto in the existing interposer wire harness to cover
+interrupt/reopen and effort cancellation, Shift+Tab collaboration updates, synthetic-ID
+sanitization, model/effort saves, rejected-update rollback, validation-denied activation,
+and manual-model feedback cancellation and delivery monitoring. These component checks
+do not exercise a real TUI or contact the gateway.
+
 `test_ci_live_contract.py` checks draft and ready scheduling, conversion cancellation,
 unchanged fork and merge-group conditions, security-gate dependencies, and the required
 `e2e` rollup's response to passing, failed, skipped, and cancelled results. These are
@@ -440,6 +449,13 @@ OpenCode or Kilo behavior.
 model and check the installed version: the exact error messages, Kilo's configure hint and Kilo
 ignoring `opencode_default_model`. The installed version is patched on each wrapper module, so these
 are component checks and do not establish live OpenCode or Kilo behavior.
+
+`test_opencode_family_write.py` covers how both agents write their config file and `mcp` table:
+the tool name and keys recorded as managed, the one state save, when a token is fetched, the
+backup, the stale provider list (OpenCode also removes `databricks-openai`, Kilo does not), and
+the MCP writers' return values and untouched files. The version, token, state and path names are
+patched on each wrapper module, so these are component checks and do not establish live
+OpenCode or Kilo behavior.
 
 `ug configure --global` (machine-wide settings only) is covered by unit/component checks:
 `TestConfigureScopeFlags` in `test_cli.py` (the flag lasts one run, per-user-only agents are
@@ -1297,8 +1313,10 @@ Codex decisions carry the same request metadata. These use mocked HTTP responses
 `test_claude_pty_replay.py` drives `run_claude_pty` against fake TUIs. One models Claude Code
 2.1.295 and later, which keep a hook-blocked prompt in the input box: `/model` must run as a
 command, and the replay must arrive unchanged after a switch, a switch timeout, or a missing
-quiet window. These are component checks; live first-prompt routing on a pinned Claude Code
-version is not executed here.
+quiet window. Another models Claude Code 2.1.325, which reads 64 or more bytes that arrive
+together as a paste: clearing a long held prompt and typing `/model` must still run as keys,
+also when that fake stops reading partway through the clear. These are component checks; live
+first-prompt routing on a pinned Claude Code version is not executed here.
 
 Codex version tests cover one longer probe after an inconclusive cached result. Supported
 versions can pass that probe; old, unparseable, or repeatedly timed-out versions still fail
@@ -1693,7 +1711,9 @@ the tests only read that native setting. Missing or partial TOML is polled until
 deadline; component checks cover recovery and deadline failure. Windows artifacts retain early MCP/setup diagnostics.
 If a sandbox-readiness error replaces the setup screen or follows the app's setup restart,
 the journey presses its visible Try again control once per screen within that screen's
-deadline; a persistent or repeated error fails. No task is resubmitted.
+deadline; a persistent or repeated error fails. The app can then finish setup without showing
+its banner, so the setup wait also accepts the saved elevated mode; a missing banner alone fails.
+No task is resubmitted.
 Offline submission checks reject assistant echoes, unrelated prompts and non-message events.
 The native MCP approval is answered with Allow once only when the dialog names web_search on
 the expected server with the exact hidden query. Offline checks reject other tools, servers,
@@ -2158,8 +2178,13 @@ and `ug upgrade` is not run against one.
 
 ## Smart Router startup validation
 
-The check runs only with `UG_ROUTE_VALIDATION=1`; launch and mod tests cover the default
-without it (no request, band from the first paint). `test_route_validation.py` covers the background check against a loopback Smart Router, so the real HTTP transport runs: an
+The check runs at every smart-routed Claude and Codex launch, except two. Launches with
+`ISAAC_LAUNCH_MODE=omni` skip both the startup check and the toggle check until Omnigent shows the
+result: the Claude and Codex launch tests check that no request is sent and the toggle check is not
+wired. A `ug codex app-server` launch on POSIX skips the startup check, because exec replaces ug
+before the background check can finish; on Windows ug waits on the app server and the check runs.
+The app-server launch test covers both platforms. `test_route_validation.py` covers the background
+check against a loopback Smart Router, so the real HTTP transport runs: an
 unsupported model list turns routing off for the session. Every other failure turns it off with a
 recorded reason: HTTP errors other than 404, timeouts, unreachable hosts, malformed or unexpected
 responses, and exceptions; a result past the 10 s deadline counts as a timeout, recorded at the
@@ -2173,7 +2198,8 @@ and `test_codex_smart_routing_v2.py` checks the check is wired even when the fir
 Claude's native mod tests cover the band hold, the result handling, the unsupported and
 validation-failed warnings and their one-turn hide, the failed logs row and detail, the 11 s fallback,
 and the two transcript log lines (`Smart Router is off` and the warning) logged only when
-`ISAAC_LAUNCH_MODE=omni`, which Omnigent reads to show routing off.
+`ISAAC_LAUNCH_MODE=omni`, which Omnigent will read to show routing off. ug does not send those
+launches a check yet, so these mod tests drive the result directly.
 The Claude and Codex back-on TUI journeys in `tests/integration/test_ug_smart_routing_hooks.py` check
 the live validate request that turning routing on sends (HTTP 200, `is_supported: true`), and CUJ 4
 checks the live startup request for both agents. These component tests
