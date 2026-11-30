@@ -708,8 +708,8 @@ _PASTE_BODY = "Review this diff:\n+ x = 1"
 _ESCAPED_MARKERS = 'quote <\\pasted_content id="a6aa">x<\\/pasted_content id="a6aa">'
 
 
-def _as_claude_paste(body: str) -> str:
-    return f'\n\n<pasted_content id="a6aa">\n{body}\n</pasted_content id="a6aa">\n'
+def _as_claude_paste(body: str, paste_id: str = "a6aa") -> str:
+    return f'\n\n<pasted_content id="{paste_id}">\n{body}\n</pasted_content id="{paste_id}">\n'
 
 
 class TestPasteMarkersOnReplay:
@@ -730,8 +730,10 @@ class TestPasteMarkersOnReplay:
             _PASTE_BODY,
             "fix this:" + _as_claude_paste(_PASTE_BODY),
             _as_claude_paste("A") + _as_claude_paste("B"),
+            _as_claude_paste(_PASTE_BODY, "a6aa0"),
+            _as_claude_paste(_PASTE_BODY, "zzzz"),
         ],
-        ids=["no_markers", "typed_and_pasted", "two_pastes"],
+        ids=["no_markers", "typed_and_pasted", "two_pastes", "long_id", "non_hex_id"],
     )
     def test_anything_else_is_replayed_unchanged(self, prompt):
         assert claude_pty.unwrap_pasted_prompt(prompt) == prompt

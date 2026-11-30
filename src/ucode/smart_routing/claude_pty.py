@@ -55,10 +55,10 @@ CLEAR_SETTLE_TIMEOUT_S = 1.0
 DEFAULT_COLUMNS = 80
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9._:/\-\[\]]+$")
 _ANSI_RE = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
-# Claude Code 2.1.325 wraps each paste in this marker pair, with one id per session,
-# and escapes any copy inside it.
+# Claude Code wraps each paste in this pair, with one 4 hex id per session, and escapes
+# any copy inside it; its parser requires that id shape, so other markers are not its wrapper.
 _PASTED_PROMPT_RE = re.compile(
-    r'\s*<pasted_content id="(?P<id>[^"]*)">\n?(?P<body>.*?)\n?'
+    r'\s*<pasted_content id="(?P<id>[0-9a-f]{4})">\n?(?P<body>.*?)\n?'
     r'</pasted_content id="(?P=id)">\s*',
     re.DOTALL,
 )
