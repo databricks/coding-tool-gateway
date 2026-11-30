@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -24,6 +25,7 @@ CONFIG_FILENAME = "cowork-routing.json"
 HOOK_COMMAND = "cowork-router-hook"
 PLUGIN_NAME = "ug"
 ROUTE_TIMEOUT_SECONDS = 10.0
+MAX_VALIDATION_SESSIONS = 128
 AGENT_PROMPT = (
     "Complete the delegated assignment using the available tools. Follow the user's "
     "instructions and the parent agent's assignment. Do not delegate to another agent.\n"
@@ -128,7 +130,8 @@ def _validated(config: dict, payload: dict, token: str) -> bool:
         return False
     fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     key = hashlib.sha256(f"{fingerprint}:{session}".encode()).hexdigest()
-    path = config_io.APP_DIR / "cowork-routing-sessions" / f"{key}.json"
+    directory = _cache_directory(config["workspace"], config.get("workspace_id"))
+    path = directory / f"{key}.json"
     verdict = config_io.read_json_safe(path)
     if not verdict:
         verdict = route_validation.validate(
@@ -139,9 +142,38 @@ def _validated(config: dict, payload: dict, token: str) -> bool:
             provider=_provider(config),
         )
         config_io.atomic_write_json(path, verdict)
+        _prune_cache(directory)
         if verdict.get("routing_disabled"):
             session_log.append_route_validation("cowork", session, verdict)
     return verdict.get("routing_disabled") is False
+
+
+def _cache_directory(workspace: str, workspace_id: str | None) -> Path:
+    key = hashlib.sha256(workspace_key(workspace, workspace_id).encode()).hexdigest()
+    return config_io.APP_DIR / "cowork-routing-sessions" / key
+
+
+def _prune_cache(directory: Path) -> None:
+    files = []
+    for path in directory.glob("*.json"):
+        try:
+            files.append((path.stat().st_mtime, path))
+        except FileNotFoundError:
+            continue
+    cutoff = time.time() - session_log.RETENTION_SECONDS
+    for index, (modified, path) in enumerate(sorted(files, reverse=True)):
+        if index >= MAX_VALIDATION_SESSIONS or modified < cutoff:
+            path.unlink(missing_ok=True)
+
+
+def clear_session_cache(workspace: str | None = None, workspace_id: str | None = None) -> None:
+    directory = (
+        _cache_directory(workspace, workspace_id)
+        if workspace is not None
+        else config_io.APP_DIR / "cowork-routing-sessions"
+    )
+    if directory.exists():
+        shutil.rmtree(directory)
 
 
 def hook_output(payload: object, config: dict) -> dict:
@@ -153,7 +185,7 @@ def hook_output(payload: object, config: dict) -> dict:
     if event == "PreToolUse" and not _eligible_spawn(payload, config):
         return {}
     if config["use_pat"]:
-        ensure_pat_bearer(config["workspace"], config["profile"])
+        ensure_pat_bearer(config["profile"])
     token = get_databricks_token(config["workspace"], config["profile"])
     if not _validated(config, payload, token):
         return (

@@ -15,6 +15,7 @@ from ucode.smart_routing import routing, session_log
 
 # Claude Code's subagent-spawn tool (renamed Task -> Agent); match both.
 SPAWN_AGENT_TOOL_NAMES = ("agent", "task")
+CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
 CANARY_PATH = APP_DIR / "claude-smart-routing-canary.json"
 AUDIT_PATH = APP_DIR / "claude-smart-routing-audit.jsonl"
 DECISIONS_PATH = APP_DIR / "claude-smart-routing-decisions.jsonl"
@@ -81,7 +82,7 @@ def routed_agent_slug(model: str) -> str:
     safe = "".join(character if character.isalnum() else "-" for character in readable.lower())
     slug = "-".join(part for part in safe.split("-") if part)
     digest = hashlib.sha256(model.encode()).hexdigest()[:8]
-    return f"ucode-route-{slug[:36]}-{digest}"
+    return f"{CLAUDE_ROUTED_AGENT_PREFIX}{slug[:36]}-{digest}"
 
 
 def record_session_start(payload: dict[str, Any]) -> None:
