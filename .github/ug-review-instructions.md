@@ -36,7 +36,10 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    failure cases and provider/auth/platform combinations rather than exhaustive test matrices.
    For API behavior, extend existing integration/TUI journeys and use their request recorder to
    verify the outgoing request and actual response, including the status and relevant headers or
-   payload fields. Minimize monkeypatch-heavy tests that only assert internal calls; they do not
+   payload fields. When a change combines features such as relayed authentication and Smart
+   Routing, check that an existing end-to-end journey exercises the combined path; isolated
+   tests of each feature do not establish that they work together. Minimize monkeypatch-heavy
+   tests that only assert internal calls; they do not
    establish the API contract. If a change claims downstream attribution or usage correctness, distinguish
    request-header evidence from verification in the actual usage data. State what is unverified.
    For native UI changes, check the real model selector for expected readable names and require
