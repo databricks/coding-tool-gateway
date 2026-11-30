@@ -2780,9 +2780,8 @@ def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners
     assert job.index("uses: databricks/setup-cli@") < job.index(
         "name: Assert Cowork inference through Windows UI Automation"
     )
-    # Every leg runs the inference check first: it completes Desktop's gateway onboarding
-    # on a fresh runner, and the skill task's plugin commands reuse the inference task's
-    # Cowork account directory on the same runner.
+    # Every leg completes gateway onboarding; the skill leg also runs inference so its
+    # plugin commands can reuse the resulting Cowork account directory.
     inference = job.split(
         "      - name: Assert Cowork inference through Windows UI Automation\n", 1
     )[1].split("      - name: ", 1)[0]
@@ -4079,3 +4078,109 @@ def test_session_artifacts_redact_overlapping_and_json_escaped_credentials(tmp_p
     assert json.loads((session.artifacts / "evidence.json").read_text()) == {
         "message": "<redacted> <redacted>"
     }
+
+
+def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
+    job = _integration_jobs()["cowork-inference-staging"]
+    for name in (
+        "Restore staging desktop runtime dependencies",
+        "Restore staging pinned Claude CLI",
+        "Save staging desktop runtime dependencies",
+        "Save staging pinned Claude CLI",
+    ):
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        assert "inputs.ref == ''" in step
+        # The restore/save split matters: plain actions/cache adds an implicit post-job
+        # save, which on PRs would persist whatever the leg resolved.
+        action = "actions/cache/restore@" if name.startswith("Restore") else "actions/cache/save@"
+        assert f"uses: {action}" in step
+    # Save steps are pinned to the exact trusted-main condition; an OR'ed pull_request
+    # arm would let a PR save a cache every later PR restores.
+    for name in ("Save staging desktop runtime dependencies", "Save staging pinned Claude CLI"):
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        cache_id = "staging-runtime-cache" if "runtime" in name else "staging-cli-cache"
+        condition = step.split("        if: ", 1)[1].split("\n", 1)[0]
+        assert condition == (
+            "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' "
+            "&& inputs.ref == '' && steps." + cache_id + ".outputs.cache-hit != 'true' }}"
+        )
+    # Restore and save must share one key and one path, or main saves a cache PRs never
+    # restore, or restore to the wrong place.
+    cache_facts = {}
+    for name in (
+        ("Restore staging desktop runtime dependencies", "runtime"),
+        ("Save staging desktop runtime dependencies", "runtime"),
+        ("Restore staging pinned Claude CLI", "cli"),
+        ("Save staging pinned Claude CLI", "cli"),
+    ):
+        step = job.split(f"      - name: {name[0]}\n", 1)[1].split("      - name: ", 1)[0]
+        cache_facts.setdefault(name[1], []).append(
+            (
+                step.split("key: ", 1)[1].split("\n", 1)[0],
+                step.split("path: ", 1)[1].split("\n", 1)[0],
+            )
+        )
+    for facts in cache_facts.values():
+        assert len(set(facts)) == 1
+    runtime = job.split("      - name: Restore staging desktop runtime dependencies\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "hashFiles('pyproject.toml', 'uv.lock')" in runtime
+    # The cached venv must match uv.lock, not a fresh resolution of the pyproject ranges.
+    install = job.split("      - name: Install staging desktop runtime dependencies\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "uv export --frozen" in install
+    # The pinned CLI version has one source: the workflow's repo-level CLAUDE_VERSION.
+    # Reject any hardcoded spec or cache directory, not just this version's literal.
+    assert not re.search(r"claude-code@\d", job)
+    assert not re.search(r"cowork-claude-\d", job)
+    assert "cowork-claude-${{ env.CLAUDE_VERSION }}" in job
+    dependencies = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/install-dependencies.ps1"
+    ).read_text()
+    assert not re.search(r"claude-code@\d", dependencies)
+    assert not re.search(r"cowork-claude-\d", dependencies)
+    # An unset CLAUDE_VERSION must fail loudly, not let npm resolve latest.
+    assert "CLAUDE_VERSION is required" in dependencies
+    assert "$env:CLAUDE_VERSION" in dependencies
+    assert "--no-deps" in dependencies
+    # The splatted arg list must stay an array: a bare if unrolls @('--no-deps') to a
+    # string, and splatting a string passes its characters, so pip sees '-'.
+    assert "$pipArgs = @(if ($CachedDependencies)" in dependencies
+    assert job.index("name: Save staging desktop runtime dependencies") < job.index(
+        "name: Install Claude Desktop and the checkout"
+    )
+    setup = job.split("      - name: Install Claude Desktop and the checkout\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "Start-Job" in setup
+    assert "install-dependencies.ps1 -CachedDependencies" in setup
+    assert "Receive-Job" in setup
+    assert "download-desktop.ps1" in setup
+
+
+def test_staging_cowork_onboards_each_leg_without_repeating_inference():
+    job = _integration_jobs()["cowork-inference-staging"]
+    assert "if ($env:UG_COWORK_TASK -ne 'skill') { $inferenceArgs += '-OnboardingOnly' }" in job
+    inference = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/test-inference.ps1"
+    ).read_text()
+    assert "[switch]$OnboardingOnly" in inference
+    assert "if ($OnboardingOnly) {" in inference
+    assert inference.index("$report.coworkActivated = $true") < inference.index(
+        "if ($OnboardingOnly) {"
+    )
+    assert inference.index("if ($OnboardingOnly) {") < inference.index(
+        "$report.responseAsserted = $true"
+    )
+    # Onboarding-only legs must let Desktop persist the completed first-launch flow
+    # before the finally block force-kills it; test-task cannot clear a welcome screen.
+    branches = inference.split("if ($OnboardingOnly) {", 1)[1]
+    onboarding, full_inference = branches.split("} else {", 1)
+    assert "Write your prompt to Claude" in onboarding
+    assert "$report.onboardingCompleted = $true" in onboarding
+    full_inference = full_inference.split("\n} catch {", 1)[0]
+    assert "Test-CoworkVmReady" in full_inference
+    assert "if ($report.responseAsserted -and $report.vmReady) { break }" in full_inference
+    assert "if (-not $report.vmReady) { throw" in full_inference
