@@ -156,14 +156,9 @@ class CodexAutoPicker:
                     effort = self.settings.get("effort")
                     self.effort_before_auto = CapturedEffort(effort)
                     if effort is None:
-                        # thread/settings/update treats a null effort as "no change" (the
-                        # public protocol cannot clear a thread effort override), so an
-                        # unset real effort must never receive the placeholder instead
-                        # of relying on a later restore.
+                        # null effort means "no change", so an unset effort must never
+                        # get the placeholder; a collaboration mode would apply it too.
                         params.pop("effort", None)
-                        # A complete collaboration mode takes precedence over the
-                        # top-level effort and its settings carry the thread's
-                        # effective effort, so clear the placeholder there too.
                         settings["reasoning_effort"] = None
         # Native /model also saves defaults. Never persist the synthetic menu ID.
         edits = params.get("edits", []) if method == "config/batchWrite" else []
@@ -303,6 +298,12 @@ class CodexAutoPicker:
         if choice and "error" in message:
             self.busy = False
             self.default_selection = None
+            captured = choice[1] if isinstance(choice[1], CapturedEffort) else None
+            if captured is not None and captured.effort is not None:
+                # The failed save leaves the placeholder the reselect applied upstream.
+                task = asyncio.create_task(self.undo_placeholder(captured))
+                self.upload_tasks.add(task)
+                task.add_done_callback(self.upload_tasks.discard)
             choice = None
         if choice and choice[0] != AUTO_MODEL and choice[1] is None and self.busy:
             # Enter saves its effort in a later batch write; the session shortcut sends it here.
@@ -345,21 +346,32 @@ class CodexAutoPicker:
         except (OSError, RuntimeError, ConnectionClosed):
             pass
 
+    async def undo_placeholder(self, captured: CapturedEffort) -> None:
+        """Undo the placeholder a failed reselect save left applied on the thread."""
+        try:
+            await self.request(
+                "thread/settings/update",
+                {"threadId": self.thread_id, "effort": captured.effort},
+            )
+            self.settings["effort"] = captured.effort
+        except (OSError, RuntimeError, ValueError, TimeoutError, KeyError):
+            # Keep reporting the placeholder the thread still runs on.
+            pass
+
     async def choose(self, choice: tuple[str, str | CapturedEffort | None]) -> None:
         selection, requested_effort = choice
-        if isinstance(requested_effort, CapturedEffort):
-            # For Auto, a captured effort is the real one its placeholder replaced upstream.
-            real_effort = requested_effort.effort
-        elif isinstance(requested_effort, str):
-            real_effort = requested_effort
-        else:
-            real_effort = None
+        # For Auto, a captured effort is the real one its placeholder replaced upstream.
+        real_effort = (
+            requested_effort.effort
+            if isinstance(requested_effort, CapturedEffort)
+            else requested_effort
+        )
         # Only a captured set effort was displaced by the placeholder and needs
         # restoring; an unset one never received the placeholder (see before_tui).
         restore = (
             selection == AUTO_MODEL
             and isinstance(requested_effort, CapturedEffort)
-            and requested_effort.effort is not None
+            and real_effort is not None
         )
         old_settings = {**self.settings, **({"effort": real_effort} if restore else {})}
         old_controls = None
@@ -367,6 +379,7 @@ class CodexAutoPicker:
         try:
             old_controls = json.loads(await asyncio.to_thread(self.router.controls.read_text))
             if not isinstance(old_controls, dict):
+                old_controls = None
                 raise ValueError("Invalid Smart Router session controls.")
             if restore:
                 await self.request(
@@ -516,6 +529,18 @@ class CodexAutoPicker:
                             "model": old_settings["model"],
                             "effort": old_settings.get("effort"),
                         },
+                    )
+                    restored = True
+                except (OSError, RuntimeError, ValueError, TimeoutError, KeyError) as rollback:
+                    message += f" Could not restore the previous selection: {rollback}"
+            elif restore and not restored:
+                # The controls read or validation failed before the placeholder
+                # restore could run; undo the placeholder even though no routing
+                # state can be rolled back.
+                try:
+                    await self.request(
+                        "thread/settings/update",
+                        {"threadId": self.thread_id, "effort": old_settings.get("effort")},
                     )
                     restored = True
                 except (OSError, RuntimeError, ValueError, TimeoutError, KeyError) as rollback:
