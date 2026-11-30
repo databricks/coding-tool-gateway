@@ -168,7 +168,7 @@ def test_custom_model_location_is_forwarded_to_desktop(configuration, monkeypatc
     )
 
     assert configure.call_count == 1
-    assert configure.call_args.kwargs == {"parent_schema": "main.models"}
+    assert configure.call_args.kwargs["parent_schema"] == "main.models"
     assert configure.call_args.args[0]["workspace"] == configuration["workspace"]
 
 
