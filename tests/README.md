@@ -1090,12 +1090,15 @@ complete profile assertion includes its existing metadata/reader MCP registratio
 The custom-service lifecycle exercises `--model-location` reaching Desktop for selected
 agents; component checks cover both single-agent and selected-agent configure paths.
 
-Model-source tests require Desktop profiles to preserve discovered IDs, including OSS
-aliases and names that Desktop may reject. Static lists use Claude Code's alias format
-only when the gateway advertises that exact alias; unavailable aliases retain the original
-ID. Other advertised services are not added to the admin's list. Tests preserve ordering,
-duplicates, labels, and input lists. Component checks do not verify which model backs a
-service or establish live inference; the native Desktop app owns model-name validation.
+Model-source component tests cover verified Desktop-safe v2 aliases for GPT, OSS, and custom
+services across fixed inventories, static allowlists, schemas, and providers on simulated
+macOS, Windows, and Linux. Static lists use only advertised aliases and cannot gain models
+outside the allowlist. Older backends retain the hosted non-Claude filter. Tests preserve
+ordering, duplicates, labels, input lists, and disabled live discovery. Shared decoder tests
+pin the backend's wire format and reject invalid payloads/checksums. These checks do not
+establish native inference or prove which model backs a service.
+`test_cowork_session_evidence.py` also rejects missing or mismatched response model IDs for
+explicit-model native file/skill tasks, including successful tasks that silently used Claude.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
 routing IDs and order/duplicates, and readable fallback labels for missing/empty names

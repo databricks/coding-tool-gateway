@@ -70,6 +70,30 @@ def evidence():
     return records, task
 
 
+@pytest.mark.parametrize("model", ["system.ai.gpt-6-luna", "gpt-6-luna"])
+def test_completed_tool_task_requires_requested_response_model(evidence, model):
+    records, task = evidence
+    task["expectedModel"] = "system.ai.gpt-6-luna"
+    for record in records:
+        if record["message"]["role"] == "assistant":
+            record["message"]["model"] = model
+    result = evaluate(records, task)
+    assert result["status"] == "passed"
+    assert result["assistantModels"] == [model, model]
+
+
+@pytest.mark.parametrize("model", [None, "claude-haiku-4-5", "system.ai.glm-5-2"])
+def test_completed_tool_task_rejects_silent_model_fallback(evidence, model):
+    records, task = evidence
+    task["expectedModel"] = "system.ai.gpt-6-luna"
+    for record in records:
+        if record["message"]["role"] == "assistant":
+            record["message"]["model"] = model
+    result = evaluate(records, task)
+    assert result["status"] == "failed"
+    assert result["assistantModels"] == [model, model]
+
+
 @pytest.mark.parametrize("capability", ["file", "skill"])
 def test_requires_completed_native_file_and_skill_results(evidence, capability):
     records, task = evidence

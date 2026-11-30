@@ -186,7 +186,8 @@ def test_custom_model_location_replaces_default_desktop_inventory(
     monkeypatch.setattr(desktop_setup, "get_databricks_token", lambda *a: "component-token")
     model = "anthropic-aigw-67165bde-main.default.leelly"
 
-    def catalog(workspace, token, *, provider=None, parent_schema=None):
+    def catalog(workspace, token, *, provider=None, parent_schema=None, alias_version=None):
+        assert alias_version == "2"
         if parent_schema == "main.default":
             return AnthropicModelCatalog([model], {model: "Leelly"})
         return AnthropicModelCatalog(["system.ai.claude-haiku-4-5"], {})

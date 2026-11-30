@@ -47,6 +47,7 @@ from ucode.constants import (
     AGENT_CODEX,
     AGENT_COPILOT,
     AGENT_VSCODE,
+    ANTHROPIC_MODEL_ALIAS_VERSION_HEADER,
     API_ANTHROPIC_MESSAGES,
     API_GEMINI_GENERATE_CONTENT,
     API_OPENAI_RESPONSES,
@@ -4464,6 +4465,7 @@ def _get_anthropic_models_json(
     *,
     parent_schema: str | None = None,
     provider: str | None = None,
+    alias_version: str | None = None,
 ) -> tuple[dict | list | None, str | None]:
     origin = workspace_origin(workspace)
     headers = None
@@ -4471,6 +4473,8 @@ def _get_anthropic_models_json(
         headers = {MODEL_PROVIDER_SERVICE_HEADER: provider}
     elif parent_schema is not None:
         headers = {MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
+    if alias_version is not None:
+        headers = {**(headers or {}), ANTHROPIC_MODEL_ALIAS_VERSION_HEADER: alias_version}
     return _http_get_json(
         f"{origin}{ANTHROPIC_MODELS_PATH}?limit=1000",
         token,
@@ -4503,6 +4507,7 @@ def list_anthropic_model_catalog(
     *,
     parent_schema: str | None = None,
     provider: str | None = None,
+    alias_version: str | None = None,
 ) -> AnthropicModelCatalog:
     """Return advertised Anthropic model ids and their optional display metadata."""
     payload, reason = _get_anthropic_models_json(
@@ -4510,6 +4515,7 @@ def list_anthropic_model_catalog(
         token,
         parent_schema=parent_schema,
         provider=provider,
+        **({"alias_version": alias_version} if alias_version is not None else {}),
     )
     if payload is None:
         return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)

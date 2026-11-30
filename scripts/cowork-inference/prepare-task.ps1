@@ -44,6 +44,7 @@ function New-CoworkTask {
         expected = "$Capability-proof-" + [Guid]::NewGuid().ToString('N').Substring(0, 12)
         prompt = $fixture.prompts.$Capability
     }
+    if ($env:UG_COWORK_VERIFY_MODEL) { $task.expectedModel = $env:UG_COWORK_VERIFY_MODEL }
     $evidence = $EvidenceDirectory
     $previousConfigDirectory = $env:CLAUDE_CONFIG_DIR
     try {

@@ -14,6 +14,12 @@ never deleted, whatever their record.
 
 Collection started 2026-11-21.
 
+AIGTWY-5758 development checks (2026-11-30):
+
+- `test_desktop_setup.py::test_desktop_safe_models_preserve_configured_source`: test bug; new cases used incorrect state keys for schema/provider selection. Corrected the fixture input.
+- `test_desktop_setup.py` catalog argument assertions: change detector; Desktop now requests alias version 2 while resolving its fixed inventory. Updated expected arguments and the scoped catalog test double.
+- `test_desktop_configure_cli.py::test_custom_model_location_replaces_default_desktop_inventory`: change detector; its catalog test double now accepts and checks alias negotiation. Existing profile and model-source assertions remain intact.
+
 | date | test | kind | PR | what changed |
 |---|---|---|---|---|
 | 2026-11-21 | `tests/test_smart_router_feedback.py::test_native_rejects_unbound_sessions` | test bug | #1823 | parametrize id built from `uuid4()` broke pytest-xdist collection; now a fixed id |

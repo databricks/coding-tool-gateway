@@ -52,6 +52,10 @@ journey on older clients declines the upgrade and requires the same launch to wa
 and complete native child work without routing or an extra flag. The app-server protocol
 journey retains its known-old-client fallback without an interactive prompt.
 
+Desktop-safe v2 alias component coverage is described in `../README.md`. It retains a fixed
+Desktop inventory with live discovery disabled. Native GPT/OSS inference and parent/child
+model correlation require the real Desktop runner checks; component passes do not establish them.
+
 CUJ7's `test_ug_claude_saved_provider_smart_routing` and
 `test_ug_codex_saved_provider_smart_routing` configure a saved provider in the unmanaged
 workspace and launch the native TUI with `--enable-smart-routing`. They require a completed

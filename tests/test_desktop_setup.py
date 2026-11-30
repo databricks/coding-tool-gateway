@@ -1,5 +1,6 @@
 """Configure-only orchestration with real temporary Desktop profile files."""
 
+import hashlib
 import json
 import os
 import stat
@@ -15,7 +16,10 @@ from ucode import state as state_store
 from ucode.agents.desktop import claude as claude_desktop
 from ucode.agents.desktop import claude_config as desktop_config
 from ucode.agents.desktop import setup as desktop_setup
-from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
+from ucode.constants import (
+    MODEL_PROVIDER_SERVICE_HEADER,
+    MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+)
 from ucode.databricks import AnthropicModelCatalog
 
 
@@ -65,6 +69,50 @@ def desktop(request, monkeypatch, tmp_path):
 def configured_profile(directory):
     metadata = json.loads((directory / "_meta.json").read_text())
     return json.loads((directory / f"{metadata['appliedId']}.json").read_text())
+
+
+def desktop_alias(model):
+    raw = model.encode("utf-8")
+    checksum = "".join(f"{byte:03d}" for byte in hashlib.sha256(raw).digest()[:4])
+    payload = "".join(f"{byte:03d}" for byte in raw)
+    return f"anthropic-aigw-v2-{checksum}-{payload}"
+
+
+@pytest.mark.parametrize("source", ["discovery", "static", "schema", "provider"])
+def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, source):
+    models = ["system.ai.gpt-5", "system.ai.glm-5-2", "gpt_catalog.models.claude-sonnet-1"]
+    aliases = [desktop_alias(model) for model in models]
+    calls = []
+
+    def catalog(workspace, token, **kwargs):
+        calls.append(kwargs)
+        return AnthropicModelCatalog(aliases, dict(zip(aliases, models, strict=True)))
+
+    monkeypatch.setattr(desktop_setup, "list_anthropic_model_catalog", catalog)
+    state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
+    if source == "static":
+        state["claude_static_models"] = models[:2]
+    elif source == "schema":
+        state["model_locations"] = {"claude": "main.models"}
+    elif source == "provider":
+        state["provider_services"] = {"claude": "main.models.provider"}
+
+    desktop_setup.configure_claude_desktop(state)
+
+    profile = configured_profile(desktop)
+    expected = aliases[:2] if source == "static" else aliases
+    assert [model["name"] for model in profile["inferenceModels"]] == expected
+    assert profile["modelDiscoveryEnabled"] is False
+    assert all(call["alias_version"] == "2" for call in calls)
+    if source == "schema":
+        assert (
+            profile["inferenceCustomHeaders"][MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.models"
+        )
+    elif source == "provider":
+        assert (
+            profile["inferenceCustomHeaders"][MODEL_PROVIDER_SERVICE_HEADER]
+            == "main.models.provider"
+        )
 
 
 def test_configure_uses_claude_catalog_and_absolute_helper(desktop, tmp_path, capsys):
@@ -400,7 +448,8 @@ def test_static_custom_models_use_only_advertised_gateway_aliases(desktop, monke
     alias = "anthropic-aigw-42886d28-main.models.custom"
     calls = []
 
-    def catalog(workspace, token, *, provider=None, parent_schema=None):
+    def catalog(workspace, token, *, provider=None, parent_schema=None, alias_version=None):
+        assert alias_version == "2"
         calls.append((provider, parent_schema))
         if parent_schema == "main.models":
             return AnthropicModelCatalog(
@@ -581,9 +630,13 @@ def test_managed_static_catalog_keeps_models_missing_from_discovery(desktop, mon
         (
             "https://workspace.example",
             "component-token",
-            {"provider": None, "parent_schema": None},
+            {"provider": None, "parent_schema": None, "alias_version": "2"},
         ),
-        ("https://workspace.example", "component-token", {"parent_schema": "main.models"}),
+        (
+            "https://workspace.example",
+            "component-token",
+            {"parent_schema": "main.models", "alias_version": "2"},
+        ),
     ]
     profile = configured_profile(desktop)
     assert profile["inferenceModels"] == [
@@ -763,7 +816,7 @@ def test_discovery_and_native_headers_use_same_source(desktop, monkeypatch, pare
         (
             "https://workspace.example",
             "component-token",
-            {"provider": expected_provider, "parent_schema": parent},
+            {"provider": expected_provider, "parent_schema": parent, "alias_version": "2"},
         )
     ]
     headers = configured_profile(desktop)["inferenceCustomHeaders"]

@@ -49,6 +49,28 @@ def test_gateway_model_unwrap_leaves_other_ids_unchanged(model):
     assert routing.unwrap_anthropic_gateway_model(model) == model
 
 
+@pytest.mark.parametrize("suffix", ["", "[1m]"])
+def test_gateway_desktop_alias_matches_backend_wire_format(suffix):
+    alias = "anthropic-aigw-v2-058130164236-115121115116101109046097105046103112116045053"
+    assert routing.unwrap_anthropic_gateway_model(alias + suffix) == "system.ai.gpt-5" + suffix
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [
+        "anthropic-aigw-v2-058130164236-",
+        "anthropic-aigw-v2-058130164236-1",
+        "anthropic-aigw-v2-058130164236-999",
+        "anthropic-aigw-v2-058130164236-255",
+        "anthropic-aigw-v2-058130164236-103112116",
+        "anthropic-aigw-v2-058130164236-abc",
+        "anthropic-aigw-v3-058130164236-103112116",
+    ],
+)
+def test_gateway_desktop_alias_preserves_malformed_or_unverified_ids(alias):
+    assert routing.unwrap_anthropic_gateway_model(alias) == alias
+
+
 @pytest.mark.parametrize(
     ("tool_name", "expected"),
     [("Agent", True), ("Task", True), (" task ", True), ("Bash", False), (None, False)],
