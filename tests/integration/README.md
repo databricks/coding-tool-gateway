@@ -2,7 +2,8 @@
 
 The Windows Cowork hosted-model lane also runs `test-task.ps1 -Capability routing`
 and its `-RoutingDisabled` control, with Sonnet 4.6 selected through the native picker
-as the parent for both tasks. Setup enables/disables routing through the installed
+as the parent for both tasks. The picker scrolls offscreen model options into view
+before activation. Setup enables/disables routing through the installed
 `ug cowork-smart-routing` command, and tasks run through the real Desktop UI. A child
 must read a hidden file and return its value. Enabled evidence correlates each recorded
 classifier decision's assignment digest and tool-use ID with native completion receipts
