@@ -158,7 +158,7 @@ class TestCopilotModelsCheck:
 
         assert check is not None
         assert check.status == "ok"
-        assert check.detail == "2 models (1 dbx-anthropic, 1 dbx-responses)"
+        assert check.detail == "2 models (1 databricks, 1 databricks-responses)"
 
     def test_counts_the_managed_list_launch_registers(self):
         state = {
@@ -178,7 +178,7 @@ class TestCopilotModelsCheck:
             check = doctor_mod._check_copilot_models()
 
         assert check is not None
-        assert check.detail == "1 models (1 dbx-responses)"
+        assert check.detail == "1 models (1 databricks-responses)"
 
     def test_warns_when_nothing_is_usable(self):
         state = {"available_tools": ["copilot"], "copilot_catalog": {"models": []}}
@@ -252,13 +252,17 @@ class TestAnthropicEnvCollision:
             monkeypatch.delenv(var, raising=False)
         assert _check_anthropic_env_collision() is None
 
-    def test_warns_when_set(self, monkeypatch):
+    def test_notes_when_set(self, monkeypatch):
         for var in doctor_mod._CLAUDE_TOKEN_ENV_VARS:
             monkeypatch.delenv(var, raising=False)
         monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "secret")
         check = _check_anthropic_env_collision()
-        assert check.status == "warn"
-        assert "ANTHROPIC_AUTH_TOKEN" in check.detail
+        assert check.status == "info"  # advisory: ug blanks it for Claude Code
+        assert check.detail == (
+            "ANTHROPIC_AUTH_TOKEN is set; Claude Code launched via ug ignores it. To use your own "
+            "Databricks token, set DATABRICKS_BEARER or run `ug configure --profile <name> "
+            "--use-pat` (re-run `ug configure` if bare `claude` still fails with a 401)"
+        )
         # Advisory only — no auto-fix for a parent shell's env.
         assert check.suggestion is None
 

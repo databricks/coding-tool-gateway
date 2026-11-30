@@ -117,6 +117,11 @@ def message_text(content):
     )
 
 
+def _answer_matches(task, answer):
+    """task.value=None accepts any nonempty final answer."""
+    return bool(answer.strip()) and (task.value is None or task.value in answer)
+
+
 @dataclass
 class CompletedTurn:
     session_id: str
@@ -190,7 +195,7 @@ class ClaudeCujHelper(BaseCujHelper):
         last = responses[-1]
         answer = message_text(last.get("content"))
         if (
-            task.value not in answer
+            not _answer_matches(task, answer)
             or not last.get("id")
             or any(part.get("type") == "tool_use" for part in last.get("content", []))
             or last.get("stop_reason") not in (None, "end_turn", "stop_sequence")
@@ -275,7 +280,7 @@ class CodexCujHelper(BaseCujHelper):
         if not prompt_sources or not target_turn or started_turn != target_turn or answer is None:
             return None
         models = contexts.get(target_turn)
-        if task.value not in answer or not models:
+        if not _answer_matches(task, answer) or not models:
             return None
         assert all(models), "Missing native turn model metadata"
         return CompletedTurn(meta[0]["id"], target_turn, models, answer)
@@ -291,6 +296,7 @@ def get_cuj_helper(agent):
 
 
 def completed_turn(agent, records, task):
+    """Match a completed turn; task.value=None accepts any nonempty final answer."""
     return get_cuj_helper(agent)._completed_turn(records, task)
 
 
@@ -321,3 +327,88 @@ class SessionEvidence:
 
     def assert_applied(self, task, supported, *, expected):
         return self.observe(task).assert_applied(task, supported, expected=expected)
+
+
+def task_inference_request(requests, agent, prompt, *, after=0):
+    """Match exact task prompts, including Codex child assignment envelopes."""
+    prompts = {prompt}
+    if agent == CLAUDE and after:
+        prompts.add(prompt + "\n")
+    for request in requests:
+        if (
+            request.sequence <= after
+            or request.method != "POST"
+            or request.path != INFERENCE_PATHS[agent]
+        ):
+            continue
+        payload = request.payload
+        entries = payload.get("messages" if agent == CLAUDE else "input", [])
+        tools = payload.get("tools")
+        if agent == CODEX and not tools and isinstance(entries, list):
+            # Responses Lite carries tool definitions in developer input items.
+            tools = next(
+                (
+                    entry.get("tools")
+                    for entry in entries
+                    if isinstance(entry, dict)
+                    and entry.get("type") == "additional_tools"
+                    and entry.get("role") == "developer"
+                ),
+                None,
+            )
+        if not isinstance(tools, list) or not tools:
+            continue
+        if isinstance(entries, str):
+            if entries in prompts:
+                return request
+            continue
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            content = entry.get("content", [])
+            if (
+                agent == CODEX
+                and after
+                and entry.get("type") == "agent_message"
+                and isinstance(entry.get("recipient"), str)
+                and isinstance(content, list)
+            ):
+                # Encrypted Codex child instructions leave only task_name readable.
+                if entry["recipient"].rsplit("/", 1)[-1] in {prompt, prompt + "__sr_on"} and any(
+                    isinstance(part, dict)
+                    and part.get("type") == "encrypted_content"
+                    and isinstance(part.get("encrypted_content"), str)
+                    and part["encrypted_content"]
+                    for part in content
+                ):
+                    return request
+                author = entry.get("author")
+                if isinstance(author, str) and author and entry["recipient"]:
+                    # Match the native envelope exactly so notifications cannot qualify.
+                    assignment = (
+                        f"Message Type: NEW_TASK\nTask name: {entry['recipient']}\n"
+                        f"Sender: {author}\nPayload:\n{prompt}"
+                    )
+                    if any(
+                        isinstance(part, dict)
+                        and part.get("type") == "input_text"
+                        and part.get("text") == assignment
+                        for part in content
+                    ):
+                        return request
+            if entry.get("role") != "user":
+                continue
+            if isinstance(content, str):
+                if content in prompts:
+                    return request
+            elif isinstance(content, list) and any(
+                isinstance(part, dict)
+                and part.get("type") in {"text", "input_text"}
+                and isinstance(part.get("text"), str)
+                and part.get("text") in prompts
+                for part in content
+            ):
+                return request
+    raise AssertionError("No tool-capable inference request contained the exact task prompt")
