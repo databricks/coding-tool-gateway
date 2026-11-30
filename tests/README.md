@@ -1099,6 +1099,8 @@ pin the backend's wire format and reject invalid payloads/checksums. These check
 establish native inference or prove which model backs a service.
 `test_cowork_session_evidence.py` also rejects missing or mismatched response model IDs for
 explicit-model native file/skill tasks, including successful tasks that silently used Claude.
+It recognizes the provider's dotted numeric versions, such as `glm-5.3-flash`, while rejecting
+different versions and variants.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
 routing IDs and order/duplicates, and readable fallback labels for missing/empty names

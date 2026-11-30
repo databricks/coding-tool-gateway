@@ -94,6 +94,28 @@ def test_completed_tool_task_rejects_silent_model_fallback(evidence, model):
     assert result["assistantModels"] == [model, model]
 
 
+@pytest.mark.parametrize(
+    ("model", "status"),
+    [
+        ("glm-5.3-flash", "passed"),
+        ("system.ai.glm-5-3-flash", "passed"),
+        ("glm-5.3", "failed"),
+        ("glm-5.2-flash", "failed"),
+        ("claude-haiku-4-5", "failed"),
+        (None, "failed"),
+    ],
+)
+def test_oss_tool_task_checks_provider_response_model_spelling(evidence, model, status):
+    records, task = evidence
+    task["expectedModel"] = "system.ai.glm-5-3-flash"
+    for record in records:
+        if record["message"]["role"] == "assistant":
+            record["message"]["model"] = model
+    result = evaluate(records, task)
+    assert result["status"] == status
+    assert result["assistantModels"] == [model, model]
+
+
 @pytest.mark.parametrize("capability", ["file", "skill"])
 def test_requires_completed_native_file_and_skill_results(evidence, capability):
     records, task = evidence
