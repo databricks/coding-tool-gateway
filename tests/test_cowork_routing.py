@@ -1,9 +1,12 @@
 """Component coverage for Cowork's real hook, generator and routing transport."""
 
 import copy
+import hashlib
+import io
 import json
 import os
 import shlex
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -407,3 +410,24 @@ def test_hook_cli_outputs_only_json_on_invalid_input(tmp_path):
     )
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) == {}
+
+
+def test_hook_cli_preserves_utf8_assignment_on_windows(configured, tmp_path, monkeypatch, capsys):
+    payload = spawn()
+    assignment = "Read résumé.txt — return 日本語 and 🐈 verbatim."
+    payload["tool_input"]["prompt"] = assignment
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(configured), encoding="utf-8")
+    windows_stdin = io.TextIOWrapper(
+        io.BytesIO(json.dumps(payload, ensure_ascii=False).encode("utf-8")), encoding="cp1252"
+    )
+    monkeypatch.setattr(sys, "stdin", windows_stdin)
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        cli.cowork_router_hook_cmd(path, WORKSPACE, None)
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["hookSpecificOutput"]["updatedInput"]["prompt"] == assignment
+    assert json.loads(requests[0][0].data)["task"]["prompt"] == assignment
+    decision = session_log.read_decisions("cowork", "session")[0]
+    assert decision["prompt"]["sha256"] == hashlib.sha256(assignment.encode("utf-8")).hexdigest()

@@ -37,7 +37,8 @@ function Find-CoworkPlugin {
 }
 
 function New-CoworkTask {
-    param([string]$Capability, [string]$EvidenceDirectory, [bool]$RoutingEnabled = $true)
+    param([string]$Capability, [string]$EvidenceDirectory, [bool]$RoutingEnabled = $true,
+        [string]$RoutingParentModel)
     $fixture = Get-Content -LiteralPath "$PSScriptRoot/task-fixture.json" -Raw | ConvertFrom-Json
     $task = [ordered]@{
         capability = $Capability
@@ -63,7 +64,7 @@ function New-CoworkTask {
                 'Do not delegate further. Wait for the child and copy its final text verbatim as your answer. ' +
                 'You must actually launch a subagent. Do not read the file in the parent.'
             $configuration = Get-Content (Join-Path (Split-Path $evidence -Parent) 'configuration.json') -Raw | ConvertFrom-Json
-            $task.parentModel = $configuration.targetModel
+            $task.parentModel = if ($RoutingParentModel) { $RoutingParentModel } else { $configuration.targetModel }
             $task.routingEnabled = $RoutingEnabled
             $task.routerLogDirectory = Join-Path $env:USERPROFILE '.ucode/smart-router/sessions'
             $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json'
