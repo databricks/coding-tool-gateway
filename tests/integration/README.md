@@ -127,6 +127,7 @@ journey retains its known-old-client fallback without an interactive prompt.
 Desktop-safe v2 alias component coverage is described in `../README.md`. It retains a fixed
 Desktop inventory with live discovery disabled. Native GPT/OSS inference and parent/child
 model correlation require the real Desktop runner checks; component passes do not establish them.
+Native file/skill evidence accepts dotted provider versions while rejecting other model identities.
 
 CUJ7's `test_ug_claude_saved_provider_smart_routing` and
 `test_ug_codex_saved_provider_smart_routing` configure a saved provider in the unmanaged

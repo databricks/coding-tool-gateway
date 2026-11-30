@@ -130,6 +130,12 @@ def matches_task_prompt(records, task):
     )
 
 
+def response_model_identity(model):
+    if not isinstance(model, str) or not model:
+        return None
+    return re.sub(r"(?<=\d)\.(?=\d)", "-", model.removeprefix("system.ai."))
+
+
 def evaluate(records, task):
     paths = posixpath if task.get("platform") == "macos" else ntpath
     messages = [
@@ -153,8 +159,10 @@ def evaluate(records, task):
         assistant_models = [
             message.get("model") for message in messages if message.get("role") == "assistant"
         ]
-        allowed_models = {expected_model, expected_model.removeprefix("system.ai.")}
-        if not assistant_models or any(model not in allowed_models for model in assistant_models):
+        if not assistant_models or any(
+            response_model_identity(model) != response_model_identity(expected_model)
+            for model in assistant_models
+        ):
             return {
                 "status": "failed",
                 "error": "Native assistant model differs from the requested model",
