@@ -157,16 +157,16 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
             "--started",
             "100",
             "--run-started",
-            "238",
+            "237",
             "--ended",
-            "239",
+            "238",
         ],
         text=True,
         capture_output=True,
         check=False,
     )
     assert result.returncode != 0
-    assert "setup 138s > 20s" in result.stdout
+    assert "setup 137s > 20s" in result.stdout
 
 
 def test_job_within_budget_passes(tmp_path):
@@ -351,7 +351,11 @@ def test_every_dynamic_ci_shard_has_a_budget():
     shard_job = jobs["e2e-shards"]
     groups = re.search(r"group: \[([^\]]+)\]", shard_job).group(1).split(", ")
     names = re.findall(r"(?m)^            name: (.+)$", shard_job)
-    assert len(groups) == len(names)
+    # The Windows OpenCode leg runs as two shards of the same name, so only that name
+    # repeats; both shard legs report the one shared budget entry.
+    assert len(set(names)) == len(groups)
+    repeated = {name for name in names if names.count(name) > 1}
+    assert repeated == {"Agent launch tests · OpenCode"}
     expected = {f"{name} · {os_name}" for name in names for os_name in ("Linux", "Windows")}
     assert set(budgets["ci"]["e2e-shards"]) == expected
 
