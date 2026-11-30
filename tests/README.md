@@ -1640,9 +1640,31 @@ ID types, using controlled transport rather than malformed native-Codex output.
 `test_integration_evidence.py` validates native completed-tool
 receipts instead of treating shell output as Codex toggle evidence. These component
 checks do not establish live backend delivery or terminal rendering of prompts/notices.
-New threads receive the native tool at startup. Older resumed threads that never had
-it run the CLI toggle; an off there that needs a reason reports that an updated launch is
-needed, and the skill never restarts the conversation.
+Interactive Codex launchers handle exact selected `$smart-router on|off` commands before
+inference, for both new and resumed root threads. A resumed thread needs no saved dynamic
+tool. The existing native feedback handler collects the reason, validates it, and toggles
+the same session controls. Component cases cover off/off/on, subsequent task forwarding,
+short reasons, cancellation and interruption without submission, and one successful
+submission with the original task and exact reason. Command results are appended through
+The client keeps serving unrelated requests while the feedback prompt is open, so footer
+refreshes do not wait for an answer. Another turn on that thread must wait or cancel.
+the native history API without starting inference or running a shell. Caller-owned tools,
+child sessions, plain text and commands with appended reasons keep their existing paths.
+The native tool and the skill's CLI fallback remain available to other clients and older
+launchers; the latter still cannot collect required native feedback. These checks use
+controlled transport and Isaac subprocess boundaries, not a live terminal or backend.
+
+Manual A/B on 2026-11-30 used the previously used `smart-router-feedback-1118` arclet,
+Codex 0.172.0 and `eng-ml-inference`. An unchanged August conversation without dynamic
+tools reproduced the baseline CLI fallback refusal. The launcher command opened native
+feedback, kept routing on for cancellation and short input, and turned it off after the
+authorized reason; an unrouted native child completed. Turning routing on selected Kimi,
+whose child then failed with backend high-demand errors. The test feedback report stayed
+queued with `reporter_identity_unavailable`. The final dispatch revision also kept its
+footer responsive with the feedback dialog open for eight seconds. A separate final-build
+launch with feedback disabled verified OFF/ON footers, no model turns for commands, and a
+completed gateway task in the same conversation. No second feedback report was submitted.
+These are manual checks, not automated live coverage or proof of feedback delivery.
 `mod_tests/register.test.ts` checks that the mod skips the form there
 only for `off --feedback-collected` and runs the plain CLI off, that a plain off still opens the
 form, whose Submit logs `Smart Router is off` and whose Cancel keeps routing on with no reply,

@@ -211,6 +211,244 @@ class StreamingWire(Wire):
             self.read_finished.set()
 
 
+async def register_command_router(upstream, tui, method="thread/resume", **thread_fields):
+    initialize = {
+        "id": "command-init",
+        "method": "initialize",
+        "params": {"clientInfo": {"name": "codex_cli_rs", "version": "0.172.0"}},
+    }
+    tui.incoming.put_nowait(initialize)
+    assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["method"] == "initialize"
+    initialized = {"id": "command-init", "result": {"userAgent": "Codex"}}
+    upstream.incoming.put_nowait(initialized)
+    assert await asyncio.wait_for(tui.outgoing.get(), 2) == initialized
+    thread_id = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
+    tui.incoming.put_nowait(
+        {"id": "command-bind", "method": method, "params": {"threadId": thread_id}}
+    )
+    request = await asyncio.wait_for(upstream.outgoing.get(), 2)
+    assert ("dynamicTools" in request["params"]) == (method == "thread/start")
+    reply = {
+        "id": "command-bind",
+        "result": {"thread": {"id": thread_id, "source": "cli", **thread_fields}},
+    }
+    upstream.incoming.put_nowait(reply)
+    assert await asyncio.wait_for(tui.outgoing.get(), 2) == reply
+    return thread_id
+
+
+def router_command(thread_id, action="off", *, selected=True):
+    inputs = [{"type": "text", "text": f"$smart-router {action}"}]
+    if selected:
+        inputs.append(
+            {"type": "skill", "name": "smart-router", "path": "/skills/smart-router/SKILL.md"}
+        )
+    return {
+        "id": f"command-{action}",
+        "method": "turn/start",
+        "params": {"threadId": thread_id, "input": inputs},
+    }
+
+
+async def finish_router_command(upstream, tui):
+    history = await asyncio.wait_for(upstream.outgoing.get(), 2)
+    assert history["method"] == "thread/inject_items"
+    upstream.incoming.put_nowait({"id": history["id"], "result": {}})
+    started, completed, ended = [await asyncio.wait_for(tui.outgoing.get(), 2) for _ in range(3)]
+    assert [started["method"], completed["method"], ended["method"]] == [
+        "item/started",
+        "item/completed",
+        "turn/completed",
+    ]
+    assert ended["params"]["turn"]["items"] == [completed["params"]["item"]]
+    assert history["params"]["items"][0]["id"] == ended["params"]["turn"]["id"] + "-command"
+    assert history["params"]["items"][1]["id"] == completed["params"]["item"]["id"]
+    assert (
+        history["params"]["items"][1]["content"][0]["text"] == completed["params"]["item"]["text"]
+    )
+    assert upstream.outgoing.empty(), "native commands must not start inference or run a shell"
+    return completed["params"]["item"]["text"]
+
+
+@pytest.mark.parametrize("method", ["thread/start", "thread/resume"])
+def test_launcher_commands_toggle_without_a_model_or_saved_tool(
+    running_interposer, monkeypatch, method
+):
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "0")
+
+    async def run():
+        async with running_interposer() as (_, upstream, tui, controls):
+            thread_id = await register_command_router(upstream, tui, method)
+            for action in ("off", "off", "on"):
+                tui.incoming.put_nowait(router_command(thread_id, action))
+                reply, started = [await asyncio.wait_for(tui.outgoing.get(), 2) for _ in range(2)]
+                assert reply["result"]["turn"] == started["params"]["turn"]
+                assert started["method"] == "turn/started"
+                text = await finish_router_command(upstream, tui)
+                assert f"{action} for this session" in text
+                assert session_env.session_routing_enabled(controls) == (action == "on")
+            followup = {
+                "id": "next-task",
+                "method": "turn/start",
+                "params": {
+                    "threadId": thread_id,
+                    "input": [{"type": "text", "text": "Continue the old task."}],
+                },
+            }
+            tui.incoming.put_nowait(followup)
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert forwarded["params"]["input"] == followup["params"]["input"]
+            assert forwarded["params"]["responsesapiClientMetadataPatch"][ROUTING_STATE_KEY] == "on"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "answer", [None, ["Cancel"], ["Provide a reason", "user_note: slow"], "disconnect"]
+)
+def test_resumed_command_feedback_cancel_and_short_reason_keep_routing_on(
+    running_interposer, monkeypatch, answer
+):
+    from ucode.smart_routing import feedback
+
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", "direct")
+    prepare, submit = Mock(return_value="prior-task"), Mock()
+    monkeypatch.setattr(feedback, "prepare_codex_feedback", prepare)
+    monkeypatch.setattr(feedback, "submit_codex_feedback", submit)
+
+    async def run():
+        async with running_interposer() as (task, upstream, tui, controls):
+            thread_id = await register_command_router(upstream, tui)
+            tui.incoming.put_nowait(router_command(thread_id))
+            reply, _ = [await asyncio.wait_for(tui.outgoing.get(), 2) for _ in range(2)]
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert prompt["method"] == "item/tool/requestUserInput"
+            assert "sent to the Isaac team" in prompt["params"]["questions"][0]["question"]
+            assert json.loads(controls.read_text()) == {}
+            refresh = {"id": "footer-refresh", "method": "ping", "params": {}}
+            tui.incoming.put_nowait(refresh)
+            assert await asyncio.wait_for(upstream.outgoing.get(), 2) == refresh
+            refreshed = {"id": refresh["id"], "result": {}}
+            upstream.incoming.put_nowait(refreshed)
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == refreshed
+            busy = router_command(thread_id, "on")
+            busy["id"] = "while-feedback-open"
+            tui.incoming.put_nowait(busy)
+            refused = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert refused["id"] == busy["id"]
+            assert "Finish or cancel" in refused["error"]["message"]
+            assert upstream.outgoing.empty()
+            if answer == "disconnect":
+                tui.incoming.put_nowait(None)
+                await asyncio.wait_for(task, 2)
+                assert json.loads(controls.read_text()) == {}
+                submit.assert_not_called()
+                return
+            if answer is None:
+                interrupt = {
+                    "id": "stop-command",
+                    "method": "turn/interrupt",
+                    "params": {"threadId": thread_id, "turnId": reply["result"]["turn"]["id"]},
+                }
+                tui.incoming.put_nowait(interrupt)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == {
+                    "id": "stop-command",
+                    "result": {},
+                }
+            else:
+                tui.incoming.put_nowait(
+                    {
+                        "id": prompt["id"],
+                        "result": {"answers": {"smart_router_feedback": {"answers": answer}}},
+                    }
+                )
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))[
+                "method"
+            ] == "serverRequest/resolved"
+            text = await finish_router_command(upstream, tui)
+            assert (
+                "too short" if answer and answer[0] == "Provide a reason" else "Canceled"
+            ) in text
+            assert json.loads(controls.read_text()) == {}
+            prepare.assert_called_once()
+            submit.assert_not_called()
+
+    asyncio.run(run())
+
+
+def test_resumed_command_submits_feedback_once_and_disables(running_interposer, monkeypatch):
+    from ucode.smart_routing import feedback
+
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", "direct")
+    prepare = Mock(return_value="prior-task")
+    submit = Mock(return_value=Mock(poll=Mock(return_value=0)))
+    monkeypatch.setattr(feedback, "prepare_codex_feedback", prepare)
+    monkeypatch.setattr(feedback, "submit_codex_feedback", submit)
+    reason = "The routed model did not finish my task."
+
+    async def run():
+        async with running_interposer() as (_, upstream, tui, controls):
+            thread_id = await register_command_router(upstream, tui)
+            tui.incoming.put_nowait(router_command(thread_id))
+            for _ in range(2):
+                await asyncio.wait_for(tui.outgoing.get(), 2)
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            tui.incoming.put_nowait(
+                {
+                    "id": prompt["id"],
+                    "result": {
+                        "answers": {
+                            "smart_router_feedback": {
+                                "answers": ["Provide a reason", f"user_note: {reason}"]
+                            }
+                        }
+                    },
+                }
+            )
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))[
+                "method"
+            ] == "serverRequest/resolved"
+            assert "Smart Router is off" in await finish_router_command(upstream, tui)
+            assert not session_env.session_routing_enabled(controls)
+            prepare.assert_called_once()
+            submit.assert_called_once()
+            assert submit.call_args.kwargs == {"reason": reason, "turn_id": "prior-task"}
+            assert submit.call_args.args[1]["CODEX_SESSION_ID"] == thread_id
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["method"] == "item/started"
+            delivery = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert "Feedback submitted successfully" in delivery["params"]["item"]["text"]
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "selected,action,thread_fields",
+    [
+        (False, "off", {}),
+        (True, "off because slow", {}),
+        (True, "off", {"parentThreadId": "parent"}),
+    ],
+)
+def test_launcher_commands_preserve_unselected_appended_and_child_requests(
+    running_interposer, selected, action, thread_fields
+):
+    async def run():
+        async with running_interposer() as (_, upstream, tui, controls):
+            thread_id = await register_command_router(upstream, tui, **thread_fields)
+            command = router_command(thread_id, action, selected=selected)
+            tui.incoming.put_nowait(command)
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert forwarded["method"] == "turn/start"
+            assert forwarded["params"]["input"] == command["params"]["input"]
+            assert json.loads(controls.read_text()) == {}
+            assert tui.outgoing.empty()
+
+    asyncio.run(run())
+
+
 @pytest.fixture
 def running_interposer(tmp_path, monkeypatch):
     @asynccontextmanager

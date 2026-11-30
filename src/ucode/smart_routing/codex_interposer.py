@@ -16,6 +16,7 @@ from websockets.asyncio.server import serve
 
 from ucode.smart_routing import codex_routing, routing
 from ucode.smart_routing.codex_auto import CodexAutoPicker
+from ucode.smart_routing.codex_commands import CodexRouterCommands
 from ucode.smart_routing.codex_feedback import (
     CodexFeedbackInput,
     CodexSmartRouter,
@@ -264,6 +265,11 @@ async def _handle_tui(
             else None
         )
         feedback_input = CodexFeedbackInput(tui.send)
+        commands = (
+            CodexRouterCommands(smart_router, feedback_input, upstream.send, tui.send, log)
+            if smart_router is not None
+            else None
+        )
         picker = (
             CodexAutoPicker(smart_router, feedback_input, upstream.send, tui.send, startup_verdict)
             if auto_picker and smart_router is not None
@@ -287,6 +293,12 @@ async def _handle_tui(
             async for frame in tui:
                 message = parse(frame)
                 if message is not None and feedback_input.consume(message):
+                    continue
+                if (
+                    commands is not None
+                    and message is not None
+                    and await commands.interrupt(message)
+                ):
                     continue
                 if message is not None and message.get("method") == "turn/interrupt":
                     params = message.get("params")
@@ -324,6 +336,9 @@ async def _handle_tui(
                     message = parse(frame)
                     if controller is not None and message is not None:
                         assert smart_router is not None
+                        assert commands is not None
+                        if await commands.before_tui(message):
+                            continue
                         if picker is not None and await picker.before_tui(message):
                             continue
                         smart_router.before_tui(message)
@@ -420,6 +435,9 @@ async def _handle_tui(
                 message = parse(frame)
                 if smart_router is not None and message is not None:
                     smart_router.observe(message)
+                    assert commands is not None
+                    if commands.observe(message):
+                        continue
                     if smart_router.handles(message):
                         key = (message["params"]["threadId"], message["params"]["turnId"])
                         turn_done = tool_turns.setdefault(key, asyncio.Event())
@@ -482,6 +500,13 @@ async def _handle_tui(
                 for task in upload_tasks:
                     task.cancel()
                 await asyncio.gather(*upload_tasks, return_exceptions=True)
+            if commands is not None:
+                for task in commands.command_tasks:
+                    task.cancel()
+                await asyncio.gather(*commands.command_tasks, return_exceptions=True)
+                for task in commands.upload_tasks:
+                    task.cancel()
+                await asyncio.gather(*commands.upload_tasks, return_exceptions=True)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

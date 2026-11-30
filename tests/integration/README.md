@@ -1,5 +1,13 @@
 # Integration tests
 
+Launcher-owned Codex `$smart-router on|off` commands have component coverage in
+`../test_codex_metadata.py`, including resumed roots without the dynamic tool, feedback
+collection, interruption, and later inference forwarding. Existing live toggle journeys
+must accept the native command result in addition to the older dynamic-tool receipt.
+Those component checks do not establish a live resumed-conversation or feedback-delivery pass.
+The [main coverage guide](../README.md) records a separate manual A/B against an old
+conversation, including the backend and feedback-delivery limits observed in that run.
+
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;
 policy refresh and explicit workspace overrides are checked. Configure-switch regressions

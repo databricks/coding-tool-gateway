@@ -264,7 +264,7 @@ def _toggle_with_skill(
         return (
             controls_now == expected
             and confirmation_count() == before_confirmations + 1
-            and root_answer_count() > before_answers
+            and (confirmation in screen or root_answer_count() > before_answers)
         )
 
     tui.wait_for(
@@ -801,7 +801,7 @@ def test_smart_router_skill_turns_codex_subagent_routing_off(
     Smart Router skill to turn routing off, then spawn a child in the same real TUI session.
 
     Expected: every case installs Smart Router and Smart Router
-    Orchestrator. The invocation records the CLI confirmation in the native
+    Orchestrator. The invocation records the session confirmation in the native
     transcript and changes the saved routing controls, even with collapsed terminal output.
     The uniquely tagged calculation completes in a native child session, shows no
     subagent-routing banner, and produces no live gateway decision. First-prompt
@@ -842,7 +842,7 @@ def test_smart_router_skill_turns_codex_subagent_routing_back_on(
     and spawn a third child in the same real TUI session.
 
     Expected: every case installs Smart Router and Smart Router
-    Orchestrator. Each invocation records the CLI confirmation in the native
+    Orchestrator. Each invocation records the session confirmation in the native
     transcript and changes the saved routing controls (off, then restored), even with collapsed
     terminal output. Each uniquely tagged calculation completes in a native child session. The
     first and third show the subagent-routing banner (including [orchestrator on]) and

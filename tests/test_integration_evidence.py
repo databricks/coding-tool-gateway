@@ -1485,6 +1485,39 @@ def test_codex_skill_confirmation_allows_only_guarded_duplicates_after_success()
         codex.completed_smart_router_results(records(successful, denied), "off")
 
 
+@pytest.mark.parametrize("action", ["on", "off"])
+def test_codex_launcher_confirmation_requires_matching_command_and_result_ids(action):
+    command = {
+        "type": "response_item",
+        "payload": {
+            "type": "message",
+            "id": "ug-smart-router-ab12-command",
+            "role": "user",
+            "content": [{"type": "input_text", "text": f"$smart-router {action}"}],
+        },
+    }
+    result = {
+        "type": "response_item",
+        "payload": {
+            "type": "message",
+            "id": "ug-smart-router-ab12-result",
+            "role": "assistant",
+            "content": [
+                {"type": "output_text", "text": f"Smart Router is {action} for this session."}
+            ],
+        },
+    }
+    expected = [{"message": f"Smart Router is {action} for this session."}]
+    assert codex.completed_smart_router_results([command, result], action) == expected
+    assert not codex.completed_smart_router_results([result], action)
+    assert not codex.completed_smart_router_results(
+        [command, result], "off" if action == "on" else "on"
+    )
+    for item_id in (None, "model-generated-result", "ug-smart-router-other-result"):
+        unrelated = {**result, "payload": {**result["payload"], "id": item_id}}
+        assert not codex.completed_smart_router_results([command, unrelated], action)
+
+
 def test_claude_follow_ups_accept_repeated_resumes_of_the_same_child():
     calls = [_call(1), _call(2)]
     assert claude.assert_follow_ups_resumed(calls, _records(_RESUMED, _RESUMED)) == "child-id"

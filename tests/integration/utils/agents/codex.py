@@ -131,7 +131,31 @@ def completed_file_read_turns(records: list[dict], filename: str, value: str) ->
 
 def completed_smart_router_results(records: list[dict], action: str) -> list[dict]:
     results = []
+    command_id = None
     for row in records:
+        if row.get("type") == "response_item":
+            message = row.get("payload", {})
+            item_id = message.get("id")
+            if message.get("role") == "user":
+                command_id = (
+                    item_id.removesuffix("-command")
+                    if isinstance(item_id, str)
+                    and item_id.startswith("ug-smart-router-")
+                    and item_id.endswith("-command")
+                    and message.get("content")
+                    == [{"type": "input_text", "text": f"$smart-router {action}"}]
+                    else None
+                )
+            elif command_id is not None and item_id == f"{command_id}-result":
+                assert message.get("role") == "assistant", message
+                content = message.get("content")
+                assert isinstance(content, list) and len(content) == 1, message
+                assert content[0].get("type") == "output_text" and isinstance(
+                    content[0].get("text"), str
+                ), message
+                results.append({"message": content[0]["text"]})
+                command_id = None
+            continue
         if row.get("type") != "event_msg" or row.get("payload", {}).get("type") != "item_completed":
             continue
         item = row["payload"].get("item", {})

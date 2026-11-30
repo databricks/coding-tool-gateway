@@ -775,8 +775,12 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
-The toggle turn finishes normally with its original routing attribution; the next
-main turn receives the new state. UG adds no user prompt or automatic continuation.
+The interactive Codex launcher handles exact `$smart-router on|off` commands locally,
+including resumed conversations created before the native toggle tool existed. It
+uses the same feedback prompt and session controls, without starting model inference,
+and saves the command result through Codex's native history API. Other clients keep
+the native tool path: its model turn finishes with its original routing attribution.
+The next main turn receives the new state. UG adds no automatic continuation.
 Existing subagents keep running with their original attribution; new children,
 including descendants spawned by an old child, get the latest state through the
 spawn hook. Repeating the current state leaves session controls unchanged.

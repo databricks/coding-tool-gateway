@@ -29,6 +29,28 @@ from ucode.smart_routing.session_env import (
 TOOL_NAME = "ug_smart_router"
 
 
+def smart_router_command(params: dict) -> str | None:
+    inputs = params.get("input")
+    if not isinstance(inputs, list):
+        return None
+    texts = [
+        item.get("text") for item in inputs if isinstance(item, dict) and item.get("type") == "text"
+    ]
+    selected = any(
+        isinstance(item, dict)
+        and item.get("type") == "skill"
+        and item.get("name") == "smart-router"
+        for item in inputs
+    )
+    if not selected or len(texts) != 1 or not isinstance(texts[0], str):
+        return None
+    command = texts[0].strip()
+    for action in ("on", "off"):
+        if command in (f"$smart-router {action}", f"/smart-router {action}"):
+            return action
+    return None
+
+
 class ThreadOwnership(Enum):
     CALLER = "caller"
     ROOT = "root"
@@ -202,26 +224,9 @@ class CodexSmartRouter:
             and isinstance(params, dict)
             and isinstance(request_id, (str, int))
         ):
-            thread_id, inputs = params.get("threadId"), params.get("input")
-            if isinstance(thread_id, str) and isinstance(inputs, list):
-                texts = [
-                    item.get("text")
-                    for item in inputs
-                    if isinstance(item, dict) and item.get("type") == "text"
-                ]
-                selected_skill = any(
-                    isinstance(item, dict)
-                    and item.get("type") == "skill"
-                    and item.get("name") == "smart-router"
-                    for item in inputs
-                )
-                if (
-                    selected_skill
-                    and len(texts) == 1
-                    and isinstance(texts[0], str)
-                    and texts[0].strip() in ("$smart-router off", "/smart-router off")
-                ):
-                    self.off_requests[request_id] = (thread_id, asyncio.Event())
+            thread_id = params.get("threadId")
+            if isinstance(thread_id, str) and smart_router_command(params) == "off":
+                self.off_requests[request_id] = (thread_id, asyncio.Event())
             return
         if (
             method not in ("thread/start", "thread/resume")
