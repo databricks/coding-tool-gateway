@@ -162,5 +162,5 @@ def test_successful_empty_catalog_is_reused_without_changing_error(catalog_endpo
         first = databricks.list_anthropic_model_catalog(workspace, "test-token")
         second = databricks.list_anthropic_model_catalog(workspace, "test-token")
     assert first == second
-    assert first.error_msg == "AI Gateway returned no Anthropic model ids"
+    assert first.error_msg == "Unity Gateway returned no Anthropic model ids"
     assert len(requests) == 1
