@@ -378,7 +378,8 @@ startup check is pending and stops on an unsupported, failed or missing result (
 after 11 seconds records a timeout row). Off Auto, a failed result stays quiet and offers Auto
 again, while an unsupported list shows a plain OFF band. A later Auto pick reuses the saved result,
 or routes until a pending check fails. Choosing Auto after a failed check routes while the check
-reruns (or stays off with no validate command), and reselecting Auto retries.
+reruns (or stays off with no validate command), and reselecting Auto retries, as does saving a
+main model in `/model auto` (`mod_tests/auto-static.test.ts`).
 `mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto with a validate
 command adds the retry hint. These control the validation result and
 the validate command's reply; the live journeys use the real Gateway.
