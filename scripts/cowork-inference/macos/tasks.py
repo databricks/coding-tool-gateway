@@ -53,7 +53,7 @@ def prepare_task(capability, desktop):
         "startedAfter": datetime.now(UTC).isoformat(),
         "expected": f"{capability}-proof-{uuid.uuid4().hex[:12]}",
     }
-    if capability == "file":
+    if capability in {"file", "routing-on", "routing-off"}:
         folder = Path.home() / "Documents/CoworkProbe"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / "input.txt"
@@ -63,6 +63,35 @@ def prepare_task(capability, desktop):
             expectedFile=str(path),
             prompt=FIXTURE["prompts"]["file"],
         )
+        if capability.startswith("routing-"):
+            enabled = capability == "routing-on"
+            result = process.run(
+                [
+                    str(Path(sys.executable).parent / "ug"),
+                    "cowork-smart-routing",
+                    "on" if enabled else "off",
+                ],
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=180,
+            )
+            desktop.save("routing-configure.txt", result.stdout + result.stderr)
+            if result.returncode:
+                raise RuntimeError("Could not configure Cowork Smart Routing")
+            profile = json.loads((Path.home() / desktop.DESKTOP_PROFILE).read_text())
+            task.update(
+                capability="routing",
+                parentModel=desktop.MODEL,
+                routingEnabled=enabled,
+                routerLogDirectory=str(Path.home() / ".ucode/smart-router/sessions"),
+                candidates=[entry["name"] for entry in profile["inferenceModels"]],
+                prompt=(
+                    "Use the Agent or Task tool to delegate to a general-purpose subagent: "
+                    "use the Read tool to read input.txt in the selected local folder and return only its value. "
+                    "Do not delegate further. Wait for the child and copy its final text verbatim as your answer. "
+                    "You must actually launch a subagent. Do not read the file in the parent."
+                ),
+            )
         return task
     if capability == "mcp":
         return prepare_mcp_task(task, desktop)
@@ -277,7 +306,7 @@ def runtime_task(task, root):
 
 
 def run_task(desktop, task, report):
-    if task["capability"] == "file":
+    if task["capability"] in {"file", "routing"}:
         select_folder(desktop, task)
         report["folderSelected"] = True
     desktop.ui("type", "Write your prompt to Claude", task["prompt"])
@@ -318,6 +347,15 @@ def capture_sessions(desktop, task):
             continue
         if task["prompt"] in text:
             desktop.save(f"native-session-{index}.jsonl", text)
+            if task["capability"] == "routing":
+                for child in (path.parent / path.stem).glob("subagents/*.jsonl"):
+                    desktop.save(
+                        f"{path.stem}-{child.name}",
+                        child.read_text(encoding="utf-8", errors="replace"),
+                    )
+                history = Path(task["routerLogDirectory"]) / f"cowork-{path.stem}.jsonl"
+                if history.exists():
+                    desktop.save(history.name, history.read_text(encoding="utf-8"))
     if task["capability"] == "mcp":
         capture_desktop_logs(desktop, started)
 

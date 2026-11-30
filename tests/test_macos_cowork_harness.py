@@ -770,6 +770,65 @@ def tasks(monkeypatch, tmp_path):
     return module
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_routing_task_uses_cli_controls_and_a_hidden_file(
+    harness, tasks, monkeypatch, enabled, returncode
+):
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
+    profile.parent.mkdir(parents=True)
+    models = [harness.probe.MODEL, "system.ai.claude-sonnet-4-6"]
+    profile.write_text(json.dumps({"inferenceModels": [{"name": model} for model in models]}))
+    mode = "on" if enabled else "off"
+
+    # The native CLI installation is external; task preparation and its file stay real.
+    def configure(args, **kwargs):
+        assert args == [str(Path(sys.executable).parent / "ug"), "cowork-smart-routing", mode]
+        return subprocess.CompletedProcess(args, returncode, stdout="test-bearer", stderr="")
+
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=configure))
+    if returncode:
+        with pytest.raises(RuntimeError, match="Could not configure Cowork Smart Routing"):
+            tasks.prepare_task(f"routing-{mode}", harness.probe)
+        return
+    task = tasks.prepare_task(f"routing-{mode}", harness.probe)
+    assert task["capability"] == "routing"
+    assert task["routingEnabled"] is enabled
+    assert task["candidates"] == models
+    assert task["parentModel"] == harness.probe.MODEL
+    assert Path(task["expectedFile"]).read_text() == task["expected"]
+    assert task["expected"] not in task["prompt"]
+    assert (harness.probe.EVIDENCE / "routing-configure.txt").read_text() == "[REDACTED]"
+
+
+def test_routing_capture_retains_matching_parent_child_and_decision(harness, tasks):
+    parent = tasks.session_root() / "org/account/projects/session/current.jsonl"
+    child = parent.parent / "current/subagents/agent-child.jsonl"
+    unrelated = parent.parent / "other/subagents/agent-other.jsonl"
+    history = harness.root / ".ucode/smart-router/sessions/cowork-current.jsonl"
+    for path, text in (
+        (parent, '"Delegate the file read"\n'),
+        (child, '{"agentId":"child"}\n'),
+        (history, '{"type":"decision"}\n'),
+        (unrelated, '"unrelated"\n'),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    task = {
+        "capability": "routing",
+        "prompt": "Delegate the file read",
+        "startedAfter": "2020-01-01T00:00:00+00:00",
+        "routerLogDirectory": str(history.parent),
+    }
+    tasks.capture_sessions(harness.probe, task)
+    files = list(harness.probe.EVIDENCE.iterdir())
+    assert {path.read_text() for path in files} == {
+        parent.read_text(),
+        child.read_text(),
+        history.read_text(),
+    }
+
+
 def test_mcp_task_restricts_native_search_only_while_desktop_runs(harness, tasks, monkeypatch):
     private = harness.root / "private"
     private.mkdir(mode=0o700)

@@ -254,6 +254,8 @@ def main(private, capability="inference"):
             model_label = json.loads((baseline_evidence / "configuration.json").read_text())[
                 "label"
             ]
+            if capability.startswith("routing-"):
+                model_label = configured_model_label(json.loads(profile_path.read_text()))
             if capability == "mcp":
                 process.run(
                     [
