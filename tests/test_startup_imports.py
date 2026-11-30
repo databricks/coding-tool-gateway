@@ -240,7 +240,15 @@ def test_router_helper_entrypoint_applies_saved_user_scope(tmp_path, monkeypatch
         monkeypatch.setattr(v2, "route_claude_subagent", route)
     else:
         monkeypatch.setattr(codex_routing, "route_pre_tool_use", route)
-    monkeypatch.setattr(sys, "stdin", TextIOWrapper(BytesIO(b"{}")))
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        TextIOWrapper(
+            BytesIO(
+                json.dumps({"tool_name": "collaboration.spawn_agent", "tool_input": {}}).encode()
+            )
+        ),
+    )
     monkeypatch.setattr(
         sys,
         "argv",
