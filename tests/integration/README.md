@@ -1,5 +1,26 @@
 # Integration tests
 
+Relayed Claude smart-routing launcher coverage is currently component-level in
+`../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,
+provider/static catalogs, subscription credentials, and proxy cleanup/fallback.
+The three modes use a provider catalog, with one additional subagent case for the static list.
+These component cases stub executable lookup and process creation; they do not require an
+installed Claude binary on Windows. Native executable resolution has separate component coverage.
+The setup-fallback regression uses a real local listener to verify reuse and port release,
+plus preservation of server-side search and unrelated permission denies,
+with a stubbed native child and no upstream inference.
+`test_ug_claude_relayed.py` also covers a managed static catalog containing the existing
+subscription-relay MPS (Haiku 5.5) and `system.ai.glm-5-3-flash`: startup validation must accept
+both models with HTTP 200 and `is_supported: true`, with the exchange recorded. Both must appear in the real `/model`
+picker before a routed child and its parent complete a hidden-file task. Recorded router
+requests must offer both models, every selection must belong to that catalog, and inference
+must receive nonempty HTTP 200 responses. Proxy evidence verifies subscription-relay auth.
+The expected relay target comes from the fixture rather than the discovery override. Router
+assertions check every request mentioning the task's filename and its paired response.
+This `managed_fixture` case carries `claude_relay` and runs in the existing blocking Full
+journeys lane on the live CI workspace, where the relay MPS and OAuth credential already exist;
+it is excluded from the other workspace's Managed config lane.
+
 Startup compatibility validation has component coverage in `../test_route_validation.py`,
 the smart-routing launch tests, and the native Claude mod suite. They control the validation
 response or transport. CUJ 4 adds one live supported journey for Claude and one for Codex: with
@@ -1498,8 +1519,9 @@ The relayed CUJ launches Claude from fresh state through a relayed (subscription
 MPS, with no `ug configure` step, and completes a file task on two models: a bare Anthropic id the subscription serves
 directly (`route=relay`) and a Databricks-hosted `system.ai` id the loopback proxy
 re-routes to gateway auth (`route=databricks`) — one relayed session reaching both.
-It needs a subscription OAuth token (see below). Interactive model-picker selection
-remains uncovered.
+It needs a subscription OAuth token (see below). The adjacent mixed-catalog smart-routing
+case checks both the relay MPS and GLM in `/model`, then completes a delegated file task.
+It opens and dismisses the picker; manually switching the parent model remains uncovered.
 
 The Codex relay check (`test_ug_codex_relayed.py`) uses a fresh home to run
 `codex login --with-access-token`, passing the credential on stdin. It then launches
@@ -2066,7 +2088,7 @@ Tests use each runner's existing credentials and installed Claude/Codex CLIs.
 
 ### Managed-workspace journeys
 
-The managed lanes run `managed_fixture` journeys (and `workspace_switch`) on the single managed
+The managed lanes run `managed_fixture` journeys (and `workspace_switch`), except `claude_relay`, on the single managed
 workspace (`E2E_ADMIN_WORKSPACE`), in per-agent **Managed config** jobs. Every managed config comes
 from a JSON file in `tests/fixtures/managed_config/` in the GET shape of one CodingAgentConfig; a
 fixture whose content is JSON `null` stands for a workspace with no managed config. Tests select a
@@ -2074,6 +2096,11 @@ fixture with `use_managed_config_fixture(session, name)`, which points `UCODE_MA
 at the file.
 `ug configure --file` (#866) will replace the environment stub; because the inputs are already
 checked-in files, that switch is mechanical.
+
+`claude_relayed_smart_routing.json` is the exception: its `claude_relay` test runs in the
+live workspace's Full journeys jobs, alongside the existing relay-auth CUJ and with the
+same OAuth credential. Its static list contains the existing relay MPS and GLM; the shared
+workspace's published config is never changed.
 
 `test_ug_configure_managed.py` uses `managed_workspace_default.json`. `ug configure` applies the
 config with no agent selector, and each agent's generated config exposes exactly its static
