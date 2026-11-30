@@ -114,6 +114,50 @@ def test_native_routing_requires_correlated_models_and_real_child_read(routed_ev
     assert evaluate_routing(*routed_evidence)["status"] == "passed"
 
 
+def test_native_routing_waits_for_a_nonblank_answer(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    parent[-1]["message"]["content"] = []
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "pending"
+
+
+def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path):
+    parent, children, decisions, task = routed_evidence
+    task.update(
+        capability="routing",
+        prompt="Delegate the file read",
+        startedAfter="2020-01-01T00:00:00+00:00",
+        routerLogDirectory=str(tmp_path / "logs"),
+    )
+    parent.insert(0, {"message": {"role": "user", "content": task["prompt"]}})
+    root = tmp_path / "projects/session/current.jsonl"
+    child = root.parent / "current/subagents/agent-child.jsonl"
+    unrelated = root.parent / "previous/subagents/agent-other.jsonl"
+    log = tmp_path / "logs/cowork-current.jsonl"
+    for path, records in [
+        (root, parent),
+        (child, [{**row, "agentId": "child"} for row in children["child"]]),
+        (unrelated, [{"agentId": "other", "message": {"role": "assistant", "model": "unrelated"}}]),
+        (log, [{**row, "type": "decision"} for row in decisions]),
+    ]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(json.dumps(row) for row in records) + "\n")
+    result = inspect_sessions(tmp_path, task)
+    assert result["status"] == "passed"
+    assert result["childTranscripts"] == [str(child)]
+
+
+def test_native_routing_ignores_synthetic_models_but_requires_real_model_evidence(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    for records in (parent, children["child"]):
+        records.insert(0, {"message": {"role": "assistant", "model": "<synthetic>", "content": []}})
+        records.insert(0, {"message": {"role": "assistant", "content": []}})
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "passed"
+    for row in children["child"]:
+        if row.get("message", {}).get("role") == "assistant":
+            row["message"].pop("model", None)
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
+
+
 @pytest.mark.parametrize(
     "defect",
     ["fallback", "parent", "no_read", "no_child", "no_decision", "assignment", "unoffered"],

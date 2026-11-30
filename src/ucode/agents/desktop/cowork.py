@@ -119,7 +119,9 @@ def _code_config_root() -> Path:
     )
 
 
-def configure_cowork(state: dict, mcp_servers: list[dict], *, sync_plugin: bool = True) -> bool:
+def configure_cowork(
+    state: dict, mcp_servers: list[dict], *, sync_plugin: bool = True, require_routing: bool = False
+) -> bool:
     """Register native connectors and optionally refresh the workspace plugin."""
     workspace = state.get("workspace")
     if not isinstance(workspace, str) or not workspace:
@@ -150,7 +152,13 @@ def configure_cowork(state: dict, mcp_servers: list[dict], *, sync_plugin: bool 
     with desktop_mcp_configuration(workspace, mcp_config) as desktop_profile:
         if not sync_plugin:
             return False
-        routing_config = cowork_routing.configuration(state, desktop_profile)
+        try:
+            routing_config = cowork_routing.configuration(state, desktop_profile)
+        except RuntimeError as exc:
+            if require_routing:
+                raise
+            print_warning(f"Skipped Cowork Smart Routing: {exc}")
+            routing_config = None
         if (
             not previous_state
             and not skill_records
@@ -215,6 +223,7 @@ def revert_cowork() -> bool:
     if state_path.exists():
         state_path.unlink()
         changed = True
+    cowork_routing.clear_session_cache()
     return changed
 
 
