@@ -73,21 +73,22 @@ function Get-SessionEvidence {
 }
 
 function Find-Control {
-    param([string[]]$Names, $Root = $script:window)
+    param([string[]]$Names, $Root = $script:window, [string]$ControlType = '')
     foreach ($name in $Names) {
         $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name)
         foreach ($control in $Root.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
-            if ($control.Current.IsEnabled -and -not $control.Current.IsOffscreen) { return $control }
+            if ($control.Current.IsEnabled -and -not $control.Current.IsOffscreen -and
+                (-not $ControlType -or $control.Current.ControlType.ProgrammaticName -eq $ControlType)) { return $control }
         }
     }
     return $null
 }
 
 function Wait-Control {
-    param([string[]]$Names, [int]$Seconds = 60, $Root = $script:window)
+    param([string[]]$Names, [int]$Seconds = 60, $Root = $script:window, [string]$ControlType = '')
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
-        $control = Find-Control -Names $Names -Root $Root
+        $control = Find-Control -Names $Names -Root $Root -ControlType $ControlType
         if ($control) { return $control }
         Start-Sleep -Milliseconds 500
     } until ([DateTime]::UtcNow -ge $deadline)
@@ -102,7 +103,10 @@ function Invoke-Control {
         $pattern.Invoke()
     } elseif ($Control.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
         $pattern.Select()
-    } elseif ($Control.Current.Name -eq 'Select Folder' -and $Control.Current.ControlType.ProgrammaticName -eq 'ControlType.Pane') {
+    } elseif ($Control.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Expand()
+    } elseif (($Control.Current.Name -eq 'Select Folder' -and $Control.Current.ControlType.ProgrammaticName -eq 'ControlType.Pane') -or
+        ($Control.Current.Name -eq 'Project or folder' -and $Control.Current.ControlType.ProgrammaticName -eq 'ControlType.Button')) {
         $point = $Control.GetClickablePoint()
         [Windows.Forms.Cursor]::Position = [Drawing.Point]::new([int]$point.X, [int]$point.Y)
         [CapabilityWindow]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
@@ -131,7 +135,7 @@ function Save-UI {
 }
 
 function Select-Folder {
-    $folderButton = Wait-Control -Names @('Project or folder', 'Work in a folder', 'Choose a folder', 'Select a folder', 'Add folder')
+    $folderButton = Wait-Control -Names @('Project or folder', 'Work in a folder', 'Choose a folder', 'Select a folder', 'Add folder') -ControlType 'ControlType.Button'
     $folderButtonName = $folderButton.Current.Name
     Invoke-Control $folderButton
     Start-Sleep -Seconds 1

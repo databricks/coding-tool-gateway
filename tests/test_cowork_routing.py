@@ -2,6 +2,7 @@
 
 import copy
 import json
+import shlex
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -261,6 +262,44 @@ def test_plugin_keeps_connector_hooks(configured, tmp_path):
     cowork._write_marketplace(tmp_path, root, [], [], None)
     assert not (root / "agents").exists()
     assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+
+
+def test_windows_hooks_use_bash_quoting(configured, tmp_path, monkeypatch):
+    monkeypatch.setattr(cowork_routing.sys, "executable", r"C:\a\_temp\runtime\python.exe")
+    cowork_routing.write_plugin(tmp_path, configured, None)
+    generated = json.loads((tmp_path / "hooks/hooks.json").read_text())
+    argv = shlex.split(generated["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+    assert argv[:3] == ["C:/a/_temp/runtime/python.exe", "-m", "ucode.cli"]
+    assert argv[argv.index("--config") + 1] == "${CLAUDE_PLUGIN_ROOT}/cowork-routing.json"
+    connector = cowork._connector_hooks(
+        {
+            "mcpServers": {
+                "example": {
+                    "command": r"C:\a\_temp\runtime\ug.exe",
+                    "args": ["--url", "https://workspace.example/mcp"],
+                }
+            }
+        },
+        WORKSPACE,
+        "chosen",
+        use_pat=True,
+    )
+    command = connector["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    assert shlex.split(command)[0] == "C:/a/_temp/runtime/ug.exe"
+
+
+def test_off_during_classifier_request_preserves_original_spawn(configured):
+    opener, _ = transport()
+
+    def disable_then_respond(*args, **kwargs):
+        saved = state.load_state()
+        saved[cowork_routing.ENABLED_STATE_KEY] = False
+        state.save_state(saved)
+        return opener(*args, **kwargs)
+
+    with patch.object(routing.urllib.request, "urlopen", disable_then_respond):
+        assert cowork_routing.hook_output(spawn(), configured) == {}
+    assert session_log.read_decisions("cowork", "session") == []
 
 
 def test_routing_only_plugin_and_cli_controls(configured, tmp_path, monkeypatch):
