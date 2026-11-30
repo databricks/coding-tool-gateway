@@ -7,8 +7,10 @@ validation failures, source/workspace
 headers, routing-only plugin installation and cleanup. `test_cowork_session_evidence.py`
 rejects native false passes from silent model fallback, missing child reads, mismatched
 assignments and absent decisions. These component tests do not establish native execution.
-The Windows Desktop lane adds live routing-on/off hidden-file tasks; its native coverage
-requires actual classifier decisions, completed child Read calls and model identity.
+Windows Desktop and the macOS hosted-model file leg include routing-on/off hidden-file
+tasks requiring actual classifier decisions, completed child Read calls and model identity.
+The macOS task harness uses installed CLI controls and retains parent/child transcripts
+and decision logs; component checks cover preparation failures and evidence isolation.
 
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks
