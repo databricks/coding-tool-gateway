@@ -104,7 +104,8 @@ Set-Content -LiteralPath '$exit' -Value `$code
     $userProfile = $helperArgs[$helperArgs.IndexOf('--profile') + 1]
     $report.userProfile = $userProfile
     $token = Get-Token 'ai-gateway unity-catalog'
-    @('', "[$userProfile]", "host = $workspace", 'auth_type = databricks-cli') |
+    # The CLI otherwise keeps tokens in Windows Credential Manager and ignores the file cache.
+    @('[__settings__]', 'auth_storage = plaintext', '', "[$userProfile]", "host = $workspace", 'auth_type = databricks-cli') |
         Add-Content -LiteralPath (Join-Path $env:USERPROFILE '.databrickscfg')
     $entry = [ordered]@{
         access_token = $token.access_token
@@ -124,6 +125,9 @@ Set-Content -LiteralPath '$exit' -Value `$code
     $report.helperExitCode = $LASTEXITCODE
     $report.helperReturnedToken = $helperOutput.Contains($token.access_token)
     if (-not $report.helperReturnedToken) {
+        $cli = Join-Path $prefix 'bin\databricks.exe'
+        $cliOutput = & $cli auth token --host $workspace --profile $userProfile --output json 2>&1 | Out-String
+        Protect-Text $cliOutput | Set-Content -LiteralPath (Join-Path $OutputDirectory 'cli-token-error.txt')
         Protect-Text $helperOutput | Set-Content -LiteralPath (Join-Path $OutputDirectory 'helper-error.txt')
         throw 'Desktop credential helper did not return the user token'
     }
