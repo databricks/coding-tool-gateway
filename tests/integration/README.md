@@ -1,5 +1,11 @@
 # Integration tests
 
+The temporary `AIGTWY-5431` probe runs native macOS Cowork inference followed by a
+delegated calculation. Passive and override modes record plugin hook execution,
+correlated Agent/Task results, and completed parent/child transcripts with model
+identities. A fixed hook-selected model tests the override mechanism; it does not
+call the Smart Router service or establish independent gateway HTTP tracing.
+
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,
 provider/static catalogs, subscription credentials, and proxy cleanup/fallback.

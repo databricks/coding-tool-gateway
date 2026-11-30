@@ -47,6 +47,10 @@ def find_plugins(payload):
 
 
 def prepare_task(capability, desktop):
+    if capability == "routing":
+        import routing_probe
+
+        return routing_probe.prepare_task(desktop)
     task = {
         "capability": capability,
         "platform": "macos",
@@ -277,6 +281,10 @@ def runtime_task(task, root):
 
 
 def run_task(desktop, task, report):
+    if task["capability"] == "routing":
+        import routing_probe
+
+        return routing_probe.run_task(desktop, task, report)
     if task["capability"] == "file":
         select_folder(desktop, task)
         report["folderSelected"] = True

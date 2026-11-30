@@ -29,6 +29,7 @@ OPTIONAL_PROBE_ENVIRONMENT = (
     "UG_COWORK_RELAY",
     "UG_COWORK_MCP",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "UG_COWORK_ROUTING_OVERRIDE",
 )
 TERMINAL_TIMEOUT_SECONDS = PROBE_TIMEOUT_SECONDS + PROBE_CLEANUP_SECONDS + 30
 
@@ -98,7 +99,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--child", type=Path)
     parser.add_argument(
-        "--capability", choices=("inference", "file", "skill", "mcp"), default="inference"
+        "--capability",
+        choices=("inference", "file", "skill", "mcp", "routing"),
+        default="inference",
     )
     args = parser.parse_args()
     if args.child:
