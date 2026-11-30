@@ -48,6 +48,7 @@ Collection started 2026-11-21.
 | 2026-11-26 | Windows Cowork UI Automation exception | caught regression | #1830 | Jobs 139596088043 and 139596088133 failed because the short exception name in a catch could not resolve on Windows. The earlier Linux test created that short name as a synthetic type. Catches now use the fully qualified type after loading the UI Automation assemblies; a static regression pins the name and exercises the stale-read path. |
 | 2026-11-26 | MCP 401 retry trace correlation | caught regression | #1830 | Polly identified that the auth flow resubmits the same request after a connection login, causing the request hook to wrap its own trace a second time and record duplicate phases. The hook now recognizes its existing wrapper; a 401-to-200 regression checks one logical request ID and one phase record per attempt. |
 | 2026-11-30 | Cowork routing component fixture | test bug | AIGTWY-5431 | Initial fixture omitted the router's route_option wrapper and Desktop's existing config directory; corrected the fixture to use the real response shape and initialized application directory. |
+| 2026-11-30 | Native Cowork routing hook launch | caught regression | AIGTWY-5431 | Run 46510945114 exposed Windows command quoting consumed by Cowork's Bash hook shell. Routing and connector hooks now use explicit Bash quoting with normalized executable paths; parser regressions cover both. |
 
 Pending investigations and third-party defects are recorded separately and do not count toward test-retirement decisions.
 
