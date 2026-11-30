@@ -271,7 +271,8 @@ def test_ug_configure_claude_desktop_custom_model(
     assert headers["databricks-model-service-parent-schema"] == parent_schema
     assert headers["x-databricks-use-coding-agent-mode"] == "true"
     token = _run_credential_helper(session, profile).strip()
-    assert token == session.env["DATABRICKS_BEARER"].strip()
+    token_matches = token == session.env["DATABRICKS_BEARER"].strip()
+    assert token_matches, "Desktop helper must emit only the configured CI bearer"
     catalog = fetch_anthropic_parent_catalog(workspace, token, parent_schema)
     assert model in catalog.model_ids, catalog
     _assert_desktop_message(
