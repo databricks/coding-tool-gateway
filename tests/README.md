@@ -1780,6 +1780,7 @@ PowerShell Core (`pwsh` on PATH); on Windows it additionally drives a real WPF w
 Windows PowerShell and native UI Automation. It waits for the enabled, on-screen window, button,
 and edit controls within one 30-second deadline, then exercises the same native interactions; it does
 not require WPF's separate `ContentRendered` event. The native-Windows case is skipped on other platforms.
+A stub case requires the model picker's Enter to wait until the picker holds keyboard focus.
 Before typing, the helper re-focuses the clicked composer until it holds keyboard focus, and fails
 after 45 seconds so its own error, not the 60-second response timeout, is reported.
 Both inference and skill journeys wait for the typed draft, click Send, and require the submitted user prompt
