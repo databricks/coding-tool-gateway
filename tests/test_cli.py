@@ -8376,6 +8376,7 @@ class TestExplicitLaunchOverlapsBudget:
         monkeypatch.setattr(cli, "get_databricks_token", token)
         monkeypatch.setattr(cli, "get_model_recommendation", read)
         monkeypatch.setattr(cli, "probe_unity_gateway_capabilities", probe)
+        monkeypatch.setattr(db_mod, "_use_pooled_client", lambda: False)
         monkeypatch.setattr(db_mod.urllib_request, "urlopen", urlopen)
         try:
             result = runner.invoke(app, ["claude"])

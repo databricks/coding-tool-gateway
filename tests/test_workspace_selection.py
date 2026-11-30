@@ -175,6 +175,7 @@ class TestHttpChokepoints:
             sent.append(dict(request.header_items()))
             return _Response(b'{"recommended_model":"model"}', request.full_url)
 
+        monkeypatch.setattr(db_mod, "_use_pooled_client", lambda: False)
         monkeypatch.setattr(db_mod.urllib_request, "urlopen", urlopen)
         recommendation, reason = get_model_recommendation(SHARED, "tok", default_headers={})
 
