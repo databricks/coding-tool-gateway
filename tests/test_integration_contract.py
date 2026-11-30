@@ -3536,6 +3536,21 @@ def _run_live_shard_times(*args):
     )
 
 
+def test_live_shard_times_rejects_duplicate_integration_case(tmp_path):
+    from tests import live_shard
+
+    shards = tmp_path / "shards"
+    for (lane, system), total in live_shard.expected_shards().items():
+        if not lane.startswith(live_shard.LAUNCH_LANE_PREFIX):
+            _fake_lane_artifacts(shards, lane, system, total)
+    junit = shards / "full-claude-Windows-shard1" / "junit.xml"
+    case = '<testcase classname="test_x" name="c1" time="3.0"/>'
+    junit.write_text(JUNIT_CASE.format(count=2, cases=case * 2))
+    result = _run_live_shard_times(shards, tmp_path / "recorded.json")
+    assert result.returncode != 0
+    assert "case test_x.py::c1 ran 2 times" in result.stdout + result.stderr
+
+
 def test_live_shard_times_launch_proves_only_the_ci_launch_lanes(tmp_path):
     """`--launch` proves CI's launch lanes, which Integration's coverage no longer expects."""
     from tests import live_shard
