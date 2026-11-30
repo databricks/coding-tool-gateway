@@ -37,10 +37,7 @@ class TestTerminalApiErrors(unittest.TestCase):
             "Exceeded retry limit, last status: 403 Forbidden",
         ):
             with self.subTest(detail=detail):
-                screen = (
-                    "◦ Server is busy, reconnecting 1/5 (3s • esc to interrupt)\n"
-                    f"  └ {detail}"
-                )
+                screen = f"◦ Server is busy, reconnecting 1/5 (3s • esc to interrupt)\n  └ {detail}"
                 with self.assertRaises(AssertionError):
                     assert_no_terminal_api_error(screen)
 
