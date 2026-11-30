@@ -13,6 +13,7 @@ Tests live in `tests/`.
 - Run the full test suite with `uv run pytest`.
 - Run focused tests with `uv run pytest tests/<file>.py`.
 - Run e2e tests with `UCODE_TEST_WORKSPACE=<db_workspace_url> uv run pytest tests/test_e2e.py -v`.
+- When you fix a failing test, add a line to `tests/FAILURE_LOG.md` classifying it as a caught regression (the fix was in `src/`), a change detector (a correct change broke an implementation-coupled test and the fix was in the test) or a test bug (it failed with no product change). Do not write tests that only detect change or depend on their run: exact log or UI wording beyond what users rely on, call order of internal helpers, private data layout, collection-time randomness (`uuid4()`, timestamps) in test ids, or terminal-width-dependent output assertions.
 - Run the lint gate (ruff check + ruff format check + ty) with `just lint`; `just fix` autofixes. These are the same checks CI's `Checks` job runs. Without `just` installed, use `uvx --from rust-just just lint`, or run the underlying `uv run ruff ...` / `uv run ty ...` commands directly.
 - Run the CLI from the current checkout with `uv run ug ...`.
 - Reinstall the local checkout as the Unity Gateway tool with `uv tool install --reinstall .`.
@@ -132,7 +133,7 @@ Usage and routing instrumentation uses these constants (all in `metrics`):
 | --- | --- |
 | `UG_USAGE_DURATION_MS` | `timed()` around `usage_cmd()`, from Databricks CLI setup through workspace/token lookup, budget retrieval, and report rendering, with `show_all` reflecting `--all`. |
 | `ROUTING_DECISION_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around one `select_route()` call, including request construction, the HTTP request, response decoding, and selection validation, with `routing_trigger` set to `first_prompt` or `subagent` and `http_status_code` when a response is available. |
-| `ROUTE_VALIDATION_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around the startup and `/smart-router on` `routes:validate` calls, including the HTTP request and its 4 s deadline. An HTTP 404 leaves routing on; any other failure, a missed deadline, or an unsupported list turns it off at startup and on `/smart-router on`. Its HTTP attempt uses `api_operation="routes_validate"`. |
+| `ROUTE_VALIDATION_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around the startup and `/smart-router on` `routes:validate` calls, including the HTTP request and its 10 s deadline. An HTTP 404 leaves routing on; any other failure, a missed deadline, or an unsupported list turns it off at startup and on `/smart-router on`. Its HTTP attempt uses `api_operation="routes_validate"`. |
 
 All three durations are recorded on success and failure. Use `subagent_routing()` around
 subagent route selection so its trigger is scoped to that decision. Each routing HTTP
@@ -182,9 +183,16 @@ launch settings. Keep the TypeScript static; toggles must not write configuratio
 may delegate the session-control write to UG's CLI, which validates and replaces that file
 atomically; the mod itself still writes no file.
 
-Claude Auto is enabled only by the `subagent_auto_v0_claude_only` config version.
+Codex Auto is enabled only by `subagent_auto_v0`. Its native `/model` Auto row
+opens a main-model selector through the session interposer. Keep the row and model changes
+launch-only; never send the synthetic row ID to inference or save it as a default.
+Manual model selection turns session routing off through the existing feedback control.
+
+Claude Auto is enabled by `subagent_auto_v0` or the legacy
+`subagent_auto_v0_claude_only` config version.
 `ENABLE_SMART_ROUTER_AUTO_MODE` is an internal derived flag: that version sets it to
-`"1"` for Claude, and other versions set it to `"0"`. Setting the flag directly,
+`"1"` for Claude, and the shared Auto version also sets it for Codex. Other versions set
+it to `"0"`. Setting the flag directly,
 managed smart routing alone, and an installed static Auto row cannot enable Auto.
 Capture the selected version in a scoped Python context before materializing its
 flags and consuming the environment selector. Restore that context on every exit;
@@ -211,7 +219,8 @@ Configure provisions Auto aliases only with the exact Auto version and effective
 enabled. For a UG-owned picker
 without managed smart routing, it sets `modelPicker.replaceBuiltInOptions=false`.
 When managed Claude `smart_routing_enabled` is true AND the configure-time selector
-is `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0_claude_only`,
+is `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0` or the legacy
+`subagent_auto_v0_claude_only`,
 configure keeps `replaceBuiltInOptions=true` on the UG-owned static catalog and serves
 Auto from one row inside it, first among UG's rows (below Claude's native Default row): the default variant's alias with label `Auto`, its
 `modelOverrides` mapping, and both aliases and targets in `availableModels`. That mode

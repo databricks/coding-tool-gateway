@@ -13,7 +13,7 @@ const ROUTED = {
 };
 const VALIDATED = { ...ROUTED, startupValidation: '1' };
 const OFF = '{"ENABLE_SMART_ROUTING_V2":"0","ENABLE_SMART_ROUTING_SUBAGENT_ONLY":"0","ENABLE_SMART_ROUTER_ORCHESTRATOR":"0"}';
-const WARNING = "This session's model list isn't supported by smart router";
+const WARNING = "smart routing unsupported";
 const FAILED = {
   routing_disabled: true, validation_failed: true, validation_failure_reason: "Smart Router didn't respond in time",
   router_name: 'stable', eligible_route_options: [], ineligible_route_options: [], available_route_options: [], validation_ms: 4000,
@@ -136,11 +136,11 @@ for (const { name, launchMode, result, warning } of omniLogCases) {
   });
 }
 
-test('startup validation shows the band ON after 5 seconds without a result and stops polling', { options: VALIDATED }, async ($, on) => {
+test('startup validation shows the band ON after 11 seconds without a result and stops polling', { options: VALIDATED }, async ($, on) => {
   const { clock, state, hint } = engine(on);
   const ui = await $.ui.mount(abovePrompt);
   await $.session.start(start);
-  await clock.advance(4900);
+  await clock.advance(10900);
   expect(JSON.stringify(await ui.drawn())).not.toContain('unity gateway smart router');
   await clock.advance(100);
   const shown = JSON.stringify(await ui.drawn());

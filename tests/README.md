@@ -1,9 +1,31 @@
 # Test suites and user journeys
 
+CUJ4 covers Codex's native Auto row appearing first, main-model and reasoning-effort
+choices, and completed gateway inference on the selected model and effort. This live
+journey has not been run locally.
+`test_codex_metadata.py` enables Auto in the existing interposer wire harness to cover
+interrupt/reopen and effort cancellation, Shift+Tab collaboration updates, synthetic-ID
+sanitization, model/effort saves, rejected-update rollback, validation-denied activation,
+and manual-model feedback cancellation and delivery monitoring. These component checks
+do not exercise a real TUI or contact the gateway.
+
 `test_ci_live_contract.py` checks draft and ready scheduling, conversion cancellation,
 unchanged fork and merge-group conditions, security-gate dependencies, and the required
 `e2e` rollup's response to passing, failed, skipped, and cancelled results. These are
 workflow-contract tests; they do not verify GitHub event delivery or live suites.
+
+`test_ci_time_budgets.py` checks that PR CI jobs have setup, run and total budgets,
+that each phase can fail a blocking job, and that dependency changes produce a notice.
+The budgets are in `.github/ci-time-budgets.json`; contracts validate measured phase
+percentiles and margins. The Security Gate's budget is inline because the gate never checks
+out PR code; its calibration uses successful PR gates and records already-failed exclusions.
+Live shard coverage reports checkout and each
+artifact-download interval in the job summary without excluding them from the budget.
+Budget checks do not run in the merge queue.
+
+`test_integration_contract.py::test_claude_launch_smoke_does_not_inherit_repo_instructions`
+checks the smoke probe's working-directory isolation with a real child process. It does not
+exercise Claude or gateway inference.
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
@@ -425,6 +447,18 @@ plugin must share the V1 prelude. The plugin must list the same provider ids as 
 and Kilo must write the V1 plugin whatever Kilo version is installed. The token command in the
 plugin must carry the host, the profile, `--use-pat` and `--force-refresh`. These are component checks.
 Version, path and token lookups are patched on the wrapper modules, so they do not establish live
+OpenCode or Kilo behavior.
+
+`test_opencode_family_models.py` covers how both agents resolve an explicit model, pick a default
+model and check the installed version: the exact error messages, Kilo's configure hint and Kilo
+ignoring `opencode_default_model`. The installed version is patched on each wrapper module, so these
+are component checks and do not establish live OpenCode or Kilo behavior.
+
+`test_opencode_family_write.py` covers how both agents write their config file and `mcp` table:
+the tool name and keys recorded as managed, the one state save, when a token is fetched, the
+backup, the stale provider list (OpenCode also removes `databricks-openai`, Kilo does not), and
+the MCP writers' return values and untouched files. The version, token, state and path names are
+patched on each wrapper module, so these are component checks and do not establish live
 OpenCode or Kilo behavior.
 
 `ug configure --global` (machine-wide settings only) is covered by unit/component checks:
@@ -1283,8 +1317,10 @@ Codex decisions carry the same request metadata. These use mocked HTTP responses
 `test_claude_pty_replay.py` drives `run_claude_pty` against fake TUIs. One models Claude Code
 2.1.295 and later, which keep a hook-blocked prompt in the input box: `/model` must run as a
 command, and the replay must arrive unchanged after a switch, a switch timeout, or a missing
-quiet window. These are component checks; live first-prompt routing on a pinned Claude Code
-version is not executed here.
+quiet window. Another models Claude Code 2.1.325, which reads 64 or more bytes that arrive
+together as a paste: clearing a long held prompt and typing `/model` must still run as keys,
+also when that fake stops reading partway through the clear. These are component checks; live
+first-prompt routing on a pinned Claude Code version is not executed here.
 
 Codex version tests cover one longer probe after an inconclusive cached result. Supported
 versions can pass that probe; old, unparseable, or repeatedly timed-out versions still fail
@@ -1380,6 +1416,14 @@ These component checks do not establish live agent, hook, or gateway behavior.
 Three additional component cases compare the legacy flags with `subagent_only_v1`,
 `subagent_orch_v1`, and `first_prompt_and_subagent_no_orch_v0`, including first-prompt,
 subagent-routing activation, orchestration, and preservation of the chosen router name.
+`first_prompt_and_subagent_orch_v0` joins the shared presets, the grid, the legacy
+equivalence and describe cases; a first-prompt orchestration case checks its mapping for
+both agents and that `first_prompt_and_subagent_orch_v0_claude_only` gives Claude the same
+flags. The `_claude_only` version also joins the Claude-only Codex opt-out, describe and
+enabled-version cases. In `test_claude_smart_routing_v2.py`, a hook case holds then re-sends
+one prompt under the `_claude_only` version and checks that the orchestrator hook returns the
+same workflow both times. These are component checks; no ug test yet runs the pair in a live
+Claude TUI or Codex session.
 `test_enabled_version_routes` checks which agents the version chosen by
 `--enable-smart-routing` or workspace smart routing routes, and
 `test_warns_once_and_launches_unrouted_when_version_leaves_codex_unrouted` in `test_cli.py`
@@ -1661,6 +1705,11 @@ turns/queries/servers, wrong origins/models and echoed or incomplete answers. Sk
 selects the single root rollout and retains any child rollouts in the artifacts. Missing or
 ambiguous roots fail, and successful child evidence cannot satisfy a failed or incomplete root.
 These are offline parser checks; live desktop coverage requires the native CI jobs.
+`test_windows_uia.py` runs the PowerShell helper's command paths against stub UI controls using
+PowerShell Core (`pwsh` on PATH); on Windows it additionally drives a real WPF window with
+Windows PowerShell and native UI Automation. It waits for the enabled, on-screen window, button,
+and edit controls within one 30-second deadline, then exercises the same native interactions; it does
+not require WPF's separate `ContentRendered` event. The native-Windows case is skipped on other platforms.
 Both inference and skill journeys wait for the typed draft, click Send, and require the submitted user prompt
 in the rollout before waiting for an answer. Windows first completes its visible sandbox setup.
 The app's saved elevated sandbox mode proves completion even after its short-lived banner disappears;
@@ -1668,7 +1717,9 @@ the tests only read that native setting. Missing or partial TOML is polled until
 deadline; component checks cover recovery and deadline failure. Windows artifacts retain early MCP/setup diagnostics.
 If a sandbox-readiness error replaces the setup screen or follows the app's setup restart,
 the journey presses its visible Try again control once per screen within that screen's
-deadline; a persistent or repeated error fails. No task is resubmitted.
+deadline; a persistent or repeated error fails. The app can then finish setup without showing
+its banner, so the setup wait also accepts the saved elevated mode; a missing banner alone fails.
+No task is resubmitted.
 Offline submission checks reject assistant echoes, unrelated prompts and non-message events.
 The native MCP approval is answered with Allow once only when the dialog names web_search on
 the expected server with the exact hidden query. Offline checks reject other tools, servers,
@@ -1718,9 +1769,16 @@ settings — except a file recorded with several shards in `tests/live_test_time
 (`CUJ 4` runs three), which runs that many runners, each keeping only its cases.
 The slowest blocking live lanes shard the same way, balanced by `tests/live_shard.py`
 from per-case times in `tests/live_test_times.json` (measured on hosted runners, like
-the unit shards): `Full journeys · Claude · Windows` runs four shards and
-`Anthropic MPS ... · Claude · Windows` three (its Cowork Desktop steps stay on the
-first shard). `scripts/run_integration.py --test-shard i/n --shard-lane <lane>` splits
+the unit shards): `Full journeys · Claude · Windows` runs four shards,
+`Full journeys · Codex · Windows` three, and `Anthropic MPS ... · Claude · Windows`
+three (its Cowork Desktop steps stay on the first shard). Ordinary Codex Windows
+uses a separate job with at most two active shards, leaving other Full lanes parallel.
+Its 43 recorded cases total 554 s (run 45672220380, artifact 15050747212), balanced
+at about 185/184/185 s. Replaying their native input-token usage with the same run's
+other Codex lanes gives a worst Luna window of 447,395 tokens/60 s with two active
+shards, versus 492,113 with all three (500,000 comparison limit). These partial
+ledgers estimate load, not a quota guarantee; other PRs still share capacity.
+`scripts/run_integration.py --test-shard i/n --shard-lane <lane>` splits
 the lane; the suite's conftest keeps only the shard's cases, pytest stays serial inside
 each VM (configure and revert touch machine-wide settings), and every shard uploads
 its JUnit XML and shard report. `Live shard coverage` fails unless the shards together
@@ -1735,22 +1793,42 @@ or skipped dependency fails the gate, and a running integration suite keeps it
 pending. The advisory Windows installation and headless lanes are not part of `All integration
 tests` yet. The descriptive jobs provide the actual coverage and diagnostics.
 
-One shared `Security Scan` runs from the default branch on `workflow_run: requested` for
-PR CI. Its protected resolver validates the PR, source repository, branch and commit against
-GitHub; its separate hosted job statically scans the PR using policy from the workflow's main
-commit. `tests/test_security_scan_request.py` covers request validation and that policy wiring.
-There is no bootstrap pass when the trusted workflow is missing.
+The post-gate `Managed quota probe (advisory)` reads the managed model configuration and makes
+three concurrent, single-attempt minimal requests per configured probe model, sequentially by
+model. Its artifact records status, latency and selected rate-limit headers without credentials.
+A successful small burst does not establish quota independence or capacity at higher concurrency.
 
-CI and publisher tests wait through `Security Gate`. The gate finds the PR's CI request and
-requires a successful `workflow_run` scan for that run ID. A same-named PR-authored scan cannot
-satisfy it. All ordinary PR gates use hosted runners and the public API. Authorized comment
-runs use main's gate on the allowlisted pool. Queries are scoped to the selected CI request,
-with two-minute polling for up to 20 minutes and explicit retry messages for API errors.
-The job budget is 25 minutes to allow for request latency.
+Basic managed Claude and Codex, managed Codex smart routing, and the macOS → Windows desktop
+chain run independently after the Security Gate. The version-aware old-Codex journey runs once in
+the smart lane with its isolated pinned 0.156.0 client; the other smart cases retain 0.171.0.
+Each lane uploads a redacted native-response model ledger and rejects observed cross-lane models
+or unmapped model evidence. Native-session evidence is partial: it does not prove that every
+background or failed request was captured or that other shared limits do not exist.
+
+One shared `Security Scan` runs from the default branch on `workflow_run: requested` for
+PR CI. A new request cancels an older scan for the same event, source repository and branch.
+Its protected resolver validates the PR, source repository, branch and commit against GitHub;
+its separate hosted job statically scans the PR using policy from the workflow's main commit.
+`tests/test_security_scan_request.py` covers request validation and that policy wiring. There is
+no bootstrap pass when the trusted workflow is missing.
+
+CI checks, unit shards, Windows provisioning, VS Code extension tests and live suites all wait
+for `Security Gate`, as do publisher tests. The gate finds the PR's CI request and requires a
+successful `workflow_run` scan for that run ID. A same-named PR-authored
+scan cannot satisfy it. All ordinary PR gates use hosted runners and the public API; authorized
+comment runs use main's gate on the allowlisted pool. The gate polls every 10 seconds for two
+minutes, every 30 seconds for three minutes, then after one minute and every two minutes, for at
+most 27 polls and 20 minutes of total sleep. API latency is additional; the job timeout is 25
+minutes. A rate limit leaves the scan pending: `Retry-After` takes precedence, otherwise an
+exhausted primary quota waits for `X-RateLimit-Reset`, and secondary limits without a retry time
+back off from one minute. Waiting never exceeds the original sleep budget, and a limit that
+outlasts the gate still causes a timeout. Extra pages or gates sharing an IP can reach the
+anonymous API rate limit. GitHub API 5xx responses also leave the scan pending within that same
+poll budget; persistent 5xx responses still fail closed.
 `test_security_gate_waits_for_the_current_scan` covers failure/timeout, pagination and scan
 provenance; separate cases cover authentication and mismatched request/comment identities.
-`test_security_gate_explains_rate_limits` checks 403/429 retry messages; the API-error cases
-cover access errors, server failures and network timeouts.
+Rate-limit and server-error cases cover recovery and persistent failures; the API-error cases
+cover access errors and network timeouts.
 The workflow-expression tests verify runner/token selection. These component tests do not
 establish live event delivery, organization runner restrictions or ruleset enforcement.
 
@@ -1761,9 +1839,10 @@ triggers alongside workflow reuse. Push, schedule and dispatch skip the gate. Me
 rely on native PR enforcement; live verification remains a
 [rollout blocker](#security-scan-rollout).
 
-`test_security_scan_runs_before_every_job_that_runs_pr_code` checks every CI/publisher job
-has a dependency path through the gate and checks the diff flags that keep a PR's
-`.gitattributes` from hiding changes. The shared scanner test
+`test_pr_jobs_with_credentials_require_a_successful_security_gate` checks both PR-code callers
+for credential-bearing jobs without a successful gate. `test_security_scan_provenance_and_gate`
+checks the publisher dependencies and diff flags that keep a PR's `.gitattributes` from hiding
+changes. The shared scanner test
 `test_exfil_scan_recognizes_every_ci_secret` requires every secret-backed workflow variable to be
 a name the exfil scan watches. `test_security_scan_parsers_survive_diff_and_path_tricks` checks
 that added lines posing as diff headers and quoted or non-ASCII file names still reach the exfil,
@@ -1968,8 +2047,13 @@ settings, accept explicit overrides, and report a missing workspace on stderr.
 HTTP MCP peer. It covers concurrent startup, colliding request IDs, independent
 sessions and headers, credential separation, one agent closing while another keeps
 working, backend crash/restart, EOF/reset reconnect diagnostics, local authentication,
-idle shutdown, and live login diagnostics with native line endings. Multi-workspace selectors use separate backends, and session headers
-reach authentication worker threads without changing another session's headers.
+idle shutdown, and live login diagnostics with native line endings. With
+`UCODE_RELAYED_PROXY_DIAGNOSTICS=1`, timestamped transport diagnostics use generated proxy-connection
+and request IDs and record only phases, status and error type, never credentials or request contents.
+A bounded queue drops and counts excess events without blocking the relay; `transport.log` retains at
+most one size-capped backup while existing `backend.log` stderr is unchanged. Multi-workspace
+selectors use separate backends, and session headers reach authentication worker threads without
+changing another session's headers.
 Credential resolution is replaced only in the PAT provider component
 check. On Windows, an observer uses the native console and window APIs to verify
 the actual backend has no visible console window, then the client completes a tool call.
@@ -2090,10 +2174,11 @@ requirements, not guarantees supplied by the YAML or component tests.
 Re-running CI reuses its original scan. A maintainer can apply
 `skip-scan:<full 40-character head SHA>` for a reviewed commit, then re-run all scan jobs
 to refresh labels and the failed CI jobs. Later pushes need a new waiver; the old generic
-`skip-security-scan` label has no effect. Gates poll every two minutes for up to 20 minutes
-(with a 25-minute job budget). Public API limits still
-fail closed; retry after the reported quota reset. A static scan does not replace human
-authorization for credentialed integration.
+`skip-security-scan` label has no effect. Gates use the bounded polling schedule described
+above, with up to 20 minutes of scheduled sleep and a 25-minute job budget. Rate-limited
+responses remain pending according to the retry-after, exhausted-primary and secondary-limit
+precedence above; a limit outlasting the gate still fails closed. A static scan does not replace
+human authorization for credentialed integration.
 
 TLS trust-store component coverage in `test_tls.py` checks precedence (`UG_TLS_TRUST_STORE`,
 saved `tls_trust_store`, default `os`), warnings for unknown values, `truststore` injection
@@ -2111,22 +2196,36 @@ and `ug upgrade` is not run against one.
 
 ## Smart Router startup validation
 
-The check runs only with `UG_ROUTE_VALIDATION=1`; launch and mod tests cover the default
-without it (no request, band from the first paint). `test_route_validation.py` covers the background check against a loopback Smart Router, so the real HTTP transport runs: an
+The check runs at every smart-routed Claude and Codex launch, except two. Launches with
+`ISAAC_LAUNCH_MODE=omni` skip both the startup check and the toggle check until Omnigent shows the
+result: the Claude and Codex launch tests check that no request is sent and the toggle check is not
+wired. A `ug codex app-server` launch on POSIX skips the startup check, because exec replaces ug
+before the background check can finish; on Windows ug waits on the app server and the check runs.
+The app-server launch test covers both platforms. `test_route_validation.py` covers the background
+check against a loopback Smart Router, so the real HTTP transport runs: an
 unsupported model list turns routing off for the session. Every other failure turns it off with a
 recorded reason: HTTP errors other than 404, timeouts, unreachable hosts, malformed or unexpected
-responses, and exceptions; a result past the 4 s deadline counts as a timeout, recorded at the
-deadline, and a late transport result cannot overwrite it. Each case checks its error metric. Only HTTP 404 (the
-flag-off answer) leaves routing on silently. Result-write failures are isolated. The `/smart-router on`
+responses, and exceptions; a result past the 10 s deadline counts as a timeout, recorded at the
+deadline, and a late transport result cannot overwrite it. Each case checks its error metric. Local
+pooled HTTP/HTTPS tests check combined DNS/TCP, TLS and response-header timing plus request IDs;
+urllib HTTPS records transport and request ID without phase timings. These do not prove which phase
+caused a live timeout. The unchanged user-facing timeout reason is separate from safe diagnostics,
+which terminal artifacts retain before the temporary session is removed. Malformed records are
+reported without masking test failures.
+The Codex back-on journey also records upstream connection, TLS and response-header phase events
+from its forwarding recorder without recording request bodies or credentials.
+Only HTTP 404 (the flag-off answer) leaves routing on silently. Result-write failures are isolated.
+The `/smart-router on`
 check turns routing on only for a supported list or a 404; an unsupported list or a failed check
 keeps it off and records a logs row. The smart-routing launch tests cover the resolved Claude and
 Codex model/harness list and provider; the Codex test checks them at the HTTP call. The Codex toggle uses the same verdict and is covered in
 `test_smart_router_feedback.py`; its footer shows the warning and hint in `test_codex_statusline.py`,
 and `test_codex_smart_routing_v2.py` checks the check is wired even when the first prompt is not routed.
 Claude's native mod tests cover the band hold, the result handling, the unsupported and
-validation-failed warnings and their one-turn hide, the failed logs row and detail, the 5 s fallback,
+validation-failed warnings and their one-turn hide, the failed logs row and detail, the 11 s fallback,
 and the two transcript log lines (`Smart Router is off` and the warning) logged only when
-`ISAAC_LAUNCH_MODE=omni`, which Omnigent reads to show routing off.
+`ISAAC_LAUNCH_MODE=omni`, which Omnigent will read to show routing off. ug does not send those
+launches a check yet, so these mod tests drive the result directly.
 The Claude and Codex back-on TUI journeys in `tests/integration/test_ug_smart_routing_hooks.py` check
 the live validate request that turning routing on sends (HTTP 200, `is_supported: true`), and CUJ 4
 checks the live startup request for both agents. These component tests

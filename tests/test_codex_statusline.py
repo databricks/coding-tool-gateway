@@ -14,6 +14,7 @@ import pytest
 from ucode.constants import ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR
 from ucode.smart_routing import codex_statusline as statusline
 from ucode.smart_routing.codex_statusline import LOGS_DETAILS_HINT
+from ucode.smart_routing.route_validation import VALIDATION_TIMEOUT_SECONDS
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     set_session_environment,
@@ -200,7 +201,7 @@ def _controls(tmp_path, monkeypatch, enabled):
             False,
             (
                 "ERROR",
-                "⚠ This session's model list isn't supported by smart router",
+                "⚠ smart routing unsupported",
                 LOGS_DETAILS_HINT,
             ),
             id="startup-unsupported",
@@ -250,9 +251,10 @@ def test_footer_shows_the_validation_state(
     ("age_seconds", "expected"),
     [
         (1, "smart router · Codex"),
+        (VALIDATION_TIMEOUT_SECONDS + 0.5, "smart router · Codex"),
         (statusline.VALIDATION_PENDING_SECONDS + 1, "smart router ON · Codex"),
     ],
-    ids=["pending", "timed-out"],
+    ids=["pending", "pending-past-the-check-deadline", "timed-out"],
 )
 def test_footer_has_no_badge_while_the_startup_check_is_pending(
     tmp_path, monkeypatch, age_seconds, expected
@@ -379,3 +381,27 @@ def test_real_stdio_process_keeps_sessions_separate_and_polls_live_controls():
             process.communicate(timeout=5)
             controls.unlink()
             controls.parent.rmdir()
+
+
+def test_footer_names_auto_main_model_only_for_auto_session(tmp_path, monkeypatch):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    controls.with_suffix(".auto.json").write_text('{"model":"gpt-two"}')
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    state = {
+        "thread": {
+            "model": {"id": "ug-auto-codex", "display_name": "Auto", "reasoning_level": "low"}
+        }
+    }
+    assert "Auto (gpt-two)" in _labels(statusline.render(state))
+    assert "low" not in _labels(statusline.render(state))
+    state["thread"]["model"] = {"id": "gpt-one"}
+    assert "Auto (gpt-one)" in _labels(statusline.render(state))
+    controls.with_suffix(".auto.json").unlink()
+    assert "Auto" not in _labels(statusline.render(state))
+    controls.with_suffix(".auto.json").write_text("{")
+    assert "Auto" not in _labels(statusline.render(state))
+    set_session_environment(
+        {ENABLE_SMART_ROUTING_ENV_VAR: "0", ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"}
+    )
+    assert "Auto" not in _labels(statusline.render(state))
