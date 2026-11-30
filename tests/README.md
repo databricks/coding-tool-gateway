@@ -1653,6 +1653,8 @@ submission with the original task and exact reason. Command results are appended
 the native history API without starting inference or running a shell.
 The client keeps serving unrelated requests while the feedback prompt is open, so footer
 refreshes do not wait for an answer. Another turn on that thread must wait or cancel.
+Auto's busy guard also rejects router commands during feedback preparation; component cases
+verify that the original model switch can still be canceled or completed with its valid reason.
 Caller-owned tools, child sessions, plain text and commands with appended reasons keep their
 existing paths. The skill's native-tool instructions support older launchers; its CLI fallback
 still cannot collect required native feedback. These checks use

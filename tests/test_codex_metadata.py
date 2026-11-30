@@ -211,7 +211,7 @@ class StreamingWire(Wire):
             self.read_finished.set()
 
 
-async def register_command_router(upstream, tui, method="thread/resume", **thread_fields):
+async def initialize_command_router(upstream, tui):
     initialize = {
         "id": "command-init",
         "method": "initialize",
@@ -222,6 +222,10 @@ async def register_command_router(upstream, tui, method="thread/resume", **threa
     initialized = {"id": "command-init", "result": {"userAgent": "Codex"}}
     upstream.incoming.put_nowait(initialized)
     assert await asyncio.wait_for(tui.outgoing.get(), 2) == initialized
+
+
+async def register_command_router(upstream, tui, method="thread/resume", **thread_fields):
+    await initialize_command_router(upstream, tui)
     thread_id = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
     tui.incoming.put_nowait(
         {"id": "command-bind", "method": method, "params": {"threadId": thread_id}}
@@ -1277,6 +1281,7 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
 async def register_auto_picker(upstream, tui, *, base_effort="medium", real_effort=None):
     from ucode.smart_routing.codex_auto import AUTO_MODEL
 
+    await initialize_command_router(upstream, tui)
     tui.incoming.put_nowait({"id": "models", "method": "model/list", "params": {}})
     assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["method"] == "model/list"
     rows = catalog_rows(base_effort)
@@ -1321,7 +1326,7 @@ async def register_auto_picker(upstream, tui, *, base_effort="medium", real_effo
     return thread_id, settings
 
 
-async def open_auto_selection(upstream, tui, thread_id, model, effort=None, main="gpt-one"):
+async def start_auto_selection(upstream, tui, thread_id, model, effort=None, main="gpt-one"):
     message = {
         "id": "pick",
         "method": "thread/settings/update",
@@ -1332,6 +1337,10 @@ async def open_auto_selection(upstream, tui, thread_id, model, effort=None, main
     assert forwarded["params"] == {"threadId": thread_id, "model": main}
     upstream.incoming.put_nowait({"id": "pick", "result": {}})
     assert await asyncio.wait_for(tui.outgoing.get(), 2) == {"id": "pick", "result": {}}
+
+
+async def open_auto_selection(upstream, tui, thread_id, model, effort=None, main="gpt-one"):
+    await start_auto_selection(upstream, tui, thread_id, model, effort, main)
     prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
     assert prompt["method"] == "item/tool/requestUserInput"
     return prompt
@@ -1874,15 +1883,22 @@ def test_auto_effort_selection_applies_and_saves_or_rolls_back(running_interpose
 
 
 @pytest.mark.parametrize("accept", [False, True])
-def test_auto_manual_selection_feedback_preserves_effort_and_monitors_delivery(
+def test_auto_manual_selection_blocks_router_commands_and_preserves_feedback(
     running_interposer, monkeypatch, accept
 ):
     from ucode.smart_routing import feedback
 
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
     monkeypatch.delenv("ISAAC_LAUNCH_MODE", raising=False)
-    # Keep transcript inspection and network upload outside this in-memory wire test.
-    monkeypatch.setattr(feedback, "prepare_codex_feedback", Mock(return_value=None))
+    preparing, release = threading.Event(), threading.Event()
+
+    def prepare_feedback(_env):
+        preparing.set()
+        if not release.wait(5):
+            raise RuntimeError("Test did not release feedback preparation.")
+
+    prepare = Mock(side_effect=prepare_feedback)
+    monkeypatch.setattr(feedback, "prepare_codex_feedback", prepare)
     process = object()
     submit = Mock(return_value=process)
     delivery = AsyncMock(return_value=True)
@@ -1892,8 +1908,24 @@ def test_auto_manual_selection_feedback_preserves_effort_and_monitors_delivery(
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, controls):
             thread_id, _ = await register_auto_picker(upstream, tui)
-            prompt = await open_auto_selection(upstream, tui, thread_id, "gpt-two", "high")
+            await start_auto_selection(upstream, tui, thread_id, "gpt-two", "high")
+            try:
+                assert await asyncio.to_thread(preparing.wait, 2)
+                for action in ("off", "on"):
+                    command = router_command(thread_id, action)
+                    tui.incoming.put_nowait(command)
+                    rejected = await asyncio.wait_for(tui.outgoing.get(), 2)
+                    assert rejected["id"] == command["id"]
+                    assert rejected["error"]["code"] == -32600
+                assert session_env.session_routing_enabled(controls)
+                assert upstream.outgoing.empty()
+                submit.assert_not_called()
+            finally:
+                release.set()
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert prompt["method"] == "item/tool/requestUserInput"
             assert prompt["params"]["questions"][0]["id"] == "smart_router_feedback"
+            prepare.assert_called_once()
             await answer_auto_prompt(
                 upstream,
                 tui,
@@ -1921,6 +1953,8 @@ def test_auto_manual_selection_feedback_preserves_effort_and_monitors_delivery(
             upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
             messages = [await asyncio.wait_for(tui.outgoing.get(), 2) for _ in range(2)]
             notice = next(message for message in messages if message["method"] == "warning")
+            submit.assert_called_once()
+            assert submit.call_args.kwargs["reason"] == "I want a fixed manual model."
             report_id = submit.call_args.args[0]
             assert "Feedback submitted successfully." in notice["params"]["message"]
             assert report_id in notice["params"]["message"]

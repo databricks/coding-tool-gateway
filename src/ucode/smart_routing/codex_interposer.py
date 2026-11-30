@@ -336,9 +336,9 @@ async def _handle_tui(
                     if controller is not None and message is not None:
                         assert smart_router is not None
                         assert commands is not None
-                        if await commands.before_tui(message):
-                            continue
                         if picker is not None and await picker.before_tui(message):
+                            continue
+                        if await commands.before_tui(message):
                             continue
                         smart_router.before_tui(message)
                         message = await controller.before_tui(message)

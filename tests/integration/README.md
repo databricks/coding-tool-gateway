@@ -6,6 +6,8 @@ collection, interruption, command-error recovery, and later inference forwarding
 receive no toggle tool; saved tool calls use the shared routing/feedback operation and
 delivery display through a compatibility adapter. Existing live toggle journeys
 must accept the native command result in addition to the older dynamic-tool receipt.
+Component coverage also blocks router commands during Auto feedback preparation and verifies
+that the original model switch can still be canceled or completed with its valid reason.
 Those component checks do not establish a live resumed-conversation or feedback-delivery pass.
 The [main coverage guide](../README.md) records a separate manual A/B against an old
 conversation, including the backend and feedback-delivery limits observed in that run.
