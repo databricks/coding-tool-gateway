@@ -139,7 +139,12 @@ def prepare_task(desktop):
     )
     for index, args in enumerate(commands):
         result = process.run(
-            [claude, *args], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=120
+            [claude, *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=120,
         )
         desktop.save(f"routing-plugin-{index}.txt", result.stdout + "\n" + result.stderr)
         if result.returncode:
