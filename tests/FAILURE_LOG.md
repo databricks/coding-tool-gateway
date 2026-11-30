@@ -49,6 +49,7 @@ Collection started 2026-11-21.
 | 2026-11-26 | MCP 401 retry trace correlation | caught regression | #1830 | Polly identified that the auth flow resubmits the same request after a connection login, causing the request hook to wrap its own trace a second time and record duplicate phases. The hook now recognizes its existing wrapper; a 401-to-200 regression checks one logical request ID and one phase record per attempt. |
 | 2026-11-30 | Cowork routing component fixture | test bug | AIGTWY-5431 | Initial fixture omitted the router's route_option wrapper and Desktop's existing config directory; corrected the fixture to use the real response shape and initialized application directory. |
 | 2026-11-30 | Native Cowork routing hook launch | caught regression | AIGTWY-5431 | Run 46510945114 exposed Windows command quoting consumed by Cowork's Bash hook shell. Routing and connector hooks now use explicit Bash quoting with normalized executable paths; parser regressions cover both. |
+| 2026-11-30 | Native Cowork routing PAT authentication | caught regression | AIGTWY-5431 | Run 46512841257 executed the hook but routes:validate returned 401 because ensure_pat_bearer received the workspace/profile as profile/token. The hook now resolves the actual named profile PAT, covered through the real PAT environment helper. |
 
 Pending investigations and third-party defects are recorded separately and do not count toward test-retirement decisions.
 

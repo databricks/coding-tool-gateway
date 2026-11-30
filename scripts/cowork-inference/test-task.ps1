@@ -98,6 +98,13 @@ function Wait-Control {
 
 function Invoke-Control {
     param($Control)
+    if ($Control.Current.Name -eq 'Add folder' -and $Control.Current.ControlType.ProgrammaticName -eq 'ControlType.ListItem') {
+        $point = $Control.GetClickablePoint()
+        [Windows.Forms.Cursor]::Position = [Drawing.Point]::new([int]$point.X, [int]$point.Y)
+        [CapabilityWindow]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+        [CapabilityWindow]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+        return
+    }
     $pattern = $null
     if ($Control.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
         $pattern.Invoke()
@@ -145,7 +152,7 @@ function Select-Folder {
         $_.Current.IsEnabled -and -not $_.Current.IsOffscreen -and
         $_.Current.Name -ne $folderButtonName -and
         $_.Current.Name -match '(?i)(choose|select|add|open|work in).{0,30}folder' -and
-        $_.Current.ControlType.ProgrammaticName -in @('ControlType.MenuItem', 'ControlType.Button')
+        $_.Current.ControlType.ProgrammaticName -in @('ControlType.MenuItem', 'ControlType.Button', 'ControlType.ListItem')
     } | Select-Object -First 1
     if ($folderChoice) { Invoke-Control $folderChoice }
     $desktop = [Windows.Automation.AutomationElement]::RootElement

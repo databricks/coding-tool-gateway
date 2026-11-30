@@ -3166,12 +3166,13 @@ def cowork_smart_routing_cmd(
     state[cowork_routing.ENABLED_STATE_KEY] = action == "on"
     if action == "off":
         save_state(state)  # Existing sessions stop routing before the plugin refreshes.
+        cowork_routing.clear_session_cache(state["workspace"], state.get("workspace_id"))
     try:
         servers = [
             *(state.get("mcp_servers") or []),
             *load_managed_mcp_servers(state, {"claude"}),
         ]
-        if not cowork.configure_cowork(state, servers):
+        if not cowork.configure_cowork(state, servers, require_routing=action == "on"):
             raise RuntimeError("Open Claude Desktop Cowork once, then retry this command.")
         if action == "on":
             save_state(state)

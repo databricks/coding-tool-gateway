@@ -356,9 +356,9 @@ jobs:
           & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
             -Capability mcp -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/mcp"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Assert Cowork Smart Routing and disabled control
+      - name: Assert Cowork Smart Routing
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' }}
-        timeout-minutes: 12
+        timeout-minutes: 10
         shell: pwsh
         env:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
@@ -366,6 +366,13 @@ jobs:
           & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
             -Capability routing -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-on"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Assert Cowork routing disabled control
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' }}
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
           & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
             -Capability routing -RoutingDisabled -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-off"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

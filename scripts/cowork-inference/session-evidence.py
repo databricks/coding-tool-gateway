@@ -180,12 +180,19 @@ def evaluate_routing(records, children, decisions, task):
         for message in messages
         if message.get("role") == "assistant" and message.get("stop_reason") == "end_turn"
     ]
+    final = [answer for answer in final if answer.strip()]
     if not final:
         return {"status": "pending"}
     failure = {"status": "failed", "answer": final[-1].strip()}
     if final[-1].strip() != task["expected"]:
         return {**failure, "error": "Parent did not return the hidden file value"}
-    models = {message.get("model") for message in messages if message.get("role") == "assistant"}
+    models = {
+        message["model"]
+        for message in messages
+        if message.get("role") == "assistant"
+        and message.get("model")
+        and message["model"] != "<synthetic>"
+    }
     if models != {task["parentModel"]}:
         return {**failure, "error": "Parent model changed during subagent routing"}
     calls = {
@@ -235,7 +242,11 @@ def evaluate_routing(records, children, decisions, task):
         ):
             return {**failure, "error": "Disabled routing still selected a UG routing role"}
         assistant = [
-            row["message"] for row in rows if row.get("message", {}).get("role") == "assistant"
+            row["message"]
+            for row in rows
+            if row.get("message", {}).get("role") == "assistant"
+            and row["message"].get("model")
+            and row["message"]["model"] != "<synthetic>"
         ]
         if not assistant or any(message.get("model") != expected_model for message in assistant):
             return {**failure, "error": "Child transcript differs from resolved model"}
@@ -302,7 +313,7 @@ def inspect_sessions(root, task):
         if task["capability"] == "routing" and matches_task_prompt(records, task):
             children = {}
             child_paths = []
-            for child_path in path.parent.glob("**/subagents/*.jsonl"):
+            for child_path in (path.parent / path.stem).glob("subagents/*.jsonl"):
                 try:
                     child = read_records(child_path)
                 except FileNotFoundError:
