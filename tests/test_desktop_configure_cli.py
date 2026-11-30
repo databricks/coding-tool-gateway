@@ -13,6 +13,7 @@ from ucode.agents.desktop import cowork
 from ucode.agents.desktop import setup as desktop_setup
 from ucode.agents.desktop.setup import configure_claude_cowork
 from ucode.cli import _configure_managed_mcp_servers, _configure_managed_skills
+from ucode.constants import MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.databricks import AnthropicModelCatalog
 from ucode.mcp import McpServiceListingRateLimited
 
@@ -21,6 +22,7 @@ from ucode.mcp import McpServiceListingRateLimited
 @pytest.mark.parametrize("failed", [False, True])
 def test_explicit_global_desktop_scope_is_command_local(monkeypatch, flags, failed):
     selections = []
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
     monkeypatch.setattr(cli, "install_databricks_cli", lambda: None)
 
     def configure_workspace(*args, **kwargs):
@@ -30,6 +32,11 @@ def test_explicit_global_desktop_scope_is_command_local(monkeypatch, flags, fail
         return 0
 
     monkeypatch.setattr(cli, "_configure_workspace_command", configure_workspace)
+    # The workspace publishes no agent configuration, so --global merges.
+    from ucode import published_agent_config
+
+    monkeypatch.setattr(published_agent_config, "sign_in", lambda *a, **kw: "token")
+    monkeypatch.setattr(published_agent_config, "fetch_published", lambda *a, **kw: None)
     result = CliRunner().invoke(
         cli.app,
         ["configure", "--agents", "claude", "--workspace", "https://workspace.example", *flags],
@@ -40,7 +47,11 @@ def test_explicit_global_desktop_scope_is_command_local(monkeypatch, flags, fail
 
 
 def test_global_skips_user_desktop_setup(monkeypatch):
+    from ucode.agents.desktop import mdm
+
     managed_files.set_machine_wide_only(True)
+    machine_configure = Mock()
+    monkeypatch.setattr(mdm, "configure", machine_configure)
 
     def unexpected_write(*args, **kwargs):
         pytest.fail("--global attempted user-level Desktop setup")
@@ -48,9 +59,43 @@ def test_global_skips_user_desktop_setup(monkeypatch):
     monkeypatch.setattr(desktop_setup, "write_claude_desktop_profile", unexpected_write)
     monkeypatch.setattr(desktop_setup, "configure_cowork", unexpected_write)
     monkeypatch.setattr(desktop_setup, "configure_code", unexpected_write)
-    desktop_setup.configure_claude_desktop({})
+    monkeypatch.setattr(desktop_setup.sys, "platform", "darwin")
+    desktop_setup.configure_claude_desktop({"workspace": "https://workspace.example"})
     desktop_setup.configure_claude_cowork({}, [])
     desktop_setup.configure_claude_code_plugin([])
+    machine_configure.assert_called_once_with("https://workspace.example", None)
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_global_skips_desktop_mdm_on_other_platforms(monkeypatch, platform):
+    from ucode.agents.desktop import mdm
+
+    managed_files.set_machine_wide_only(True)
+    monkeypatch.setattr(desktop_setup.sys, "platform", platform)
+    machine_configure = Mock()
+    profile_write = Mock()
+    monkeypatch.setattr(mdm, "configure", machine_configure)
+    monkeypatch.setattr(desktop_setup, "write_claude_desktop_profile", profile_write)
+    desktop_setup.configure_claude_desktop({"workspace": "https://workspace.example"})
+    machine_configure.assert_not_called()
+    profile_write.assert_not_called()
+
+
+def test_global_desktop_provisioning_failure_warns(monkeypatch, capsys):
+    message = "Could not update Desktop plugin: sudo authentication failed"
+    from ucode.agents.desktop import mdm
+
+    managed_files.set_machine_wide_only(True)
+    monkeypatch.setattr(desktop_setup.sys, "platform", "darwin")
+    monkeypatch.setattr(mdm, "configure", Mock(side_effect=RuntimeError(message)))
+    profile_write = Mock()
+    monkeypatch.setattr(desktop_setup, "write_claude_desktop_profile", profile_write)
+    desktop_setup.configure_claude_desktop({"workspace": "https://workspace.example"})
+    output = " ".join(capsys.readouterr().out.split())
+    assert "Could not configure Claude Desktop" in output
+    assert message in output
+    assert "Claude Code setup is unchanged" in output
+    profile_write.assert_not_called()
 
 
 @pytest.fixture
@@ -107,15 +152,69 @@ def test_successful_claude_setup_configures_desktop_once(configuration, monkeypa
         == 0
     )
     configure.assert_called_once_with(
-        configuration,
-        **(
-            {"parent_schema": "main.models"}
-            if flow == "managed"
-            else {"parent_schema": None}
-            if flow == "single"
-            else {}
-        ),
+        configuration, parent_schema="main.models" if flow == "managed" else None
     )
+
+
+@pytest.mark.parametrize("selection", [{"tool": "claude"}, {"selected_tools": ["claude"]}])
+def test_custom_model_location_is_forwarded_to_desktop(configuration, monkeypatch, selection):
+    configure = Mock()
+    monkeypatch.setattr(desktop_setup, "configure_claude_desktop", configure)
+
+    assert (
+        cli._configure_workspace_command(
+            **selection,
+            workspaces=[("https://workspace.example", "chosen-profile")],
+            model_location="main.models",
+        )
+        == 0
+    )
+
+    assert configure.call_count == 1
+    assert configure.call_args.kwargs == {"parent_schema": "main.models"}
+    assert configure.call_args.args[0]["workspace"] == configuration["workspace"]
+
+
+@pytest.mark.parametrize("flow", ["interactive", "single", "selected"])
+def test_custom_model_location_replaces_default_desktop_inventory(
+    configuration, monkeypatch, tmp_path, flow
+):
+    directory = tmp_path / "Desktop" / "configLibrary"
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
+    monkeypatch.setattr(desktop_setup, "claude_desktop_directory", lambda: directory)
+    monkeypatch.setattr(desktop_setup, "get_databricks_token", lambda *a: "component-token")
+    model = "anthropic-aigw-67165bde-main.default.leelly"
+
+    def catalog(workspace, token, *, provider=None, parent_schema=None):
+        if parent_schema == "main.default":
+            return AnthropicModelCatalog([model], {model: "Leelly"})
+        return AnthropicModelCatalog(["system.ai.claude-haiku-4-5"], {})
+
+    monkeypatch.setattr(desktop_setup, "list_anthropic_model_catalog", catalog)
+    desktop_setup.configure_claude_desktop(configuration)
+    args = {}
+    if flow == "interactive":
+        monkeypatch.setattr(cli, "prompt_for_tools", lambda *a: ["claude"])
+        monkeypatch.setattr(cli, "get_databricks_token", lambda *a: "component-token")
+        monkeypatch.setattr(cli, "tool_provider_service_choices", lambda *a: ([], None))
+        monkeypatch.setattr(cli, "prompt_for_selection", lambda *a: "location")
+        monkeypatch.setattr(cli, "prompt_for_text", lambda *a, **k: "main.default")
+    else:
+        configuration["model_locations"] = {"claude": "main.default"}
+        args = {"tool": "claude"} if flow == "single" else {"selected_tools": ["claude"]}
+
+    assert (
+        cli._configure_workspace_command(
+            workspaces=[("https://workspace.example", "chosen-profile")], **args
+        )
+        == 0
+    )
+
+    profile = json.loads((directory / f"{desktop.PROFILE_ID}.json").read_text())
+    assert profile["inferenceModels"] == [{"name": model, "labelOverride": "main.default.leelly"}]
+    assert profile["inferenceCustomHeaders"][MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.default"
+    assert configuration["model_locations"]["claude"] == "main.default"
 
 
 def test_failed_claude_is_not_setup_from_prior_available_tools(configuration, monkeypatch):
@@ -228,7 +327,7 @@ def test_desktop_failure_preserves_successful_configure_exit(
     def fail(*a, **k):
         raise OSError("Desktop profile is not writable")
 
-    monkeypatch.setattr(desktop_setup, "_configure_desktop", fail)
+    monkeypatch.setattr(desktop_setup, "_configure_claude_desktop_user_level", fail)
     monkeypatch.setattr(desktop_setup.sys, "platform", "darwin")
     args: dict[str, Any] = {"selected_tools": ["claude"]}
     if flow == "single":
