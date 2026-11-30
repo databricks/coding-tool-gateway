@@ -50,7 +50,7 @@ def test_windows_desktop_experiment_keeps_visible_setup_before_the_restart_gate(
     assert len(cases) == 2
     for case in cases:
         setup = case.index("wait_for_windows_setup(app)")
-        assert setup < case.index('app.click("ControlType.Button", "Continue")', setup)
+        assert setup < case.index("click_windows_setup_continue(app)", setup)
         assert case.index("wait_for_windows_sandbox(app") < case.index(
             "app.wait_for_setup_restart("
         )

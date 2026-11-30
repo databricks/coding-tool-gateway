@@ -94,6 +94,26 @@ def wait_for_windows_setup(app, timeout: float = 60) -> bool:
         time.sleep(2)
 
 
+def click_windows_setup_continue(app, timeout: float = 60) -> None:
+    """Press the banner's Continue, unless the app finished setup itself and dropped the banner."""
+    deadline = time.monotonic() + timeout
+    while True:
+        # The app can run setup on its own and restart; its saved elevated mode is that outcome.
+        if _windows_sandbox_mode(app.session.home) == "elevated":
+            return
+        tree = app.read_tree()
+        if any(row[0] == "ControlType.Button" and "Continue" in row[1:] for row in tree):
+            app.click("ControlType.Button", "Continue")
+            return
+        if time.monotonic() >= deadline:
+            app.session.record(
+                f"{app.name}-tree.json",
+                {"waiting_for": ["ControlType.Button", "Continue"], "tree": tree},
+            )
+            raise AssertionError(f"{app.name} neither showed setup's Continue nor finished setup")
+        time.sleep(2)
+
+
 def wait_for_windows_sandbox(app, timeout: float = 180) -> None:
     """The app saves this mode after successful setup; its success banner is transient."""
     deadline = time.monotonic() + timeout

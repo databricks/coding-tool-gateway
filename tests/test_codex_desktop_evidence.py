@@ -842,6 +842,33 @@ def test_windows_setup_finishes_one_transient_readiness_error(state, monkeypatch
     assert clicks == ([("ControlType.Button", "Try again")] if first else [])
 
 
+@pytest.mark.parametrize("state", ["button", "elevated", "stuck"])
+def test_windows_setup_continue_accepts_setup_the_app_finished_itself(state, monkeypatch, tmp_path):
+    # A failed CI journey: the app ran setup and restarted between the banner check and the click.
+    monkeypatch.setattr(codex_desktop.time, "sleep", lambda seconds: None)
+    if state == "elevated":
+        (tmp_path / ".codex").mkdir()
+        (tmp_path / ".codex/config.toml").write_text('[windows]\nsandbox = "elevated"\n')
+    tree = [["ControlType.Button", "Continue", ""]] if state == "button" else []
+    clicks = []
+    evidence = {}
+    app = SimpleNamespace(
+        name="chatgpt",
+        read_tree=lambda: tree,
+        click=lambda role, label: clicks.append((role, label)),
+        session=SimpleNamespace(
+            home=tmp_path, record=lambda name, value: evidence.update({name: value})
+        ),
+    )
+    if state == "stuck":
+        with pytest.raises(AssertionError, match="neither showed"):
+            codex_desktop.click_windows_setup_continue(app, timeout=0)
+        assert evidence["chatgpt-tree.json"]["waiting_for"] == ["ControlType.Button", "Continue"]
+    else:
+        codex_desktop.click_windows_setup_continue(app, timeout=0)
+    assert clicks == ([("ControlType.Button", "Continue")] if state == "button" else [])
+
+
 @pytest.mark.parametrize("mode", [None, "unelevated", "elevated"])
 def test_windows_setup_requires_the_native_elevated_mode(tmp_path, mode):
     config = tmp_path / ".codex/config.toml"
