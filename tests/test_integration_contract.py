@@ -420,6 +420,66 @@ def test_isolated_sessions_disable_antigravity_updates(tmp_path, monkeypatch):
     assert clean_environment(tmp_path)["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
 
 
+def test_claude_launch_smoke_does_not_inherit_repo_instructions(tmp_path, monkeypatch):
+    from tests import test_e2e
+    from ucode.agents import claude
+
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    (repository / "CLAUDE.md").write_text("repository instruction sentinel")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.chdir(repository)
+    monkeypatch.setattr(test_e2e, "_require_binary", lambda _name: None)
+    monkeypatch.setattr(claude, "write_tool_config", lambda *_args: None)
+    # A real child checks its working-directory ancestry; no live model or credentials are needed.
+    command = (
+        "from pathlib import Path; "
+        f"assert Path({str(repository)!r}) not in (Path.cwd(), *Path.cwd().parents); "
+        "print('isolated')"
+    )
+    monkeypatch.setattr(claude, "validate_cmd", lambda _binary: [sys.executable, "-c", command])
+    test_e2e.TestClaudeLaunch().test_launch_claude_per_model(
+        ("opus", "system.ai.claude-opus-5-5"),
+        scratch,
+        monkeypatch,
+        {},
+        "https://example.invalid",
+        "synthetic-token",
+    )
+
+
+def test_claude_gateway_cache_diagnostics_capture_missing_and_present_cache(tmp_path, monkeypatch):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    cache = session.home / ".claude/cache/gateway-models.json"
+    output = session.artifacts / "claude-gateway-cache-diagnostics.json"
+
+    session.record_claude_gateway_diagnostics(["model-a"])
+    missing = json.loads(output.read_text())
+    assert missing["path"] == str(cache)
+    assert missing["expected_ids"] == ["model-a"]
+    assert missing["contents"] is None
+    assert missing["mtime_ns"] is None
+
+    cache.parent.mkdir(parents=True)
+    cache.write_text('{"models": []}')
+    session.record_claude_gateway_diagnostics(["model-a"])
+    captured = json.loads(output.read_text())
+    assert captured["contents"] == '{"models": []}'
+    assert captured["mtime_ns"] == cache.stat().st_mtime_ns
+
+    secret = 'synthetic"credential\\with-escape'
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", secret)
+    cache.write_text(json.dumps({"models": [{"id": secret}]}))
+    session.record_claude_gateway_diagnostics(["model-a"])
+    contents = json.loads(output.read_text())["contents"]
+    assert json.loads(contents)["models"][0]["id"] == "<redacted>"
+    assert secret not in contents
+
+
 def test_isolated_sessions_capture_proxy_diagnostics(tmp_path, monkeypatch):
     monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "0")
     root, project = tmp_path / "session", tmp_path / "project"
@@ -644,7 +704,7 @@ def test_soft_fail_ci_is_non_blocking_on_both_platforms():
     assert "continue-on-error: true" in job
     assert "os: [ubuntu-22.04, windows-latest]" in job
     assert "runs-on: ${{ matrix.os }}" in job
-    assert "needs: [workspace, full, managed]" in job
+    assert "needs: [workspace, full, full-codex-windows, managed]" in job
     assert "!cancelled() && needs.workspace.result == 'success'" in job
     assert "fail-fast: false" in job
     assert "max-parallel: 1" in job
@@ -760,6 +820,9 @@ def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
     assert not smoke & full
     selected = smoke | full
     if agent == "claude":
+        relay = _collect_integration_cases("claude_relay")
+        assert relay <= full
+        assert not relay & _collect_integration_cases(_ci_marker_expression(jobs["managed"], agent))
         staging = _collect_integration_cases(
             f"({_ci_marker_expression(jobs['anthropic-mps'], agent)}) and live"
         )
@@ -898,6 +961,29 @@ def test_smoke_and_full_journeys_run_every_agent_and_os_in_parallel():
     assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in jobs["full"]
     assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in jobs["full"]
     assert "E2E_ADMIN_SP_CLIENT_ID" not in jobs["full"]
+
+
+def test_full_codex_windows_queues_only_its_balanced_shards():
+    jobs = _integration_jobs()
+    job = jobs["full-codex-windows"]
+    assert "max-parallel: 2" in job
+    assert "fail-fast: false" in job
+    assert "concurrency:" not in job
+    assert "needs: workspace" in job
+    assert "continue-on-error:" not in job
+    assert "steps: *live-steps" in job
+    assert _ci_marker_expression(job, "codex") == _ci_marker_expression(jobs["full"], "codex")
+    full_legs = jobs["full"].split("          - os: ")[1:]
+    windows_codex = [
+        leg for leg in full_legs if leg.startswith("windows-latest\n            agent: codex\n")
+    ]
+    assert len(windows_codex) == 1
+    assert windows_codex[0].startswith(
+        "windows-latest\n            agent: codex\n            smart_routing: true\n"
+    )
+    for gate in ("cujs", "live-shard-times"):
+        needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs[gate]).group(1)
+        assert "full-codex-windows" in {name.strip() for name in needs.split(",")}
 
 
 def test_full_claude_lane_includes_both_desktop_journeys():
@@ -1180,6 +1266,7 @@ SKIPPED_ON_FORK_PRS = {
     "smoke",
     "headless-windows",
     "full",
+    "full-codex-windows",
     "soft-fail",
     "opencode",
     "copilot",
@@ -2242,6 +2329,7 @@ def test_windows_integration_ci_uses_shared_claude_version():
         "workspace",
         "smoke",
         "full",
+        "full-codex-windows",
         "codex-relay",
         "antigravity",
         "managed",
@@ -2269,6 +2357,7 @@ def test_integration_ci_gate_requires_every_job(failed_job, job_result):
             "workspace",
             "smoke",
             "full",
+            "full-codex-windows",
             "codex-relay",
             "antigravity",
             "managed",
@@ -2992,36 +3081,134 @@ def test_unit_test_times_rejects_incomplete_shard_runs(defect, tmp_path):
 
 
 LIVE_SHARD_LANES = (
-    # (job, lane, agent) for the integration lanes CI splits by test file and case.
-    ("full", "full-claude", "claude"),
-    ("anthropic-mps", "anthropic-mps-claude", "claude"),
+    # (job, lane, agent, matrix os) for the integration lanes CI splits by test file and case.
+    ("full", "full-claude", "claude", "windows-latest"),
+    ("full", "full-claude", "claude", "ubuntu-22.04"),
+    ("full-codex-windows", "full-codex", "codex", "windows-latest"),
+    ("anthropic-mps", "anthropic-mps-claude", "claude", "windows-latest"),
 )
 
 
-@pytest.mark.parametrize(("job_name", "lane", "agent"), LIVE_SHARD_LANES)
-def test_live_shards_run_every_case_exactly_once(job_name, lane, agent):
+def _times_os(os_value):
+    """The live_test_times.json system key for a workflow matrix ``os`` value."""
+    return "Windows" if os_value == "windows-latest" else "Linux"
+
+
+@pytest.mark.parametrize(("job_name", "lane", "agent", "os_value"), LIVE_SHARD_LANES)
+def test_live_shards_run_every_case_exactly_once(job_name, lane, agent, os_value):
     from tests import live_shard, shard
 
+    system = _times_os(os_value)
     jobs = _integration_jobs()
-    times = live_shard.lane_times(lane, "Windows")
+    times = live_shard.lane_times(lane, system)
     cases = sorted(_collect_integration_cases(_ci_marker_expression(jobs[job_name], agent)))
     assert cases
     files = sorted({shard.file_of(case) for case in cases})
     owners = []
     for index in range(1, times["shards"] + 1):
-        units = live_shard.units_for(lane, f"{index}/{times['shards']}", files, "Windows")
+        units = live_shard.units_for(lane, f"{index}/{times['shards']}", files, system)
         owned = shard.owned_tests(units, cases, set(times["slow"]))
         owners.append([case for case, mine in zip(cases, owned, strict=True) if mine])
     # Every case of the lane runs in exactly one shard, whatever files CI collects on the lane.
     assert sorted(case for owned in owners for case in owned) == cases
 
 
-@pytest.mark.parametrize("lane", [entry[1] for entry in LIVE_SHARD_LANES])
-def test_live_shard_loads_stay_balanced(lane):
+@pytest.mark.parametrize(("lane", "os_value"), [(entry[1], entry[3]) for entry in LIVE_SHARD_LANES])
+def test_live_shard_loads_stay_balanced(lane, os_value):
     from tests import live_shard, shard
 
-    times = live_shard.lane_times(lane, "Windows")
+    system = _times_os(os_value)
+    times = live_shard.lane_times(lane, system)
     assert times["files"], "record fresh times from the live-test-times artifact"
+    files = sorted(times["files"])
+    total = times["shards"]
+    plan = [
+        live_shard.units_for(lane, f"{index}/{total}", files, system)
+        for index in range(1, total + 1)
+    ]
+    units = sorted(unit for owned in plan for unit in owned)
+    assert len(units) == len(set(units))
+    weights = []
+    for owned in plan:
+        load = 0.0
+        for unit in owned:
+            if unit[0] == "test":
+                load += times["slow"][unit[1]]
+            else:
+                slow = sum(v for k, v in times["slow"].items() if shard.file_of(k) == unit[1])
+                load += max(times["files"].get(unit[1], [1.0])[0] - slow, 0.0) / unit[3]
+        weights.append(load)
+    assert max(weights) - min(weights) <= max(times["slow"].values()), weights
+
+
+@pytest.mark.parametrize(("job_name", "lane", "agent", "os_value"), LIVE_SHARD_LANES)
+def test_live_shard_matrix_matches_the_recorded_shard_count(job_name, lane, agent, os_value):
+    from tests import live_shard
+
+    jobs = _integration_jobs()
+    total = live_shard.lane_times(lane, _times_os(os_value))["shards"]
+    matrix = "\n".join(
+        leg
+        for leg in jobs[job_name].split("          - os: ")[1:]
+        if leg.startswith(f"{os_value}\n            agent: {agent}\n")
+    )
+    legs = re.findall(r'(?m)^            shard: "(\d+)/(\d+)"$', matrix)
+    if job_name != "anthropic-mps":  # Full shards are plain matrix entries.
+        assert sorted(legs, key=lambda leg: int(leg[0])) == [
+            (str(index), str(total)) for index in range(1, total + 1)
+        ]
+    else:  # anthropic-mps: the mode input selects the legs, so the shards live in its JSON.
+        for index in range(1, total + 1):
+            assert f'"shard":"{index}/{total}"' in jobs[job_name]
+        assert "inputs.mode == 'advisory' &&" in jobs[job_name]
+    # Sharded lanes feed the spec to the shared runner step; every leg uploads its own artifact.
+    assert "LIVE_SHARD: ${{ matrix.shard || '' }}" in jobs[job_name]
+    assert f"LIVE_SHARD_LANE: {lane}" in jobs[job_name]
+    assert "${{ matrix.shard && '-shard' || '' }}${{ matrix.shard_index || '' }}" in jobs[job_name]
+
+
+LAUNCH_SHARD_LANE = "launch-opencode"
+
+
+def test_e2e_launch_shards_own_every_recorded_case_once():
+    """The recorded weights partition the lane: every case in exactly one shard.
+
+    The live catalog parametrizes the per-model cases, so the suite cannot be collected
+    offline; the in-CI proof is each shard leg's `tests.live_shard verify` step plus the
+    `All agent tests` proof, and this pins the committed plan they rely on.
+    """
+    from tests import live_shard
+
+    times = live_shard.lane_times(LAUNCH_SHARD_LANE, "Windows")
+    assert times["files"], "record fresh times from the live-test-times artifact"
+    files = sorted(times["files"])
+    recorded = sorted(times["slow"])
+    assert recorded, "the launch lane's cases are all slower than the chunk threshold"
+    owners = []
+    for index in range(1, times["shards"] + 1):
+        units = live_shard.units_for(
+            LAUNCH_SHARD_LANE, f"{index}/{times['shards']}", files, "Windows"
+        )
+        assert units, "every shard owns part of the lane"
+        owners.append(units)
+    units = [unit for owned in owners for unit in owned]
+    assert len(units) == len(set(units))
+    owned_cases = sorted(unit[1] for unit in units if unit[0] == "test")
+    assert owned_cases == recorded
+    # The cases too fast to schedule individually share the file's chunks; each chunk index
+    # is owned exactly once.
+    chunks = sorted((unit[1], unit[2], unit[3]) for unit in units if unit[0] == "chunk")
+    total_chunks = {unit[2] for unit in chunks}
+    assert len(total_chunks) == 1
+    (count,) = total_chunks
+    assert [unit[1] for unit in chunks] == list(range(1, count + 1))
+
+
+def test_e2e_launch_shard_loads_stay_balanced():
+    from tests import live_shard, shard
+
+    lane = LAUNCH_SHARD_LANE
+    times = live_shard.lane_times(lane, "Windows")
     files = sorted(times["files"])
     total = times["shards"]
     plan = [
@@ -3043,25 +3230,82 @@ def test_live_shard_loads_stay_balanced(lane):
     assert max(weights) - min(weights) <= max(times["slow"].values()), weights
 
 
-@pytest.mark.parametrize(("lane", "job_name"), [(entry[1], entry[0]) for entry in LIVE_SHARD_LANES])
-def test_live_shard_matrix_matches_the_recorded_shard_count(lane, job_name):
+def test_e2e_launch_shard_matrix_matches_the_recorded_shard_count():
     from tests import live_shard
 
-    jobs = _integration_jobs()
-    total = live_shard.lane_times(lane, "Windows")["shards"]
-    legs = re.findall(r'(?m)^            shard: "(\d+)/(\d+)"$', jobs[job_name])
-    if legs:  # full: the shard legs are plain matrix entries.
-        assert sorted(legs, key=lambda leg: int(leg[0])) == [
-            (str(index), str(total)) for index in range(1, total + 1)
-        ]
-    else:  # anthropic-mps: the mode input selects the legs, so the shards live in its JSON.
-        for index in range(1, total + 1):
-            assert f'"shard":"{index}/{total}"' in jobs[job_name]
-        assert "inputs.mode == 'advisory' &&" in jobs[job_name]
-    # Sharded lanes feed the spec to the shared runner step; every leg uploads its own artifact.
-    assert "LIVE_SHARD: ${{ matrix.shard || '' }}" in jobs[job_name]
-    assert f"LIVE_SHARD_LANE: {lane}" in jobs[job_name]
-    assert "${{ matrix.shard && '-shard' || '' }}${{ matrix.shard_index || '' }}" in jobs[job_name]
+    job = _workflow("ci.yml").split("\n  e2e-shards:\n", 1)[1].split("\n  e2e:\n", 1)[0]
+    total = live_shard.lane_times(LAUNCH_SHARD_LANE, "Windows")["shards"]
+    legs = re.findall(r"(?m)^            shard: (\d+)/(\d+)$", job)
+    assert sorted(legs, key=lambda leg: int(leg[0])) == [
+        (str(index), str(total)) for index in range(1, total + 1)
+    ]
+    # Only the Windows OpenCode leg splits; the plain single leg no longer runs.
+    assert "os: windows-latest\n            group: opencode\n            shard: ''" in job
+    # The shard legs target the lane's class directly and feed the spec to the conftest hook.
+    assert "UG_E2E_SHARD: ${{ matrix.shard || '' }}" in job
+    assert "UG_E2E_SHARD_LANE: ${{ matrix.shard_lane || '' }}" in job
+    assert f"shard_lane: {LAUNCH_SHARD_LANE}" in job
+    assert "target: tests/test_e2e.py::TestOpencodeLaunch" in job
+    # Each leg proves it ran exactly its slice and uploads the evidence `All agent tests`
+    # proves and records fresh times from.
+    assert (
+        'uv run --no-sync python -m tests.live_shard verify "$RUNNER_TEMP/e2e-shard-report.json" '
+        '"$RUNNER_TEMP/junit.xml"' in job
+    )
+    assert (
+        "name: e2e-launch-${{ matrix.group }}-${{ matrix.os }}-shard${{ matrix.shard_index }}"
+        in job
+    )
+
+
+LAUNCH_CLASS = "tests/test_e2e.py::TestOpencodeLaunch"
+
+
+def _launch_shard_evidence(tmp_path, owned, cases):
+    junit = tmp_path / "junit.xml"
+    body = "".join(
+        f'<testcase classname="tests.test_e2e.TestOpencodeLaunch" name="{name}" time="1.0"/>'
+        for name in cases
+    )
+    junit.write_text(JUNIT_CASE.format(count=len(cases), cases=body))
+    report = {
+        "lane": LAUNCH_SHARD_LANE,
+        "os": "Windows",
+        "shard": "1/2",
+        "units": [],
+        "files": {"tests/test_e2e.py": 12},
+        "expected": {"tests/test_e2e.py": len(owned)},
+        "owned": [f"{LAUNCH_CLASS}::{name}" for name in owned],
+        "marker_deselected": {},
+    }
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return str(path), str(junit)
+
+
+def test_live_shard_verify_accepts_the_owned_slice_and_ignores_reruns(tmp_path):
+    from tests import live_shard
+
+    live_shard.verify_shard(*_launch_shard_evidence(tmp_path, ["a", "b[x-y.z]"], ["a", "b[x-y.z]"]))
+    # A rerun records the case again; it still counts once.
+    live_shard.verify_shard(*_launch_shard_evidence(tmp_path, ["a", "b"], ["a", "a", "b"]))
+
+
+@pytest.mark.parametrize(
+    ("owned", "cases", "message"),
+    [
+        (["a", "b"], ["a"], f"did not run owned case {LAUNCH_CLASS}::b"),
+        (["a", "b"], ["a", "b", "c"], f"ran case it does not own {LAUNCH_CLASS}::c"),
+        # Same count, different cases: a leg that swapped in another shard's cases.
+        (["a", "b"], ["c", "d"], f"did not run owned case {LAUNCH_CLASS}::a"),
+        ([], ["a"], f"ran case it does not own {LAUNCH_CLASS}::a"),
+    ],
+)
+def test_live_shard_verify_rejects_wrong_slices(tmp_path, owned, cases, message):
+    from tests import live_shard
+
+    with pytest.raises(SystemExit, match=re.escape(message)):
+        live_shard.verify_shard(*_launch_shard_evidence(tmp_path, owned, cases))
 
 
 def test_cuj_shards_run_every_case_exactly_once():
@@ -3187,12 +3431,19 @@ def test_run_integration_accepts_both_shard_flags():
 def test_live_shard_coverage_gate_downloads_every_shard_artifact():
     job = _workflow_job("live-shard-times", "cujs")
     for pattern in (
-        "integration-full-claude-windows-latest-shard*",
+        "integration-full-*-windows-latest-shard*",
+        "integration-full-claude-ubuntu-22.04-shard*",
         "integration-anthropic-mps-claude-windows-latest-shard*",
         "e2e-cujs-*shard*",
     ):
         assert f"pattern: {pattern}" in job
     assert "python3 scripts/live_shard_times.py" in job
+    # CI's launch shards are proven by `All agent tests`, the job that waits for them.
+    assert "e2e-launch-" not in job
+    agents = _workflow("ci.yml").split("\n  e2e:\n", 1)[1].split("\n  integration:\n", 1)[0]
+    assert "needs: [security-gate, e2e-shards]" in agents
+    assert "pattern: e2e-launch-*" in agents
+    assert "python3 scripts/live_shard_times.py --launch" in agents
     gate = _workflow_job("cujs", "codex-desktop-macos")
     assert "live-shard-times" in re.search(r"(?m)^    needs: \[([^\]]+)\]$", gate).group(1)
 
@@ -3235,8 +3486,12 @@ def _fake_lane_artifacts(root, lane, system, total):
 def test_live_shard_times_verifies_coverage_and_records(tmp_path):
     from tests import live_shard
 
-    lanes = live_shard.expected_shards()
-    for lane, (system, total) in sorted(lanes.items()):
+    lanes = {
+        (lane, system): shards
+        for (lane, system), shards in live_shard.expected_shards().items()
+        if not lane.startswith(live_shard.LAUNCH_LANE_PREFIX)
+    }
+    for (lane, system), total in sorted(lanes.items()):
         _fake_lane_artifacts(tmp_path, lane, system, total)
     recorded = tmp_path / "recorded.json"
     result = subprocess.run(
@@ -3248,17 +3503,21 @@ def test_live_shard_times_verifies_coverage_and_records(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     output = json.loads(recorded.read_text())
-    assert set(output) == set(lanes)
-    total = lanes["full-claude"][1]
-    assert output["full-claude"] == {
-        "Windows": {
+    assert set(output) == {lane for lane, _ in lanes}
+    assert all(output[lane][system]["shards"] == total for (lane, system), total in lanes.items())
+
+    def fake_record(total):
+        return {
             "shards": total,
             "files": {"test_x.py": [round(3.0 * total, 2), total]},
             "slow": {f"test_x.py::c{index}": 3.0 for index in range(1, total + 1)},
         }
+
+    assert output["full-claude"] == {
+        system: fake_record(lanes[("full-claude", system)]) for system in ("Linux", "Windows")
     }
     # A shard that never uploaded its artifact fails the proof for its whole lane.
-    shutil.rmtree(tmp_path / f"full-claude-Windows-shard{total}")
+    shutil.rmtree(tmp_path / f"full-claude-Windows-shard{lanes[('full-claude', 'Windows')]}")
     result = subprocess.run(
         [sys.executable, "scripts/live_shard_times.py", str(tmp_path), str(recorded)],
         cwd=Path(__file__).parent.parent,
@@ -3268,6 +3527,89 @@ def test_live_shard_times_verifies_coverage_and_records(tmp_path):
     )
     assert result.returncode != 0
     assert "full-claude/Windows: shard set is" in result.stderr + result.stdout
+
+
+def _run_live_shard_times(*args):
+    return subprocess.run(
+        [sys.executable, "scripts/live_shard_times.py", *map(str, args)],
+        cwd=Path(__file__).parent.parent,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_live_shard_times_rejects_duplicate_integration_case(tmp_path):
+    from tests import live_shard
+
+    shards = tmp_path / "shards"
+    for (lane, system), total in live_shard.expected_shards().items():
+        if not lane.startswith(live_shard.LAUNCH_LANE_PREFIX):
+            _fake_lane_artifacts(shards, lane, system, total)
+    junit = shards / "full-claude-Windows-shard1" / "junit.xml"
+    case = '<testcase classname="test_x" name="c1" time="3.0"/>'
+    junit.write_text(JUNIT_CASE.format(count=2, cases=case * 2))
+    result = _run_live_shard_times(shards, tmp_path / "recorded.json")
+    assert result.returncode != 0
+    assert "case test_x.py::c1 ran 2 times" in result.stdout + result.stderr
+
+
+def test_live_shard_times_launch_proves_only_the_ci_launch_lanes(tmp_path):
+    """`--launch` proves CI's launch lanes, which Integration's coverage no longer expects."""
+    from tests import live_shard
+
+    launch = {
+        (lane, system): shards
+        for (lane, system), shards in live_shard.expected_shards().items()
+        if lane.startswith(live_shard.LAUNCH_LANE_PREFIX)
+    }
+    assert (LAUNCH_SHARD_LANE, "Windows") in launch
+    for (lane, system), total in sorted(launch.items()):
+        _fake_lane_artifacts(tmp_path / "shards", lane, system, total)
+    recorded = tmp_path / "recorded.json"
+    result = _run_live_shard_times("--launch", tmp_path / "shards", recorded)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert set(json.loads(recorded.read_text())) == {lane for lane, _ in launch}
+    # Without --launch the same artifacts miss every Integration lane.
+    result = _run_live_shard_times(tmp_path / "shards", recorded)
+    assert result.returncode != 0
+    assert "full-claude/Windows: no shard artifacts downloaded" in result.stdout + result.stderr
+
+
+def test_live_shard_times_counts_a_rerun_once_but_not_a_case_in_two_shards(tmp_path):
+    lane, system, total = LAUNCH_SHARD_LANE, "Windows", 2
+    for index in range(1, total + 1):
+        _fake_shard(
+            tmp_path,
+            f"{lane}-shard{index}",
+            {
+                "lane": lane,
+                "os": system,
+                "shard": f"{index}/{total}",
+                "units": [["test", f"tests/test_e2e.py::T::c{index}"]],
+                "files": {"tests/test_e2e.py": total},
+                "expected": {"tests/test_e2e.py": 1},
+                "marker_deselected": {},
+            },
+            # pytest-rerunfailures writes a rerun as a second testcase with the same name.
+            [("tests.test_e2e.T", f"c{index}", "5.0")] * (2 if index == 1 else 1),
+        )
+    recorded = tmp_path / "recorded.json"
+    result = _run_live_shard_times("--launch", tmp_path, recorded)
+    assert result.returncode == 0, result.stdout + result.stderr
+    slow = json.loads(recorded.read_text())[lane][system]["slow"]
+    assert slow == {"tests/test_e2e.py::T::c1": 5.0, "tests/test_e2e.py::T::c2": 5.0}
+    # The second shard running the first shard's case still fails the proof.
+    junit = tmp_path / f"{lane}-shard2" / "junit.xml"
+    junit.write_text(
+        JUNIT_CASE.format(
+            count=1,
+            cases='<testcase classname="tests.test_e2e.T" name="c1" time="5.0"/>',
+        )
+    )
+    result = _run_live_shard_times("--launch", tmp_path, recorded)
+    assert result.returncode != 0
+    assert "case tests/test_e2e.py::T::c1 ran 2 times" in result.stdout + result.stderr
 
 
 def test_checks_run_exactly_the_just_lint_commands():
@@ -3374,7 +3716,14 @@ def test_integration_mode_union_covers_the_unsplit_workflow():
     assert executed["required"] | executed["advisory"] == (
         SKIPPED_ON_FORK_PRS | {"installation", "installation-windows"}
     )
-    assert {"full", "managed", "managed-smart", "live-shard-times", "cujs"} <= executed["required"]
+    assert {
+        "full",
+        "full-codex-windows",
+        "managed",
+        "managed-smart",
+        "live-shard-times",
+        "cujs",
+    } <= executed["required"]
     assert {"soft-fail", "opencode", "copilot", "vscode", "managed-opencode"} <= executed[
         "advisory"
     ]
@@ -3401,6 +3750,7 @@ def test_integration_modes_preserve_blocking_and_advisory_lanes():
         "smoke",
         "headless-windows",
         "full",
+        "full-codex-windows",
         "codex-relay",
         "antigravity",
         "managed",
@@ -3418,7 +3768,7 @@ def test_integration_modes_preserve_blocking_and_advisory_lanes():
         assert "inputs.mode != 'required'" in jobs[name], name
     assert "inputs.mode == 'required'" in jobs["anthropic-mps"]
     assert "inputs.mode == 'advisory'" in jobs["anthropic-mps"]
-    assert "needs: [workspace, full, managed]" in jobs["soft-fail"]
+    assert "needs: [workspace, full, full-codex-windows, managed]" in jobs["soft-fail"]
     cujs_needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
     assert cujs_needs is not None
     assert {name.strip() for name in cujs_needs.group(1).split(",")} == {
@@ -3430,6 +3780,7 @@ def test_integration_modes_preserve_blocking_and_advisory_lanes():
         "workspace",
         "smoke",
         "full",
+        "full-codex-windows",
         "codex-relay",
         "anthropic-mps",
         "antigravity",
@@ -3446,3 +3797,53 @@ def test_integration_modes_preserve_blocking_and_advisory_lanes():
         if FORK_GUARD in condition:
             assert f"({FORK_GUARD})" in condition, name
     assert "default: all" in _workflow("integration.yml").split("  workflow_dispatch:", 1)[0]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "DATABRICKS_CLIENT_SECRET",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "UG_CUJ_SP_CLIENT_SECRET",
+        "UG_BUDGET_CUJ_SP_CLIENT_SECRET",
+        "UG_BENCH_CLIENT_SECRET",
+        "SLACK_WEBHOOK",
+        "UG_COWORK_PAT",
+        "UG_INTEGRATION_ISSUER_BEARER",
+        "CODEX_OAUTH_TOKEN",
+        "E2E_ADMIN_SP_CLIENT_SECRET",
+        "UG_ANTHROPIC_MPS_CLIENT_SECRET",
+        "UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET",
+        "SLACK_WEBHOOK_UG_CODING_AGENTS_POD",
+    ],
+)
+def test_session_artifacts_redact_workflow_credentials(tmp_path, monkeypatch, name):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    monkeypatch.setenv(name, "outer-fixture-credential")
+    session.env[name] = "session-fixture-credential"
+
+    session.record(
+        "evidence.json", {"message": "outer-fixture-credential session-fixture-credential"}
+    )
+    assert json.loads((session.artifacts / "evidence.json").read_text()) == {
+        "message": "<redacted> <redacted>"
+    }
+
+
+def test_session_artifacts_redact_overlapping_and_json_escaped_credentials(tmp_path, monkeypatch):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    monkeypatch.setenv("DATABRICKS_BEARER", "abc")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", 'abc"long\\value')
+    session.record("evidence.json", {"message": 'abc"long\\value abc'})
+    assert json.loads((session.artifacts / "evidence.json").read_text()) == {
+        "message": "<redacted> <redacted>"
+    }

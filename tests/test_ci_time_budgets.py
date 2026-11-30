@@ -95,8 +95,10 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
         "*budget-start",
         "actions/checkout@",
         "Mark live-shard checkout complete",
-        "pattern: integration-full-claude-windows-latest-shard*",
+        "pattern: integration-full-*-windows-latest-shard*",
         "Mark full-shard download complete",
+        "pattern: integration-full-claude-ubuntu-22.04-shard*",
+        "Mark Linux-claude-shard download complete",
         "pattern: integration-anthropic-mps-claude-windows-latest-shard*",
         "Mark MPS-shard download complete",
         "pattern: e2e-cujs-*shard*",
@@ -116,9 +118,10 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
         "BUDGET_JOB_STARTED": "100",
         "BUDGET_COVERAGE_CHECKOUT_DONE": "104",
         "BUDGET_COVERAGE_FULL_DONE": "234",
-        "BUDGET_COVERAGE_MPS_DONE": "235",
-        "BUDGET_COVERAGE_CUJ_DONE": "236",
-        "BUDGET_RUN_STARTED": "237",
+        "BUDGET_COVERAGE_LINUX_CLAUDE_DONE": "235",
+        "BUDGET_COVERAGE_MPS_DONE": "236",
+        "BUDGET_COVERAGE_CUJ_DONE": "237",
+        "BUDGET_RUN_STARTED": "238",
     }
     bash = shutil.which("bash")
     assert bash is not None
@@ -127,6 +130,7 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
     for row in (
         "| Checkout and clock start | 4 |",
         "| Full-shard artifacts | 130 |",
+        "| Linux-claude-shard artifacts | 1 |",
         "| MPS-shard artifacts | 1 |",
         "| CUJ-shard artifacts | 1 |",
         "| Other setup | 1 |",
@@ -347,7 +351,11 @@ def test_every_dynamic_ci_shard_has_a_budget():
     shard_job = jobs["e2e-shards"]
     groups = re.search(r"group: \[([^\]]+)\]", shard_job).group(1).split(", ")
     names = re.findall(r"(?m)^            name: (.+)$", shard_job)
-    assert len(groups) == len(names)
+    # The Windows OpenCode leg runs as two shards of the same name, so only that name
+    # repeats; both shard legs report the one shared budget entry.
+    assert len(set(names)) == len(groups)
+    repeated = {name for name in names if names.count(name) > 1}
+    assert repeated == {"Agent launch tests · OpenCode"}
     expected = {f"{name} · {os_name}" for name in names for os_name in ("Linux", "Windows")}
     assert set(budgets["ci"]["e2e-shards"]) == expected
 
@@ -443,16 +451,17 @@ def test_every_integration_matrix_variant_has_a_budget():
             for os in values("smoke", "os")
         }
     }
-    full_matrix = jobs["full"].split("      matrix:\n", 1)[1].split("\n    env:", 1)[0]
-    full_entries = []
-    for block in re.split(r"(?m)^          - ", full_matrix)[1:]:
-        fields = dict(line.strip().split(":", 1) for line in block.splitlines() if ":" in line)
-        full_entries.append({key: value.strip().strip('"') for key, value in fields.items()})
-    expected["full"] = {
-        f"Full journeys · {entry['agent'].capitalize()} · {os_name(entry['os'])}"
-        + (" · Smart routing" if entry.get("smart_routing") == "true" else "")
-        for entry in full_entries
-    }
+    for job_id in ("full", "full-codex-windows"):
+        full_matrix = jobs[job_id].split("      matrix:\n", 1)[1].split("\n    env:", 1)[0]
+        full_entries = []
+        for block in re.split(r"(?m)^          - ", full_matrix)[1:]:
+            fields = dict(line.strip().split(":", 1) for line in block.splitlines() if ":" in line)
+            full_entries.append({key: value.strip().strip('"') for key, value in fields.items()})
+        expected[job_id] = {
+            f"Full journeys · {entry['agent'].capitalize()} · {os_name(entry['os'])}"
+            + (" · Smart routing" if entry.get("smart_routing") == "true" else "")
+            for entry in full_entries
+        }
     matrix_line = re.search(r"(?m)^        include: (.+)$", jobs["anthropic-mps"]).group(1)
     choices = re.findall(r"'(\[[^']+\])'", matrix_line)
     assert choices, matrix_line
