@@ -130,6 +130,7 @@ class TuiRequestRecorder:
         self._condition = threading.Condition()
         self._requests: list[RecordedRequest] = []
         self._responses: dict[int, RecordedResponse] = {}
+        self._stream_timings: dict[int, dict[str, Any]] = {}
         self._validation_timings: dict[int, dict[str, Any]] = {}
         self._in_flight = 0
         self._client: httpx.Client | None = None
@@ -208,6 +209,24 @@ class TuiRequestRecorder:
         """Return the requests recorded after a session boundary."""
         with self._condition:
             return tuple(request for request in self._requests if request.sequence > checkpoint)
+
+    def stream_timings(self) -> list[dict[str, Any]]:
+        """Snapshot body-chunk timing without recording request or response content."""
+        with self._condition:
+            return [row.copy() for row in self._stream_timings.values()]
+
+    def record_evidence(self, session, failure: BaseException | None) -> None:
+        """Write stream timing and protocol evidence without masking `failure`."""
+        try:
+            session.record("stream-timings.json", self.stream_timings())
+            session.record("claude-response-protocol.json", self._claude_response_protocol())
+            overloads = self._overload_responses()
+            if overloads:
+                session.record("overload-responses.json", overloads)
+        except BaseException:
+            if failure is None:
+                raise
+            failure.add_note("Claude response protocol evidence could not be recorded.")
 
     def route_select_diagnostics(self) -> list[dict]:
         """Describe every routing exchange without exposing its prompt or headers."""
@@ -308,7 +327,7 @@ class TuiRequestRecorder:
             name.lower(): "<redacted>" if name.lower() in _SECRET_HEADERS else value
             for name, value in handler.headers.items()
         }
-        started = time.monotonic_ns()
+        validation_started_ns = time.monotonic_ns()
         with self._condition:
             request = RecordedRequest(
                 sequence=len(self._requests) + 1,
@@ -318,6 +337,15 @@ class TuiRequestRecorder:
                 body=body,
             )
             self._requests.append(request)
+            self._stream_timings[request.sequence] = {
+                "sequence": request.sequence,
+                "status_code": None,
+                "is_sse": None,
+                "time_to_first_byte_ms": None,
+                "max_inter_chunk_gap_ms": None,
+                "chunk_count": 0,
+                "complete": False,
+            }
             if request.path == ROUTE_VALIDATION_PATH:
                 self._validation_timings[request.sequence] = {
                     "sequence": request.sequence,
@@ -331,7 +359,9 @@ class TuiRequestRecorder:
                     self._validation_timings[request.sequence]["events"].append(
                         {
                             "name": event,
-                            "elapsed_ms": round((time.monotonic_ns() - started) / 1_000_000),
+                            "elapsed_ms": round(
+                                (time.monotonic_ns() - validation_started_ns) / 1_000_000
+                            ),
                         }
                     )
 
@@ -340,6 +370,8 @@ class TuiRequestRecorder:
             for name, value in handler.headers.items()
             if name.lower() not in _STRIPPED_HEADERS
         }
+        stream_started = time.monotonic()
+        last_chunk = None
         try:
             with self._client.stream(
                 handler.command,
@@ -348,6 +380,13 @@ class TuiRequestRecorder:
                 content=body,
                 extensions={"trace": trace} if request.path == ROUTE_VALIDATION_PATH else None,
             ) as response:
+                with self._condition:
+                    timing = self._stream_timings[request.sequence]
+                    timing["status_code"] = response.status_code
+                    timing["is_sse"] = (
+                        response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                        == "text/event-stream"
+                    )
                 if request.path == ROUTE_VALIDATION_PATH:
                     request_id = safe_request_id(response.headers.raw)
                     with self._condition:
@@ -362,6 +401,16 @@ class TuiRequestRecorder:
                 response_body = bytearray()
                 connected = True
                 for chunk in response.iter_raw():
+                    now = time.monotonic()
+                    with self._condition:
+                        timing["chunk_count"] += 1
+                        if last_chunk is None:
+                            timing["time_to_first_byte_ms"] = (now - stream_started) * 1000
+                        else:
+                            gap = (now - last_chunk) * 1000
+                            timing["max_inter_chunk_gap_ms"] = max(
+                                timing["max_inter_chunk_gap_ms"] or 0, gap
+                            )
                     response_body.extend(chunk)
                     if connected:
                         try:
@@ -369,7 +418,11 @@ class TuiRequestRecorder:
                             handler.wfile.flush()
                         except (BrokenPipeError, ConnectionResetError):
                             connected = False
+                    # Measure gaps from the end of the forward so a slow client reader is not
+                    # reported as an upstream stall.
+                    last_chunk = time.monotonic()
                 with self._condition:
+                    timing["complete"] = True
                     self._responses[request.sequence] = RecordedResponse(
                         status_code=response.status_code,
                         headers={
@@ -579,15 +632,7 @@ def record_claude_response_protocol(session, workspace: str) -> Iterator[TuiRequ
         failure = error
         raise
     finally:
-        try:
-            session.record("claude-response-protocol.json", recorder._claude_response_protocol())
-            overloads = recorder._overload_responses()
-            if overloads:
-                session.record("overload-responses.json", overloads)
-        except BaseException:
-            if failure is None:
-                raise
-            failure.add_note("Claude response protocol evidence could not be recorded.")
+        recorder.record_evidence(session, failure)
 
 
 def assert_served(recorder, request, model):
