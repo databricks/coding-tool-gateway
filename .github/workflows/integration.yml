@@ -1106,8 +1106,9 @@ jobs:
     timeout-minutes: 70
     strategy:
       fail-fast: false
-      # Queue only these shards: Luna's replayed peak is 447k/500k with two active, 492k with three.
-      max-parallel: 2
+      # All three shards run at once; this requires managed-workspace GPT-6 Sol/Luna
+      # ITPM of at least 1M: the replayed 3-shard Luna peak is 492,113 tokens per 60 s.
+      max-parallel: 3
       matrix:
         include:
           - os: windows-latest

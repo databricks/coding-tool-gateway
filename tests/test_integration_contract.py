@@ -1020,10 +1020,12 @@ def test_smoke_and_full_journeys_run_every_agent_and_os_in_parallel():
     assert "E2E_ADMIN_SP_CLIENT_ID" not in jobs["full"]
 
 
-def test_full_codex_windows_queues_only_its_balanced_shards():
+def test_full_codex_windows_runs_all_its_balanced_shards_at_once():
     jobs = _integration_jobs()
     job = jobs["full-codex-windows"]
-    assert "max-parallel: 2" in job
+    # All three shards run concurrently, which needs managed-workspace GPT-6 Sol/Luna
+    # ITPM >= 1M (replayed 3-shard Luna peak: 492,113 tokens per 60 s).
+    assert "max-parallel: 3" in job
     assert "fail-fast: false" in job
     assert "concurrency:" not in job
     assert "needs: workspace" in job

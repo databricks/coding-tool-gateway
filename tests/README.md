@@ -1858,12 +1858,13 @@ the unit shards): `Full journeys · Claude · Windows` runs four shards,
 45863967776, balanced at about 235 s per shard), `Full journeys · Codex · Windows`
 three, and `Anthropic MPS ... · Claude · Windows`
 three (its Cowork Desktop steps stay on the first shard). Ordinary Codex Windows
-uses a separate job with at most two active shards, leaving other Full lanes parallel.
+uses a separate job that runs all three shards at once, leaving other Full lanes
+parallel; that requires managed-workspace GPT-6 Sol/Luna ITPM of at least 1M.
 Its 43 recorded cases total 554 s (run 45672220380, artifact 15050747212), balanced
 at about 185/184/185 s. Replaying their native input-token usage with the same run's
-other Codex lanes gives a worst Luna window of 447,395 tokens/60 s with two active
-shards, versus 492,113 with all three (500,000 comparison limit). These partial
-ledgers estimate load, not a quota guarantee; other PRs still share capacity.
+other Codex lanes gives a worst Luna window of 492,113 tokens/60 s with all three
+active (447,395 with two), so the plan holds only while ITPM stays at least 1M.
+These partial ledgers estimate load, not a quota guarantee; other PRs still share capacity.
 `Managed config · Codex · Smart routing` runs two shards at once, which needs
 managed-workspace GPT-6 Sol/Luna ITPM of at least 1M; its 17 recorded cases total
 461 s (run 45863967776), balanced at 234.43 s and 226.16 s.
