@@ -471,6 +471,9 @@ reads the elevated mode saved by the app after success, without writing native s
 depending on the transient success banner, and retains early MCP/setup diagnostics in evidence.
 After setup's app-server restart, a visible readiness error gets one Try again recheck before
 Send. A persistent error fails; this does not resubmit a task or change sandbox permissions.
+Before sending its prompt, the Windows skill journey waits up to 120 seconds for the app's
+first-launch runtime install to report `installed`, because the app restarts MCP servers when
+the install finishes.
 Both platforms wait for the typed draft, click Send, and require the user prompt in the native
 rollout before the answer wait. The GUI prompt names only the skill. Success requires the token on screen,
 a completed Codex Desktop/Databricks turn on the managed model, and native `McpToolCall`
@@ -1970,8 +1973,14 @@ Each lane installs only the agent CLIs it needs (one, except the managed OpenCod
 three), once, and runs all its configure, headless,
 commands, lifecycle, and applicable app-server journeys. Cases remain serial
 inside each fresh VM because configure/revert can touch machine-level settings;
-separate runners isolate those writes as well as the PTYs. Full matrix rows run in parallel:
-cases share no workspace state, only inference capacity.
+separate runners isolate those writes as well as the PTYs. Full matrix rows run in parallel,
+except ordinary Codex Windows: its own job balances all cases across three runners using
+`tests/live_shard.py` and `tests/live_test_times.json`, with `max-parallel: 2` queueing the
+third shard without cancelling another run. Each shard has about 185 s of recorded tests;
+the two waves take about 370 s of tests plus setup, so this quota-limited plan does not claim
+a five-minute end-to-end result. The native-usage replay and its partial-coverage caveat
+are documented in the [test guide](../README.md).
+Cases share no workspace state, only inference capacity.
 They share that capacity with each other, the concurrently running agent e2e shards,
 and other PRs, so rate limits remain possible.
 No test retries or assertion changes
