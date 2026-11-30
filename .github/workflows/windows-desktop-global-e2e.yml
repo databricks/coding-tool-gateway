@@ -28,9 +28,9 @@ jobs:
         timeout-minutes: 45
         shell: pwsh
         env:
-          UG_E2E_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}
-          UG_E2E_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
-          UG_E2E_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
+          UG_E2E_WORKSPACE: ${{ secrets.UG_CUJ1_WORKSPACE }}
+          UG_E2E_CLIENT_ID: ${{ secrets.UG_CUJ_SP_CLIENT_ID }}
+          UG_E2E_CLIENT_SECRET: ${{ secrets.UG_CUJ_SP_CLIENT_SECRET }}
           UG_E2E_REF: ${{ github.sha }}
         run: ./scripts/cowork-inference/test-global-desktop.ps1 -OutputDirectory "$env:RUNNER_TEMP/cowork-inference"
       - name: Upload evidence
