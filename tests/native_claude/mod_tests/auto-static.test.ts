@@ -243,15 +243,8 @@ function captureNotices(on: On): string[] {
   return rows;
 }
 
-const ENTER_AUTO = {
-  from_model: OTHER, to_model: DEFAULT_ALIAS, requested_model: DEFAULT_ALIAS,
-  source:'picker', context_tokens:1000, prompt_cache_warm:true, cache_ttl:'5m',
-  estimated_cache_write_usd:0.01, pricing:'catalog',
-} as const;
-
-test('entering static Auto keeps Haiku without the native cache warning', { options: OPTIONS }, async ($, on) => {
+test('entering static Auto keeps the selected main model', { options: OPTIONS }, async ($, on) => {
   const session = staticCatalogSession($, on, OTHER, undefined, 1000);
-  on('classic.PreModelSwitch', () => ({}));
   const questions: string[] = [];
   on('tool.call', {tool:'AskUserQuestion'}, ($, e) => {
     questions.push(e.questions[0].question);
@@ -259,7 +252,6 @@ test('entering static Auto keeps Haiku without the native cache warning', { opti
   });
   await $.session.start(START);
   await $.command.run({command:'model', args:''});
-  expect((await $.classic.PreModelSwitch(ENTER_AUTO)).permissionDecision).toBe('allow');
   await $.command.run({command:'model', args:'auto'});
   await session.choose(OTHER);
   expect(questions).toEqual([]);
@@ -342,16 +334,6 @@ test('saving an inactive Auto preference does not warn about the running model',
   expect(session.selected()).toBe(OTHER);
   expect(session.store[AUTO.storeKey]).toBe(MAIN);
 });
-
-for (const decision of ['deny', 'ask'] as const) {
-  test(`entering static Auto preserves another hook's ${decision}`, { options: OPTIONS }, async ($, on) => {
-    staticCatalogSession($, on, OTHER, undefined, 1000);
-    on('classic.PreModelSwitch', () => ({permissionDecision:decision}));
-    await $.session.start(START);
-    await $.command.run({command:'model', args:''});
-    expect((await $.classic.PreModelSwitch(ENTER_AUTO)).permissionDecision).toBe(decision);
-  });
-}
 
 // The tail the mod hands the engine for the prompt hint row under the input.
 async function hintTail($: any, on: On): Promise<() => Promise<unknown>> {

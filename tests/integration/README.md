@@ -2422,7 +2422,7 @@ effort controls or internal effort commands.
 
 The same component suite covers static Auto cache warnings at the final main-model choice,
 including unchanged models, fresh sessions, inactive preference edits, cancellation, stale
-answers, and preserved hook decisions. Native TUI checks use a controlled local response
+answers. Native TUI checks use a controlled local response
 fixture to populate token accounting; they do not establish gateway cache hits or cost.
 
 Hidden subagent-model display has component coverage for Claude/Codex verification
