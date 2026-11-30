@@ -126,7 +126,8 @@ async function syncAutoRouting(
   change?: 'picked' | 'validated',
 ): Promise<void> {
   const model = await selectedModel($, auto);
-  if (model === state.failedModel) return;
+  // A new verdict or Auto pick retries an update that failed for this model.
+  if (model === state.failedModel && !change) return;
   try {
     const selected = await autoSelected($, auto);
     const enabled = selected && state.verdict === 'supported';
@@ -145,7 +146,8 @@ async function syncAutoRouting(
     state.model = model;
     state.failedModel = undefined;
     // Choosing Auto is the retry for a failed check; it reruns in the background.
-    if (picked && state.verdict === 'failed') void revalidateAutoRouting($, options, auto, state).catch(() => {});
+    if (picked && state.verdict === 'failed') void revalidateAutoRouting($, options, auto, state)
+      .catch(() => settleAutoValidation($, options, auto, state, 'failed'));
   } catch (error) {
     state.failedModel = model;
     $.ui.toast(`Could not update Smart Routing: ${String(error)}. Restart ug claude to retry.`);
