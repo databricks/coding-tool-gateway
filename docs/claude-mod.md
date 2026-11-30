@@ -368,7 +368,8 @@ one of these savings presets to include savings.
 Session off/on hides/restores the row and excludes disabled turns from its totals.
 
 The row above the prompt shows the estimated amount and percentage saved, or the
-extra cost, using cached endpoint rates. It replaces the routing status band;
+extra cost, using cached endpoint rates. It replaces the ordinary routing status band.
+A toggle confirmation or validation warning takes priority until the next turn ends;
 the prompt hint still shows routing state. An active orchestrator also shows its
 skill version. Rate refresh runs in the background. Each launch has separate
 controls and workspace-scoped prices in its temporary directory, removed on normal exit.

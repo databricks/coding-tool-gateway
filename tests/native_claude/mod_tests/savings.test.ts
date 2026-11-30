@@ -1,5 +1,6 @@
 import type { On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
+import { VALIDATION_FAILED_WARNING } from '../hooks/constants.ts';
 
 const options = {
   ENABLE_SMART_ROUTING_V2: '0',
@@ -69,6 +70,8 @@ type SavingsFixture = {
   launchOptions?: Record<string, unknown>;
   selectedModel?: string;
   savedMainModel?: string;
+  savedVersion?: 1 | 2;
+  beforeUserSwitch?: boolean | 'missing';
 };
 
 async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
@@ -77,7 +80,9 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     controls: {} as Record<string, string>, failWrites: false, writes: 0, prices: 0,
     usage: null as any, sessionId: 'session', usageReads: 0,
     denySavingsWrites: false, failControls: false, denyEnvironmentRead: false,
-    denySavingsRead: false, denySessionPathRead: false,
+    denySavingsRead: false, denySessionPathRead: false, denySubagentRead: false,
+    denyRoutingWrites: false,
+    startupVerdict: null as { routing_disabled: boolean; validation_failed?: boolean } | null,
     selectedModel: fixture.selectedModel ?? 'claude-opus-4-8',
     responseUsage: { input_tokens: 1, output_tokens: 1 } as any,
     priceBarrier: null as Promise<void> | null,
@@ -95,6 +100,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
   const env: Record<string, unknown> = { ...options, ...fixture.launchOptions, UCODE_SESSION_ENV_FILE: '/session/env.json', UCODE_SMART_ROUTER_PYTHON: '/python' };
   on('env.get', (_, e) => {
     if (state.denyEnvironmentRead && e.name === 'ENABLE_SMART_ROUTING_V2') return { deny: 'environment unavailable' };
+    if (state.denySubagentRead && e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY') return { deny: 'subagent routing flag unavailable' };
     if (state.denySavingsRead && e.name === 'ENABLE_SMART_ROUTING_SAVINGS') return { deny: 'savings flag unavailable' };
     if (state.denySessionPathRead && e.name === 'UCODE_SESSION_ENV_FILE') return { deny: 'session path unavailable' };
     if (e.name === 'ENABLE_SMART_ROUTING_SAVINGS') state.savingsFlagReads += 1;
@@ -102,11 +108,13 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
   });
   on('env.set', (_, e) => {
     if (state.denySavingsWrites && e.name === 'ENABLE_SMART_ROUTING_SAVINGS') return { deny: 'savings write denied' };
+    if (state.denyRoutingWrites && e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY') return { deny: 'routing write denied' };
     env[e.name] = e.value;
     return { value: undefined };
   });
   on('fs.exists', (_, e) => ({ value: files.has(e.path) || (e.path === initialPath && usageFile !== 'missing') }));
   on('fs.read', (_, e) => {
+    if (e.path === '/session/env.validation.json') return { value: JSON.stringify(state.startupVerdict) };
     if (e.path === '/session/env.json') {
       state.controlReads += 1;
       return { value: JSON.stringify(state.controls) };
@@ -120,7 +128,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
       if (usageFile === 'malformed') return { value: '{"version":1,"entries":[' };
     }
     return { value: JSON.stringify({
-    version: usageFile === 'unsupported' ? 99 : legacyBaseline ? 1 : 2,
+    version: usageFile === 'unsupported' ? 99 : fixture.savedVersion ?? (legacyBaseline ? 1 : 2),
     session_id: legacySession ? undefined : usageFile === 'mismatched_session' ? 'wrong-session' : 'session',
     start_model: 'claude-opus-4-8',
     first_main_model: 'claude-opus-4-8',
@@ -130,7 +138,8 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     pending_steps: pendingSteps,
     entries: [{
       agent: 'child', baseline: legacyBaseline ? 'claude-sonnet-4-6' : 'claude-opus-4-8', served: 'claude-sonnet-4-6',
-      before_user_switch: true, routed: legacyChild ? undefined : true,
+      before_user_switch: fixture.beforeUserSwitch === 'missing' ? undefined : fixture.beforeUserSwitch ?? true,
+      routed: legacyChild ? undefined : true,
       usage: invalidSavedUsage ?? { input_tokens: usageFile === 'invalid_entry' ? 'unknown' : 100, output_tokens: 10 },
     }],
   }) };
@@ -169,6 +178,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     }) } };
   }
   on('process.run', async (_, e) => {
+    if (e.argv.includes('--record-route-validation')) return { value: { exitCode: 0, stdout: '', stderr: '' } };
     if (!e.init?.stdin && e.argv.includes('--usage')) {
       return priceResult(JSON.parse(files.get(e.argv[e.argv.indexOf('--usage') + 1])!));
     }
@@ -618,12 +628,27 @@ for (const measured of [false, true]) {
 
 
 test('denied savings writes preserve native toggles and rollback', { options }, async ($, on) => {
-  const { state, env } = await savingsRow($, on);
+  const { state, env, clock, row } = await savingsRow($, on);
   state.denySavingsWrites = true;
+  const entries = JSON.stringify(state.usage.entries);
   for (const action of ['off', 'on']) {
     expect((await $.command.run({ command: 'smart-router', args: action })).text).toBe(`Smart Router is ${action}`);
     expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(action === 'on' ? '1' : '0');
     expect(env.ENABLE_SMART_ROUTER_ORCHESTRATOR).toBe(action === 'on' ? '1' : '0');
+    if (action === 'off') {
+      // An absent control override falls back to the optional flag whose write was denied.
+      state.controls = {};
+      expect(env.ENABLE_SMART_ROUTING_SAVINGS).toBe('1');
+      await clock.advance(1000);
+      const rendered = JSON.stringify(await row.drawn());
+      expect(rendered).toContain(' OFF ');
+      expect(rendered).not.toContain('$0.18');
+      await $.turn.step({ turnId: 'off', index: 0, messageCount: 1, model: state.selectedModel }).next();
+      await $.turn.complete({ answer: 'done', isAborted: false });
+      await clock.advance(1);
+      expect(JSON.stringify(state.usage.entries)).toBe(entries);
+      expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+    }
   }
   const body = env.CLAUDE_CODE_EXTRA_BODY;
   state.failControls = true;
@@ -660,6 +685,19 @@ test('an unreadable environment preserves orchestration and recorded usage', { o
   env.ENABLE_SMART_ROUTER_ORCHESTRATOR = '0';
   await $.turn.step({ turnId: 'disabled', index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next();
   expect(invalidations).toBe(1);
+});
+
+test('known full routing preserves accounting when the subagent flag is unreadable', { options }, async ($, on) => {
+  const { state, env, clock } = await savingsRow($, on);
+  env.ENABLE_SMART_ROUTING_V2 = '1';
+  env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '0';
+  state.denySubagentRead = true;
+  const result = await $.turn.step({ turnId: 'full-routing', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  expect(result.value.answer).toBe('done');
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.entries.find((entry: any) => entry.agent === 'main').usage.input_tokens).toBe(1);
+  expect(state.usage.incomplete_usage).toBe(false);
 });
 
 for (const reason of ['clear', 'resume'] as const) {
@@ -906,6 +944,27 @@ for (const restored of [{ pendingSteps: 1 }, { legacyBaseline: true }]) {
   });
 }
 
+for (const snapshot of [
+  { version: 1, before: 'missing', expected: true },
+  { version: 1, before: false, expected: false },
+  { version: 2, before: 'missing', expected: false },
+] as const) {
+  test(`v${snapshot.version} before-switch ${snapshot.before} survives a resume`, { options }, async ($, on) => {
+    const { state, clock } = await savingsRow($, on, {
+      savedVersion: snapshot.version, beforeUserSwitch: snapshot.before,
+    });
+    expect(state.usage.version).toBe(2);
+    expect(state.usage.entries[0].before_user_switch).toBe(snapshot.expected);
+    expect(state.usage.entries[0].usage.input_tokens).toBe(100);
+    const entries = JSON.stringify(state.usage.entries);
+    await $.session.end({ reason: 'resume', sessionId: state.sessionId });
+    await $.prompt.submit({ text: 'Continue the saved session.' });
+    await clock.advance(1);
+    expect(JSON.stringify(state.usage.entries)).toBe(entries);
+    expect(state.usage.incomplete_usage).toBe(false);
+  });
+}
+
 test('a missing usage file starts fresh accounting' , { options }, async ($, on) => {
   const { state, clock } = await savingsRow($, on, { usageFile: 'missing' });
   await $.turn.step({ turnId: 'first', index: 0, messageCount: 1, model: state.selectedModel }).next();
@@ -933,14 +992,11 @@ for (const model of ['claude-sonnet-4-6', 'claude-haiku-4-5']) {
   });
 }
 
-test('a cost increase replaces the routing band and cached renders do not reread controls', { options: { ...options, orchestrator_version: '1.2.0' } }, async ($, on) => {
+test('cached estimates avoid control reads and yield to toggle confirmations', { options: { ...options, orchestrator_version: '1.2.0' } }, async ($, on) => {
   const { state, clock, row } = await savingsRow($, on);
   state.saved = false;
   await $.turn.step({ turnId: 'costlier', index: 0, messageCount: 1, model: state.selectedModel }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
-  await clock.advance(1);
-  // A successful native toggle would otherwise show the normal status band again.
-  await $.command.run({ command: 'smart-router', args: 'on' });
   await clock.advance(1);
   const reads = state.controlReads;
   const flags = state.savingsFlagReads;
@@ -954,23 +1010,46 @@ test('a cost increase replaces the routing band and cached renders do not reread
   expect(rendered).not.toContain('— routing subagents');
   expect(state.controlReads).toBe(reads);
   expect(state.savingsFlagReads).toBe(flags);
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  await clock.advance(1);
+  const confirmed = JSON.stringify(await row.drawn());
+  expect(confirmed).toContain(' ON ');
+  expect(confirmed).toContain('— routing subagents');
+  expect(confirmed).not.toContain('Smart routing cost');
+  await $.prompt.submit({ text: 'Continue with routing enabled.' });
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(JSON.stringify(await row.drawn())).toContain('Smart routing cost');
   state.showEstimate = false;
   await $.turn.step({ turnId: 'unpriced', index: 0, messageCount: 1, model: state.selectedModel }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
-  const band = JSON.stringify(await row.drawn());
-  expect(band).toContain('unity gateway smart router');
-  expect(band).toContain('— routing subagents');
+  const unpriced = JSON.stringify(await row.drawn());
+  expect(unpriced).not.toContain('$0.18');
+  expect(unpriced).not.toContain('unity gateway smart router');
   await $.command.run({ command: 'smart-router', args: 'off' });
   await clock.advance(1);
   expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
 });
 
 
-for (const denied of ['savings flag', 'session path']) {
+test('a validation warning stays visible over a cached estimate when routing writes fail', {
+  options: { ...options, startupValidation: '1' },
+}, async ($, on) => {
+  const { state, env, clock, row } = await savingsRow($, on);
+  state.denyRoutingWrites = true;
+  state.startupVerdict = { routing_disabled: true, validation_failed: true };
+  await clock.advance(100);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  const rendered = JSON.stringify(await row.drawn());
+  expect(rendered).toContain(VALIDATION_FAILED_WARNING);
+  expect(rendered).not.toContain('$0.18');
+});
+
+for (const denied of ['savings flag', 'session path', 'routing state']) {
   for (const failed of [false, true]) {
     test('an admitted request retains uncertainty after a denied ' + denied + (failed ? ' and error' : ' on completion'), { options }, async ($, on) => {
-      const { state, clock, row } = await savingsRow($, on);
+      const { state, env, clock, row } = await savingsRow($, on);
       const entries = JSON.stringify(state.usage.entries);
       let release!: () => void;
       const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
@@ -979,6 +1058,10 @@ for (const denied of ['savings flag', 'session path']) {
       await started;
       state.denySavingsRead = denied === 'savings flag';
       state.denySessionPathRead = denied === 'session path';
+      if (denied === 'routing state') {
+        state.denyEnvironmentRead = true;
+        env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '0';
+      }
       if (failed) state.stepError = new Error('request failed');
       release();
       let caught: unknown;
@@ -993,6 +1076,8 @@ for (const denied of ['savings flag', 'session path']) {
       else expect(caught).toBe(undefined);
       state.denySavingsRead = false;
       state.denySessionPathRead = false;
+      state.denyEnvironmentRead = false;
+      env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '1';
       await $.turn.complete({ answer: 'done', isAborted: failed });
       await clock.advance(1);
       expect(state.usage.incomplete_usage).toBe(true);

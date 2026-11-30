@@ -2631,5 +2631,10 @@ the validation result reader's three-second deadline and persistent-failure sign
 These are component checks; they do not establish new live gateway or video evidence.
 
 Native savings fixtures cover per-model Auto aliases, saved static-catalog baselines,
-and changing the static main model away and back between requests. They use the native
-plugin test harness with controlled responses, not live model calls.
+and changing the static main model away and back between requests. They also preserve
+OFF after an optional savings-flag write is denied, version-aware baseline flags on resume,
+and visible toggle confirmations and warnings over cached estimates. The malformed-count
+component matrix runs the real pricer entry point in-process; separate subprocess cases
+retain CLI and snapshot-preservation coverage. Native plugin checks use controlled responses,
+not live model calls. A native plugin timeout records its full output and actual worker/CPU
+allocation, then re-raises the original failure without extending the deadline.

@@ -7,6 +7,7 @@ import {
   skipStartupValidation,
   startStartupValidation,
   startStatusBandTurn,
+  statusBandTakesPriority,
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
@@ -123,7 +124,7 @@ async function syncAutoRouting($: EngineInterface, options: PluginOptions, auto:
     // the control file already agrees with a native manual-model selection.
     if (state.model === undefined || current !== enabled) await setRouting($, options, enabled, true);
     if (model !== state.model || current !== enabled) {
-      showStatusBand();
+      showStatusBand(state.model !== undefined);
       $.ui.invalidate('ui.render');
     }
     state.model = model;
@@ -1314,11 +1315,13 @@ async function loadUsage($: any, state: SessionUsage): Promise<void> {
       if (item.agent !== 'main' && routed === undefined && hasTokens) {
         state.incompleteUsage = true;
       }
+      const beforeSwitch = saved.version === 1
+        ? item.before_user_switch !== false : item.before_user_switch === true;
       // Version 1 did not record whether pre-switch work used the session-start baseline.
       if (saved.version === 1 && hasTokens
-        && !(item.agent !== 'main' && routed === false) && item.before_user_switch !== false
+        && !(item.agent !== 'main' && routed === false) && beforeSwitch
         && item.baseline !== str(saved.start_model)) state.incompleteUsage = true;
-      accumulate(state, item.agent, item.baseline, item.served, item.before_user_switch === true, routed, item.usage);
+      accumulate(state, item.agent, item.baseline, item.served, beforeSwitch, routed, item.usage);
       state.dirty = true;
     }
     state.startModel ??= str(saved.start_model);
@@ -1342,9 +1345,18 @@ async function readSavingsFlag($: EngineInterface): Promise<string | undefined> 
 async function readSavingsState($: EngineInterface, snapshot?: Environment): Promise<boolean | undefined> {
   if (!savingsConfigured) return false;
   try {
-    if (snapshot) return snapshot.ENABLE_SMART_ROUTING_SAVINGS === '1';
+    if (snapshot) return isRoutingEnabled(snapshot) && snapshot.ENABLE_SMART_ROUTING_SAVINGS === '1';
     const controls = await readSessionControls($);
-    return (controls.ENABLE_SMART_ROUTING_SAVINGS ?? await $.env.get('ENABLE_SMART_ROUTING_SAVINGS')) === '1';
+    if ((controls.ENABLE_SMART_ROUTING_SAVINGS ?? await $.env.get('ENABLE_SMART_ROUTING_SAVINGS')) !== '1') return false;
+    // A denied optional flag write must not undo a successful routing OFF.
+    // Either known ON flag is sufficient when the other read is denied.
+    let full: string | undefined;
+    let subagent: string | undefined;
+    let unreadable = false;
+    try { full = controls.ENABLE_SMART_ROUTING_V2 ?? await $.env.get('ENABLE_SMART_ROUTING_V2'); } catch { unreadable = true; }
+    try { subagent = controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY ?? await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'); } catch { unreadable = true; }
+    if (isRoutingEnabled({ ENABLE_SMART_ROUTING_V2: full, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: subagent })) return true;
+    return unreadable ? undefined : false;
   } catch {
     return undefined;
   }
@@ -1664,7 +1676,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     }
     // Decided before the inner handlers run, so the status band sees it whichever
     // handler Claude Code runs first.
-    savingsShown = savingsSessionActive && savingsActive && estimate !== null;
+    savingsShown = savingsSessionActive && savingsActive && estimate !== null && !statusBandTakesPriority();
     const theirs = await next(e);
     if (!savingsShown) return theirs;
     const ui = $.ui.resolve(e);

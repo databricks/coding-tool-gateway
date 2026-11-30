@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -478,6 +479,9 @@ class TestPricerCommand:
             b"invalid",
             b"[]",
             b'{"version":999,"entries":[]}',
+            json.dumps(
+                {"version": 2, "entries": [entry("a1", OPUS_ID, SONNET_ID, {"input_tokens": True})]}
+            ).encode(),
             json.dumps({"version": 2, "entries": [entry("a1", OPUS_ID, SONNET_ID, {})]}).encode(),
         ],
     )
@@ -586,7 +590,7 @@ def test_estimate_validity_uses_only_the_models_it_prices(tmp_path, monkeypatch,
 )
 @pytest.mark.parametrize("bad", [0.5, -1, float("inf"), float("nan"), True, False, None, "1"])
 def test_malformed_saved_counts_hide_the_whole_estimate_and_preserve_snapshots(
-    tmp_path, price_cache, field, bad
+    tmp_path, price_cache, field, bad, monkeypatch, capsys
 ):
     malformed = {"input_tokens": 7}
     target = (
@@ -606,9 +610,20 @@ def test_malformed_saved_counts_hide_the_whole_estimate_and_preserve_snapshots(
 
     write_usage(tmp_path, [entry("known", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
     valid_bytes = usage.read_bytes()
-    result = TestPricerCommand.run(price_cache, usage, snapshot=invalid_bytes)
-    assert result.returncode == 1
-    assert json.loads(result.stdout) == {"savings": None}
+    # Share the process across the matrix while keeping the real CLI persistence path.
+    with io.TextIOWrapper(io.BytesIO(invalid_bytes), encoding="utf-8") as stdin:
+        monkeypatch.setattr(sys, "stdin", stdin)
+        result = savings.main(
+            [
+                "--price-cache",
+                str(price_cache),
+                "--usage",
+                str(usage),
+                "--write-usage",
+            ]
+        )
+    assert result == 1
+    assert json.loads(capsys.readouterr().out) == {"savings": None}
     assert usage.read_bytes() == valid_bytes
 
 

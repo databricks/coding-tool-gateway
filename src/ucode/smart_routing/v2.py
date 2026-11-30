@@ -158,7 +158,7 @@ def _prepare_smart_router_session(agent: str, *, directory: Path | None = None) 
             install_skill(skill, agent, config_io.APP_DIR.parent)
         except (OSError, RuntimeError) as exc:
             print_warning(f"Could not install the {skill} skill: {exc}")
-    return start_session() if directory is None else start_session(directory=directory)
+    return start_session(directory=directory)
 
 
 def remove_smart_router_session_skills(agent: str) -> None:

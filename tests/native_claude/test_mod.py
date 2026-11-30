@@ -79,12 +79,40 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path):
     manifest.write_text(json.dumps(doc))
     shutil.copytree(Path(__file__).with_name("mod_tests"), path / "tests")
     for command in ("validate", "test"):
-        result = subprocess.run(
-            [native_binary, "plugin", command, str(path)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        started = time.monotonic()
+        try:
+            result = subprocess.run(
+                [native_binary, "plugin", command, str(path)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired as exc:
+            # Pytest's exception repr truncates output needed to locate a slow native case.
+            try:
+                affinity = sorted(os.sched_getaffinity(0))
+            except (AttributeError, OSError):
+                affinity = None
+            print(
+                json.dumps(
+                    {
+                        "native_mod_command": command,
+                        "elapsed_seconds": time.monotonic() - started,
+                        "worker": os.environ.get("PYTEST_XDIST_WORKER"),
+                        "worker_count": os.environ.get("PYTEST_XDIST_WORKER_COUNT"),
+                        "cpu_count": os.cpu_count(),
+                        "affinity": affinity,
+                    }
+                )
+            )
+            for output in (exc.stdout, exc.stderr):
+                if output:
+                    print(
+                        output.decode("utf-8", errors="replace")
+                        if isinstance(output, bytes)
+                        else output
+                    )
+            raise
         assert result.returncode == 0, result.stdout + result.stderr
         if command == "validate":
             hooks = next(
@@ -172,6 +200,7 @@ def test_savings_mod_resolves_the_starting_alias(native_binary, tmp_path, alias,
         root,
         {
             "ENABLE_SMART_ROUTING_SAVINGS": "1",
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
             **({f"ANTHROPIC_DEFAULT_{family}_MODEL": model} if family is not None else {}),
         },
         model=alias,
@@ -259,7 +288,7 @@ def test_savings_mod_tracks_native_main_and_subagent_usage(native_binary, tmp_pa
             root,
             {
                 "ENABLE_SMART_ROUTING_SAVINGS": "1",
-                "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1" if routed else "0",
+                "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL": child,
             },
             api=api,
@@ -316,7 +345,11 @@ def test_savings_baseline_uses_manual_model_before_first_prompt(native_binary, t
         Session(
             native_binary,
             root,
-            {"ENABLE_SMART_ROUTING_SAVINGS": "1", "ANTHROPIC_DEFAULT_HAIKU_MODEL": selected},
+            {
+                "ENABLE_SMART_ROUTING_SAVINGS": "1",
+                "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL": selected,
+            },
             api=api,
             options=options,
         ) as session,
@@ -346,7 +379,7 @@ def test_savings_clear_uses_a_new_native_session(native_binary, tmp_path):
         Session(
             native_binary,
             root,
-            {"ENABLE_SMART_ROUTING_SAVINGS": "1"},
+            {"ENABLE_SMART_ROUTING_SAVINGS": "1", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"},
             api=api,
             options=options,
         ) as session,
