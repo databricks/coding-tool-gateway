@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 
 
@@ -24,14 +23,6 @@ def is_valid_catalog_schema(value: str) -> bool:
 def is_valid_catalog_schema_name(value: str) -> bool:
     """Return whether value is a safe ``<catalog>.<schema>.<name>`` reference."""
     return _is_valid_dotted_name(value, 3)
-
-
-def claude_discovery_model_id(model_id: str) -> str:
-    """Match the reversible model IDs returned by Claude Code's gateway discovery."""
-    if "claude" in model_id.lower() or "anthropic" in model_id.lower():
-        return model_id
-    checksum = hashlib.sha256(model_id.encode("utf-8")).hexdigest()[:8]
-    return f"anthropic-aigw-{checksum}-{model_id}"
 
 
 _MODEL_LABEL_ACRONYMS = frozenset({"glm", "gpt"})

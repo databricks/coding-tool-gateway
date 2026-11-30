@@ -212,7 +212,7 @@ def test_custom_model_location_replaces_default_desktop_inventory(
     )
 
     profile = json.loads((directory / f"{desktop.PROFILE_ID}.json").read_text())
-    assert profile["inferenceModels"] == [{"name": model, "labelOverride": "Leelly"}]
+    assert profile["inferenceModels"] == [{"name": model, "labelOverride": "main.default.leelly"}]
     assert profile["inferenceCustomHeaders"][MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.default"
     assert configuration["model_locations"]["claude"] == "main.default"
 

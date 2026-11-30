@@ -337,7 +337,8 @@ preservation check requires the exact UG Code plugin and marketplace entries
 alongside every seeded user setting; unexpected additions or changes still fail.
 
 `test_ug_configure_claude_desktop_custom_model` configures a custom model service whose ID
-has no `claude-` marker, requires its exact gateway-discovered ID in Desktop's profile,
+has no `claude-` marker, requires its exact gateway-discovered ID and full entity-name
+label in Desktop's profile,
 and uses the generated credential helper and profile headers for ordinary and streamed
 Messages inference. Initial setup selects Custom Model Location through the real interactive
 picker. Reconfigure without a source flag must preserve the profile and complete another
@@ -1284,7 +1285,10 @@ ID. Other advertised services are not added to the admin's list. Tests preserve 
 duplicates, labels, and input lists. Component checks do not verify which model backs a
 service or establish live inference; the native Desktop app owns model-name validation.
 
-Model-label component tests cover catalog display names in `labelOverride`, unchanged
+Model-label component tests require custom UC services outside `system.ai` to use their
+full entity names without gateway alias prefixes, including static lists and services
+with the same backing-model display name. Provider and system models retain catalog
+display names in `labelOverride`. Tests preserve
 routing IDs and order/duplicates, and readable fallback labels for missing/empty names
 or display names that echo the routing ID.
 Cases include Anthropic release IDs, Bedrock regional/global IDs, Mantle-style IDs,

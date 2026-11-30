@@ -34,13 +34,16 @@ from ucode.constants import (
 )
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
+from ucode.smart_routing.routing import (
+    claude_discovery_model_id,
+    unwrap_anthropic_gateway_model,
+)
 from ucode.state import (
     desktop_uses_claude_subscription_relay,
     get_model_location,
     get_provider_service,
 )
 from ucode.string_utils import (
-    claude_discovery_model_id,
     is_valid_catalog_schema_name,
     model_picker_label,
 )
@@ -236,14 +239,26 @@ def resolve_gateway_profile(
     model_ids = desktop_ids
 
     display_names = {}
+    custom_service_ids = set()
     for model_id in model_ids:
+        entity_name = unwrap_anthropic_gateway_model(model_id)
+        if (
+            not provider
+            and is_valid_catalog_schema_name(entity_name)
+            and not entity_name.startswith("system.ai.")
+        ):
+            display_names[model_id] = entity_name
+            custom_service_ids.add(model_id)
+            continue
         label = catalog_display_names.get(model_id)
         if not label or label == model_id:
             label = model_picker_label(claude_model_name(model_id))
         display_names[model_id] = label
     label_counts = Counter(display_names.values())
     display_names = {
-        model_id: model_id if label_counts[label] > 1 else label
+        model_id: model_id
+        if label_counts[label] > 1 and model_id not in custom_service_ids
+        else label
         for model_id, label in display_names.items()
     }
 

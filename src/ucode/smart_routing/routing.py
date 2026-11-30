@@ -199,6 +199,14 @@ def _plaintext_string(value: Any) -> str | None:
     return text
 
 
+def claude_discovery_model_id(model_id: str) -> str:
+    """Match the reversible model IDs returned by Claude Code's gateway discovery."""
+    if "claude" in model_id.lower() or "anthropic" in model_id.lower():
+        return model_id
+    checksum = hashlib.sha256(model_id.encode("utf-8")).hexdigest()[:8]
+    return f"anthropic-aigw-{checksum}-{model_id}"
+
+
 def unwrap_anthropic_gateway_model(model: str) -> str:
     """Strip Claude's synthetic Anthropic gateway prefix from a model id."""
     if match := _ANTHROPIC_AIGW_MODEL_RE.fullmatch(model):

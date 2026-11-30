@@ -396,6 +396,8 @@ Claude Code's `anthropic-aigw-<hash>-<id>` format when scoped gateway discovery 
 that alias; otherwise the original ID is retained. UG does not filter model service names
 against Desktop's acceptance rules. Desktop decides which models it accepts.
 Shared discovery and Claude Code lists are unchanged.
+Custom UC services outside `system.ai` display their full entity names in `labelOverride`,
+with any gateway alias removed. Routing IDs in `name` remain unchanged.
 When `claude_otel_tracing` is enabled, Desktop's reserved profile also owns
 `otlpEndpoint`, `otlpProtocol`, `otlpHeadersHelper`, and `otlpTracesEnabled`. A generated
 `.sh`/`.cmd` wrapper pins the configuring Python installation, workspace, and profile

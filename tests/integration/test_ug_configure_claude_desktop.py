@@ -242,7 +242,7 @@ def test_ug_configure_claude_desktop_custom_model(
     """Scenario: select a custom model location interactively on an unmanaged workspace.
 
     Expected: installed ug preserves the unrelated profile, exposes the service using the
-    same gateway discovery ID as Claude Code without a claude- requirement, and completes
+    same gateway discovery ID as Claude Code, labels it with its full entity name, and completes
     ordinary and streamed Messages inference using the generated profile and credential helper.
     Reconfigure without a source flag retains the profile and completes another inference;
     revert restores the previous selection. No Desktop GUI is launched.
@@ -274,7 +274,7 @@ def test_ug_configure_claude_desktop_custom_model(
         configure.finish(timeout=240)
     profile = _desktop_profile(session, config_library, workspace)
     model = claude_discovery_model_id(claude_parent_model)
-    assert model in {entry["name"] for entry in profile["inferenceModels"]}, profile
+    assert {"name": model, "labelOverride": claude_parent_model} in profile["inferenceModels"]
     headers = {key.lower(): value for key, value in profile["inferenceCustomHeaders"].items()}
     assert headers["databricks-model-service-parent-schema"] == parent_schema
     assert headers["x-databricks-use-coding-agent-mode"] == "true"
