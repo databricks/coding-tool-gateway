@@ -15,7 +15,7 @@ jobs:
     name: Build UG through internal package proxy
     runs-on:
       group: databricks-protected-runner-group
-      labels: linux-ubuntu-latest
+      labels: windows-server-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -29,7 +29,7 @@ jobs:
         env:
           PIP_INDEX_URL: https://pypi-proxy.cloud.databricks.com/simple
           PIP_EXTRA_INDEX_URL: ''
-        run: python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/ug-wheel" .
+        run: python -m pip wheel --no-deps --wheel-dir "$env:RUNNER_TEMP/ug-wheel" .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: macos-ug-wheel
