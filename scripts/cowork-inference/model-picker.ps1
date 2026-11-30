@@ -17,16 +17,24 @@ function Wait-ModelPickerControl {
         [Windows.Automation.AutomationElement]$Root,
         [scriptblock]$Predicate,
         [string]$Description,
-        [int]$TimeoutSeconds = 60
+        [int]$TimeoutSeconds = 60,
+        [switch]$RevealOffscreen
     )
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
         $controls = $Root.FindAll([Windows.Automation.TreeScope]::Descendants,
             [Windows.Automation.Condition]::TrueCondition)
         foreach ($control in $controls) {
-            if ($control.Current.IsEnabled -and -not $control.Current.IsOffscreen -and
-                (& $Predicate $control)) {
-                return $control
+            if ($control.Current.IsEnabled -and (& $Predicate $control)) {
+                if (-not $control.Current.IsOffscreen) { return $control }
+                if ($RevealOffscreen) {
+                    $scroll = $null
+                    if ($control.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+                        $scroll.ScrollIntoView()
+                    } else {
+                        [Windows.Forms.SendKeys]::SendWait('{DOWN}')
+                    }
+                }
             }
         }
         Start-Sleep -Milliseconds 500
@@ -57,7 +65,7 @@ function Select-CoworkModel {
     if (-not (Test-SelectedModel -Name $initial -Label $Label)) {
         Invoke-ModelPickerControl $picker
         # Options are named "<label> <description>", e.g. "Claude Haiku 4.5 Fastest for quick answers".
-        $option = Wait-ModelPickerControl -Root $Root -Description "model option $Label" -Predicate {
+        $option = Wait-ModelPickerControl -Root $Root -Description "model option $Label" -RevealOffscreen -Predicate {
             param($control)
             $name = $control.Current.Name
             ($script:ModelOptionTypes -contains $control.Current.ControlType.ProgrammaticName) -and
