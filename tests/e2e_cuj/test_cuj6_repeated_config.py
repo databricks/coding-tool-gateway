@@ -45,6 +45,7 @@ from .helpers.constants import (
     MANAGED_PATHS,
     PROVIDER_HEADER,
     RUN_HEADER,
+    SKILL_FIXTURE_SKIP_REASON,
     UC_MODEL_LOCATION_FIXTURE,
     CodingAgent,
 )
@@ -68,7 +69,12 @@ CODEX_OS_MANAGED_CONFIG = MANAGED_PATHS[1]
 PARENT_SCHEMA_HEADER = "databricks-model-service-parent-schema"
 CONFIGURE_ARGS = ["configure", "--skip-upgrade", "--disable-databricks-ai-tools"]
 TRACE_DEADLINE_SECONDS = 300
-TRACE_INGESTION_SECONDS = 300
+# 2026-11-25..27, 99 main/PR runs: export-to-post-positive-poll upper bounds
+# p50=18.724s, p95=27.213s (nearest rank), max=30.198s (run 45818731592).
+# Bound: first successful /v1/traces request start to the next restarted-files
+# artifact's UTC mtime + 2s (ZIP rounding); includes bare ug and MCP-list work.
+# 90s is 2.98x the measured maximum; keep the Phase B positive-query guard.
+TRACE_INGESTION_SECONDS = 90
 USER_MCP = "ug-e2e-user-echo"
 USER_SKILL = "ug-e2e-user-notes"
 MANAGED_SKILL = skill_name(FIXTURE_SUMMARY_SKILL_NAME)
@@ -603,6 +609,9 @@ class TestCujRepeatedConfig(BaseCujTest):
     def test_phase_a_repeat_configure_changes_nothing(self, phase_a):
         assert phase_a.second == phase_a.first
 
+    # TODO(AIGTWY-5741): re-enable once the ug-e2e-uc-skills AWS role is fixed.
+    # https://databricks.atlassian.net/browse/AIGTWY-5741
+    @pytest.mark.skip(reason=SKILL_FIXTURE_SKIP_REASON)
     def test_phase_a_downloads_the_managed_skill_once(self, phase_a):
         files = phase_a.second
         for root in SKILL_ROOTS:

@@ -118,7 +118,7 @@ def test_watchdog_bounds_child_while_caller_is_busy(monkeypatch, native_child):
         child, home, _, _ = children[0]
         child.wait(timeout=5)
         assert child.returncode == -signal.SIGKILL
-        with pytest.raises(RuntimeError, match="Could not build the managed Codex"):
+        with pytest.raises(RuntimeError, match="Could not build the Codex model catalog"):
             catalog.prepare_codex_catalog("selected-codex", ["gpt-5"], bundled_read=pending)
     assert not home.exists()
 
@@ -201,7 +201,7 @@ def test_config_dispatch_still_requires_validation_before_any_write(monkeypatch)
         "_run_catalog_command",
         Mock(side_effect=subprocess.CalledProcessError(1, ["codex", "debug", "models"])),
     )
-    with pytest.raises(RuntimeError, match="Could not build the managed Codex"):
+    with pytest.raises(RuntimeError, match="Could not build the Codex model catalog"):
         agents.configure_tool(
             "codex",
             {"workspace": "https://example.invalid", "codex_static_models": ["gpt-5"]},
