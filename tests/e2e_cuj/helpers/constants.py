@@ -5,6 +5,7 @@ from pathlib import Path
 
 CLAUDE = "claude"
 CODEX = "codex"
+COPILOT = "copilot"
 MANAGED_PATHS = (
     Path("/etc/claude-code/managed-settings.json"),
     Path("/etc/codex/managed_config.toml"),
@@ -38,15 +39,17 @@ PROVIDER_HEADER = "databricks-model-provider-service"
 class CodingAgent(StrEnum):
     CLAUDE_CODE = "CODING_AGENT_CLAUDE_CODE"
     CODEX = "CODING_AGENT_CODEX"
+    GITHUB_COPILOT = "CODING_AGENT_GITHUB_COPILOT"
 
 
 CODING_AGENT_BY_CLI_NAME = {
     CLAUDE: CodingAgent.CLAUDE_CODE,
     CODEX: CodingAgent.CODEX,
+    COPILOT: CodingAgent.GITHUB_COPILOT,
 }
 
 MODEL_PROVIDER_SERVICE_FIXTURES = {
-    CLAUDE: ("ug_e2e.providers.anthropic", "claude-haiku-4-5-20251001"),
+    CLAUDE: ("ug_e2e.providers.anthropic", "claude-haiku-5-5"),
     CODEX: ("ug_e2e.providers.openai", "gpt-6-luna"),
 }
 
@@ -62,6 +65,7 @@ MODEL_SERVICE_SCHEMA = "ug_e2e.models"
 CLAUDE_HAIKU_MODEL_SERVICE = f"{MODEL_SERVICE_SCHEMA}.claude_haiku"
 CLAUDE_SONNET_MODEL_SERVICE = f"{MODEL_SERVICE_SCHEMA}.claude_sonnet"
 CODEX_LUNA_MODEL_SERVICE = f"{MODEL_SERVICE_SCHEMA}.gpt_luna"
+FIXTURE_METADATA_MCP_SERVICE_NAME = "ug_e2e.tools.fixture_metadata"
 FIXTURE_READER_MCP_SERVICE_NAME = "ug_e2e.tools.fixture_reader"
 # UC skill names reject underscores, so the plan's `fixture_summary` is hyphenated.
 FIXTURE_SUMMARY_SKILL_NAME = "ug_e2e.skills.fixture-summary"
@@ -69,3 +73,21 @@ FIXTURE_NOTES_SKILL_NAME = "ug_e2e.skills.fixture-notes"
 FIXTURE_CATALOG_LOOKUP_SKILL_NAME = "ug_e2e.skills.fixture-catalog-lookup"
 FIXTURE_DECOY_SKILL_NAME = "ug_e2e.other_skills.fixture-decoy"
 SKILLS_LOCATION = "ug_e2e.skills"
+# TODO(AIGTWY-5741): Unity Catalog can no longer assume the ug-e2e-uc-skills AWS role backing
+# the skill fixtures, so every skill download 403s. Re-enable the skipped skill tests once the
+# role's trust policy is restored. https://databricks.atlassian.net/browse/AIGTWY-5741
+SKILL_FIXTURE_SKIP_REASON = (
+    "TODO(AIGTWY-5741): UC can't assume the ug-e2e-uc-skills AWS role backing the skill"
+    " fixtures; https://databricks.atlassian.net/browse/AIGTWY-5741"
+)
+
+SOURCE_SCHEMA = "ug_e2e.other_models"
+SOURCE_CLAUDE_ALIAS = f"{SOURCE_SCHEMA}.claude_decoy"
+SOURCE_CODEX_ALIAS = f"{SOURCE_SCHEMA}.codex_decoy"
+SOURCE_ANTHROPIC_PROVIDER = "ug_e2e.providers.anthropic"
+SOURCE_OPENAI_PROVIDER = "ug_e2e.providers.openai"
+SOURCE_ANTHROPIC_TARGET = "claude-haiku-5-5"
+SOURCE_OPENAI_TARGET = "gpt-6-luna"
+SOURCE_CLAUDE_PROVIDER_MODEL = f"{SOURCE_ANTHROPIC_PROVIDER}.{SOURCE_ANTHROPIC_TARGET}"
+SOURCE_CODEX_PROVIDER_MODEL = f"{SOURCE_OPENAI_PROVIDER}.{SOURCE_OPENAI_TARGET}"
+SOURCE_COPILOT_DEFAULT_MODEL = "system.ai.gpt-6-luna"
