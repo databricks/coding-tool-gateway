@@ -336,10 +336,7 @@ def test_ug_configure_claude_desktop_profile_lifecycle(live_session, workspace):
     session.record("desktop-helper.json", {"model_count": len(catalog.model_ids)})
 
     models = profile["inferenceModels"]
-    assert models and all(
-        model["name"].startswith("system.ai.") and "claude-" in model["name"].lower()
-        for model in models
-    )
+    assert models
     assert {model["name"] for model in models} <= set(catalog.model_ids)
     headers = {key.casefold(): value for key, value in profile["inferenceCustomHeaders"].items()}
     assert headers["x-databricks-use-coding-agent-mode"] == "true"

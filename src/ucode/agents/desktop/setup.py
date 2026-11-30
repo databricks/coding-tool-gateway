@@ -26,7 +26,6 @@ from ucode.agents.desktop.claude import (
 from ucode.agents.desktop.claude import (
     configure_claude_desktop as write_claude_desktop_profile,
 )
-from ucode.agents.desktop.claude_models import compatible_model_id
 from ucode.agents.desktop.cowork import configure_code, configure_cowork, revert_code, revert_cowork
 from ucode.config_io import is_dry_run
 from ucode.constants import (
@@ -36,7 +35,11 @@ from ucode.constants import (
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
 from ucode.state import desktop_uses_claude_subscription_relay, get_provider_service
-from ucode.string_utils import is_valid_catalog_schema_name, model_picker_label
+from ucode.string_utils import (
+    claude_discovery_model_id,
+    is_valid_catalog_schema_name,
+    model_picker_label,
+)
 from ucode.ui import print_kv, print_note, print_success, print_warning
 from ucode.workspace import workspace_headers, workspace_id_args
 
@@ -210,12 +213,8 @@ def resolve_gateway_profile(
     queried_schemas: set[str] = set()
     desktop_ids = []
     for model_id in model_ids:
-        candidate = compatible_model_id(model_id)
-        if candidate is None:
-            continue
+        candidate = claude_discovery_model_id(model_id) if static_models else model_id
         if candidate != model_id:
-            if not static_models:
-                continue
             if candidate not in advertised_ids and is_valid_catalog_schema_name(model_id):
                 schema = model_id.rsplit(".", 1)[0]
                 if schema not in queried_schemas:
@@ -226,14 +225,9 @@ def resolve_gateway_profile(
                     advertised_ids.update(scoped_catalog.model_ids)
                     catalog_display_names.update(scoped_catalog.model_id_to_display_name)
             if candidate not in advertised_ids:
-                continue
+                candidate = model_id
         desktop_ids.append(candidate)
     model_ids = desktop_ids
-    if not model_ids:
-        raise RuntimeError(
-            "No Claude-family models found for Desktop. "
-            "Add a Claude model to your model source and run ug configure again."
-        )
 
     display_names = {}
     for model_id in model_ids:

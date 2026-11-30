@@ -391,11 +391,11 @@ in `~/.ucode/claude-desktop.json`; profile contents are not restored on revert.
 Old random-ID and workspace-derived profiles are left untouched.
 Desktop setup is configure-only and best-effort. Writes retain atomic replacement,
 failure rollback, and the Desktop-only five-second lock timeout.
-Desktop applies its gateway name validation to static and discovered model IDs: Anthropic or
-Claude-family markers are accepted without requiring `claude-`, while other model-family
-substrings are rejected first. Static opaque IDs use the existing `anthropic-aigw-<hash>-<id>`
-format only when that alias is advertised by gateway discovery for the service's schema.
-Shared discovery and Claude Code lists are unchanged. If no IDs match, setup warns without writes.
+Desktop receives gateway discovery IDs unchanged, including OSS aliases. Static IDs use
+Claude Code's `anthropic-aigw-<hash>-<id>` format when scoped gateway discovery advertises
+that alias; otherwise the original ID is retained. UG does not filter model service names
+against Desktop's acceptance rules. Desktop decides which models it accepts.
+Shared discovery and Claude Code lists are unchanged.
 When `claude_otel_tracing` is enabled, Desktop's reserved profile also owns
 `otlpEndpoint`, `otlpProtocol`, `otlpHeadersHelper`, and `otlpTracesEnabled`. A generated
 `.sh`/`.cmd` wrapper pins the configuring Python installation, workspace, and profile

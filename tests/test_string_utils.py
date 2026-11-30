@@ -3,10 +3,29 @@
 import pytest
 
 from ucode.string_utils import (
+    claude_discovery_model_id,
     is_valid_catalog_schema,
     is_valid_catalog_schema_name,
     model_picker_label,
 )
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("main.models.custom", "anthropic-aigw-42886d28-main.models.custom"),
+        ("system.ai.glm-5-2", "anthropic-aigw-73ea02b2-system.ai.glm-5-2"),
+        ("main.models.custom_39887", "anthropic-aigw-abab0fe9-main.models.custom_39887"),
+        ("main.models.claude_haiku", "main.models.claude_haiku"),
+        ("main.models.ANTHROPIC_ROUTE", "main.models.ANTHROPIC_ROUTE"),
+        (
+            "anthropic-aigw-42886d28-main.models.custom",
+            "anthropic-aigw-42886d28-main.models.custom",
+        ),
+    ],
+)
+def test_claude_discovery_model_id(model, expected):
+    assert claude_discovery_model_id(model) == expected
 
 
 @pytest.mark.parametrize("value", ["system.ai", "main.default", "my-catalog.my_schema"])

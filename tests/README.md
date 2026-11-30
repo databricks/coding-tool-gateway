@@ -818,7 +818,7 @@ to find Databricks' official website without SQL compute. See
 [integration coverage](integration/README.md) for prerequisites and evidence.
 CUJ1/CUJ2 compare complete Desktop profile/metadata JSON for system.ai models and non-relay
 Anthropic MPS. CUJ3's existing picker journey checks Desktop exposes its scoped
-`claude_haiku` and `claude_sonnet` routes, excludes GPT/Kimi routes, and preserves unrelated
+`claude_haiku` and `claude_sonnet` routes, retains GPT/Kimi aliases, and preserves unrelated
 profiles. `test_ug_configure_claude_desktop_custom_model` configures an existing custom service
 without `claude-` in its ID and completes both ordinary and streamed Messages inference
 using its generated Desktop credential helper, URL, headers, and exact discovered model ID.
@@ -1029,14 +1029,12 @@ while preserving managed skills; project-local skills stay excluded during plugi
 Skill APIs and the native plugin CLI are substituted; native Cowork skill invocation
 remains unverified.
 
-Model-source tests match Desktop 5.11492.5's gateway name validation: Anthropic and
-Claude-family markers are accepted without a `claude-` requirement, while rejected family
-substrings take precedence across the entire ID, including gateway aliases and namespaces.
-Static opaque services use only exact aliases advertised by scoped gateway discovery;
-other advertised services are not added to the admin's list. Tests preserve ordering,
-duplicates, labels, and input lists. Missing aliases and empty compatible lists preserve
-existing profile, metadata, and selection-state files. Component checks do not verify
-which model backs a service or establish live inference.
+Model-source tests require Desktop profiles to preserve discovered IDs, including OSS
+aliases and names that Desktop may reject. Static lists use Claude Code's alias format
+only when the gateway advertises that exact alias; unavailable aliases retain the original
+ID. Other advertised services are not added to the admin's list. Tests preserve ordering,
+duplicates, labels, and input lists. Component checks do not verify which model backs a
+service or establish live inference; the native Desktop app owns model-name validation.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
 routing IDs and order/duplicates, and readable fallback labels for missing/empty names

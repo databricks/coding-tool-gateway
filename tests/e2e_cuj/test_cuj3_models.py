@@ -104,7 +104,8 @@ class TestCatalogDiscovery(BaseCujTest):
         Expected: Claude Code lists Sonnet/Haiku/Kimi/GPT Luna; Gemini and decoys are absent.
         Dismissing the picker without a selection preserves Sonnet for the completed task.
         Desktop receives the same scoped Claude service IDs, including claude_haiku without
-        a hyphen. Kimi/GPT routes are excluded from Desktop; unrelated profile data is preserved.
+        a hyphen and Kimi/GPT gateway aliases. Desktop decides which names it accepts;
+        unrelated profile data is preserved.
         """
         session, workspace, recorder = cuj
         config_library = enable_claude_desktop(session, workspace.url)
@@ -123,6 +124,8 @@ class TestCatalogDiscovery(BaseCujTest):
         desktop_labels = {
             f"{MODEL_SCHEMA}.claude_haiku": "Claude_Haiku",
             CLAUDE_DEFAULT: "Claude_Sonnet",
+            claude.discovery_model_id(CODEX_DEFAULT): "Gpt_Luna",
+            claude.discovery_model_id(f"{MODEL_SCHEMA}.kimi"): "Kimi",
         }
         assert_claude_desktop_profile(
             session,
@@ -131,7 +134,6 @@ class TestCatalogDiscovery(BaseCujTest):
             models=[
                 {"name": model, "labelOverride": label if label != model else desktop_labels[model]}
                 for model, label in parent_catalog.items()
-                if model in desktop_labels
             ],
             custom_headers={
                 "x-databricks-use-coding-agent-mode": "true",

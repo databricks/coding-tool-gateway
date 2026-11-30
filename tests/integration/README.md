@@ -1269,14 +1269,12 @@ commands. It preserves managed skills and excludes project-local, other-workspac
 user-authored skills. These checks substitute skill APIs and the native plugin CLI;
 the integration suite does not validate native Cowork skill discovery or invocation.
 
-Model-source tests match Desktop 5.11492.5's gateway name validation: Anthropic and
-Claude-family markers are accepted without a `claude-` requirement, while rejected family
-substrings take precedence across the entire ID, including gateway aliases and namespaces.
-Static opaque services use only exact aliases advertised by scoped gateway discovery;
-other advertised services are not added to the admin's list. Tests preserve ordering,
-duplicates, labels, and input lists. Missing aliases and empty compatible lists preserve
-existing profile, metadata, and selection-state files. Component checks do not verify
-which model backs a service or establish live inference.
+Model-source tests require Desktop profiles to preserve discovered IDs, including OSS
+aliases and names that Desktop may reject. Static lists use Claude Code's alias format
+only when the gateway advertises that exact alias; unavailable aliases retain the original
+ID. Other advertised services are not added to the admin's list. Tests preserve ordering,
+duplicates, labels, and input lists. Component checks do not verify which model backs a
+service or establish live inference; the native Desktop app owns model-name validation.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
 routing IDs and order/duplicates, and readable fallback labels for missing/empty names
