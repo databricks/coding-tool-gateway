@@ -86,7 +86,7 @@ provision a machine or establish an Intune end-to-end pass.
 
 `test_macos_provision.py` runs the Jamf script with sandboxed paths and stubbed installers.
 It covers shared Node/npm reuse and installation, checksum rejection, configure's MDM flag and
-npm prefix, credential cleanup before alias setup, single-agent workspaces, configure failures,
+npm prefix, read scopes for CAC, UC and Workspace downloads, credential cleanup before alias setup, single-agent workspaces, configure failures,
 and idempotent aliases.
 It does not install real packages, contact Databricks, or establish a macOS/Jamf integration pass.
 
