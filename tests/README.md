@@ -259,7 +259,9 @@ in stdin/stdout/stderr artifacts and leave ordinary whitespace intact for blank 
 
 Codex routing component tests in `test_codex_metadata.py` cover spawn stamping,
 main-turn metadata (including a JSON-null patch), on/off/on transitions, and normal
-completion of a toggle turn before the next turn receives the new state.
+completion of native-tool toggle turns. Launcher commands perform no inference; live
+metadata journeys complete real tasks while off and after re-enabling routing, and
+keep the busy-child identity, messaging, uninterrupted-turn, and history assertions.
 Controls reads retry permission denials up to ten times during main-turn
 submission and hook execution. Missing or malformed controls do not prevent connection.
 Handler cases verify that main input and steering

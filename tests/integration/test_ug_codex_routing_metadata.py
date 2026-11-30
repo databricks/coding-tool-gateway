@@ -253,7 +253,7 @@ def test_codex_routing_toggle_preserves_busy_child_and_nested_registry(
     assert sum(receipt in answer for answer in assistant_answers("codex", old_records)) == 1
     assert len(_root_user_prompts(session)) == 4
     _assert_toggle_executed_once(session, False)
-    _assert_main_turn_states(session, ["on", "on", "off", "off"])
+    _assert_main_turn_states(session, ["on", "off", "off"])
     session.record(
         "routing-metadata-agents.json", {name: identity for name, (identity, _) in agents.items()}
     )
@@ -272,8 +272,8 @@ def test_codex_routing_toggle_without_children_and_repeated_state(
 
     Expected: both transitions complete; repeated on leaves the controls file unchanged,
     causes no interruption, and a subsequent answer completes in the original root.
-    Each toggle turn keeps its starting attribution; the next user turn sees the change.
-    The native history contains only the three submitted user prompts.
+    Launcher toggles make no model requests; real tasks after off and on carry the
+    selected attribution. Native history contains only the four submitted user prompts.
     """
     session = live_session
     _select_smart_router_version(session, "codex", workspace, tmp_path, "subagent_only_v0")
@@ -286,6 +286,11 @@ def test_codex_routing_toggle_without_children_and_repeated_state(
     ) as tui:
         tui.boot()
         _toggle_with_skill(tui, session, "codex", False, False)
+        off_marker = fresh_id()
+        tui.submit(f"Reply with only {off_marker}. Use no tools.")
+        tui.wait_for(
+            lambda _: off_marker in _root_answers(session), "a main answer while off", timeout=120
+        )
         _toggle_with_skill(tui, session, "codex", True, False)
         (controls,) = tmp_path.glob("ug-session-env-*/env.json")
         before = controls.stat().st_mtime_ns
@@ -297,7 +302,7 @@ def test_codex_routing_toggle_without_children_and_repeated_state(
         tui.wait_for(lambda _: marker in _root_answers(session), "a final main answer", timeout=120)
         tui.exit_normally()
     assert not _native_agents(session)
-    assert len(_root_user_prompts(session)) == 3
+    assert len(_root_user_prompts(session)) == 4
     _assert_toggle_executed_once(session, False)
     _assert_toggle_executed_once(session, True)
     assert json.loads(controls.read_text()) == {}
@@ -306,4 +311,4 @@ def test_codex_routing_toggle_without_children_and_repeated_state(
         row.get("type") == "event_msg" and row["payload"].get("type") == "turn_aborted"
         for row in records
     )
-    _assert_main_turn_states(session, ["on", "off", "on"])
+    _assert_main_turn_states(session, ["off", "on"])

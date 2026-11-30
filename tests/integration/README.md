@@ -202,10 +202,10 @@ not currently measured by a live integration journey.
 empty-tree off/on transitions, a repeated-state no-op, and a busy child spanning an
 off toggle. Native transcripts and exclusive file receipts verify old-child identity
 and process continuity, new sibling/grandchild off markers, cross-branch delivery, and
-follow-up to the original child. Each transition requires exactly one successful CLI
-execution, all turns must finish without interruption, and root history must contain
-only submitted user prompts. Main metadata stays unchanged during the toggle turn
-and changes on the next user turn. Timing assertions require a single persisted
+follow-up to the original child. Each transition requires exactly one correlated native
+command result, all turns must finish without interruption, and root history must contain
+only submitted user prompts. Launcher toggles make no model request; completed tasks
+after off and on must carry the selected metadata. Timing assertions require a single persisted
 root and match its thread ID, excluding native temporary threads used for titles.
 Windows uses UG's installed Python and native
 approval dialogs, preserving the sandbox.
