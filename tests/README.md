@@ -1643,17 +1643,19 @@ ID types, using controlled transport rather than malformed native-Codex output.
 receipts instead of treating shell output as Codex toggle evidence. These component
 checks do not establish live backend delivery or terminal rendering of prompts/notices.
 Interactive Codex launchers handle exact selected `$smart-router on|off` commands before
-inference, for both new and resumed root threads. A resumed thread needs no saved dynamic
-tool. The existing native feedback handler collects the reason, validates it, and toggles
-the same session controls. Component cases cover off/off/on, subsequent task forwarding,
+inference, for both new and resumed root threads. New threads receive no toggle tool;
+commands call the shared routing/feedback operation directly. Saved tool calls retain a
+compatibility adapter and share delivery notices with local commands. The feedback handler
+collects the reason, validates it, and toggles the same session controls.
+Component cases cover off/off/on, subsequent task forwarding and recovery after command errors,
 short reasons, cancellation and interruption without submission, and one successful
 submission with the original task and exact reason. Command results are appended through
+the native history API without starting inference or running a shell.
 The client keeps serving unrelated requests while the feedback prompt is open, so footer
 refreshes do not wait for an answer. Another turn on that thread must wait or cancel.
-the native history API without starting inference or running a shell. Caller-owned tools,
-child sessions, plain text and commands with appended reasons keep their existing paths.
-The native tool and the skill's CLI fallback remain available to other clients and older
-launchers; the latter still cannot collect required native feedback. These checks use
+Caller-owned tools, child sessions, plain text and commands with appended reasons keep their
+existing paths. The skill's native-tool instructions support older launchers; its CLI fallback
+still cannot collect required native feedback. These checks use
 controlled transport and Isaac subprocess boundaries, not a live terminal or backend.
 
 Manual A/B on 2026-11-30 used the previously used `smart-router-feedback-1118` arclet,

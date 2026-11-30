@@ -23,7 +23,6 @@ from ucode.smart_routing.codex_feedback import (
     ValidateModelList,
 )
 from ucode.smart_routing.codex_metadata import RoutingMetadata
-from ucode.smart_routing.feedback import FeedbackUpload
 
 SETTINGS_UPDATED = "thread/settings/updated"
 SETTINGS_UPDATE = "thread/settings/update"
@@ -373,6 +372,7 @@ async def _handle_tui(
 
         async def run_router_tool(message: dict, turn_done: asyncio.Event):
             assert smart_router is not None
+            assert commands is not None
             params = message["params"]
 
             async def ask(question: dict):
@@ -386,43 +386,8 @@ async def _handle_tui(
             )
             await upstream.send(json.dumps({"id": message["id"], "result": response}))
             if process is not None:
-                await monitor_delivery(message, report_id, process, turn_done)
-
-        async def monitor_delivery(
-            message: dict, report_id: str, process: FeedbackUpload, turn_done: asyncio.Event
-        ):
-            assert smart_router is not None
-            try:
-                status = await smart_router.delivery(report_id, process)
-            except (OSError, ValueError):
-                status = {
-                    "message": f"Feedback delivery is unconfirmed. Feedback ID: {report_id}.",
-                }
-            await delivery_notice(message, status["message"], turn_done)
-
-        async def delivery_notice(message: dict, text: str, turn_done: asyncio.Event):
-            await turn_done.wait()
-            item = {
-                "type": "agentMessage",
-                "id": f"ug-feedback-{uuid.uuid4().hex}",
-                "text": text,
-                "phase": None,
-                "memoryCitation": None,
-            }
-            for method in (ITEM_STARTED, ITEM_COMPLETED):
-                timestamp_key = "startedAtMs" if method == ITEM_STARTED else "completedAtMs"
-                await tui.send(
-                    json.dumps(
-                        {
-                            "method": method,
-                            "params": {
-                                "item": item,
-                                "threadId": message["params"]["threadId"],
-                                "turnId": message["params"]["turnId"],
-                                timestamp_key: int(time.time() * 1000),
-                            },
-                        }
-                    )
+                await commands.report_delivery(
+                    params["threadId"], params["turnId"], report_id, process, turn_done
                 )
 
         def tool_done(task: asyncio.Task):

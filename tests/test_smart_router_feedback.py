@@ -15,7 +15,6 @@ from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
-    TOOL_SPEC,
     CodexSmartRouter,
     ThreadOwnership,
 )
@@ -284,7 +283,7 @@ def native_router(inline_feedback):
     router = CodexSmartRouter(controls)
     request = {"id": "start", "method": "thread/start", "params": {}}
     router.before_tui(request)
-    assert request["params"]["dynamicTools"][0]["name"] == TOOL_NAME
+    assert "dynamicTools" not in request["params"]
     router.observe({"id": "start", "result": {"thread": {"id": SESSION_ID}}})
     register_off_command(router)
     return router
@@ -466,10 +465,7 @@ def test_native_binds_only_correlated_root_responses(inline_feedback, method):
     existing = {"name": "user_tool", "description": "preserve"}
     request = {"id": 42, "method": method, "params": {"dynamicTools": [existing]}}
     router.before_tui(request)
-    if method == "thread/start":
-        assert request["params"]["dynamicTools"] == [existing, TOOL_SPEC]
-    else:
-        assert request["params"]["dynamicTools"] == [existing]
+    assert request["params"]["dynamicTools"] == [existing]
     router.observe({"id": 41, "result": {"thread": {"id": SESSION_ID}}})
     router.observe({"id": 42, "method": "item/tool/call", "params": {"tool": "caller_tool"}})
     assert not router.threads

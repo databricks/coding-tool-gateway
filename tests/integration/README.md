@@ -2,7 +2,9 @@
 
 Launcher-owned Codex `$smart-router on|off` commands have component coverage in
 `../test_codex_metadata.py`, including resumed roots without the dynamic tool, feedback
-collection, interruption, and later inference forwarding. Existing live toggle journeys
+collection, interruption, command-error recovery, and later inference forwarding. New threads
+receive no toggle tool; saved tool calls use the shared routing/feedback operation and
+delivery display through a compatibility adapter. Existing live toggle journeys
 must accept the native command result in addition to the older dynamic-tool receipt.
 Those component checks do not establish a live resumed-conversation or feedback-delivery pass.
 The [main coverage guide](../README.md) records a separate manual A/B against an old

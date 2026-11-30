@@ -11,7 +11,9 @@ metadata:
 Updated interactive Codex launches handle the exact `$smart-router on` and
 `$smart-router off` commands directly, including resumed conversations created
 before the native toggle tool existed. The launcher shows the result without a
-model turn. The Codex instructions below cover launches that still invoke the skill.
+model turn and does not register a toggle tool for new conversations. The Codex
+tool instructions below support older Unity Gateway launches that still invoke
+the skill.
 
 Keep toggle and feedback replies in ordinary product language. Do not announce
 skill usage, cite instructions, or show skill names, file paths, or internal tool

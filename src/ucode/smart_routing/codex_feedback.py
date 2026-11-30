@@ -1,4 +1,4 @@
-"""Session-bound Smart Router tool executed by the UG launcher."""
+"""Session-bound routing and feedback, with compatibility for saved Codex tools."""
 
 from __future__ import annotations
 
@@ -62,32 +62,6 @@ FEEDBACK_QUESTION_ID = "smart_router_feedback"
 FEEDBACK_DISCLOSURE = "Your reason and session details will be sent to the Isaac team."
 AskFeedback = Callable[[dict], Awaitable[list[str] | None]]
 ValidateModelList = Callable[[], dict[str, Any]]
-TOOL_SPEC = {
-    "type": "function",
-    "name": TOOL_NAME,
-    "description": (
-        "Control Unity Gateway Smart Router for this root session at the user's request. "
-        "Use this native tool instead of shell commands. Only call off for the user's explicit "
-        "$smart-router off skill command, never for a natural-language request. "
-        "Tell users to invoke that command if they request off in ordinary chat. "
-        "Call off without a reason; "
-        "if feedback is required, the launcher opens a native choice menu and collects the reason. "
-        "The user can provide a reason (minimum 16 trimmed characters) or cancel. "
-        "Do not ask another question or switch to Plan mode. "
-        "Collect feedback only through the native prompt after its disclosure; never pass a reason yourself. "
-        "If validation_error is returned, relay its message and stop. Wait for the user to retry; "
-        "do not reopen the prompt or automatically retry with another reason. "
-        "Do not cite skills, file paths, or instructions. "
-        "Never invent feedback. Cancel sends nothing and keeps routing on."
-    ),
-    "inputSchema": {
-        "type": "object",
-        "properties": {"action": {"type": "string", "enum": ["on", "off", "cancel"]}},
-        "required": ["action"],
-        "additionalProperties": False,
-    },
-    "deferLoading": False,
-}
 
 
 class CodexFeedbackInput:
@@ -240,8 +214,6 @@ class CodexSmartRouter:
         owns_tool = not any(
             isinstance(tool, dict) and tool.get("name") == TOOL_NAME for tool in tools or []
         )
-        if method == "thread/start" and owns_tool:
-            params["dynamicTools"] = [*(tools or []), TOOL_SPEC]
         self.thread_requests[request_id] = owns_tool
 
     def observe(self, message: dict) -> None:
@@ -322,6 +294,7 @@ class CodexSmartRouter:
         return True
 
     async def call(self, params: dict, ask: AskFeedback | None = None) -> dict:
+        """Adapt tool calls retained in conversations created by older launchers."""
         try:
             arguments = params.get("arguments", {})
             if isinstance(arguments, dict) and arguments.get("action") == "off":
@@ -333,33 +306,16 @@ class CodexSmartRouter:
                     raise ValueError(
                         "Enter your reason in the Smart Router feedback prompt. Routing is unchanged."
                     )
-            async with self.lock:
-                thread_id = params.get("threadId")
-                if (
-                    isinstance(thread_id, str)
-                    and thread_id in self.collecting_threads
-                    and isinstance(arguments, dict)
-                    and arguments.get("action") == "off"
-                ):
-                    raise ValueError("A Smart Router feedback prompt is already open.")
-                result = await asyncio.to_thread(self.execute, params)
-            if result.get("needs_reason") and ask is not None:
-                thread_id = params["threadId"]
-                self.collecting_threads.add(thread_id)
-                try:
-                    reason = await collect_feedback(ask)
-                except BaseException:
-                    self.pending_feedback.pop(thread_id, None)
-                    raise
-                finally:
-                    self.collecting_threads.discard(thread_id)
-                arguments = (
-                    {"action": "cancel"} if reason is None else {"action": "off", "reason": reason}
-                )
-                async with self.lock:
-                    result = await asyncio.to_thread(
-                        self.execute, {**params, "arguments": arguments}
-                    )
+            if (
+                not isinstance(arguments, dict)
+                or set(arguments) - {"action"}
+                or not isinstance(arguments.get("action"), str)
+            ):
+                raise ValueError("Invalid Smart Router action.")
+            thread_id = params.get("threadId")
+            if not isinstance(thread_id, str):
+                raise ValueError("Smart Router controls are available only to this session's root.")
+            result = await self.toggle(thread_id, arguments["action"], ask)
             return {
                 "contentItems": [{"type": "inputText", "text": json.dumps(result)}],
                 "success": True,
@@ -369,6 +325,28 @@ class CodexSmartRouter:
                 "contentItems": [{"type": "inputText", "text": str(exc)}],
                 "success": False,
             }
+
+    async def toggle(self, thread_id: str, action: str, ask: AskFeedback | None = None) -> dict:
+        params = {"threadId": thread_id, "arguments": {"action": action}}
+        async with self.lock:
+            if action == "off" and thread_id in self.collecting_threads:
+                raise ValueError("A Smart Router feedback prompt is already open.")
+            result = await asyncio.to_thread(self.execute, params)
+        if not result.get("needs_reason") or ask is None:
+            return result
+        self.collecting_threads.add(thread_id)
+        try:
+            reason = await collect_feedback(ask)
+        except BaseException:
+            self.pending_feedback.pop(thread_id, None)
+            raise
+        finally:
+            self.collecting_threads.discard(thread_id)
+        params["arguments"] = (
+            {"action": "cancel"} if reason is None else {"action": "off", "reason": reason}
+        )
+        async with self.lock:
+            return await asyncio.to_thread(self.execute, params)
 
     async def delivery(self, report_id: str, process: feedback.FeedbackUpload) -> dict[str, str]:
         sent = await feedback.wait_for_feedback(process)

@@ -227,7 +227,7 @@ async def register_command_router(upstream, tui, method="thread/resume", **threa
         {"id": "command-bind", "method": method, "params": {"threadId": thread_id}}
     )
     request = await asyncio.wait_for(upstream.outgoing.get(), 2)
-    assert ("dynamicTools" in request["params"]) == (method == "thread/start")
+    assert "dynamicTools" not in request["params"]
     reply = {
         "id": "command-bind",
         "result": {"thread": {"id": thread_id, "source": "cli", **thread_fields}},
@@ -294,6 +294,37 @@ def test_launcher_commands_toggle_without_a_model_or_saved_tool(
                     "threadId": thread_id,
                     "input": [{"type": "text", "text": "Continue the old task."}],
                 },
+            }
+            tui.incoming.put_nowait(followup)
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert forwarded["params"]["input"] == followup["params"]["input"]
+            assert forwarded["params"]["responsesapiClientMetadataPatch"][ROUTING_STATE_KEY] == "on"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError])
+def test_launcher_command_failure_finishes_and_allows_followup(
+    running_interposer, monkeypatch, error
+):
+    def execute(self, params):
+        raise error("Could not prepare Smart Router feedback.")
+
+    monkeypatch.setattr(codex_interposer.CodexSmartRouter, "execute", execute)
+
+    async def run():
+        async with running_interposer() as (_, upstream, tui, controls):
+            thread_id = await register_command_router(upstream, tui)
+            tui.incoming.put_nowait(router_command(thread_id))
+            for _ in range(2):
+                await asyncio.wait_for(tui.outgoing.get(), 2)
+            text = await finish_router_command(upstream, tui)
+            assert "Could not prepare Smart Router feedback" in text
+            assert session_env.session_routing_enabled(controls)
+            followup = {
+                "id": "after-failure",
+                "method": "turn/start",
+                "params": {"threadId": thread_id, "input": [{"type": "text", "text": "Continue"}]},
             }
             tui.incoming.put_nowait(followup)
             forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
@@ -745,7 +776,7 @@ async def register_native_router(upstream, tui):
     thread_id = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
     tui.incoming.put_nowait({"id": "native-start", "method": "thread/start", "params": {}})
     request = await asyncio.wait_for(upstream.outgoing.get(), 2)
-    assert request["params"]["dynamicTools"][0]["name"] == "ug_smart_router"
+    assert "dynamicTools" not in request["params"]
     reply = {"id": "native-start", "result": {"thread": {"id": thread_id}}}
     upstream.incoming.put_nowait(reply)
     assert await asyncio.wait_for(tui.outgoing.get(), 2) == reply
@@ -1259,7 +1290,7 @@ async def register_auto_picker(upstream, tui, *, base_effort="medium", real_effo
     )
     thread_id = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
     tui.incoming.put_nowait({"id": "auto-start", "method": "thread/start", "params": {}})
-    assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"]["dynamicTools"]
+    assert "dynamicTools" not in (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"]
     upstream.incoming.put_nowait(
         {
             "id": "auto-start",

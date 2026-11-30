@@ -16,6 +16,7 @@ from ucode.smart_routing.codex_feedback import (
     ThreadOwnership,
     smart_router_command,
 )
+from ucode.smart_routing.feedback import FeedbackUpload
 
 
 class CodexRouterCommands:
@@ -135,18 +136,10 @@ class CodexRouterCommands:
             return await self.inputs.ask(thread_id, turn_id, question)
 
         try:
-            if action == "off":
-                self.router.off_turns.add((thread_id, turn_id))
-            response = await self.router.call(
-                {
-                    "threadId": thread_id,
-                    "turnId": turn_id,
-                    "arguments": {"action": action},
-                },
-                ask,
-            )
-            text = response["contentItems"][0]["text"]
-            result = json.loads(text) if response["success"] else {"message": text}
+            try:
+                result = await self.router.toggle(thread_id, action, ask)
+            except (OSError, RuntimeError, ValueError) as exc:
+                result = {"message": str(exc)}
             text = "\n".join([result["message"], *result.get("notices", [])])
             try:
                 await self.save_result(thread_id, turn_id, f"$smart-router {action}", text)
@@ -166,13 +159,14 @@ class CodexRouterCommands:
                 )
             )
             if result.get("delivery") == "pending":
+                report_id = result["feedback_id"]
+                process = self.router.uploads.pop(report_id)
                 task = asyncio.create_task(
-                    self.report_delivery(thread_id, turn_id, result["feedback_id"])
+                    self.report_delivery(thread_id, turn_id, report_id, process)
                 )
                 self.upload_tasks.add(task)
                 task.add_done_callback(self.upload_tasks.discard)
         finally:
-            self.router.off_turns.discard((thread_id, turn_id))
             self.inputs.canceled_turns.discard((thread_id, turn_id))
             self.active = None
 
@@ -241,13 +235,21 @@ class CodexRouterCommands:
             )
         return item
 
-    async def report_delivery(self, thread_id: str, turn_id: str, report_id: str) -> None:
-        process = self.router.uploads.pop(report_id)
+    async def report_delivery(
+        self,
+        thread_id: str,
+        turn_id: str,
+        report_id: str,
+        process: FeedbackUpload,
+        turn_done: asyncio.Event | None = None,
+    ) -> None:
         try:
             status = await self.router.delivery(report_id, process)
             text = status["message"]
         except (OSError, ValueError):
             text = f"Feedback delivery is unconfirmed. Feedback ID: {report_id}."
+        if turn_done is not None:
+            await turn_done.wait()
         try:
             await self.display(thread_id, turn_id, text)
         except (OSError, ConnectionClosed):
