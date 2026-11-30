@@ -70,3 +70,5 @@ Pending investigations and third-party defects are recorded separately and do no
 - 2026-11-30: `test_hook_cli_preserves_utf8_assignment_on_windows` — caught regression: Desktop hooks decoded UTF-8 JSON using Windows locale, corrupting assignments or discarding valid payloads. Read JSON bytes before decoding; verified prompt, classifier request and decision digest preserve Unicode.
 
 - 2026-11-30: Windows Cowork native routing tasks, run 46517871350 — test bug: Sonnet 4.6 was present and enabled below the visible model menu, but the driver only waited for visibility. Reveal offscreen options through native scrolling or menu keyboard navigation before activation; retain exact selected-model and completion assertions.
+
+- 2026-11-30: Native macOS routing setup, run 46539979567 — test bug: the new harness subprocess returned bytes to the text-only diagnostic redactor, aborting before task launch. Enable text output; regression coverage now uses a real subprocess for stdout rather than an already-decoded fixture. Baseline native inference passed; routing remained unverified in this attempt.
