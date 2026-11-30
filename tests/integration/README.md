@@ -9,6 +9,9 @@ Its first hosted macOS attempt failed during proxy dependency installation,
 before inference. The next attempt uses the existing protected Windows runner.
 The open-model follow-up keeps the Claude parent and targets an advertised
 `system.ai.glm-5-3-flash` child without changing the Desktop picker or gateway policy.
+The advertised `anthropic-aigw-*` alias resolved to the parent model in the first
+open-model native run. A final variant keeps the underlying three-part service
+ID after validating that the corresponding model is advertised by the gateway.
 
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,

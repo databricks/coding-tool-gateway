@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [oss-override]
+        mode: [oss-canonical]
     defaults:
       run:
         shell: pwsh

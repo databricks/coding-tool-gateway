@@ -59,7 +59,6 @@ def prepare_task(desktop):
             raise RuntimeError(
                 "The requested child model is not uniquely advertised by the configured gateway"
             )
-        target = matches[0]
     assignment = (
         f"Calculate seventeen multiplied by nineteen. Task marker: {marker}. "
         "Reply with only the numeric result. Do not delegate further."
