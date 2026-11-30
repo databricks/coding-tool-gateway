@@ -7,6 +7,8 @@ identities. A fixed hook-selected model tests the override mechanism; it does no
 call the Smart Router service or establish independent gateway HTTP tracing.
 Its first hosted macOS attempt failed during proxy dependency installation,
 before inference. The next attempt uses the existing protected Windows runner.
+The open-model follow-up keeps the Claude parent and targets an advertised
+`system.ai.glm-5-3-flash` child without changing the Desktop picker or gateway policy.
 
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,

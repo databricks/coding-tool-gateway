@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,7 +40,26 @@ def prepare_task(desktop):
         (model for model in targets if "sonnet" in model.lower()), targets[0]
     )
     if target not in targets:
-        raise RuntimeError("The requested child model is not in Desktop's configured catalog")
+        headers = {
+            **profile.get("inferenceCustomHeaders", {}),
+            "Authorization": "Bearer " + os.environ["DATABRICKS_BEARER"],
+        }
+        request = urllib.request.Request(
+            profile["inferenceGatewayBaseUrl"].rstrip("/") + "/v1/models?limit=1000",
+            headers=headers,
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            catalog = json.load(response)
+        advertised = [
+            row["id"] for row in catalog.get("data", []) if isinstance(row.get("id"), str)
+        ]
+        desktop.save("routing-gateway-models.json", json.dumps(advertised, indent=2))
+        matches = [model for model in advertised if model_identity(model) == model_identity(target)]
+        if len(matches) != 1:
+            raise RuntimeError(
+                "The requested child model is not uniquely advertised by the configured gateway"
+            )
+        target = matches[0]
     assignment = (
         f"Calculate seventeen multiplied by nineteen. Task marker: {marker}. "
         "Reply with only the numeric result. Do not delegate further."
