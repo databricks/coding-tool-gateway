@@ -3145,6 +3145,65 @@ def copilot_seat_runtime_cmd(
     raise typer.Exit(returncode)
 
 
+@app.command("cowork-smart-routing")
+def cowork_smart_routing_cmd(
+    action: Annotated[str, typer.Argument(help="on, off, or status for the configured workspace.")],
+) -> None:
+    """Enable or disable Claude-only subagent Smart Routing in Claude Desktop Cowork."""
+    from ucode.agents.desktop import cowork, cowork_routing
+
+    if action not in {"on", "off", "status"}:
+        print_err("Use on, off, or status.")
+        raise typer.Exit(2)
+    state = load_state()
+    if action == "status":
+        enabled = state.get(cowork_routing.ENABLED_STATE_KEY) is True
+        print_note(f"Cowork Smart Routing is {'on' if enabled else 'off'}.")
+        return
+    if not state.get("workspace") or not state.get("profile"):
+        print_err("Run ug configure --agents claude with an explicit profile first.")
+        raise typer.Exit(1)
+    state[cowork_routing.ENABLED_STATE_KEY] = action == "on"
+    if action == "off":
+        save_state(state)  # Existing sessions stop routing before the plugin refreshes.
+    try:
+        servers = [
+            *(state.get("mcp_servers") or []),
+            *load_managed_mcp_servers(state, {"claude"}),
+        ]
+        if not cowork.configure_cowork(state, servers):
+            raise RuntimeError("Open Claude Desktop Cowork once, then retry this command.")
+        if action == "on":
+            save_state(state)
+    except RuntimeError as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+    print_success(f"Cowork Smart Routing is {action}. Quit and reopen Claude Desktop.")
+
+
+@app.command("cowork-router-hook", hidden=True)
+def cowork_router_hook_cmd(
+    config: Annotated[Path, typer.Option("--config")],
+    host: Annotated[str, typer.Option("--host")],
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+) -> None:
+    """Run a native Cowork routing hook, preserving delegation if routing fails."""
+    import json
+    import sys
+
+    from ucode.agents.desktop.cowork_routing import run_hook
+
+    if workspace_id:
+        pin(host, workspace_id)
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return
+    with redirect_stdout(sys.stderr):
+        output = run_hook(payload, config, host)
+    sys.stdout.write(json.dumps(output))
+
+
 @app.command("cowork-hook", hidden=True)
 def cowork_hook_cmd(
     host: Annotated[str, typer.Option("--host", help="Configured workspace URL.")],

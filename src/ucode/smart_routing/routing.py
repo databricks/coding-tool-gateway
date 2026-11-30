@@ -560,6 +560,17 @@ def select_route(
     )
 
 
+def spawn_assignment(tool_input: dict[str, Any]) -> str | None:
+    return next(
+        (
+            value
+            for field in ("prompt", "description", "message")
+            if (value := _plaintext_string(tool_input.get(field))) is not None and value.strip()
+        ),
+        None,
+    )
+
+
 def resolve_spawn_route(
     payload: dict[str, Any],
     *,
@@ -574,14 +585,7 @@ def resolve_spawn_route(
     if not isinstance(tool_input, dict):
         return None
     # Agent names and encrypted messages carry no assignment the router can judge.
-    task = next(
-        (
-            value
-            for field in ("prompt", "description", "message")
-            if (value := _plaintext_string(tool_input.get(field))) is not None and value.strip()
-        ),
-        None,
-    )
+    task = spawn_assignment(tool_input)
     if task is None:
         logging.getLogger(__name__).debug(
             "Smart Router skipped subagent: no plaintext assignment text"

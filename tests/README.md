@@ -1,5 +1,14 @@
 # Test suites and user journeys
 
+`test_cowork_routing.py` covers the real Cowork hook/generator with controlled external
+auth and HTTP transport: offered-model selection, preserved assignments, immediate off,
+specialized/resumed/encrypted-task exclusions, validation failures, source/workspace
+headers, routing-only plugin installation and cleanup. `test_cowork_session_evidence.py`
+rejects native false passes from silent model fallback, missing child reads, mismatched
+assignments and absent decisions. These component tests do not establish native execution.
+The Windows Desktop lane adds live routing-on/off hidden-file tasks; its native coverage
+requires actual classifier decisions, completed child Read calls and model identity.
+
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks
 verify subscription credential precedence, user-scope exclusion, MCP forwarding,

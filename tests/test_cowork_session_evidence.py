@@ -14,6 +14,136 @@ session_evidence = runpy.run_path(
 )
 evaluate = session_evidence["evaluate"]
 inspect_sessions = session_evidence["inspect_sessions"]
+evaluate_routing = session_evidence["evaluate_routing"]
+
+
+@pytest.fixture
+def routed_evidence():
+    import hashlib
+
+    haiku = "system.ai.claude-haiku-4-5"
+    sonnet = "system.ai.claude-sonnet-4-6"
+    assignment = "Read input.txt and return its value"
+    task = {
+        "expected": "hidden-value",
+        "parentModel": haiku,
+        "candidates": [haiku, sonnet],
+        "routingEnabled": True,
+    }
+    parent = [
+        {
+            "message": {
+                "role": "assistant",
+                "model": haiku,
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "spawn",
+                        "name": "Agent",
+                        "input": {"prompt": assignment},
+                    }
+                ],
+            }
+        },
+        {
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "spawn"}],
+            },
+            "toolUseResult": {
+                "agentId": "child",
+                "status": "completed",
+                "resolvedModel": sonnet,
+                "agentType": "ug:ucode-route-sonnet",
+            },
+        },
+        {
+            "message": {
+                "role": "assistant",
+                "model": haiku,
+                "stop_reason": "end_turn",
+                "content": "hidden-value",
+            }
+        },
+    ]
+    children = {
+        "child": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "model": sonnet,
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "read",
+                            "name": "Read",
+                            "input": {"file_path": "/mnt/CoworkProbe/input.txt"},
+                        }
+                    ],
+                }
+            },
+            {
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": "read", "content": "hidden-value"}
+                    ],
+                }
+            },
+            {
+                "message": {
+                    "role": "assistant",
+                    "model": sonnet,
+                    "stop_reason": "end_turn",
+                    "content": "hidden-value",
+                }
+            },
+        ]
+    }
+    decisions = [
+        {
+            "tool_use_id": "spawn",
+            "selected_model": sonnet,
+            "prompt": {"sha256": hashlib.sha256(assignment.encode()).hexdigest()},
+        }
+    ]
+    return parent, children, decisions, task
+
+
+def test_native_routing_requires_correlated_models_and_real_child_read(routed_evidence):
+    assert evaluate_routing(*routed_evidence)["status"] == "passed"
+
+
+@pytest.mark.parametrize(
+    "defect",
+    ["fallback", "parent", "no_read", "no_child", "no_decision", "assignment", "unoffered"],
+)
+def test_native_routing_rejects_false_success(routed_evidence, defect):
+    parent, children, decisions, task = routed_evidence
+    if defect == "fallback":
+        parent[1]["toolUseResult"]["resolvedModel"] = task["parentModel"]
+    elif defect == "parent":
+        parent[-1]["message"]["model"] = decisions[0]["selected_model"]
+    elif defect == "no_read":
+        children["child"][0]["message"]["content"] = []
+    elif defect == "no_child":
+        children.clear()
+    elif defect == "no_decision":
+        decisions.clear()
+    elif defect == "assignment":
+        decisions[0]["prompt"]["sha256"] = "wrong"
+    else:
+        task["candidates"] = [task["parentModel"]]
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
+
+
+def test_native_routing_disabled_control_rejects_routed_roles(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    task["routingEnabled"] = False
+    assert evaluate_routing(parent, children, [], task)["status"] == "failed"
+    parent[1]["toolUseResult"]["agentType"] = "general-purpose"
+    assert evaluate_routing(parent, children, [], task)["status"] == "passed"
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
 
 
 @pytest.fixture
