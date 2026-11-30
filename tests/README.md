@@ -1490,7 +1490,8 @@ and `IsNullOrWhiteSpace` checks of the two session environment variables. Extra
 commands, substitutions, other variables, and different conditions remain rejected.
 
 `test_skills.py` checks agent-specific instruction installation, bundle updates,
-and matching prompt/compaction hook content for Claude and Codex. It also covers
+and matching prompt/compaction hook content for Claude and Codex. It also checks the
+installed Codex discovery instruction requires both coverage and validation, and covers
 shared `SKILL.md` bundles. These are component checks, not live agent execution.
 
 `test_smart_routing_config.py` includes a 756-case Cartesian component oracle run for both
