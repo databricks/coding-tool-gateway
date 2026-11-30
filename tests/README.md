@@ -31,6 +31,10 @@ Live shard coverage reports checkout and each
 artifact-download interval in the job summary without excluding them from the budget.
 Budget checks do not run in the merge queue.
 
+`test_integration_contract.py::test_claude_launch_smoke_does_not_inherit_repo_instructions`
+checks the smoke probe's working-directory isolation with a real child process. It does not
+exercise Claude or gateway inference.
+
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
 protocol errors, and two real stdio providers using Python's `-P` flag.
@@ -462,6 +466,13 @@ OpenCode or Kilo behavior.
 model and check the installed version: the exact error messages, Kilo's configure hint and Kilo
 ignoring `opencode_default_model`. The installed version is patched on each wrapper module, so these
 are component checks and do not establish live OpenCode or Kilo behavior.
+
+`test_opencode_family_write.py` covers how both agents write their config file and `mcp` table:
+the tool name and keys recorded as managed, the one state save, when a token is fetched, the
+backup, the stale provider list (OpenCode also removes `databricks-openai`, Kilo does not), and
+the MCP writers' return values and untouched files. The version, token, state and path names are
+patched on each wrapper module, so these are component checks and do not establish live
+OpenCode or Kilo behavior.
 
 `ug configure --global` (machine-wide settings only) is covered by unit/component checks:
 `TestConfigureScopeFlags` in `test_cli.py` (the flag lasts one run, per-user-only agents are
@@ -1741,7 +1752,9 @@ ambiguous roots fail, and successful child evidence cannot satisfy a failed or i
 These are offline parser checks; live desktop coverage requires the native CI jobs.
 `test_windows_uia.py` runs the PowerShell helper's command paths against stub UI controls using
 PowerShell Core (`pwsh` on PATH); on Windows it additionally drives a real WPF window with
-Windows PowerShell and native UI Automation. The native-Windows case is skipped on other platforms.
+Windows PowerShell and native UI Automation. It waits for the enabled, on-screen window, button,
+and edit controls within one 30-second deadline, then exercises the same native interactions; it does
+not require WPF's separate `ContentRendered` event. The native-Windows case is skipped on other platforms.
 Both inference and skill journeys wait for the typed draft, click Send, and require the submitted user prompt
 in the rollout before waiting for an answer. Windows first completes its visible sandbox setup.
 The app's saved elevated sandbox mode proves completion even after its short-lived banner disappears;
@@ -1801,9 +1814,16 @@ settings — except a file recorded with several shards in `tests/live_test_time
 (`CUJ 4` runs three), which runs that many runners, each keeping only its cases.
 The slowest blocking live lanes shard the same way, balanced by `tests/live_shard.py`
 from per-case times in `tests/live_test_times.json` (measured on hosted runners, like
-the unit shards): `Full journeys · Claude · Windows` runs four shards and
-`Anthropic MPS ... · Claude · Windows` three (its Cowork Desktop steps stay on the
-first shard). `scripts/run_integration.py --test-shard i/n --shard-lane <lane>` splits
+the unit shards): `Full journeys · Claude · Windows` runs four shards,
+`Full journeys · Codex · Windows` three, and `Anthropic MPS ... · Claude · Windows`
+three (its Cowork Desktop steps stay on the first shard). Ordinary Codex Windows
+uses a separate job with at most two active shards, leaving other Full lanes parallel.
+Its 43 recorded cases total 554 s (run 45672220380, artifact 15050747212), balanced
+at about 185/184/185 s. Replaying their native input-token usage with the same run's
+other Codex lanes gives a worst Luna window of 447,395 tokens/60 s with two active
+shards, versus 492,113 with all three (500,000 comparison limit). These partial
+ledgers estimate load, not a quota guarantee; other PRs still share capacity.
+`scripts/run_integration.py --test-shard i/n --shard-lane <lane>` splits
 the lane; the suite's conftest keeps only the shard's cases, pytest stays serial inside
 each VM (configure and revert touch machine-wide settings), and every shard uploads
 its JUnit XML and shard report. `Live shard coverage` fails unless the shards together
@@ -2072,8 +2092,13 @@ settings, accept explicit overrides, and report a missing workspace on stderr.
 HTTP MCP peer. It covers concurrent startup, colliding request IDs, independent
 sessions and headers, credential separation, one agent closing while another keeps
 working, backend crash/restart, EOF/reset reconnect diagnostics, local authentication,
-idle shutdown, and live login diagnostics with native line endings. Multi-workspace selectors use separate backends, and session headers
-reach authentication worker threads without changing another session's headers.
+idle shutdown, and live login diagnostics with native line endings. With
+`UCODE_RELAYED_PROXY_DIAGNOSTICS=1`, timestamped transport diagnostics use generated proxy-connection
+and request IDs and record only phases, status and error type, never credentials or request contents.
+A bounded queue drops and counts excess events without blocking the relay; `transport.log` retains at
+most one size-capped backup while existing `backend.log` stderr is unchanged. Multi-workspace
+selectors use separate backends, and session headers reach authentication worker threads without
+changing another session's headers.
 Credential resolution is replaced only in the PAT provider component
 check. On Windows, an observer uses the native console and window APIs to verify
 the actual backend has no visible console window, then the client completes a tool call.
@@ -2226,8 +2251,16 @@ check against a loopback Smart Router, so the real HTTP transport runs: an
 unsupported model list turns routing off for the session. Every other failure turns it off with a
 recorded reason: HTTP errors other than 404, timeouts, unreachable hosts, malformed or unexpected
 responses, and exceptions; a result past the 10 s deadline counts as a timeout, recorded at the
-deadline, and a late transport result cannot overwrite it. Each case checks its error metric. Only HTTP 404 (the
-flag-off answer) leaves routing on silently. Result-write failures are isolated. The `/smart-router on`
+deadline, and a late transport result cannot overwrite it. Each case checks its error metric. Local
+pooled HTTP/HTTPS tests check combined DNS/TCP, TLS and response-header timing plus request IDs;
+urllib HTTPS records transport and request ID without phase timings. These do not prove which phase
+caused a live timeout. The unchanged user-facing timeout reason is separate from safe diagnostics,
+which terminal artifacts retain before the temporary session is removed. Malformed records are
+reported without masking test failures.
+The Codex back-on journey also records upstream connection, TLS and response-header phase events
+from its forwarding recorder without recording request bodies or credentials.
+Only HTTP 404 (the flag-off answer) leaves routing on silently. Result-write failures are isolated.
+The `/smart-router on`
 check turns routing on only for a supported list or a 404; an unsupported list or a failed check
 keeps it off and records a logs row. The smart-routing launch tests cover the resolved Claude and
 Codex model/harness list and provider; the Codex test checks them at the HTTP call. The Codex toggle uses the same verdict and is covered in

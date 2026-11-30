@@ -72,6 +72,13 @@ FIXTURE_NOTES_SKILL_NAME = "ug_e2e.skills.fixture-notes"
 FIXTURE_CATALOG_LOOKUP_SKILL_NAME = "ug_e2e.skills.fixture-catalog-lookup"
 FIXTURE_DECOY_SKILL_NAME = "ug_e2e.other_skills.fixture-decoy"
 SKILLS_LOCATION = "ug_e2e.skills"
+# TODO(AIGTWY-5741): Unity Catalog can no longer assume the ug-e2e-uc-skills AWS role backing
+# the skill fixtures, so every skill download 403s. Re-enable the skipped skill tests once the
+# role's trust policy is restored. https://databricks.atlassian.net/browse/AIGTWY-5741
+SKILL_FIXTURE_SKIP_REASON = (
+    "TODO(AIGTWY-5741): UC can't assume the ug-e2e-uc-skills AWS role backing the skill"
+    " fixtures; https://databricks.atlassian.net/browse/AIGTWY-5741"
+)
 
 SOURCE_SCHEMA = "ug_e2e.other_models"
 SOURCE_CLAUDE_ALIAS = f"{SOURCE_SCHEMA}.claude_decoy"
