@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 _DISTRIBUTION = "unity_gateway"
 _VERSION_ARGV = (["--version"], ["-V"])
@@ -59,6 +60,7 @@ def _read_installed_version() -> str | None:
 
 
 def main() -> None:
+    started = time.perf_counter()
     if sys.argv[1:] in _VERSION_ARGV:
         version = _read_installed_version()
         if version is None:
@@ -68,16 +70,29 @@ def main() -> None:
         print(version)
         return
 
-    if sys.argv[1:2] == ["mcp-proxy"]:
-        from ucode.mcp_proxy_runtime import main as proxy_main
-
-        proxy_main()
-        return
-
+    from ucode import metrics, tls
     from ucode.startup_timing import startup_mark, startup_phase
 
+    # Before any import that could open a connection, so every client sees the same trust store.
+    tls.apply()
+    is_mcp_proxy = sys.argv[1:2] == ["mcp-proxy"]
+    enabled = not any(arg in {"--help", "-h"} for arg in sys.argv[1:])
+    if enabled:
+        metrics.begin("mcp-proxy" if is_mcp_proxy else metrics.COMMAND_OPERATION, started)
     startup_mark("entrypoint")
-    with startup_phase("cli_import"):
-        from ucode.cli import main as cli_main
-
-    cli_main()
+    try:
+        import_started = time.perf_counter()
+        with startup_phase("cli_import"):
+            if is_mcp_proxy:
+                from ucode.mcp_proxy_runtime import main as command_main
+            else:
+                from ucode.cli import main as command_main
+        metrics.record(
+            metrics.CLI_IMPORT_DURATION_MS, (time.perf_counter() - import_started) * 1000
+        )
+        command_main()
+    except BaseException as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        raise
+    finally:
+        metrics.finish()

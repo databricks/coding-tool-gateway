@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 
+from ucode import metrics
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.startup_timing import startup_phase
 
@@ -23,6 +24,7 @@ def exec_or_spawn(argv: list[str]) -> None:
     for it, and propagate its exit code — the same pattern the token-refreshing
     agents (gemini/opencode/copilot/pi) already use.
     """
+    metrics.agent_handoff()
     if os.name != "nt":
         with startup_phase("harness_handoff"):
             os.execvp(argv[0], argv)
