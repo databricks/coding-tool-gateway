@@ -107,7 +107,7 @@ async function initStaticVariant($: EngineInterface, auto: AutoPicker): Promise<
 }
 
 type RouteVerdict = 'pending' | 'supported' | 'unsupported' | 'failed';
-// Auto routes only once the route validation passes; the verdict is kept for later Auto picks.
+// Auto routes unless the route validation rejects or fails; the verdict is kept for later Auto picks.
 type RoutingSyncState = {model?: string; failedModel?: string; verdict: RouteVerdict};
 type ManualOffRequest = {autoModel: string; manualModel: string; phase: 'restoring' | 'feedback' | 'committing'};
 type AutoSaveRequest = {
@@ -130,12 +130,14 @@ async function syncAutoRouting(
   if (model === state.failedModel && !change) return;
   try {
     const selected = await autoSelected($, auto);
-    const enabled = selected && state.verdict === 'supported';
+    const picked = selected && (change === 'picked' || model !== state.model);
+    // Choosing Auto is the retry for a failed check, which routes like a pending one.
+    const rerun = picked && state.verdict === 'failed';
+    const enabled = selected && (rerun || state.verdict === 'supported' || state.verdict === 'pending');
     const current = isRoutingEnabled(await readSessionEnvironment($));
     // Fresh Auto controls start OFF. Initialize the process too, even when
     // the control file already agrees with a native manual-model selection.
     if (state.model === undefined || current !== enabled) await setRouting($, options, enabled, true);
-    const picked = selected && (change === 'picked' || model !== state.model);
     const retried = change === 'picked' && selected && state.verdict !== 'supported';
     if (change === 'validated' || retried || model !== state.model || current !== enabled) {
       showStatusBand();
@@ -145,8 +147,8 @@ async function syncAutoRouting(
     }
     state.model = model;
     state.failedModel = undefined;
-    // Choosing Auto is the retry for a failed check; it reruns in the background.
-    if (picked && state.verdict === 'failed') void revalidateAutoRouting($, options, auto, state)
+    // Starts after this sync's writes, so a fast verdict is never overwritten.
+    if (rerun) void revalidateAutoRouting($, options, auto, state)
       .catch(() => settleAutoValidation($, options, auto, state, 'failed'));
   } catch (error) {
     state.failedModel = model;
@@ -365,7 +367,7 @@ async function revalidateAutoRouting($: EngineInterface, options: PluginOptions,
 }
 
 // Auto applies every verdict through the routing sync, so a pick or switch before the
-// result never turns routing on, and a missing result fails closed.
+// result follows it, and a missing result fails closed.
 async function watchStartupValidation(
   $: EngineInterface,
   options: PluginOptions,

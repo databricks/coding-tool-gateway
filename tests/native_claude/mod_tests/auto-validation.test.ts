@@ -5,7 +5,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from '../hooks/constants.ts';
 
-// Auto routes only after the route validation passes, keeps the verdict for later Auto
+// Auto routes until the route validation rejects or fails, keeps the verdict for later Auto
 // picks, and reruns a failed check when the person chooses Auto again.
 const MAIN = 'system.ai.claude-sonnet-5';
 const MANUAL = 'system.ai.claude-opus-5';
@@ -145,8 +145,8 @@ for (const { name, result, warning } of startupCases) {
     const session = autoSession($, on, AUTO_ALIAS);
     const ui = await $.ui.mount(ABOVE_PROMPT);
     await $.session.start(START);
-    // Routing stays off and the band stays held until the check settles.
-    expect(session.routed()).toBe(false);
+    // Routing is on and the band stays held until the check settles.
+    expect(session.routed()).toBe(true);
     expect(await drawn(ui)).not.toContain(BAND);
 
     await session.publish(result);
@@ -169,6 +169,7 @@ test('starting on Auto without a result after 11 seconds fails closed and record
   const session = autoSession($, on, AUTO_ALIAS);
   const ui = await $.ui.mount(ABOVE_PROMPT);
   await $.session.start(START);
+  expect(session.routed()).toBe(true);
   await session.clock.advance(11000);
   await flush();
   expectWarning(await drawn(ui), VALIDATION_FAILED_WARNING);
@@ -218,16 +219,16 @@ for (const { name, result, warning } of pickCases) {
   });
 }
 
-test('choosing Auto while the startup check is pending waits for that check', { options: OPTIONS }, async ($, on) => {
+test('choosing Auto while the startup check is pending routes until that check fails', { options: OPTIONS }, async ($, on) => {
   const session = autoSession($, on, MANUAL);
   const ui = await $.ui.mount(ABOVE_PROMPT);
   await $.session.start(START);
   await session.select(AUTO_ALIAS);
-  expect(session.routed()).toBe(false);
-  expect(await drawn(ui)).not.toContain(BAND);
-  await session.publish(SUPPORTED);
   expect(session.routed()).toBe(true);
-  expect(await drawn(ui)).toContain(' ON ');
+  expect(await drawn(ui)).not.toContain(BAND);
+  await session.publish(FAILED);
+  expect(session.routed()).toBe(false);
+  expectWarning(await drawn(ui), VALIDATION_FAILED_WARNING);
   expect(session.validator.runs).toBe(0);
   await ui.unmount();
 });
@@ -245,10 +246,10 @@ for (const { name, verdict, routed } of [
     session.validator.gate = new Promise((resolve) => { release = resolve; });
     session.validator.stdout = JSON.stringify(verdict);
 
-    // The pick applies at once with routing off; the rerun holds the band until it settles.
+    // The pick routes at once; the rerun holds the band until it settles.
     await session.select(AUTO_ALIAS);
     expect(session.validator.runs).toBe(1);
-    expect(session.routed()).toBe(false);
+    expect(session.routed()).toBe(true);
     expect(await drawn(ui)).not.toContain(BAND);
 
     release();
