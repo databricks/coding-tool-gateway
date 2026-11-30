@@ -1,6 +1,11 @@
 name: Desktop opaque model probe
 on:
   workflow_dispatch:
+    inputs:
+      cases:
+        description: Explicit native model/task subset
+        type: string
+        default: '[{"model":"system.ai.claude-sonnet-4-6","capability":"file"},{"model":"system.ai.gpt-6-luna","capability":"file"},{"model":"system.ai.gpt-6-luna","capability":"routing"},{"model":"system.ai.glm-5-3-flash","capability":"file"},{"model":"system.ai.glm-5-3-flash","capability":"routing"}]'
 permissions:
   contents: read
 concurrency:
@@ -23,12 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {model: system.ai.claude-sonnet-4-6, capability: file}
-          - {model: system.ai.gpt-6-luna, capability: file}
-          - {model: system.ai.gpt-6-luna, capability: routing}
-          - {model: system.ai.glm-5-3-flash, capability: file}
-          - {model: system.ai.glm-5-3-flash, capability: routing}
+        include: ${{ fromJSON(inputs.cases) }}
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Cowork desktop tasks · Staging Anthropic MPS
