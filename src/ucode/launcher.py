@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 
+from ucode import metrics
 from ucode.os_compatibility import subprocess_cross_os
 
 
@@ -26,6 +27,7 @@ def exec_or_spawn(argv: list[str]) -> None:
         from ucode.startup_telemetry import record_handoff
 
         record_handoff()
+    metrics.agent_handoff()
     if os.name != "nt":
         os.execvp(argv[0], argv)
         return  # unreachable on POSIX; keeps type-checkers happy
