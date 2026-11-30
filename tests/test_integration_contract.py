@@ -2396,7 +2396,11 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
         assert "ref: ${{ inputs.ref || github.sha }}" in block, block
         assert "persist-credentials: false" in block, block
     for block in caches:
-        assert "enable-cache: ${{ inputs.ref == '' }}" in block, block
+        # `enable-cache: false` touches no cache at all, so it is fork-safe too;
+        # any enabled uv cache must be gated to non-fork runs.
+        assert "enable-cache: ${{ inputs.ref == '' }}" in block or "enable-cache: false" in block, (
+            block
+        )
 
 
 def test_windows_integration_ci_uses_shared_claude_version():
@@ -3931,6 +3935,48 @@ def test_manual_integration_dispatch_keeps_both_suites_and_inputs():
             f"      {name}:\n"
             in workflow.split("  workflow_dispatch:\n", 1)[1].split("\npermissions:", 1)[0]
         )
+
+
+def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
+    job = _integration_jobs()["cowork-inference-macos"]
+    cli_restore = job.index("      - name: Restore pinned Claude CLI\n")
+    cli_install = job.index("      - name: Install pinned Claude CLI\n")
+    cli_save = job.index("      - name: Save pinned Claude CLI\n")
+    runtime_restore = job.index("      - name: Restore desktop runtime dependencies\n")
+    runtime_install = job.index("      - name: Install desktop runtime dependencies\n")
+    runtime_save = job.index("      - name: Save desktop runtime dependencies\n")
+    checkout_install = job.index("      - name: Install UG checkout\n")
+    inference = job.index("      - name: Configure and assert Cowork inference")
+    assert cli_restore < cli_install < cli_save < inference
+    assert runtime_restore < runtime_install < runtime_save < checkout_install < inference
+    for name in ("Restore pinned Claude CLI", "Restore desktop runtime dependencies"):
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        assert "inputs.ref == ''" in step
+        assert "actions/cache/restore@" in step
+    for name in ("Save pinned Claude CLI", "Save desktop runtime dependencies"):
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        assert "github.event_name == 'push'" in step
+        assert "github.ref == 'refs/heads/main'" in step
+        assert "inputs.ref == ''" in step
+        assert "actions/cache/save@" in step
+    assert "hashFiles('pyproject.toml', 'uv.lock')" in job
+    assert "steps.python.outputs.python-version" in job
+    assert "runner.os" in job and "runner.arch" in job
+    # The cached venv must hold exactly the locked dependency set, so a restored
+    # venv matches what an uncached run installs from the same uv.lock.
+    runtime_install_step = job.split("      - name: Install desktop runtime dependencies\n", 1)[
+        1
+    ].split("      - name: ", 1)[0]
+    assert (
+        "uv export --frozen --no-dev --no-emit-project --no-hashes "
+        '-o "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
+    )
+    assert '-r "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
+    desktop = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-desktop.sh"
+    ).read_text()
+    assert "/usr/bin/codesign --verify --deep --strict" in desktop
+    assert "/usr/sbin/spctl --assess" in desktop
 
 
 @pytest.mark.parametrize(
