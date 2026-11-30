@@ -17,6 +17,7 @@ import json
 import sys
 import time
 from decimal import ROUND_HALF_UP, Decimal
+from itertools import chain
 from pathlib import Path
 
 from ucode.constants import AGENT_CLAUDE, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR
@@ -26,19 +27,49 @@ from ucode.smart_routing.pricing import (
     model_key,
     read_price_cache_with_expiry,
     token_cost,
+    workspace_digest,
 )
 
 MODULE = "ucode.smart_routing.savings"
 USAGE_FILENAME = "savings-usage.json"
 _USAGE_VERSION = 2
+_USAGE_RETENTION_SECONDS = 30 * 24 * 3600
 _CENT = Decimal("0.01")
 
 
 def usage_directory(app_dir: Path, workspace: str) -> Path:
     """Durable native-session snapshots for one fully selected workspace."""
-    key = workspace.strip().lower().removeprefix("https://").rstrip("/")
-    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
-    return app_dir / "claude-savings" / digest
+    return app_dir / "claude-savings" / workspace_digest(workspace)
+
+
+def _write_usage(path: Path, document: dict) -> None:
+    from ucode.config_io import atomic_write_json
+    from ucode.os_compatibility.file_lock_cross_os import (
+        acquire_exclusive_file_lock,
+        release_file_lock,
+    )
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Serialize expiry with saves so cleanup cannot delete another session's fresh snapshot.
+    with (path.parent / ".usage.lock").open("a") as lock:
+        acquire_exclusive_file_lock(lock, timeout=5)
+        try:
+            atomic_write_json(path, document)
+            cutoff = time.time() - _USAGE_RETENTION_SECONDS
+            for previous in chain(path.parent.glob("*.json"), path.parent.glob(".*.json.*.tmp")):
+                try:
+                    if (
+                        previous != path
+                        and not previous.is_symlink()
+                        and previous.is_file()
+                        and previous.stat().st_mtime < cutoff
+                    ):
+                        previous.unlink()
+                except OSError:
+                    # Retention failure must not discard the snapshot just saved.
+                    pass
+        finally:
+            release_file_lock(lock)
 
 
 def _valid_token_usage(usage: object) -> bool:
@@ -50,23 +81,23 @@ def _valid_token_usage(usage: object) -> bool:
             key not in source or (type(source[key]) is int and source[key] >= 0) for key in keys
         )
 
-    if not counts(
-        usage,
-        (
-            "input_tokens",
-            "output_tokens",
-            "cache_creation_input_tokens",
-            "cache_read_input_tokens",
-        ),
-    ):
+    token_keys = (
+        "input_tokens",
+        "output_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+    )
+    if not counts(usage, token_keys):
         return False
+    has_counts = any(key in usage for key in token_keys)
     if "cache_creation" not in usage:
-        return True
+        return has_counts
     split = usage["cache_creation"]
     split_keys = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
     return (
         isinstance(split, dict)
         and counts(split, split_keys)
+        and (has_counts or any(key in split for key in split_keys))
         and (
             "cache_creation_input_tokens" not in usage
             or sum(split.get(key, 0) for key in split_keys) <= usage["cache_creation_input_tokens"]
@@ -259,9 +290,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             ):
                 raise ValueError("unsupported savings usage snapshot")
-            from ucode.config_io import atomic_write_json
-
-            atomic_write_json(args.usage, document)
+            _write_usage(args.usage, document)
         except Exception:  # noqa: BLE001 - keep the snapshot in the mod for a later write
             print(json.dumps({"savings": None}))
             return 1

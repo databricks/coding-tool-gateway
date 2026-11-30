@@ -13,7 +13,7 @@ import threading
 import time
 import urllib.request
 from collections.abc import Callable, Mapping, MutableMapping
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -47,8 +47,6 @@ from ucode.constants import (
     LOOPBACK_HOST,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
-    TRUE_ENV_VALUES,
-    UG_ROUTE_VALIDATION_ENV_VAR,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
 from ucode.databricks import (
@@ -60,7 +58,6 @@ from ucode.databricks import (
     map_claude_family_models,
     maybe_add_gpt_1m_suffix,
 )
-from ucode.env import env_bool
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import published_agent_config_used
 from ucode.os_compatibility import subprocess_cross_os
@@ -93,7 +90,7 @@ from ucode.smart_routing.claude_hooks import (
 )
 from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks, routing_models
 from ucode.smart_routing.config import (
-    SUBAGENT_AUTO_V0_CLAUDE_ONLY,
+    SUBAGENT_AUTO_V0,
     apply_config,
     apply_enabled_version,
     auto_mode_enabled,
@@ -103,6 +100,7 @@ from ucode.smart_routing.config import (
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
+    SessionFileWrites,
     start_session,
     validation_result_path,
 )
@@ -148,10 +146,10 @@ CLAUDE_ROUTED_AGENT_PROMPT = (
 
 
 class ClaudeRoutingSetupError(RuntimeError):
-    """Routing files could not be written; the caller can launch Claude normally."""
+    """Routing setup failed before Claude started; the caller can launch Claude normally."""
 
 
-def _prepare_smart_router_session(agent: str) -> Path:
+def _prepare_smart_router_session(agent: str, *, directory: Path | None = None) -> Path:
     skills = [SMART_ROUTER_SKILL]
     if orchestrator.feature_enabled(agent=agent):
         skills.append(SMART_ROUTER_ORCHESTRATOR_SKILL)
@@ -160,7 +158,7 @@ def _prepare_smart_router_session(agent: str) -> Path:
             install_skill(skill, agent, config_io.APP_DIR.parent)
         except (OSError, RuntimeError) as exc:
             print_warning(f"Could not install the {skill} skill: {exc}")
-    return start_session()
+    return start_session() if directory is None else start_session(directory=directory)
 
 
 def remove_smart_router_session_skills(agent: str) -> None:
@@ -172,7 +170,7 @@ def remove_smart_router_session_skills(agent: str) -> None:
             print_warning(f"Could not remove the {skill} skill: {exc}")
 
 
-def _model_picker_catalog() -> AnthropicModelCatalog | None:
+def _model_picker_catalog(*, include_user: bool = True) -> AnthropicModelCatalog | None:
     """Read model-picker rows using the managed-settings then ucode-settings waterfall.
 
     A managed picker is authoritative for smart routing: its rows are the models the
@@ -189,7 +187,9 @@ def _model_picker_catalog() -> AnthropicModelCatalog | None:
 
         # Hierarchy: managed settings, CLI-supplied settings (ucode-settings.json), local user
         # settings, based on the modelPicker scope documented at https://code.claude.com/docs/en/settings-reference#modelpicker.
-        paths = [_managed_settings_path(), CLAUDE_SETTINGS_PATH, CLAUDE_USER_SETTINGS_PATH]
+        paths = [_managed_settings_path(), CLAUDE_SETTINGS_PATH]
+        if include_user:
+            paths.append(CLAUDE_USER_SETTINGS_PATH)
     except (ImportError, OSError):
         return None
     policy: dict = {}
@@ -425,7 +425,7 @@ def _claude_mod_launch_options(
     source = resolve_environment(env, agent=AGENT_CLAUDE)
     version = selected_version(env) if config_version is None else config_version
     source[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] = (
-        "1" if version == SUBAGENT_AUTO_V0_CLAUDE_ONLY else "0"
+        "1" if auto_mode_enabled({SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}) else "0"
     )
     isaac = shutil.which("isaac")
     return {
@@ -441,11 +441,7 @@ def _claude_mod_launch_options(
         ),
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
-        "startupValidation": (
-            "1"
-            if source.get(UG_ROUTE_VALIDATION_ENV_VAR, "").strip().lower() in TRUE_ENV_VALUES
-            else ""
-        ),
+        "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
     }
 
 
@@ -504,7 +500,11 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
 
 
 def _refresh_savings_prices(
-    workspace: str, token: str, model_services: list[str], price_cache: Path
+    workspace: str,
+    token: str,
+    model_services: list[str],
+    price_cache: Path,
+    file_writes: SessionFileWrites | None = None,
 ) -> None:
     """Fetch this launch's per-token rates and cache them for the savings pricer.
 
@@ -523,7 +523,12 @@ def _refresh_savings_prices(
             )
             return
         prices = pricing.prices_from_endpoint_rates(rates)
-        pricing.write_price_cache(price_cache, prices, refreshed_models=model_services)
+        # A late background response must not recreate an exited launch's directory.
+        with (file_writes or SessionFileWrites()).publish() as active:
+            if active:
+                pricing.write_price_cache(
+                    price_cache, prices, refreshed_models=model_services, create_parent=False
+                )
     except Exception as error:  # noqa: BLE001 - background failures must not surface in the TUI
         metrics.failure(
             metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -534,12 +539,16 @@ def _refresh_savings_prices(
 
 
 def _start_savings_price_refresh(
-    workspace: str, token: str, model_services: list[str], price_cache: Path
+    workspace: str,
+    token: str,
+    model_services: list[str],
+    price_cache: Path,
+    file_writes: SessionFileWrites | None = None,
 ) -> None:
     """Refresh prices off the launch path so a slow rates API never delays Claude's startup."""
     threading.Thread(
         target=_refresh_savings_prices,
-        args=(workspace, token, model_services, price_cache),
+        args=(workspace, token, model_services, price_cache, file_writes),
         name="ug-savings-prices",
         daemon=True,
     ).start()
@@ -947,10 +956,11 @@ def launch_claude(
     launch_model_args: Callable[[list[str], str | None], list[str]],
     model_name: Callable[[str], str],
     default_model: str | None = None,
+    relayed: bool = False,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
     from ucode.agents.args import has_explicit_model_arg
-    from ucode.agents.claude import GATEWAY_MODEL_DISCOVERY_ENV_VAR
+    from ucode.agents.claude import GATEWAY_MODEL_DISCOVERY_ENV_VAR, relayed_launch_args
     from ucode.agents.claude_auto import AUTO_CUSTOM_MODEL_ENV_KEYS, AUTO_MODEL, picker_config
 
     if os.name != "nt":
@@ -964,11 +974,13 @@ def launch_claude(
     token = launch_token(state, workspace)
     os.environ[OAUTH_TOKEN_ENV_VAR] = token
     # if modelPicker is defined, then skip model discovery.
-    picker_catalog = _model_picker_catalog()
+    picker_catalog = _model_picker_catalog(include_user=not relayed)
     if picker_catalog is None:
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-        catalog = list_anthropic_model_catalog(workspace, token)
+        catalog = list_anthropic_model_catalog(
+            workspace, token, provider=state.get("_claude_launch_provider")
+        )
     else:
         catalog = picker_catalog
     if not catalog.model_ids:
@@ -979,6 +991,7 @@ def launch_claude(
 
     route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE)
     settings, remaining = compose_settings(tool_args)
+    source_args = relayed_launch_args(remaining, settings=settings) if relayed else []
     # Auto's native model selection collects Isaac feedback before disabling routing.
     # Explicit first-prompt presets retain their own launch behavior.
     auto_picker = (
@@ -1143,33 +1156,38 @@ def launch_claude(
     auto_env_before = {key: os.environ.get(key) for key in AUTO_CUSTOM_MODEL_ENV_KEYS}
     try:
         APP_DIR.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix="claude-v2-", dir=APP_DIR) as directory:
+        with (
+            TemporaryDirectory(prefix="claude-v2-", dir=APP_DIR) as directory,
+            closing(SessionFileWrites()) as file_writes,
+        ):
             launch_dir = Path(directory)
             settings_path = launch_dir / "settings.json"
             socket_path = launch_dir / "first.sock"
             plugin_dir = launch_dir / "plugin"
             if route_first_prompt:
                 env[FIRST_PROMPT_SOCKET_ENV] = str(socket_path)
-            session_path = _prepare_smart_router_session("claude")
+            session_path = _prepare_smart_router_session("claude", directory=launch_dir)
             if auto_picker:
                 # Initialization is not a user-requested disable. Start OFF until
                 # the native session resolves its model (including resume).
                 write_json_file(session_path, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
-            if env_bool(UG_ROUTE_VALIDATION_ENV_VAR):
+            if route_validation.is_route_validation_enabled(os.environ):
                 route_validation.start(
                     workspace,
                     token,
                     _claude_route_options(model_ids),
                     router_name=routing.configured_router_name(),
                     session_controls=session_path,
+                    file_writes=file_writes,
                     provider=state.get("_claude_launch_provider"),
                 )
             env[SESSION_ENV_VAR] = str(session_path)
             env["UCODE_AGENT_LABELS_DIR"] = str(APP_DIR / "claude-agent-labels")
             env[SESSION_PYTHON_ENV_VAR] = os.environ[SESSION_PYTHON_ENV_VAR]
-            # The savings pricer reads rates from this cache, since it runs after every turn and
-            # can't wait on the network; the refresh below fills it.
-            price_cache = pricing.price_cache_path(APP_DIR, state_workspace_key(state) or workspace)
+            # Prices belong to this launch; native-session usage survives exit and resume.
+            price_cache = pricing.price_cache_path(
+                launch_dir, state_workspace_key(state) or workspace
+            )
             route_command = routing_hook_argv(routing_state, ROUTE_SUBAGENT_MOD_EVENT)
             launch_source = {**resolve_environment(agent=AGENT_CLAUDE), **env}
             mod_options = {
@@ -1187,7 +1205,7 @@ def launch_claude(
             env[routing.ROUTER_NAME_ENV_VAR] = (
                 launch_source.get(routing.ROUTER_NAME_ENV_VAR, "").strip() or routing.ROUTER_NAME
             )
-            if env_bool(UG_ROUTE_VALIDATION_ENV_VAR):
+            if route_validation.is_route_validation_enabled(os.environ):
                 mod_options["validateCommand"] = routing_hook_argv(
                     routing_state, ROUTE_VALIDATION_MOD_EVENT
                 )
@@ -1207,6 +1225,7 @@ def launch_claude(
                     token,
                     _savings_model_services([*model_ids, launch_model], settings),
                     price_cache,
+                    file_writes=file_writes,
                 )
             try:
                 write_json_file(settings_path, settings)
@@ -1231,6 +1250,7 @@ def launch_claude(
             model_args = launch_model_args(remaining, start_model)
             argv = [
                 binary,
+                *source_args,
                 "--settings",
                 str(settings_path),
                 *_claude_mod_launch_args(mod_options),
@@ -1409,6 +1429,15 @@ def launch_codex(
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
     session_env_path = _prepare_smart_router_session("codex")
+    auto_picker = selected_version() == SUBAGENT_AUTO_V0 and not app_server_launch
+    try:
+        if auto_picker and (has_explicit_model_arg(tool_args) or tool_args[:1] == ["resume"]):
+            from ucode.smart_routing.session_env import set_session_environment
+
+            set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
+    except (OSError, RuntimeError, ValueError) as exc:
+        print_warning(f"Could not initialize Codex Auto session routing: {exc}")
+        auto_picker = False
     try:
         catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()
         if catalog_path is not None:
@@ -1426,7 +1455,10 @@ def launch_codex(
             f"Could not enable plaintext Codex task routing: {exc} "
             "Encrypted subagent assignments will keep their requested model."
         )
-    if env_bool(UG_ROUTE_VALIDATION_ENV_VAR):
+    # On POSIX an app-server launch execs Codex in place of ug, which ends the background check.
+    if route_validation.is_route_validation_enabled(os.environ) and not (
+        app_server_launch and os.name != "nt"
+    ):
         # The footer shows a pending state until the check publishes its result.
         with suppress(OSError):
             config_io.atomic_write_json(validation_result_path(session_env_path), {"pending": True})
@@ -1483,6 +1515,7 @@ def launch_codex(
             switch_message_fn=format_routing_notice,
             log_path=CODEX_INTERPOSER_LOG,
             session_controls=session_env_path,
+            **({"auto_picker": True} if auto_picker else {}),
             validate_model_list=(
                 (
                     lambda: codex_routing.validate_codex_model_list(
@@ -1492,7 +1525,7 @@ def launch_codex(
                         provider=state.get("_codex_launch_provider"),
                     )
                 )
-                if env_bool(UG_ROUTE_VALIDATION_ENV_VAR)
+                if route_validation.is_route_validation_enabled(os.environ)
                 else None
             ),
             **(

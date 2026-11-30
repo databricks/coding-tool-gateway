@@ -1,13 +1,34 @@
 # Integration tests
 
+Relayed Claude smart-routing launcher coverage is currently component-level in
+`../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,
+provider/static catalogs, subscription credentials, and proxy cleanup/fallback.
+The three modes use a provider catalog, with one additional subagent case for the static list.
+These component cases stub executable lookup and process creation; they do not require an
+installed Claude binary on Windows. Native executable resolution has separate component coverage.
+The setup-fallback regression uses a real local listener to verify reuse and port release,
+plus preservation of server-side search and unrelated permission denies,
+with a stubbed native child and no upstream inference.
+`test_ug_claude_relayed.py` also covers a managed static catalog containing the existing
+subscription-relay MPS (Haiku 5.5) and `system.ai.glm-5-3-flash`: startup validation must accept
+both models with HTTP 200 and `is_supported: true`, with the exchange recorded. Both must appear in the real `/model`
+picker before a routed child and its parent complete a hidden-file task. Recorded router
+requests must offer both models, every selection must belong to that catalog, and inference
+must receive nonempty HTTP 200 responses. Proxy evidence verifies subscription-relay auth.
+The expected relay target comes from the fixture rather than the discovery override. Router
+assertions check every request mentioning the task's filename and its paired response.
+This `managed_fixture` case carries `claude_relay` and runs in the existing blocking Full
+journeys lane on the live CI workspace, where the relay MPS and OAuth credential already exist;
+it is excluded from the other workspace's Managed config lane.
+
 Startup compatibility validation has component coverage in `../test_route_validation.py`,
 the smart-routing launch tests, and the native Claude mod suite. They control the validation
 response or transport. CUJ 4 adds one live supported journey for Claude and one for Codex: with
-`UG_ROUTE_VALIDATION=1` and the published model list, ug sends one recorded routes:validate
-request with that agent's route options, the Gateway answers with HTTP 200 and
-`is_supported: true`, and Smart Router shows ON without the unsupported warning (Claude's band
-and hint row, Codex's footer). The Claude and Codex back-on TUI journeys in
-`test_ug_smart_routing_hooks.py` also check the validate request that turning routing on sends:
+the published model list, ug sends one recorded routes:validate request with that agent's route
+options, the Gateway answers with HTTP 200 and `is_supported: true`, and Smart Router shows ON
+without the unsupported warning (Claude's band and hint row, Codex's footer). The Claude and Codex
+back-on TUI journeys in `test_ug_smart_routing_hooks.py` also check the validate request that
+turning routing on sends:
 exactly one, answered with HTTP 200 and `is_supported: true`.
 No live unsupported or classifier journey is claimed.
 
@@ -40,7 +61,11 @@ fixtures have small catalogs; allow-all startup and catalogs over 128 entries re
 validation, not automated CUJ coverage. These cases do not exercise resume or explicit-model
 overrides. Collection alone does not establish a live pass.
 
-Auto picker coverage lives in the read-only workspace CUJs 4 and 7. See the
+Auto picker coverage lives in the read-only workspace CUJs 4 and 7. CUJ4 includes
+Codex's native Auto selection, explicit reasoning-effort choice, and a completed
+main-model task with the chosen effort on the wire. Offline Auto cancellation, mode-switch,
+feedback, and rollback cases use `../test_codex_metadata.py`'s interposer harness, not a
+real TUI or gateway. See the
 [coverage and remaining gaps](../README.md); no Auto managed-config fixture is used.
 The configure-time managed-routing and exact Auto-version matrix has component coverage in
 `../test_agent_claude.py`; live configure-to-launch validation remains a gap.
@@ -438,7 +463,8 @@ then clicks an absent label in the same app and requires a nonzero helper exit w
 four-column accessibility tree captured before the fatal error in command evidence.
 `test_ug_codex_desktop_windows.py` is the same journey on Windows, driven through Windows UI
 Automation: each screen gets 60 seconds and the answer four minutes, and the only retry is one
-visible Try again per sandbox-readiness error screen, within that screen's deadline; it saves
+visible Try again per sandbox-readiness error screen, within that screen's deadline. Setup
+already saved as elevated is accepted without its banner. It saves
 a screenshot of the app window as evidence. It also requires the app's model picker to list only
 the managed model, under its readable name (`5.6 Sol`) rather than the raw id.
 The Windows inference-only journey explicitly completes sandbox setup and the same
@@ -466,10 +492,15 @@ reads the elevated mode saved by the app after success, without writing native s
 depending on the transient success banner, and retains early MCP/setup diagnostics in evidence.
 After setup's app-server restart, a visible readiness error gets one Try again recheck before
 Send. A persistent error fails; this does not resubmit a task or change sandbox permissions.
+Before sending its prompt, the Windows skill journey waits up to 120 seconds for the app's
+first-launch runtime install to report `installed`, because the app restarts MCP servers when
+the install finishes.
 Both platforms wait for the typed draft, click Send, and require the user prompt in the native
 rollout before the answer wait. The GUI prompt names only the skill. Success requires the token on screen,
 a completed Codex Desktop/Databricks turn on the managed model, and native `McpToolCall`
 receipts in that same turn with the reference query, successful status and nonempty MCP content.
+The on-screen token counts only inside the app's Conversation area, because the app can title
+the chat with the token before the answer exists.
 The skill/MCP check selects the single root rollout while retaining child rollouts as evidence.
 Missing or ambiguous roots fail; a child's successful call or answer cannot satisfy the root's checks.
 Every matching call is checked; additional successful calls are allowed, including calls made
@@ -1488,8 +1519,9 @@ The relayed CUJ launches Claude from fresh state through a relayed (subscription
 MPS, with no `ug configure` step, and completes a file task on two models: a bare Anthropic id the subscription serves
 directly (`route=relay`) and a Databricks-hosted `system.ai` id the loopback proxy
 re-routes to gateway auth (`route=databricks`) — one relayed session reaching both.
-It needs a subscription OAuth token (see below). Interactive model-picker selection
-remains uncovered.
+It needs a subscription OAuth token (see below). The adjacent mixed-catalog smart-routing
+case checks both the relay MPS and GLM in `/model`, then completes a delegated file task.
+It opens and dismisses the picker; manually switching the parent model remains uncovered.
 
 The Codex relay check (`test_ug_codex_relayed.py`) uses a fresh home to run
 `codex login --with-access-token`, passing the credential on stdin. It then launches
@@ -1963,8 +1995,15 @@ Each lane installs only the agent CLIs it needs (one, except the managed OpenCod
 three), once, and runs all its configure, headless,
 commands, lifecycle, and applicable app-server journeys. Cases remain serial
 inside each fresh VM because configure/revert can touch machine-level settings;
-separate runners isolate those writes as well as the PTYs. Full matrix rows run in parallel:
-cases share no workspace state, only inference capacity.
+separate runners isolate those writes as well as the PTYs. Full matrix rows run in parallel,
+except ordinary Codex Windows: its own job balances all cases across three runners using
+`tests/live_shard.py` and `tests/live_test_times.json`, with `max-parallel: 2` queueing the
+third shard without cancelling another run. Each shard has about 185 s of recorded tests;
+the two waves take about 370 s of tests plus setup, so this quota-limited plan does not claim
+a five-minute end-to-end result. The Full Claude legs split the same way from recorded
+case times (Windows four shards, Linux two) and stay fully parallel. The native-usage replay and its partial-coverage caveat
+are documented in the [test guide](../README.md).
+Cases share no workspace state, only inference capacity.
 They share that capacity with each other, the concurrently running agent e2e shards,
 and other PRs, so rate limits remain possible.
 No test retries or assertion changes
@@ -2022,7 +2061,8 @@ The **harness-latest** workflow runs every six hours on `main` (00:00, 06:00,
 12:00, and 18:00 UTC), or manually through Actions. It runs marked tests against the
 latest Claude and Codex releases, recording exact versions in its artifacts. It covers
 CUJ4, routing hooks, skill toggles (including Claude's recipe-header assertions),
-and first-prompt banners. It runs separately from PR checks, so failures do not block merges.
+and first-prompt banners, including the pasted first prompt. It runs separately from PR
+checks, so failures do not block merges.
 Its `desktop` suite runs `test_ug_codex_desktop_macos.py` on macOS against the newest
 ChatGPT desktop build in OpenAI's appcast. Its `vscode` suite runs the VS Code Claude-to-GPT
 switch journey against the newest stable VS Code (version and SHA-256 from VS Code's update service,
@@ -2049,7 +2089,7 @@ Tests use each runner's existing credentials and installed Claude/Codex CLIs.
 
 ### Managed-workspace journeys
 
-The managed lanes run `managed_fixture` journeys (and `workspace_switch`) on the single managed
+The managed lanes run `managed_fixture` journeys (and `workspace_switch`), except `claude_relay`, on the single managed
 workspace (`E2E_ADMIN_WORKSPACE`), in per-agent **Managed config** jobs. Every managed config comes
 from a JSON file in `tests/fixtures/managed_config/` in the GET shape of one CodingAgentConfig; a
 fixture whose content is JSON `null` stands for a workspace with no managed config. Tests select a
@@ -2057,6 +2097,11 @@ fixture with `use_managed_config_fixture(session, name)`, which points `UCODE_MA
 at the file.
 `ug configure --file` (#866) will replace the environment stub; because the inputs are already
 checked-in files, that switch is mechanical.
+
+`claude_relayed_smart_routing.json` is the exception: its `claude_relay` test runs in the
+live workspace's Full journeys jobs, alongside the existing relay-auth CUJ and with the
+same OAuth credential. Its static list contains the existing relay MPS and GLM; the shared
+workspace's published config is never changed.
 
 `test_ug_configure_managed.py` uses `managed_workspace_default.json`. `ug configure` applies the
 config with no agent selector, and each agent's generated config exposes exactly its static
@@ -2096,7 +2141,8 @@ executable links recreated by version checks. The links can point to hundreds of
 are excluded before reading file contents. Persistent agent files stay compared byte for byte.
 In addition, `test_ug_configure_managed_codex_catalog_fallback` injects the intentionally nonexistent
 `system.ai.gpt-99`, keeping it out of the real workspace while launching Codex through that
-workspace on the valid default model `system.ai.gpt-5-6-sol`. With legacy smart routing off and
+workspace on the valid default model `system.ai.gpt-5-6-terra`, with `system.ai.gpt-6-luna` as a
+second model so route validation has two supported options. With legacy smart routing off and
 on, it opens the real Codex `/models` picker and requires that injected custom-catalog model
 to be listed. The fixture itself has no managed smart-routing setting.
 
@@ -2110,7 +2156,11 @@ The smart-routing banner journeys inject static Claude and Codex model lists wit
 `smart_routing` enabled in the agent config, run `ug configure`, then launch the real TUI with
 `first_prompt_and_subagent_no_orch_v0` and submit one small file task, asserting the
 "Using Unity Gateway Smart Router." banner naming the selected model, a routed answer completing
-the file task, and normal exit. The managed default routes Claude and supported Codex subagents
+the file task, and normal exit. The Claude journey has a pasted twin that submits the same task
+as one bracketed paste: Claude Code wraps pastes in a `<pasted_content>` marker pair only when
+one of its server flags is on, so the twin asserts the transcript holds exactly one pair when
+ug logs that it replayed the wrapped body, none when it did not, and never an escaped marker.
+The managed default routes Claude and supported Codex subagents
 with the orchestrator. The version-aware Codex journey covers old-version fallback and routed child work; the
 routing-lane journey additionally requires supported-version routing.
 
@@ -2385,9 +2435,11 @@ Do not drop the mirror flags if public registries resolve to `127.0.0.1` or retu
 Outside the Databricks network, use reachable package indexes explicitly instead.
 
 The Auto picker journey in `tests/e2e_cuj/test_cuj4_smart_routing.py` checks the prompt
-hint after a main-model switch and verifies that the selected model serves a file task
-both before and after restart. Native component tests open a saved custom alias and check the
-window displayed by `/context` with a catalog limit and an explicit preference.
+hint after a Claude main-model switch and verifies that the selected model serves a file task
+both before and after restart. Its Codex case chooses Auto and a main model in the native
+picker, then verifies completed gateway inference on that model. Native component tests
+open a saved custom alias and check the window displayed by `/context` with a catalog
+limit and an explicit preference.
 Launch-settings tests cover missing and out-of-range limits and unreadable native settings.
 
 Auto cleanup component tests cover the copy-on-write transformation, configure/revert
@@ -2567,3 +2619,17 @@ hosts, pages, meaningful queries and fragments. They do not establish a live MCP
 Configure loading indicators: skill download component coverage verifies the shared spinner
 starts before bundle requests and reports completed/total downloads. MCP and skill
 reconciliation behavior retains existing component coverage; terminal appearance is not an E2E claim.
+
+
+Savings feedback coverage: config tests preserve model blinding and legacy defaults,
+and cover the Claude-only Auto savings preset and explicit-version precedence.
+Launch tests check the reused token/model list, workspace-scoped per-launch prices,
+exit cleanup and durable per-session totals. Late price/validation results cannot
+recreate removed launch files. Snapshot tests cover 30-day inactivity retention,
+workspace isolation and write/cleanup failures. Windows read-denial cases preserve
+the validation result reader's three-second deadline and persistent-failure signal.
+These are component checks; they do not establish new live gateway or video evidence.
+
+Native savings fixtures cover per-model Auto aliases, saved static-catalog baselines,
+and changing the static main model away and back between requests. They use the native
+plugin test harness with controlled responses, not live model calls.

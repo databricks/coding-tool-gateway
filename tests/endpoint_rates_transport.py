@@ -1,4 +1,4 @@
-"""Loopback CONNECT/TLS transport for endpoint-rate component tests."""
+"""Loopback CONNECT/TLS transport for endpoint rates and launch validation."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ SYNTHETIC_BEARER = "local-endpoint-rates-fixture"
 class EndpointRatesTransport:
     def __init__(self, root: Path, payload, *, status=200, hold=False, disconnect=False):
         self.requests = []
+        self.validation_requests = []
+        self.validation_finished = threading.Event()
         self.targets = []
         self.requested = threading.Event()
         self.release = threading.Event()
@@ -87,6 +89,30 @@ class EndpointRatesTransport:
                     self.end_headers()
                     self.wfile.write(body)
                     self.wfile.flush()
+                fixture.finished.set()
+                self.close_connection = True
+
+            def do_POST(self):
+                if self.path != "/ai-gateway/routing/v1/routes:validate":
+                    fixture.errors.append(f"Unexpected POST: {self.path}")
+                    self.send_error(404)
+                    return
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                fixture.validation_requests.append(
+                    {
+                        "path": self.path,
+                        "headers": {key.lower(): value for key, value in self.headers.items()},
+                        "body": json.loads(body),
+                    }
+                )
+                response = json.dumps({"is_supported": True}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(response)))
+                self.end_headers()
+                self.wfile.write(response)
+                self.wfile.flush()
+                fixture.validation_finished.set()
                 self.close_connection = True
 
             def do_CONNECT(self):
@@ -104,7 +130,6 @@ class EndpointRatesTransport:
                 except Exception as exc:
                     fixture.errors.append(repr(exc))
                 finally:
-                    fixture.finished.set()
                     self.close_connection = True
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

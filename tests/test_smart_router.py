@@ -151,7 +151,7 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
     [
         ("mkstemp", errno.EACCES),
         ("mkstemp", errno.EROFS),
-        ("mkdir", errno.EACCES),
+        ("replace", errno.EACCES),
         ("replace", errno.EPERM),
         ("replace", errno.EROFS),
         ("mkstemp", errno.ENOSPC),
@@ -192,7 +192,7 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
 
     with monkeypatch.context() as denied:
         # Inject filesystem failures at the raw and wrapped atomic-write boundaries.
-        target = {"mkstemp": config_io.tempfile, "mkdir": Path, "replace": config_io.os}[write_step]
+        target = {"mkstemp": config_io.tempfile, "replace": config_io.os}[write_step]
         original = getattr(target, write_step)
 
         def fail_session_write(*args, **kwargs):

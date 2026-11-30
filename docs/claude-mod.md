@@ -4,7 +4,8 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 `ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
-Auto requires `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0_claude_only` at launch.
+Auto requires `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0` at launch. The older
+`subagent_auto_v0_claude_only` version remains supported for Claude.
 The launcher derives its internal Auto flag and supplies the picker only for that version.
 An inherited Auto flag, managed routing, or a saved Auto row cannot enable the feature.
 
@@ -356,25 +357,35 @@ audit; that event can omit its model. Existing records are not backfilled.
 
 ## Savings estimate
 
-Select `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0` for Claude savings
-estimates with subagent routing and orchestration. Other presets leave savings off.
+Select `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model` for
+Claude savings with blinded subagent routing and orchestration. Select
+`subagent_auto_savings_v0_claude_only` for Auto with savings; Codex stays unrouted.
+Other presets leave savings off.
 Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing flags
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
 `--enable-smart-routing` and managed routing select a preset; choose
-`subagent_orch_savings_v0` to include savings.
+one of these savings presets to include savings.
 Session off/on hides/restores the row and excludes disabled turns from its totals.
 
 The row above the prompt shows the estimated amount and percentage saved, or the
 extra cost, using cached endpoint rates. It replaces the routing status band;
 the prompt hint still shows routing state. An active orchestrator also shows its
-skill version. Rate refresh runs in the background and is scoped to the workspace.
+skill version. Rate refresh runs in the background. Each launch has separate
+controls and workspace-scoped prices in its temporary directory, removed on normal exit.
+Late refresh and validation results cannot recreate that directory.
 
 Routed children use the main model selected when they run as their baseline.
+Auto aliases resolve to their real model, including the saved static-catalog variant;
+switching away and back still ends the initial baseline period.
 Unrouted children contribute their actual cost to both totals, without a routing saving.
 First-prompt routing keeps the pre-routing baseline for main and routed-child work
 until the user changes the main model. Each request keeps its baseline across model and
 preset changes. Totals and baselines are saved by workspace and native session. They survive mod reloads
-and exiting and reopening with `ug claude --resume`. `/clear` starts fresh accounting;
+and exiting and reopening with `ug claude --resume`. After a successful save,
+other snapshots and interrupted-write files in that workspace with no writes for
+30 days are removed. A workspace
+lock coordinates saves and cleanup; it contains no session totals. An expired session
+starts fresh accounting on resume. `/clear` starts fresh accounting;
 resuming a different session restores that session's own totals. Legacy totals without a session
 identity, child routing attribution, or an unambiguous baseline are retained but hide
 the estimate. Missing or expired rates, incomplete usage (including requests still

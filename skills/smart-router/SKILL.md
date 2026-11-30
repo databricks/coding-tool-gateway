@@ -103,8 +103,10 @@ native tools and normal harness model selection, without Smart Router Orchestrat
 Existing children can finish. When turned on, apply the `smart-router-orchestrator`
 skill to further work only if the session was launched with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`.
 For Claude launches with `ENABLE_SMART_ROUTING_SAVINGS=1`, off/on also disables/restores
-savings tracking and its display row. All earlier versioned presets disable savings;
-`subagent_orch_savings_v0` enables it with subagent routing and orchestration.
+savings tracking and its display row. The savings presets are
+`subagent_orch_savings_v0_blind_subagent_model` for blinded subagent routing with orchestration,
+and `subagent_auto_savings_v0_claude_only` for Claude Auto. Other presets disable savings.
+In Claude Auto, use the native model picker to control routing; its mod handles savings too.
 Do not change the orchestration or savings launch baseline. Return the command's result briefly, then stop.
 `ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI=0` hides routing details in Claude's main terminal;
 Auto's and the blind orch v0 config versions set this flag. Hidden details do not mean

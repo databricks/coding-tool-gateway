@@ -5,21 +5,37 @@ from __future__ import annotations
 import io
 import json
 import os
+import socket
 import sys
 import threading
 from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock, patch
 
 import pytest
 
 from tests.conftest import metric_observations
-from ucode import custom_oauth, databricks, metrics, workspace
+from ucode import custom_oauth, databricks, gateway_proxy, metrics, workspace
 from ucode.agents import LaunchOptions, claude
-from ucode.constants import AGENT_CLAUDE
+from ucode.constants import (
+    AGENT_CLAUDE,
+    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
+    ISAAC_LAUNCH_MODE_ENV_VAR,
+    ISAAC_OMNI_LAUNCH_MODE,
+)
 from ucode.databricks import AnthropicModelCatalog
-from ucode.smart_routing import claude_hooks, pricing, routing, session_log, v2
+from ucode.smart_routing import (
+    claude_hooks,
+    config,
+    orchestrator,
+    pricing,
+    routing,
+    savings,
+    session_env,
+    session_log,
+    v2,
+)
 
 if sys.platform != "win32":
     from ucode.smart_routing import claude_pty
@@ -888,6 +904,49 @@ class TestFirstPromptHook:
         finally:
             stop.set()
 
+    @requires_pty
+    def test_orchestrator_context_survives_the_first_prompt_hold(self, tmp_path, monkeypatch):
+        monkeypatch.setenv(
+            "SMART_ROUTER_CONFIG_VERSION", config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY
+        )
+        controls: dict[str, str] = {}
+        session_env.start_session(controls)
+        for key, value in controls.items():
+            monkeypatch.setenv(key, value)
+        socket_path = tmp_path / "first.sock"
+        stop = threading.Event()
+        ready = threading.Event()
+        claude_pty.serve_first_prompt_socket(
+            socket_path,
+            lambda _prompt: claude_pty.FirstPromptRoute(
+                model="sonnet", display_model="sonnet", rationale="Selected for a narrow task."
+            ),
+            lambda _prompt, _model: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        payload = {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s1",
+            "prompt": "fix the parser",
+        }
+        try:
+            assert ready.wait(5)
+            held = claude_pty.request_first_prompt_route(socket_path, payload)
+            held_context = orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
+            replay = claude_pty.request_first_prompt_route(socket_path, payload)
+            replay_context = orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
+        finally:
+            stop.set()
+
+        assert claude_pty.first_prompt_hook_output(held)["decision"] == "block"
+        assert claude_pty.first_prompt_hook_output(replay) is None
+        # Claude discards a blocked prompt's context, so a once per session injection would be lost.
+        assert replay_context == held_context
+        context = replay_context["hookSpecificOutput"]["additionalContext"]
+        assert "Smart Router Orchestrator is on for this session" in context
+        assert orchestrator.CLAUDE_AGENT_DESCRIPTION in context
+
     def test_first_prompt_hook_is_per_launch(self):
         settings = {
             "hooks": {
@@ -928,6 +987,270 @@ class TestSmartRoutingEnvVars:
 
 
 class TestV2Launch:
+    @pytest.mark.parametrize(
+        ("mode", "catalog_source"),
+        [
+            ("subagent", "provider"),
+            ("first_prompt", "provider"),
+            ("print", "provider"),
+            ("subagent", "static"),
+        ],
+    )
+    def test_relayed_routing_preserves_proxy_auth_and_catalog(
+        self, tmp_path, monkeypatch, mode, catalog_source
+    ):
+        if mode == "first_prompt" and sys.platform == "win32":
+            pytest.skip("First-prompt PTY routing is POSIX-only")
+        workspace = "https://example.com"
+        provider = "team.models.subscription" if catalog_source == "provider" else None
+        models = (
+            ["claude-sonnet-4-6", "claude-haiku-4-5"]
+            if provider
+            else ["team.models.relay", "system.ai.claude-haiku-4-5"]
+        )
+        settings = {
+            "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:12345"},
+            "apiKeyHelper": "stale-helper",
+        }
+        if not provider:
+            settings["modelPicker"] = {"options": [{"model": model} for model in models]}
+            settings["availableModels"] = models
+            settings["enforceAvailableModels"] = True
+        claude.CLAUDE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        claude.CLAUDE_SETTINGS_PATH.write_text(json.dumps(settings))
+        claude.CLAUDE_USER_SETTINGS_PATH.write_text(
+            json.dumps({"modelPicker": {"options": [{"model": "unrelated-user-model"}]}})
+        )
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+        monkeypatch.setattr(claude, "header_mod_active", lambda **_kw: True)
+        monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+        monkeypatch.setattr(claude, "_ensure_subscription_login", Mock())
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_kw: "db-token")
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "db-token")
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["ug"])
+        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "ug")
+        monkeypatch.setattr(claude, "claude_code_config_path", lambda: tmp_path / "claude.json")
+        (tmp_path / "claude.json").write_text(
+            json.dumps({"mcpServers": {"user-server": {"command": "user-mcp"}}})
+        )
+        monkeypatch.setenv(
+            v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR
+            if mode == "subagent"
+            else v2.ENABLE_SMART_ROUTING_ENV_VAR,
+            "1",
+        )
+        server = Mock(server_address=("127.0.0.1", 12345))
+        cache, client = Mock(), Mock()
+        monkeypatch.setattr(
+            gateway_proxy, "start_relay_proxy", Mock(return_value=(server, cache, client))
+        )
+        catalog = Mock(
+            return_value=AnthropicModelCatalog(model_ids=models, model_id_to_display_name={})
+        )
+        monkeypatch.setattr(v2, "list_anthropic_model_catalog", catalog)
+        selection = Mock(return_value=(routing.RoutingDecision(models[1], "Small task"), None))
+        monkeypatch.setattr(routing, "select_route", selection)
+        captured = {}
+
+        def native_launch(argv, **kwargs):
+            cache.stop.assert_not_called()
+            server.shutdown.assert_not_called()
+            client.close.assert_not_called()
+            assert argv[argv.index("--setting-sources") + 1] == "project,local"
+            assert json.loads(argv[argv.index("--mcp-config") + 1]) == {
+                "mcpServers": {"user-server": {"command": "user-mcp"}}
+            }
+            generated = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+            assert generated["apiKeyHelper"] == ""
+            assert generated["env"]["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:12345"
+            for key in claude.CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS:
+                assert generated["env"][key] == ""
+            command = generated["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
+                "routeCommand"
+            ]
+            offered = [command[i + 1] for i, arg in enumerate(command) if arg == "--model"]
+            assert offered == models
+            if provider:
+                assert command[command.index("--provider") + 1] == provider
+            else:
+                assert "--provider" not in command
+                assert generated["availableModels"] == models
+                assert generated["enforceAvailableModels"] is True
+            if mode == "first_prompt":
+                assert kwargs["route_prompt"]("small task").model == claude._maybe_add_1m_suffix(
+                    models[1]
+                )
+            elif mode == "subagent":
+                result = v2.route_claude_subagent(
+                    {"tool_name": "Agent", "tool_input": {"prompt": "small task"}},
+                    workspace=workspace,
+                    token="db-token",
+                    available_models=offered,
+                    provider=provider,
+                )
+                assert result["model"] == models[1]
+            else:
+                assert argv[argv.index("--model") + 1] == claude._maybe_add_1m_suffix(models[1])
+            captured["launched"] = True
+            return 0
+
+        monkeypatch.setattr(
+            v2.subprocess_cross_os,
+            "popen",
+            lambda argv, **kw: Mock(wait=lambda: native_launch(argv, **kw)),
+        )
+        if mode == "first_prompt":
+            monkeypatch.setattr(claude_pty, "run_claude_pty", native_launch)
+        state = {"workspace": workspace, "claude_relayed": True, "relayed_proxy_port": 12345}
+        if provider:
+            state["_claude_launch_provider"] = provider
+        tool_args = ["--settings", json.dumps({"env": {"ANTHROPIC_API_KEY": "caller-key"}})]
+        if mode == "print":
+            tool_args += ["-p", "small task"]
+        with pytest.raises(SystemExit) as exc:
+            claude.launch(state, tool_args, options=LaunchOptions(launch_smart_routing=True))
+
+        assert exc.value.code == 0
+        assert captured["launched"] is True
+        selection.assert_called_once()
+        assert selection.call_args.args[:2] == (workspace, "db-token")
+        assert [model for model, _harness in selection.call_args.args[3]] == models
+        assert selection.call_args.kwargs["provider"] == provider
+        if provider:
+            catalog.assert_called_once_with(workspace, "db-token", provider=provider)
+        else:
+            catalog.assert_not_called()
+        cache.stop.assert_called_once()
+        server.shutdown.assert_called_once()
+        server.server_close.assert_called_once()
+        client.close.assert_called_once()
+
+    @pytest.mark.parametrize("setup_failure", [False, True])
+    def test_relayed_routing_failure_cleans_proxy_and_preserves_subscription_fallback(
+        self, tmp_path, monkeypatch, setup_failure
+    ):
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+        monkeypatch.setattr(claude, "header_mod_active", lambda **_kw: True)
+        monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+        monkeypatch.setattr(claude, "_ensure_subscription_login", Mock())
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        server = Mock(server_address=("127.0.0.1", 12345))
+        cache, client = Mock(), Mock()
+        proxy = Mock(return_value=(server, cache, client))
+        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", proxy)
+        failure = (
+            v2.ClaudeRoutingSetupError("setup failed")
+            if setup_failure
+            else RuntimeError("process failed")
+        )
+        monkeypatch.setattr(v2, "launch_claude", Mock(side_effect=failure))
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_kw: "db-token")
+        captured = {}
+
+        def native_launch(argv):
+            generated = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+            captured.update(generated)
+            return Mock(wait=lambda: 0)
+
+        process = Mock(side_effect=native_launch)
+        monkeypatch.setattr(claude.subprocess_cross_os, "popen", process)
+        state = {
+            "workspace": "https://example.com",
+            "claude_relayed": True,
+            "relayed_proxy_port": 12345,
+        }
+        expected_exception = SystemExit if setup_failure else RuntimeError
+        with pytest.raises(expected_exception):
+            claude.launch(state, [], options=LaunchOptions(launch_smart_routing=True))
+
+        if setup_failure:
+            assert captured["apiKeyHelper"] == ""
+            assert captured["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "0"
+            assert captured["env"][v2.ENABLE_SMART_ROUTING_ENV_VAR] == "0"
+            proxy.assert_called_once()
+        else:
+            process.assert_not_called()
+            proxy.assert_called_once()
+        assert cache.stop.call_count == proxy.call_count
+        assert server.shutdown.call_count == proxy.call_count
+        assert server.server_close.call_count == proxy.call_count
+        assert client.close.call_count == proxy.call_count
+
+    def test_relayed_setup_fallback_reuses_listener_and_releases_port(self, monkeypatch):
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+        monkeypatch.setattr(claude, "native_settings_paths", lambda: ())
+        monkeypatch.setattr(claude, "header_mod_active", lambda **_kw: True)
+        monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+        login = Mock()
+        monkeypatch.setattr(claude, "_ensure_subscription_login", login)
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_kw: "db-token")
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setattr(
+            v2, "launch_claude", Mock(side_effect=v2.ClaudeRoutingSetupError("setup failed"))
+        )
+        claude.CLAUDE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        claude.CLAUDE_SETTINGS_PATH.write_text(
+            json.dumps(
+                {
+                    "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:0"},
+                    "permissions": {"deny": ["WebSearch", "Bash(rm:*)"]},
+                }
+            )
+        )
+        saved_ports = []
+        monkeypatch.setattr(
+            claude, "save_state", lambda state: saved_ports.append(state["relayed_proxy_port"])
+        )
+        servers = []
+        start_proxy = gateway_proxy.start_relay_proxy
+
+        def retain_proxy(*args, **kwargs):
+            resources = start_proxy(*args, **kwargs)
+            servers.append(resources[0])
+            return resources
+
+        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", retain_proxy)
+
+        def native_launch(argv):
+            assert len(servers) == 1
+            server = servers[0]
+            assert server.socket.fileno() != -1
+            with socket.socket() as occupied:
+                with pytest.raises(OSError):
+                    occupied.bind(server.server_address)
+            settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+            assert settings["env"]["ANTHROPIC_BASE_URL"] == (
+                f"http://127.0.0.1:{server.server_address[1]}"
+            )
+            assert settings["apiKeyHelper"] == ""
+            assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "0"
+            assert settings["env"][v2.ENABLE_SMART_ROUTING_ENV_VAR] == "0"
+            assert settings["permissions"]["deny"] == ["Bash(rm:*)"]
+            assert {"serverName": claude.WEB_SEARCH_MCP_NAME} in settings["deniedMcpServers"]
+            return Mock(wait=lambda: 0)
+
+        monkeypatch.setattr(claude.subprocess_cross_os, "popen", native_launch)
+        state = {
+            "workspace": "https://example.com",
+            "claude_relayed": True,
+            "relayed_proxy_port": 0,
+            "claude_server_side_web_search": True,
+        }
+        try:
+            with pytest.raises(SystemExit) as exc:
+                claude.launch(state, [], options=LaunchOptions(launch_smart_routing=True))
+            assert exc.value.code == 0
+            login.assert_called_once()
+            assert len(servers) == 1
+            assert saved_ports == [servers[0].server_address[1]]
+            assert servers[0].socket.fileno() == -1
+            with socket.socket() as released:
+                released.bind(servers[0].server_address)
+        finally:
+            for server in servers:
+                server.server_close()
+
     def test_strips_gateway_prefix_for_interposer(self):
         model = "anthropic-aigw-73ea02b2-system.ai.glm-5-2"
         assert v2._unwrapped_claude_model_id(model) == "system.ai.glm-5-2"
@@ -942,6 +1265,23 @@ class TestV2Launch:
 
         claude.exec_or_spawn.assert_not_called()
 
+    def test_setup_failure_launches_claude_unrouted_with_a_warning(self, monkeypatch):
+        error = v2.ClaudeRoutingSetupError("Smart routing could not start its socket")
+        monkeypatch.setattr(v2, "launch_claude", Mock(side_effect=error))
+        monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+        monkeypatch.setattr(claude, "exec_or_spawn", Mock())
+        monkeypatch.setattr(claude, "print_warning", Mock())
+
+        with patch.dict(os.environ):
+            claude.launch({}, [], options=LaunchOptions(launch_smart_routing=True))
+            assert os.environ[v2.ENABLE_SMART_ROUTING_ENV_VAR] == "0"
+            assert os.environ[v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "0"
+
+        claude.exec_or_spawn.assert_called_once()
+        claude.print_warning.assert_any_call(
+            "Smart routing could not start its socket; starting Claude Code without Smart Routing."
+        )
+
     @requires_pty
     @pytest.mark.parametrize("savings_enabled", [False, True])
     def test_restores_model_captured_immediately_before_switch(
@@ -952,7 +1292,7 @@ class TestV2Launch:
         ucode_settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gw"}}))
         user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
-        monkeypatch.setenv("ENABLE_SMART_ROUTING_SAVINGS", "1" if savings_enabled else "0")
+        monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1" if savings_enabled else "0")
         # Launch wiring is local; fetching workspace prices is a separate transport boundary.
         refresh_prices = Mock()
         monkeypatch.setattr(v2, "_start_savings_price_refresh", refresh_prices)
@@ -970,7 +1310,7 @@ class TestV2Launch:
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
-            lambda *_args: AnthropicModelCatalog(
+            lambda *_args, provider=None: AnthropicModelCatalog(
                 model_ids=["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
                 model_id_to_display_name={"system.ai.claude-sonnet-5": "Claude Sonnet 5"},
             ),
@@ -997,6 +1337,39 @@ class TestV2Launch:
             captured["routed_model"] = kwargs["route_prompt"]("fix the parser")
             generated = Path(argv[argv.index("--settings") + 1])
             captured["settings"] = json.loads(generated.read_text())
+            captured["launch_dir"] = generated.parent
+            controls = Path(captured["settings"]["env"][v2.SESSION_ENV_VAR])
+            assert controls.parent == generated.parent
+            assert controls.is_file()
+            if savings_enabled:
+                mod_options = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME][
+                    "options"
+                ]
+                cache = pricing.price_cache_path(generated.parent, "https://example.com?w=111")
+                assert cache != pricing.price_cache_path(
+                    generated.parent, "https://example.com?w=222"
+                )
+                assert mod_options["savings_pricer"][
+                    mod_options["savings_pricer"].index("--price-cache") + 1
+                ] == str(cache)
+                refresh_prices.assert_called_once_with(
+                    "https://example.com?w=111",
+                    "token",
+                    ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
+                    cache,
+                    file_writes=ANY,
+                )
+                pricing.write_price_cache(
+                    cache, {"system.ai.claude-opus-4-8": pricing.ModelPrice(input=Decimal("5"))}
+                )
+                usage = Path(mod_options["savings_usage_dir"]) / "native-session.json"
+                assert usage.parent == savings.usage_directory(
+                    tmp_path, "https://example.com?w=111"
+                )
+                usage.parent.mkdir(parents=True)
+                # The native process is the launch boundary; its saved totals must outlive it.
+                usage.write_text('{"version":2,"entries":[]}')
+                captured["usage"] = usage
             # A user-selected model before the first prompt becomes the value to restore.
             user_settings.write_text(json.dumps({"model": "haiku", "theme": "dark"}))
             kwargs["prepare_model_switch"]("system.ai.claude-sonnet-5")
@@ -1024,9 +1397,9 @@ class TestV2Launch:
             )
 
         assert exc.value.code == 0
+        assert not captured["launch_dir"].exists()
         if savings_enabled:
-            refresh_prices.assert_called_once()
-            assert refresh_prices.call_args.args[0] == "https://example.com?w=111"
+            assert json.loads(captured["usage"].read_text()) == {"version": 2, "entries": []}
         else:
             refresh_prices.assert_not_called()
         assert captured["argv"][3:5] == ["--model", "opus"]
@@ -1096,7 +1469,9 @@ class TestV2Launch:
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
-            lambda *_args: AnthropicModelCatalog(model_ids=["opus"], model_id_to_display_name={}),
+            lambda *_args, provider=None: AnthropicModelCatalog(
+                model_ids=["opus"], model_id_to_display_name={}
+            ),
         )
 
         def fake_run(_argv, **_kwargs):
@@ -1131,7 +1506,9 @@ class TestV2Launch:
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
-            lambda *_args: AnthropicModelCatalog(model_ids=["opus"], model_id_to_display_name={}),
+            lambda *_args, provider=None: AnthropicModelCatalog(
+                model_ids=["opus"], model_id_to_display_name={}
+            ),
         )
 
         def fake_run(_argv, **kwargs):
@@ -1163,13 +1540,13 @@ class TestV2Launch:
             "theme": "dark",
         }
 
-    @pytest.mark.parametrize("validation", [False, True])
+    @pytest.mark.parametrize("omnigent", [False, True])
     @pytest.mark.parametrize("auto_picker", [False, True])
     def test_subagent_only_launch_skips_first_prompt_routing(
-        self, tmp_path, monkeypatch, auto_picker, validation
+        self, tmp_path, monkeypatch, auto_picker, omnigent
     ):
-        if validation:
-            monkeypatch.setenv(v2.UG_ROUTE_VALIDATION_ENV_VAR, "1")
+        if omnigent:
+            monkeypatch.setenv(ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE)
         monkeypatch.setenv(
             "SMART_ROUTER_CONFIG_VERSION", "subagent_auto_v0_claude_only" if auto_picker else ""
         )
@@ -1182,13 +1559,13 @@ class TestV2Launch:
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "")
         monkeypatch.setenv("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-        monkeypatch.setattr(v2, "_model_picker_catalog", lambda: None)
+        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
         monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
-            lambda *_args: AnthropicModelCatalog(
+            lambda *_args, provider=None: AnthropicModelCatalog(
                 model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
             ),
         )
@@ -1264,23 +1641,24 @@ class TestV2Launch:
             "--model",
             "system.ai.claude-opus-4-8",
         ]
+        validate_command = (
+            {}
+            if omnigent
+            else {
+                "validateCommand": [
+                    *route_argv[:2],
+                    claude_hooks.ROUTE_VALIDATION_MOD_EVENT,
+                    *route_argv[3:],
+                ]
+            }
+        )
         assert plugin_config == {
             "options": {
                 **v2._claude_mod_launch_options({**os.environ, **settings["env"]}),
                 **v2.CLAUDE_SAVINGS_OPTION_DEFAULTS,
                 "logsCommand": ["/bin/ug", "smart-router-logs"],
                 "routeCommand": route_argv,
-                **(
-                    {
-                        "validateCommand": [
-                            *route_argv[:2],
-                            claude_hooks.ROUTE_VALIDATION_MOD_EVENT,
-                            *route_argv[3:],
-                        ]
-                    }
-                    if validation
-                    else {}
-                ),
+                **validate_command,
             }
         }
         env = settings["env"]
@@ -1607,7 +1985,7 @@ class TestV2Launch:
         monkeypatch.setattr(
             v2,
             "_model_picker_catalog",
-            lambda: AnthropicModelCatalog(
+            lambda **_kw: AnthropicModelCatalog(
                 model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
             ),
         )
@@ -1691,11 +2069,11 @@ class TestV2ModelPickerDiscovery:
         monkeypatch.setattr(v2, "CLAUDE_PTY_LOG", tmp_path / "v2.log")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
         monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
-        monkeypatch.setattr(v2, "_model_picker_catalog", lambda: picker_catalog)
+        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: picker_catalog)
 
         discovery_calls = 0
 
-        def fake_discovery(*_args):
+        def fake_discovery(*_args, provider=None):
             nonlocal discovery_calls
             discovery_calls += 1
             return AnthropicModelCatalog(
@@ -1742,7 +2120,6 @@ class TestV2ModelPickerDiscovery:
         validation_start = Mock()
         monkeypatch.setattr(v2.route_validation, "start", validation_start)
         monkeypatch.setenv(routing.ROUTER_NAME_ENV_VAR, "chosen-recipe")
-        monkeypatch.setenv(v2.UG_ROUTE_VALIDATION_ENV_VAR, "1")
         catalog = AnthropicModelCatalog(model_ids=[model], model_id_to_display_name={})
 
         assert self._launch(monkeypatch, tmp_path, picker_catalog=catalog, provider=provider) == 0
@@ -1753,12 +2130,14 @@ class TestV2ModelPickerDiscovery:
             [(expected, "claude")],
             router_name="chosen-recipe",
             session_controls=Path(os.environ[v2.SESSION_ENV_VAR]),
+            file_writes=ANY,
             provider=provider,
         )
 
-    def test_startup_validation_is_off_by_default(self, tmp_path, monkeypatch):
+    def test_startup_validation_is_skipped_for_omnigent(self, tmp_path, monkeypatch):
         validation_start = Mock()
         monkeypatch.setattr(v2.route_validation, "start", validation_start)
+        monkeypatch.setenv(ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE)
         catalog = AnthropicModelCatalog(model_ids=["m"], model_id_to_display_name={})
 
         assert self._launch(monkeypatch, tmp_path, picker_catalog=catalog) == 0
@@ -2189,7 +2568,7 @@ class TestPtyFlow:
             lambda: pytest.fail("Claude must not launch without the routing socket"),
         )
 
-        with pytest.raises(RuntimeError, match="Claude was not launched"):
+        with pytest.raises(v2.ClaudeRoutingSetupError, match="prompt-routing socket"):
             claude_pty.run_claude_pty(
                 ["claude"],
                 route_prompt=lambda _prompt: claude_pty.FirstPromptRoute(
@@ -2285,11 +2664,11 @@ class TestV2HeadlessClaude:
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
         monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
-        monkeypatch.setattr(v2, "_model_picker_catalog", lambda: None)
+        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
-            lambda *_args: AnthropicModelCatalog(
+            lambda *_args, provider=None: AnthropicModelCatalog(
                 model_ids=["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
                 model_id_to_display_name={"system.ai.claude-sonnet-5": "Claude Sonnet 5"},
             ),
@@ -2506,9 +2885,12 @@ def test_savings_refresh_failure_preserves_cache_and_reports_fallback(
     v2._refresh_savings_prices(selected_workspace, "test-token", ["system.ai.opus"], path)
 
     assert (path.read_bytes() if path.exists() else None) == before
-    [(duration, http_labels)] = metric_observations(
-        metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS
-    )
+    # Startup validation can also publish HTTP observations to this process-wide recorder.
+    [(duration, http_labels)] = [
+        observation
+        for observation in metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)
+        if observation[1]["api_operation"] == "endpoint_rates_batch_get"
+    ]
     assert duration >= 0
     assert http_labels["api_operation"] == "endpoint_rates_batch_get"
     assert http_labels["http_method"] == "GET"
@@ -2573,3 +2955,49 @@ def test_savings_refresh_without_models_preserves_cache(tmp_path, metrics_record
 
     assert (path.read_bytes() if path.exists() else None) == before
     assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
+
+
+def test_late_savings_prices_do_not_recreate_an_exited_launch(
+    tmp_path, monkeypatch, metrics_recorder
+):
+    launch = tmp_path / "launch"
+    launch.mkdir()
+    path = pricing.price_cache_path(launch, "workspace.example")
+
+    def delayed_rates(*_args):
+        launch.rmdir()
+        return [], None
+
+    # The HTTP response completes after TemporaryDirectory has removed the launch files.
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", delayed_rates)
+    v2._refresh_savings_prices("workspace.example", "test-token", ["system.ai.opus"], path)
+    assert not launch.exists()
+    errors = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+    assert any(labels["operation"] == "savings_price_refresh" for _, labels in errors)
+
+
+def test_launch_closes_price_publication_without_waiting_for_the_response(tmp_path, monkeypatch):
+    writer = session_env.SessionFileWrites()
+    started, release = threading.Event(), threading.Event()
+    path = tmp_path / "prices.json"
+
+    def rates(*_args):
+        started.set()
+        assert release.wait(5)
+        return [], None
+
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
+    worker = threading.Thread(
+        target=v2._refresh_savings_prices,
+        args=("https://workspace.example", "test-token", ["system.ai.opus"], path, writer),
+    )
+    worker.start()
+    try:
+        assert started.wait(5)
+        writer.close()
+        assert worker.is_alive()
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert not path.exists()

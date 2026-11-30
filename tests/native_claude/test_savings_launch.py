@@ -20,7 +20,7 @@ from tests.endpoint_rates_transport import SYNTHETIC_BEARER, WORKSPACE, Endpoint
 from tests.native_claude.messages_api import messages_api
 from tests.native_claude.session import Session
 from tests.native_claude.test_mod import _recorded_usage
-from ucode.smart_routing import orchestrator, pricing, savings
+from ucode.smart_routing import orchestrator, pricing, routing, savings
 from ucode.workspace import workspace_key
 
 MAIN_MODEL = "system.ai.claude-opus-4-8"
@@ -50,7 +50,7 @@ try:
         launch_model_args=claude._launch_model_args, model_name=claude._maybe_add_1m_suffix,
     )
 finally:
-    # Wait for the real daemon before checking the persistent cache after launch exits.
+    # Collect the background result before this fixture process retires.
     for worker in threading.enumerate():
         if worker.name == 'ug-savings-prices':
             worker.join(timeout=35)
@@ -70,7 +70,7 @@ class SavingsLaunch(Session):
             "DATABRICKS_BEARER": SYNTHETIC_BEARER,
             "ANTHROPIC_BASE_URL": api,
             "ANTHROPIC_API_KEY": "local-messages-fixture",
-            "SMART_ROUTER_CONFIG_VERSION": "subagent_orch_savings_v0",
+            "SMART_ROUTER_CONFIG_VERSION": "subagent_orch_savings_v0_blind_subagent_model",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "CLAUDE_CODE_MAX_RETRIES": "0",
             "CLAUDE_CODE_ELEGANT_MEADOW": "1",
@@ -150,8 +150,8 @@ class SavingsLaunch(Session):
             assert self.user_settings.read_bytes() == self.original_settings
 
 
-def _cache_path(root, workspace_id=WORKSPACE_ID):
-    return pricing.price_cache_path(root / ".ucode", workspace_key(WORKSPACE, workspace_id))
+def _cache_path(directory, workspace_id=WORKSPACE_ID):
+    return pricing.price_cache_path(directory, workspace_key(WORKSPACE, workspace_id))
 
 
 def _assert_launch_options(session):
@@ -163,7 +163,7 @@ def _assert_launch_options(session):
         "-m",
         "ucode.smart_routing.savings",
         "--price-cache",
-        str(_cache_path(session.root)),
+        str(_cache_path(path.parent)),
     ]
     assert options["savings_usage_dir"] == str(
         savings.usage_directory(session.root / ".ucode", workspace_key(WORKSPACE, WORKSPACE_ID))
@@ -177,7 +177,17 @@ def _assert_launch_options(session):
 
 
 def _assert_rates_request(transport):
-    assert transport.targets == ["rates.test:443"]
+    assert transport.validation_finished.wait(timeout=10)
+    assert transport.targets == ["rates.test:443", "rates.test:443"]
+    assert len(transport.validation_requests) == 1
+    validation = transport.validation_requests[0]
+    assert validation["body"] == {
+        "route_options": [{"model": model, "harness": "claude"} for model in ROUTABLE_MODELS],
+        "route_selector": {"router_name": routing.ROUTER_NAME},
+    }
+    for name in ("x-databricks-org-id", "x-databricks-workspace-id"):
+        assert validation["headers"][name] == WORKSPACE_ID
+    assert validation["headers"]["authorization"] == f"Bearer {SYNTHETIC_BEARER}"
     assert len(transport.requests) == 1
     request = transport.requests[0]
     url = urlsplit(request["path"])
@@ -192,7 +202,7 @@ def _assert_rates_request(transport):
 
 def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_path):
     root = tmp_path / "session"
-    other_cache = _cache_path(root, "222")
+    other_cache = _cache_path(root / ".ucode", "222")
     pricing.write_price_cache(other_cache, {MAIN_MODEL: pricing.ModelPrice(input=Decimal("99"))})
     other_bytes = other_cache.read_bytes()
     payload = {
@@ -230,8 +240,9 @@ def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_
         assert transport.requested.wait(timeout=15)
         assert session.send("Reply with before rates.")["result"] == "before rates"
         assert not transport.release.is_set() and not transport.finished.is_set()
-        assert not _cache_path(root).exists()
         options = _assert_launch_options(session)
+        cache_path = Path(options["savings_pricer"][-1])
+        assert not cache_path.exists()
         usage = Path(options["savings_usage_dir"])
         _recorded_usage(usage, 1, output_tokens=11)
         _assert_rates_request(transport)
@@ -239,9 +250,9 @@ def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_
         released_at = time.time()
         transport.release.set()
         deadline = time.monotonic() + 10
-        while not _cache_path(root).exists() and time.monotonic() < deadline:
+        while not cache_path.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        cache = json.loads(_cache_path(root).read_text())
+        cache = json.loads(cache_path.read_text())
         assert cache["version"] == 2
         assert {
             model: {key: value for key, value in price.items() if key != "fetched_at"}
@@ -258,6 +269,7 @@ def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_
         assert recorded["entries"][0]["baseline"] == MAIN_MODEL
         assert recorded["entries"][0]["served"] == MAIN_MODEL
         assert [request["model"] for request in requests] == [MAIN_MODEL, MAIN_MODEL]
+    assert not cache_path.parent.exists()
     assert other_cache.read_bytes() == other_bytes
 
 
@@ -270,10 +282,6 @@ def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_
 )
 def test_savings_launch_survives_failed_rate_refresh(native_binary, tmp_path, disconnect, cached):
     root = tmp_path / "session"
-    cache = _cache_path(root)
-    if cached:
-        pricing.write_price_cache(cache, {MAIN_MODEL: pricing.ModelPrice(input=Decimal("7"))})
-    before = cache.read_bytes() if cached else None
     replies = [
         {
             "content": [{"type": "text", "text": "rates unavailable"}],
@@ -282,15 +290,20 @@ def test_savings_launch_survives_failed_rate_refresh(native_binary, tmp_path, di
     ]
     with (
         EndpointRatesTransport(
-            tmp_path / "tls", {}, status=503, disconnect=disconnect
+            tmp_path / "tls", {}, status=503, disconnect=disconnect, hold=True
         ) as transport,
         messages_api(replies) as (api, requests),
         SavingsLaunch(native_binary, root, transport, api) as session,
     ):
         assert session.send("Reply with rates unavailable.")["result"] == "rates unavailable"
+        options = _assert_launch_options(session)
+        cache = Path(options["savings_pricer"][-1])
+        if cached:
+            pricing.write_price_cache(cache, {MAIN_MODEL: pricing.ModelPrice(input=Decimal("7"))})
+        before = cache.read_bytes() if cached else None
+        transport.release.set()
         assert transport.finished.wait(timeout=10)
         _assert_rates_request(transport)
-        options = _assert_launch_options(session)
         recorded = _recorded_usage(Path(options["savings_usage_dir"]), 1, output_tokens=11)
         if not cached:
             result = subprocess.run(
@@ -309,7 +322,9 @@ def test_savings_launch_survives_failed_rate_refresh(native_binary, tmp_path, di
             assert result.returncode == 0, result.stderr
             assert json.loads(result.stdout) == {"savings": None}
         assert [request["model"] for request in requests] == [MAIN_MODEL]
-    assert (cache.read_bytes() if cache.exists() else None) == before
+        assert (cache.read_bytes() if cache.exists() else None) == before
+    assert not cache.parent.exists()
+    assert not _cache_path(root / ".ucode").exists()
 
 
 @pytest.mark.parametrize("turn_off", [False, True], ids=["enabled", "off-before-exit"])

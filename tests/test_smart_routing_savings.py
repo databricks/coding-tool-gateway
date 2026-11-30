@@ -472,7 +472,15 @@ class TestPricerCommand:
         if snapshot is not None:
             assert json.loads(usage.read_bytes()) == json.loads(snapshot)
 
-    @pytest.mark.parametrize("snapshot", [b"invalid", b"[]", b'{"version":999,"entries":[]}'])
+    @pytest.mark.parametrize(
+        "snapshot",
+        [
+            b"invalid",
+            b"[]",
+            b'{"version":999,"entries":[]}',
+            json.dumps({"version": 2, "entries": [entry("a1", OPUS_ID, SONNET_ID, {})]}).encode(),
+        ],
+    )
     def test_rejected_snapshot_preserves_usage(self, tmp_path, price_cache, snapshot):
         usage = write_usage(tmp_path, [entry("a1", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
         previous = usage.read_bytes()
@@ -648,6 +656,20 @@ def test_partial_and_split_only_cache_breakdowns_remain_priceable(
     assert json.loads(usage.read_bytes()) == json.loads(snapshot)
 
 
+@pytest.mark.parametrize("unknown", [{}, {"cache_creation": {}}, {"model": SONNET_ID}])
+def test_unknown_usage_hides_previously_positive_totals(tmp_path, price_cache, unknown):
+    usage = write_usage(
+        tmp_path,
+        [
+            entry("known", OPUS_ID, SONNET_ID, SUBAGENT_USAGE),
+            entry("unknown", OPUS_ID, SONNET_ID, unknown),
+        ],
+    )
+    original = usage.read_bytes()
+    assert priced(usage, price_cache) is None
+    assert usage.read_bytes() == original
+
+
 def test_zero_counts_and_absent_optional_counts_remain_priceable(tmp_path, price_cache):
     usage = write_usage(
         tmp_path,
@@ -668,7 +690,7 @@ def test_zero_counts_and_absent_optional_counts_remain_priceable(tmp_path, price
                     },
                 },
             ),
-            entry("empty", "unpriced", "unpriced", {}),
+            entry("optional-zero", "unpriced", "unpriced", {"input_tokens": 0}),
         ],
     )
     snapshot = usage.read_bytes()
@@ -755,3 +777,67 @@ def test_native_session_storage_is_durable_and_workspace_scoped(tmp_path):
     assert first == savings.usage_directory(tmp_path, workspace_key(host.upper(), "111"))
     assert first != savings.usage_directory(tmp_path, workspace_key(host, "222"))
     assert first != savings.usage_directory(tmp_path, "https://other.cloud.databricks.com")
+
+
+def test_saving_usage_prunes_only_stale_snapshots_in_the_same_workspace(tmp_path):
+    first = savings.usage_directory(tmp_path, "https://shared.example?w=111")
+    other = savings.usage_directory(tmp_path, "https://shared.example?w=222")
+    first.mkdir(parents=True)
+    other.mkdir(parents=True)
+    current, recent, stale = (
+        first / name for name in ("current.json", "recent.json", "stale.json")
+    )
+    separate = other / "stale.json"
+    abandoned = first / ".stale.json.interrupted.tmp"
+    recent_write = first / ".recent.json.in-progress.tmp"
+    unrelated = first / "notes.tmp"
+    directory = first / "directory.json"
+    directory.mkdir()
+    for path in (current, recent, stale, separate, abandoned, recent_write, unrelated):
+        path.write_text('{"version":2,"entries":[]}')
+    for path in (current, stale, separate, abandoned, unrelated, directory):
+        os.utime(path, (0, 0))
+    snapshot = {"version": 2, "entries": [entry("child", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)]}
+
+    savings._write_usage(current, snapshot)
+
+    assert json.loads(current.read_text()) == snapshot
+    assert recent.is_file()
+    assert not stale.exists()
+    assert not abandoned.exists()
+    assert recent_write.is_file()
+    assert unrelated.is_file()
+    assert directory.is_dir()
+    assert separate.is_file()
+
+
+def test_failed_usage_save_keeps_prior_snapshots(tmp_path):
+    current = tmp_path / "current.json"
+    current.mkdir()
+    stale = tmp_path / "stale.json"
+    stale.write_text("retained")
+    os.utime(stale, (0, 0))
+    with pytest.raises(RuntimeError, match="Failed to write file"):
+        savings._write_usage(current, {"version": 2, "entries": []})
+    assert current.is_dir()
+    assert stale.read_text() == "retained"
+
+
+def test_usage_retention_failure_does_not_fail_a_successful_save(tmp_path, monkeypatch):
+    current = tmp_path / "current.json"
+    stale = tmp_path / "stale.json"
+    stale.write_text("retained")
+    os.utime(stale, (0, 0))
+    unlink = Path.unlink
+
+    def denied_old_file(path, *args, **kwargs):
+        if path == stale:
+            raise PermissionError("file in use")
+        return unlink(path, *args, **kwargs)
+
+    # Exercise real saving/locking; only the cleanup filesystem failure is injected.
+    monkeypatch.setattr(Path, "unlink", denied_old_file)
+    snapshot = {"version": 2, "entries": []}
+    savings._write_usage(current, snapshot)
+    assert json.loads(current.read_text()) == snapshot
+    assert stale.read_text() == "retained"

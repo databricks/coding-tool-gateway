@@ -391,8 +391,8 @@ async function runInternalModel($: EngineInterface, internalModels: string[], mo
 }
 
 export function register(on: On, options: PluginOptions): void {
-  registerSavings(on, options);
   const auto: AutoPicker | undefined = options.ENABLE_SMART_ROUTER_AUTO_MODE === '1' && options.autoPicker ? JSON.parse(options.autoPicker as string) : undefined;
+  registerSavings(on, options, auto);
   const routingSync: RoutingSyncState = {};
   let sessionActive = true;
   type MainModelChooser = {
@@ -472,7 +472,7 @@ export function register(on: On, options: PluginOptions): void {
       // After the launch write, so a disabling result cannot be overwritten by it.
       await watchStartupValidation($, options);
     }
-    await savingsSessionStart($);
+    await savingsSessionStart($, auto);
     return next(e);
   });
 
@@ -500,7 +500,7 @@ export function register(on: On, options: PluginOptions): void {
 
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
-    await savingsPromptSubmit($, e);
+    await savingsPromptSubmit($, e, auto);
     return next(e);
   });
 
@@ -526,7 +526,7 @@ export function register(on: On, options: PluginOptions): void {
         if (state) {
           // Restored accounting does not change the model native resumes a child on.
           routed ||= agent !== null && Array.from(state.entries.values()).some(entry => entry.agent === agent && entry.routed === true);
-          const selected = await savingsMainModel($);
+          const selected = await savingsMainModel($, auto);
           if (state !== sessionUsage || !savingsSessionActive) trackSavings = false;
           else {
             if (!selected && trackSavings) markUsageIncomplete($, state);
@@ -713,6 +713,7 @@ export function register(on: On, options: PluginOptions): void {
               if (autoSave !== request) return;
               await syncAutoRouting($, options, auto, routingSync);
               if (autoSave !== request) return;
+              await recordSavingsModelSwitch($, auto);
               $.ui.invalidate('ui.render');
               await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => {
                 $.ui.toast('Auto saved. Press Esc to close the main model chooser.');
@@ -1211,9 +1212,10 @@ let rerun = false;
 let pricing: Promise<void> | undefined;
 let priceRequested: SessionUsage | null = null;
 
-async function savingsMainModel($: any): Promise<string | null> {
+async function savingsMainModel($: EngineInterface, auto?: AutoPicker): Promise<string | null> {
   try {
-    return str(await $.session.model());
+    const selected = str(await $.session.model());
+    return selected && auto ? autoTarget(auto, selected) ?? selected : selected;
   } catch {
     return null;
   }
@@ -1266,10 +1268,13 @@ function validTokenUsage(usage: any): boolean {
   if (!usage || typeof usage !== 'object' || Array.isArray(usage)
     || !TOKEN_KEYS.every(key => optionalTokens(usage[key]))) return false;
   const split = usage.cache_creation;
-  return split === undefined || (split !== null && typeof split === 'object'
+  const hasCounts = TOKEN_KEYS.some(key => usage[key] !== undefined);
+  if (split === undefined) return hasCounts;
+  return split !== null && typeof split === 'object'
     && !Array.isArray(split) && CACHE_SPLIT_KEYS.every(key => optionalTokens(split[key]))
+    && (hasCounts || CACHE_SPLIT_KEYS.some(key => split[key] !== undefined))
     && (usage.cache_creation_input_tokens === undefined
-      || CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(split[key]), 0) <= usage.cache_creation_input_tokens));
+      || CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(split[key]), 0) <= usage.cache_creation_input_tokens);
 }
 
 function validSavedUsage(saved: any): boolean {
@@ -1400,7 +1405,7 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
   }
 }
 
-async function savingsPromptSubmit($: EngineInterface, e: any): Promise<void> {
+async function savingsPromptSubmit($: EngineInterface, e: any, auto?: AutoPicker): Promise<void> {
   try {
     if (e.isMeta || e.command || !e.text.trim() || e.text.trimStart().startsWith('/')) return;
     if (resumePending && savingsSessionActive) {
@@ -1411,7 +1416,7 @@ async function savingsPromptSubmit($: EngineInterface, e: any): Promise<void> {
     const state = sessionUsage;
     if (!savingsSessionActive || !state?.canPersist || state.firstPromptSeen) return;
     // Capture selection history while OFF too, before the PTY router handles this prompt.
-    const selected = await savingsMainModel($);
+    const selected = await savingsMainModel($, auto);
     if (state !== sessionUsage || !savingsSessionActive) return;
     state.startModel = selected;
     state.firstPromptSeen = true;
@@ -1586,7 +1591,24 @@ function savingsRow({ Box, Text }: any): unknown {
   return Box({ flexDirection: 'row', columnGap: 1, children });
 }
 
-function registerSavings(on: On, options: PluginOptions): void {
+async function recordSavingsModelSwitch($: EngineInterface, auto?: AutoPicker): Promise<void> {
+  try {
+    await ready($);
+    const state = sessionUsage;
+    if (!state?.canPersist || state.firstMainModel === null || !savingsSessionActive) return;
+    const selected = await savingsMainModel($, auto);
+    if (state !== sessionUsage || !savingsSessionActive) return;
+    if (!selected) markUsageIncomplete($, state);
+    else if (selected !== state.lastMainModel) {
+      state.userSwitched ||= selected !== state.firstMainModel;
+      state.lastMainModel = selected;
+      state.dirty = true;
+    }
+    if (state.dirty) void flush($);
+  } catch {}
+}
+
+function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
   if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;
   const raw = options as Record<string, unknown>;
   pricer =
@@ -1596,6 +1618,16 @@ function registerSavings(on: On, options: PluginOptions): void {
   usageDirectory = str(raw.savings_usage_dir);
   savingsConfigured = pricer.length > 0 && usageDirectory !== null;
   version = str(raw.orchestrator_version);
+
+  // Native confirmations retain switches away and back between model requests.
+  on('session.append', { door: 'command' }, async ($, e, next) => {
+    const content = e.message?.content;
+    const setModel = Array.isArray(content) && content.some(block =>
+      block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
+    const result = await next(e);
+    if (!e.agentId && setModel) await recordSavingsModelSwitch($, auto);
+    return result;
+  });
 
   // Price at the end of each turn, off the turn's critical path. The status band holds the
   // event's one unmatched hook, so this one matches every turn instead.
@@ -1642,10 +1674,10 @@ function registerSavings(on: On, options: PluginOptions): void {
   });
 }
 
-async function savingsSessionStart($: EngineInterface): Promise<void> {
+async function savingsSessionStart($: EngineInterface, auto?: AutoPicker): Promise<void> {
   if (await ready($)) {
     const state = sessionUsage;
-    const selected = await savingsMainModel($);
+    const selected = await savingsMainModel($, auto);
     if (state && state === sessionUsage && savingsSessionActive) {
       if (state.startModel === null && selected !== null) {
         state.startModel = selected;

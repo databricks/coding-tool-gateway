@@ -66,6 +66,9 @@ type SavingsFixture = {
   legacySession?: boolean;
   usageFile?: SavedUsageFile;
   invalidSavedUsage?: Record<string, unknown>;
+  launchOptions?: Record<string, unknown>;
+  selectedModel?: string;
+  savedMainModel?: string;
 };
 
 async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
@@ -75,7 +78,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     usage: null as any, sessionId: 'session', usageReads: 0,
     denySavingsWrites: false, failControls: false, denyEnvironmentRead: false,
     denySavingsRead: false, denySessionPathRead: false,
-    selectedModel: 'claude-opus-4-8',
+    selectedModel: fixture.selectedModel ?? 'claude-opus-4-8',
     responseUsage: { input_tokens: 1, output_tokens: 1 } as any,
     priceBarrier: null as Promise<void> | null,
     writeBarrier: null as Promise<void> | null,
@@ -89,7 +92,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
   const files = new Map<string, string>();
   const initialPath = `${options.savings_usage_dir}/session.json`;
   const clock = mock.clock(on);
-  const env: Record<string, unknown> = { ...options, UCODE_SESSION_ENV_FILE: '/session/env.json', UCODE_SMART_ROUTER_PYTHON: '/python' };
+  const env: Record<string, unknown> = { ...options, ...fixture.launchOptions, UCODE_SESSION_ENV_FILE: '/session/env.json', UCODE_SMART_ROUTER_PYTHON: '/python' };
   on('env.get', (_, e) => {
     if (state.denyEnvironmentRead && e.name === 'ENABLE_SMART_ROUTING_V2') return { deny: 'environment unavailable' };
     if (state.denySavingsRead && e.name === 'ENABLE_SMART_ROUTING_SAVINGS') return { deny: 'savings flag unavailable' };
@@ -136,6 +139,23 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
   on('session.model', () => state.failModelRead
     ? { deny: 'model lookup unavailable' } : { value: state.selectedModel });
   on('session.id', () => ({ value: state.sessionId }));
+  if (fixture.launchOptions?.autoPicker) {
+    const auto = JSON.parse(String(fixture.launchOptions.autoPicker));
+    const store: Record<string, unknown> = { [auto.storeKey]: fixture.savedMainModel };
+    on('store.get', (_, e) => ({ value: store[e.key] }));
+    on('store.set', (_, e) => { store[e.key] = e.value; return { value: undefined }; });
+    on('command.register', () => ({ value: undefined }));
+    on('command.run', (_, e) => {
+      if (e.command === 'model' && e.args) state.selectedModel = e.args;
+      return { value: { ref: 1, text: '' } };
+    });
+    on('session.usage', () => ({ value: { context: { window: 200000, tokens: 0 } } }));
+    on('settings.read', () => ({ value: { modelOverrides: Object.fromEntries(auto.models.map((row: any) => [row.autoModel, row.model])) } }));
+    on('ui.open', () => ({ value: { isPlaced: true } }));
+    on('ui.close', () => ({ value: undefined }));
+    on('ui.render', { component: 'Pane' }, ($, e) => $.ui.resolve(e).Box({ children: [] }));
+    on('ui.toast', () => ({ value: undefined }));
+  }
   on('tool.call', () => ({ result: 'ok' }));
   on('agent.spawn', (_, e) => ({ agentId: e.tool_use_id, model: e.model ?? e.parentModel }));
   on('fs.write', () => ({ value: undefined }));
@@ -385,10 +405,11 @@ test('child steps retain a model switch while accounting is off', { options }, a
   expect(state.usage.entries.find((entry: any) => entry.agent === 'on-child').before_user_switch).toBe(false);
 });
 
+for (const [label, usage] of [['missing', undefined], ['empty', {}]] as const) {
 for (const agentId of [undefined, 'child-without-usage']) {
-  test(`missing ${agentId ? 'child' : 'main'} usage keeps the estimate hidden after later flushes`, { options }, async ($, on) => {
+  test(`${label} ${agentId ? 'child' : 'main'} usage keeps the estimate hidden after later flushes`, { options }, async ($, on) => {
     const { state, clock, row } = await savingsRow($, on);
-    state.responseUsage = undefined;
+    state.responseUsage = usage;
     await $.turn.step({ turnId: 'missing', index: 0, messageCount: 1, model: 'claude-sonnet-4-6', agentId }).next();
     await clock.advance(1);
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
@@ -407,6 +428,7 @@ for (const agentId of [undefined, 'child-without-usage']) {
     await clock.advance(1000);
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
   });
+}
 }
 
 test('an incomplete saved snapshot remains hidden after module initialization', { options }, async ($, on) => {
@@ -1039,6 +1061,8 @@ test('cache-write totals survive a split-only response and reload', { options },
 });
 
 for (const [label, usage] of [
+  ['empty', {}],
+  ['empty cache', { cache_creation: {} }],
   ['fraction', { input_tokens: 0.5, output_tokens: 10 }],
   ['negative', { input_tokens: 7, output_tokens: -1 }],
   ['infinite', { input_tokens: 7, cache_creation_input_tokens: Infinity }],
@@ -1073,3 +1097,78 @@ for (const [label, usage] of [
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
   });
 }
+
+
+const autoModels = [
+  { model: 'claude-opus-4-8', label: 'Opus', autoModel: 'ug-auto-opus' },
+  { model: 'claude-sonnet-4-6', label: 'Sonnet', autoModel: 'ug-auto-sonnet' },
+];
+const autoPicker = {
+  model: autoModels[0].autoModel, mainModel: autoModels[0].model,
+  storeKey: 'auto-savings-main', description: 'Auto', models: autoModels,
+};
+
+for (const staticCatalog of [false, true]) {
+  const launchOptions = {
+    ...options, ENABLE_SMART_ROUTER_AUTO_MODE: '1',
+    autoPicker: JSON.stringify({ ...autoPicker, ...(staticCatalog ? { staticModel: autoPicker.model, preferSaved: true } : {}) }),
+  };
+  test('Auto savings prices the real ' + (staticCatalog ? 'saved static variant' : 'per-model alias'), { options: launchOptions }, async ($, on) => {
+    const expected = autoModels[1].model;
+    const selected = staticCatalog ? autoModels[0].autoModel : autoModels[1].autoModel;
+    const { state, clock } = await savingsRow($, on, {
+      usageFile: 'missing', launchOptions, selectedModel: selected, savedMainModel: expected,
+    });
+    await $.prompt.submit({ text: 'Inspect the parser.' });
+    await $.turn.step({ turnId: 'main', index: 0, messageCount: 1, model: selected }).next();
+    expect(state.requestModel).toBe(expected);
+    state.routeModel = 'claude-haiku-4-5';
+    const child = await spawnChild($, 'auto-child', selected);
+    await $.turn.step({ turnId: 'child', index: 0, messageCount: 1, model: child.model, agentId: child.agentId }).next();
+    await $.turn.complete({ answer: 'done', isAborted: false });
+    await clock.advance(1);
+    expect(state.usage.start_model).toBe(expected);
+    expect(state.usage.first_main_model).toBe(expected);
+    const recorded = state.usage.entries.find((entry: any) => entry.agent === child.agentId);
+    expect(recorded.baseline).toBe(expected);
+    expect(recorded.served).toBe('claude-haiku-4-5');
+    expect(recorded.routed).toBe(true);
+    expect(JSON.stringify(state.usage)).not.toContain('ug-auto-');
+  });
+}
+
+const staticSavingsOptions = {
+  ...options, ENABLE_SMART_ROUTER_AUTO_MODE: '1',
+  autoPicker: JSON.stringify({ ...autoPicker, staticModel: autoPicker.model }),
+};
+test('saving a static Auto model away and back retains the intervening switch', { options: staticSavingsOptions }, async ($, on) => {
+  const { state, clock } = await savingsRow($, on, {
+    usageFile: 'missing', launchOptions: staticSavingsOptions, selectedModel: autoPicker.model,
+  });
+  await $.turn.step({ turnId: 'main', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.user_switched).toBe(false);
+  for (const model of [autoModels[1].model, autoModels[0].model]) {
+    await $.command.run({ command: 'auto', args: '' });
+    const chooser = await $.ui.mount({
+      plugin: 'ug-smart-router', component: 'Pane', requestId: 'auto-models', surface: 'terminal',
+      props: { title: 'Auto mode: Choose your main model', isFocused: true, bodyColumns: 80, placement: 'inline', scroll: { offset: 0, bodyRows: 8 }, view: {} },
+    });
+    const select = await chooser.find({ type: 'Select' });
+    await chooser.select({ key: select.props.key, value: model });
+    await chooser.unmount();
+    await clock.advance(1);
+    expect(state.selectedModel).toBe(autoPicker.model);
+    expect(state.usage.main_model).toBe(model);
+  }
+  expect(state.usage.user_switched).toBe(true);
+  state.routeModel = 'claude-haiku-4-5';
+  const child = await spawnChild($, 'after-auto-switch', state.selectedModel);
+  await $.turn.step({ turnId: 'child', index: 0, messageCount: 1, model: child.model, agentId: child.agentId }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  const recorded = state.usage.entries.find((entry: any) => entry.agent === child.agentId);
+  expect(recorded.baseline).toBe(autoModels[0].model);
+  expect(recorded.before_user_switch).toBe(false);
+});

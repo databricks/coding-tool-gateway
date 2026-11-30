@@ -41,7 +41,7 @@ def ensure_parent_dir(path: Path) -> None:
         raise RuntimeError(f"Failed to create directory for {path}") from exc
 
 
-def atomic_write_json(path: Path, payload: object) -> None:
+def atomic_write_json(path: Path, payload: object, *, create_parent: bool = True) -> None:
     """Write ``payload`` as indented JSON to ``path`` atomically (temp file + ``os.replace``).
 
     The temp file is created in the destination directory and renamed into place, so a crash, a
@@ -49,7 +49,8 @@ def atomic_write_json(path: Path, payload: object) -> None:
     ``write_json_file`` it does not honor dry-run, so callers that should be skipped under dry-run
     must guard the call themselves.
     """
-    ensure_parent_dir(path)
+    if create_parent:
+        ensure_parent_dir(path)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

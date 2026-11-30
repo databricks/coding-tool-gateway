@@ -1,7 +1,7 @@
 """Per-token model prices and the cost of coding-agent token usage.
 
 The launcher fetches rates from the AI Gateway's endpoint-rates API (``prices_from_endpoint_rates``)
-and caches them per workspace (``price_cache_path``) for the savings pricer to read; this module
+and keeps a launch-specific cache (``price_cache_path``) for the savings pricer to read; this module
 defines that cache and the arithmetic. A token class with no rate makes a response unpriceable, and
 the pricer drops the estimate rather than undercount it. The API returns per-million-token
 dollar rates for input, output, and cache tokens (5-minute and 1-hour writes, and reads), which the
@@ -226,11 +226,15 @@ def prices_from_endpoint_rates(rates: Iterable[object]) -> dict[str, ModelPrice]
     return prices
 
 
-def price_cache_path(app_dir: Path, workspace: str) -> Path:
-    """Cache for a full workspace key (including its id on a shared host)."""
-    host = workspace.strip().lower().removeprefix("https://").rstrip("/")
-    digest = hashlib.sha256(host.encode("utf-8")).hexdigest()[:16]
-    return app_dir / f"model-prices-{digest}.json"
+def workspace_digest(workspace: str) -> str:
+    """Keep workspace selectors distinct without putting the host in filenames."""
+    key = workspace.strip().lower().removeprefix("https://").rstrip("/")
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
+def price_cache_path(directory: Path, workspace: str) -> Path:
+    """Rates for a full workspace key within the caller's cache directory."""
+    return directory / f"model-prices-{workspace_digest(workspace)}.json"
 
 
 def write_price_cache(
@@ -239,13 +243,15 @@ def write_price_cache(
     *,
     refreshed_models: Iterable[str] = (),
     now: float | None = None,
+    create_parent: bool = True,
 ) -> None:
-    """Replace successfully refreshed models while preserving other launches' fresh rates.
+    """Replace successfully refreshed models while preserving other models' fresh rates.
 
     Models requested but absent from ``prices`` are no longer priceable. Their old rates must
     be removed, including when the refresh returned no USD rates at all.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if create_parent:
+        path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_name(f"{path.name}.lock").open("a") as lock:
         acquire_exclusive_file_lock(lock, timeout=5)
         try:

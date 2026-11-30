@@ -132,7 +132,7 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
 
 def test_native_options_are_launch_local(native_binary, tmp_path):
     env = {
-        "SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_SAVINGS_V0,
+        "SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
         "SMART_ROUTER_NAME": 'custom "quoted" λ',
     }
     savings_options = _savings_options(tmp_path / "a")
@@ -369,9 +369,10 @@ def test_savings_clear_uses_a_new_native_session(native_binary, tmp_path):
     assert after["incomplete_usage"] is False
 
 
+@pytest.mark.parametrize("round_trip", [False, True], ids=["direct", "round_trip"])
 @pytest.mark.parametrize("accounting_off", [False, True])
 def test_savings_baseline_survives_routed_replay_and_later_model_change(
-    native_binary, tmp_path, request, accounting_off
+    native_binary, tmp_path, request, accounting_off, round_trip
 ):
     """Exercise the native block/model/replay sequence used by the PTY, then a user switch."""
     root = tmp_path / "session"
@@ -464,12 +465,15 @@ def test_savings_baseline_survives_routed_replay_and_later_model_change(
                 )
                 assert toggle.returncode == 0, toggle.stderr
             session.send(f"/model {model}")
+            if round_trip and model == "haiku":
+                session.send("/model sonnet")
             assert session.send(f"Now reply with {answer}.")["result"] == answer
         recorded = _recorded_usage(
             Path(options["savings_usage_dir"]), 2, output_tokens=16 if accounting_off else 12
         )
 
-    expected_models = [routed, later, routed] if accounting_off else [routed, later]
+    second_model = routed if round_trip else later
+    expected_models = [routed, second_model, routed] if accounting_off else [routed, second_model]
     assert [request["model"] for request in requests] == expected_models
     assert first["start_model"] == recorded["start_model"] == selected
     assert recorded["first_main_model"] == routed
@@ -480,7 +484,7 @@ def test_savings_baseline_survives_routed_replay_and_later_model_change(
     assert earlier["before_user_switch"] is True
     assert earlier["baseline"] == selected
     current = next(entry for entry in recorded["entries"] if not entry["before_user_switch"])
-    assert current["served"] == current["baseline"] == (routed if accounting_off else later)
+    assert current["served"] == current["baseline"] == (routed if accounting_off else second_model)
 
 
 def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
