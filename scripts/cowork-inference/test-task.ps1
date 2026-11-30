@@ -1,6 +1,7 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('file', 'skill', 'mcp')][string]$Capability,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][ValidateSet('file', 'skill', 'mcp', 'routing')][string]$Capability,
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$RoutingDisabled
 )
 
 $ErrorActionPreference = 'Stop'
@@ -218,7 +219,7 @@ try {
         & $python "$PSScriptRoot/desktop-policy.py" apply $profilePath $policyBackup
         if ($LASTEXITCODE -ne 0) { throw 'Could not restrict native web search for the MCP task' }
     }
-    $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence
+    $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence -RoutingEnabled (-not $RoutingDisabled)
     $task.startedAfter = $started.ToUniversalTime().ToString('o')
     $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
     Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' | Out-Null
@@ -248,7 +249,7 @@ try {
     $report.model = $configuration.targetModel
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     Save-UI 'new-task'
-    if ($task.capability -eq 'file') { Select-Folder }
+    if ($task.capability -in @('file', 'routing')) { Select-Folder }
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     $valuePattern = $null
     if ($editor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
@@ -271,7 +272,7 @@ try {
     $toolPermissionLabels = @('Allow once', 'Allow for this task', 'Allow for this chat', 'Always allow')
     do {
         Start-Sleep -Seconds 3
-        if ($task.capability -eq 'mcp') {
+        if ($task.capability -in @('mcp', 'routing')) {
             $allow = Find-Control -Names $toolPermissionLabels
             if ($allow) {
                 $report.toolPermission = $allow.Current.Name
@@ -324,6 +325,16 @@ try {
             $text = Get-Content $report.session.transcript -Raw
             Protect-DiagnosticText $text | Set-Content (Join-Path $evidence 'session.jsonl')
         } catch { $report.captureError = $_.Exception.Message }
+    }
+    if ($Capability -eq 'routing') {
+        $index = 0
+        foreach ($transcript in $report.session.childTranscripts) {
+            try {
+                $text = Get-Content -LiteralPath $transcript -Raw
+                Protect-DiagnosticText $text | Set-Content (Join-Path $evidence "child-$index.jsonl")
+                $index++
+            } catch { $report.captureError = $_.Exception.Message }
+        }
     }
     if ($Capability -eq 'mcp') {
         # Desktop's own logs show whether it started each connector; MSIX may virtualize AppData.

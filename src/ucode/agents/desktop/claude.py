@@ -261,7 +261,7 @@ def _workspace_selectors(profile: Mapping[str, object]) -> dict[str, object]:
 
 
 @contextmanager
-def desktop_mcp_configuration(workspace: str, mcp_config: dict) -> Iterator[None]:
+def desktop_mcp_configuration(workspace: str, mcp_config: dict) -> Iterator[dict | None]:
     """Keep native connector registration consistent with a Cowork plugin update."""
     paths = _resolve_paths(state_path=None, initialize=False)
     profile_path = paths.directory / f"{PROFILE_ID}.json"
@@ -272,7 +272,7 @@ def desktop_mcp_configuration(workspace: str, mcp_config: dict) -> Iterator[None
                 raise ClaudeDesktopUnavailableError(
                     "Configure the Unity Gateway Claude Desktop profile before adding connectors."
                 )
-            yield
+            yield None
             return
         profile = desktop_config.parse_object(before, profile_path, "Claude Desktop profile")
         expected_selectors = {
@@ -291,7 +291,7 @@ def desktop_mcp_configuration(workspace: str, mcp_config: dict) -> Iterator[None
         after = _serialize_json(profile, before)
         desktop_config.write_configuration([(profile_path, before, after, 0o600)])
         try:
-            yield
+            yield profile
         except Exception:
             desktop_config.write_configuration([(profile_path, after, before, 0o600)])
             raise

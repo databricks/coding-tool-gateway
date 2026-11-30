@@ -1,0 +1,301 @@
+"""Component coverage for Cowork's real hook, generator and routing transport."""
+
+import copy
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from typer.testing import CliRunner
+
+from ucode import cli, config_io, state
+from ucode.agents.desktop import claude as desktop
+from ucode.agents.desktop import cowork, cowork_routing
+from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
+from ucode.smart_routing import claude_routing, routing, session_log
+from ucode.workspace import activate_state
+
+WORKSPACE = "https://workspace.example"
+HAIKU = "system.ai.claude-haiku-4-5"
+SONNET = "system.ai.claude-sonnet-4-6"
+
+
+@pytest.fixture
+def configured(monkeypatch):
+    saved = {
+        "workspace": WORKSPACE,
+        "profile": "chosen",
+        cowork_routing.ENABLED_STATE_KEY: True,
+    }
+    state.save_state(saved)
+    config = cowork_routing.configuration(
+        saved,
+        {"inferenceModels": [{"name": HAIKU}, {"name": SONNET}]},
+    )
+    # Databricks authentication is external; the actual hook and router transport run below.
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", lambda *a: "test-token")
+    return config
+
+
+def spawn(**changes):
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "session_id": "session",
+        "tool_use_id": "spawn-1",
+        "tool_name": "Agent",
+        "tool_input": {
+            "subagent_type": "general-purpose",
+            "description": "Read a file",
+            "prompt": "Read report.txt and return its value.",
+            "run_in_background": True,
+            "model": "haiku",
+        },
+    }
+    payload.update(changes)
+    return payload
+
+
+def transport(selected=SONNET, *, status=200, body=None):
+    requests = []
+
+    def open_request(request, **kwargs):
+        requests.append((request, kwargs))
+        if status != 200:
+            import urllib.error
+
+            raise urllib.error.HTTPError(request.full_url, status, "error", {}, None)
+        response = (
+            body
+            if body is not None
+            else {"route_selection": [{"route_option": {"model": selected, "harness": "claude"}}]}
+        )
+        response_obj = SimpleNamespace(status=200, read=lambda: json.dumps(response).encode())
+        return _Response(response_obj)
+
+    return open_request, requests
+
+
+class _Response:
+    def __init__(self, response):
+        self.response = response
+
+    def __enter__(self):
+        return self.response
+
+    def __exit__(self, *args):
+        return False
+
+
+def test_hook_routes_preserves_assignment_and_records_model(configured):
+    payload = spawn()
+    original = copy.deepcopy(payload)
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        output = cowork_routing.hook_output(payload, configured)
+
+    updated = output["hookSpecificOutput"]["updatedInput"]
+    assert updated == {
+        **{key: value for key, value in original["tool_input"].items() if key != "model"},
+        "subagent_type": f"ug:{claude_routing.routed_agent_slug(SONNET)}",
+    }
+    assert payload == original
+    assert "permissionDecision" not in output["hookSpecificOutput"]
+    request, options = requests[0]
+    body = json.loads(request.data)
+    assert body["task"] == {"prompt": original["tool_input"]["prompt"]}
+    assert body["route_options"] == [
+        {"model": model, "harness": "claude"} for model in (HAIKU, SONNET)
+    ]
+    assert options["timeout"] == cowork_routing.ROUTE_TIMEOUT_SECONDS
+    assert request.get_header("X-claude-code-session-id") == "session"
+    records = session_log.read_decisions("cowork", "session")
+    assert records[0]["selected_model"] == SONNET
+    assert records[0]["tool_use_id"] == "spawn-1"
+
+
+@pytest.mark.parametrize("tool", ["Agent", "Task"])
+@pytest.mark.parametrize("selected", [HAIKU, SONNET])
+def test_selects_generated_agent_for_each_candidate(configured, tmp_path, selected, tool):
+    cowork_routing.write_plugin(tmp_path, configured, None)
+    opener, _ = transport(selected)
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        output = cowork_routing.hook_output(spawn(tool_name=tool), configured)
+    agent = output["hookSpecificOutput"]["updatedInput"]["subagent_type"].split(":", 1)[1]
+    assert f"model: {json.dumps(selected)}" in (tmp_path / "agents" / f"{agent}.md").read_text()
+
+
+@pytest.mark.parametrize("agent_type", ["Explore", "Plan", "foreign:custom"])
+def test_preserves_specialized_agents_without_auth_or_routing(configured, agent_type, monkeypatch):
+    payload = spawn()
+    payload["tool_input"]["subagent_type"] = agent_type
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *a: pytest.fail("unexpected auth")
+    )
+    assert cowork_routing.hook_output(payload, configured) == {}
+
+
+@pytest.mark.parametrize("field", ["resume"])
+def test_preserves_resumed_agents(configured, field, monkeypatch):
+    payload = spawn()
+    payload["tool_input"][field] = "existing-agent"
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *a: pytest.fail("unexpected auth")
+    )
+    assert cowork_routing.hook_output(payload, configured) == {}
+
+
+def test_off_immediately_stops_cached_hooks(configured, monkeypatch):
+    saved = state.load_state()
+    saved[cowork_routing.ENABLED_STATE_KEY] = False
+    state.save_state(saved)
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *a: pytest.fail("unexpected auth")
+    )
+    assert cowork_routing.hook_output(spawn(), configured) == {}
+
+
+@pytest.mark.parametrize("task", ["", "  ", None, "gAAAAA" + "x" * 40])
+def test_missing_plaintext_assignment_does_not_authenticate(configured, monkeypatch, task):
+    payload = spawn()
+    payload["tool_input"] = {"subagent_type": "general-purpose", "prompt": task}
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *a: pytest.fail("unexpected auth")
+    )
+    assert cowork_routing.hook_output(payload, configured) == {}
+
+
+@pytest.mark.parametrize("failure", ["http", "unoffered", "malformed"])
+def test_router_failures_preserve_original_spawn(configured, failure):
+    opener, _ = transport(
+        selected="system.ai.gpt-5-6" if failure == "unoffered" else SONNET,
+        status=503 if failure == "http" else 200,
+        body={} if failure == "malformed" else None,
+    )
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        assert cowork_routing.hook_output(spawn(), configured) == {}
+    assert session_log.read_decisions("cowork", "session") == []
+
+
+def test_auth_failure_and_missing_config_fail_open(configured, tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(configured))
+
+    def unavailable(*args):
+        raise RuntimeError("credentials unavailable")
+
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", unavailable)
+    assert cowork_routing.run_hook(spawn(), path, WORKSPACE) == {}
+    assert cowork_routing.run_hook(spawn(), tmp_path / "missing.json", WORKSPACE) == {}
+    assert cowork_routing.run_hook(spawn(), path, "https://other.example") == {}
+
+
+def test_session_validation_disables_unsupported_models(configured, monkeypatch):
+    from ucode.smart_routing import route_validation
+
+    monkeypatch.setattr(
+        route_validation,
+        "_http_post_json",
+        lambda *a, **k: ({"is_supported": False}, None),
+    )
+    assert cowork_routing.hook_output(spawn(), configured) == {}
+    # The cached disabled verdict persists for the session.
+    monkeypatch.setattr(
+        route_validation, "_http_post_json", lambda *a, **k: pytest.fail("validated twice")
+    )
+    assert cowork_routing.hook_output(spawn(), configured) == {}
+
+
+def test_routes_with_provider_schema_and_workspace_context(configured):
+    configured["workspace_id"] = "111"
+    saved = state.load_state()
+    saved["workspace_id"] = "111"
+    state.save_state(saved)
+    activate_state(saved)
+    configured["headers"] = {
+        MODEL_PROVIDER_SERVICE_HEADER: "main.models.provider",
+        MODEL_SERVICE_PARENT_SCHEMA_HEADER: "main.models",
+    }
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        assert cowork_routing.hook_output(spawn(), configured)
+    request = requests[0][0]
+    assert request.get_header(MODEL_PROVIDER_SERVICE_HEADER.capitalize()) == "main.models.provider"
+    assert request.get_header(MODEL_SERVICE_PARENT_SCHEMA_HEADER.capitalize()) == "main.models"
+    assert request.get_header("X-databricks-workspace-id") == "111"
+
+
+def test_config_uses_profile_models_without_persisting_auth(configured):
+    saved = state.load_state()
+    profile = {
+        "inferenceModels": [
+            {"name": SONNET},
+            {"name": "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash"},
+            {"name": HAIKU},
+            {"name": SONNET},
+        ],
+        "inferenceCustomHeaders": {
+            MODEL_PROVIDER_SERVICE_HEADER: "main.models.provider",
+            "Authorization": "private-value",
+        },
+    }
+    config = cowork_routing.configuration(saved, profile)
+    assert config["models"] == [SONNET, HAIKU]
+    assert config["headers"] == {MODEL_PROVIDER_SERVICE_HEADER: "main.models.provider"}
+    assert "private-value" not in json.dumps(config)
+
+
+def test_plugin_keeps_connector_hooks(configured, tmp_path):
+    hooks = {"hooks": {"SessionStart": [{"hooks": [{"command": "connector"}]}]}}
+    cowork._write_marketplace(
+        tmp_path, tmp_path / "plugins/ug", [], [], hooks, routing_config=configured
+    )
+    root = tmp_path / "plugins/ug"
+    generated = json.loads((root / "hooks/hooks.json").read_text())
+    assert generated["hooks"]["SessionStart"][0] == hooks["hooks"]["SessionStart"][0]
+    assert generated["hooks"]["PreToolUse"][0]["matcher"] == "^(Agent|Task)$"
+    assert json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())["models"] == [
+        HAIKU,
+        SONNET,
+    ]
+    # Reconfiguration without routing removes every generated routing artifact.
+    cowork._write_marketplace(tmp_path, root, [], [], None)
+    assert not (root / "agents").exists()
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+
+
+def test_routing_only_plugin_and_cli_controls(configured, tmp_path, monkeypatch):
+    directory = tmp_path / "desktop/configLibrary"
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
+    desktop.configure_claude_desktop(
+        model_ids=[HAIKU, SONNET],
+        base_url=WORKSPACE + "/ai-gateway/anthropic",
+        helper_command="/absolute/python",
+        helper_args=["helper"],
+    )
+    account = tmp_path / "desktop/local-agent-mode-sessions/account/org"
+    account.mkdir(parents=True)
+    monkeypatch.setattr(cowork, "_cowork_sessions_root_exists", lambda: True)
+    monkeypatch.setattr(cowork, "discover_cowork_root", lambda: account)
+    monkeypatch.setattr(cowork, "_install_plugin", lambda *args: None)
+    monkeypatch.setattr(cli, "load_managed_mcp_servers", lambda *args: [])
+    monkeypatch.setattr(cowork, "_workspace_skill_records", lambda *args: [])
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
+    assert result.exit_code == 0, result.output
+    root = config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
+    assert len(list((root / "agents").glob("*.md"))) == 2
+    result = runner.invoke(cli.app, ["cowork-smart-routing", "off"])
+    assert result.exit_code == 0, result.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+    assert not (root / "agents").exists()
+
+
+def test_hook_cli_outputs_only_json_on_invalid_input(tmp_path):
+    result = CliRunner().invoke(
+        cli.app,
+        ["cowork-router-hook", "--host", WORKSPACE, "--config", str(tmp_path / "missing")],
+        input="{}",
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {}

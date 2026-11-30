@@ -349,6 +349,36 @@ in Cowork scope; Claude Code's existing configuration is unchanged.
 
 ## Models and authentication
 
+### Smart Routing in Cowork
+
+After configuring Claude Desktop and starting Cowork once, run:
+
+```bash
+ug cowork-smart-routing on
+```
+
+Quit and reopen Desktop to load the updated plugin. Smart Routing is off by default
+and saved per workspace. It selects a Claude model for each fresh general-purpose
+subagent using the existing Unity Gateway router; the parent keeps its selected
+model. Candidates come from the configured Desktop profile, preserving its model
+source and allowlist. GPT/OSS candidates are excluded while native Desktop execution
+remains unsupported. Specialized and resumed agents keep their existing behavior.
+
+Use `ug cowork-smart-routing status` to check the saved setting, and
+`ug cowork-smart-routing off` to stop routing. Existing hooks check that saved setting,
+so turning it off stops new routing decisions immediately. Restart Desktop afterward
+to remove the routing agents from its loaded plugin. Reconfiguration refreshes the
+generated agents alongside the workspace's existing skills and connectors.
+
+Routing failures preserve normal delegation. Startup validates the configured
+candidate list; an unsupported list or failed validation disables routing for that
+session. Decision logs live in `~/.ucode/smart-router/sessions/cowork-<session>.jsonl`.
+This initial integration uses the user marketplace plugin; organization-plugin/MDM
+delivery is not supported by this command. Native macOS routing validation remains
+outstanding; Windows CI exercises routing and a disabled control through the real app.
+
+### Model inventory
+
 UG uses an admin's static model list when supplied. Otherwise it obtains the
 Anthropic-compatible gateway catalog, scoped to the same provider service or
 Unity Catalog location when applicable. Desktop omits non-Claude Databricks-hosted models
