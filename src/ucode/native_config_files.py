@@ -1,17 +1,15 @@
 """Resolve native settings files before building a managed installation.
 
-Published configurations reference Workspace files read through the CAC API as the configuring principal.
+Published configurations reference Workspace files downloaded directly as the configuring principal.
 Draft previews read local files relative to the draft, without authenticating to a workspace.
 """
 
 from __future__ import annotations
 
-import base64
 import copy
 import json
 import tomllib
 from pathlib import Path
-from urllib.parse import quote
 
 from ucode.workspace import workspace_headers
 
@@ -97,16 +95,6 @@ def resolve_native_config_files(
                         data = stream.read(MAX_NATIVE_CONFIG_FILE_BYTES + 1)
                 else:
                     validate_workspace_file_path(path)
-                    name = manifest.get("name")
-                    if (
-                        not isinstance(name, str)
-                        or not name.startswith("coding-agent-configs/")
-                        or len(name.split("/")) != 2
-                        or name.split("/")[1] in ("", ".", "..")
-                    ):
-                        raise ValueError(
-                            "published file references require a coding agent configuration name"
-                        )
                     if client is None:
                         if token is None:
                             raise OSError("workspace credentials are required to read native files")
@@ -124,29 +112,12 @@ def resolve_native_config_files(
                     from databricks.sdk.errors import DatabricksError
 
                     try:
-                        api_role = {
-                            "managed_settings_json": "CODING_AGENT_NATIVE_FILE_ROLE_CLAUDE_MANAGED_SETTINGS_JSON",
-                            "config_toml": "CODING_AGENT_NATIVE_FILE_ROLE_CODEX_CONFIG_TOML",
-                            "requirements_toml": "CODING_AGENT_NATIVE_FILE_ROLE_CODEX_REQUIREMENTS_TOML",
-                        }[reference]
-                        response = client.api_client.do(
-                            "GET",
-                            f"/api/ai-gateway/v2/coding-agent-configs/{quote(name.split('/')[1], safe='')}"
-                            f"/native-files/{api_role}",
-                            headers=workspace_headers(workspace),
-                        )
-                        if not isinstance(response, dict):
-                            raise ValueError("CAC file download returned an invalid response")
-                        content = response.get("content")
-                        if not isinstance(content, str):
-                            raise ValueError("CAC file download returned no content")
-                        if len(content) > ((MAX_NATIVE_CONFIG_FILE_BYTES + 2) // 3) * 4:
-                            raise ValueError(f"file exceeds {MAX_NATIVE_CONFIG_FILE_BYTES} bytes")
-                        data = base64.b64decode(content, validate=True)
-                        if response.get("path") != path:
-                            raise OSError(
-                                "The published native file reference changed. Run configure again."
-                            )
+                        from databricks.sdk.service.workspace import ExportFormat
+
+                        with client.workspace.download(
+                            path.removeprefix("/Workspace"), format=ExportFormat.AUTO
+                        ) as stream:
+                            data = stream.read(MAX_NATIVE_CONFIG_FILE_BYTES + 1)
                     except DatabricksError as exc:
                         raise OSError(str(exc)) from exc
                     except OSError as exc:

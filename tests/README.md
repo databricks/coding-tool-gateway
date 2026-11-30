@@ -2184,7 +2184,7 @@ the live validate request that turning routing on sends (HTTP 200, `is_supported
 checks the live startup request for both agents. These component tests
 do not establish live Gateway or classifier compatibility.
 
-`test_native_config_files.py` covers local JSON/TOML preview inputs, canonical Volume references,
-caller-authorized SDK downloads, same-path refresh, source conflicts, bounded reads and parsing
+`test_native_config_files.py` covers local JSON/TOML preview inputs, canonical Workspace references,
+caller-authorized direct Workspace SDK downloads, same-path refresh, source conflicts, bounded reads and parsing
 failures. `test_workspace_selection.py` covers workspace selector headers on the download client.
-These component tests do not establish live Volume permissions or agent inference.
+These component tests do not establish live Workspace permissions or agent inference.

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import base64
 import copy
+import io
 from types import SimpleNamespace
 
 import pytest
@@ -29,7 +29,7 @@ def _remote(monkeypatch, download):
         "databricks.sdk.WorkspaceClient",
         lambda **kwargs: SimpleNamespace(
             config=SimpleNamespace(workspace_id="stale"),
-            api_client=SimpleNamespace(do=lambda method, url, **kwargs: download()),
+            workspace=SimpleNamespace(download=lambda path, **kwargs: io.BytesIO(download())),
         ),
     )
 
@@ -87,7 +87,7 @@ def test_remote_files_are_refetched_at_the_same_path(monkeypatch):
     responses = iter([b'{"cleanupPeriodDays": 14}', b'{"cleanupPeriodDays": 7}'])
 
     def download():
-        return {"path": WORKSPACE_FILE, "content": base64.b64encode(next(responses)).decode()}
+        return next(responses)
 
     _remote(monkeypatch, download)
     manifest = _manifest(managed_settings_json=WORKSPACE_FILE)
@@ -166,8 +166,7 @@ def test_local_file_size_is_bounded(tmp_path):
 
 
 def test_remote_size_is_bounded(monkeypatch):
-    content = base64.b64encode(b" " * (files.MAX_NATIVE_CONFIG_FILE_BYTES + 1)).decode()
-    _remote(monkeypatch, lambda: {"path": WORKSPACE_FILE, "content": content})
+    _remote(monkeypatch, lambda: b" " * (files.MAX_NATIVE_CONFIG_FILE_BYTES + 1))
     with pytest.raises(ValueError, match="exceeds"):
         _resolve(_manifest(managed_settings_json=WORKSPACE_FILE), token="test-token")
 
@@ -211,86 +210,57 @@ def test_inline_settings_and_a_different_file_role_can_coexist(tmp_path):
     }
 
 
-@pytest.mark.parametrize("response", [{}, [], {"content": None}, {"content": "invalid base64!"}])
-def test_invalid_download_response_preserves_the_manifest(monkeypatch, response):
-    _remote(monkeypatch, lambda: response)
-    manifest = _manifest(managed_settings_json=WORKSPACE_FILE)
-    before = copy.deepcopy(manifest)
-    with pytest.raises(ValueError):
-        _resolve(manifest, token="test-token")
-    assert manifest == before
-
-
-def test_published_files_require_a_config_name(monkeypatch):
-    _remote(monkeypatch, lambda: pytest.fail("nameless config downloaded a file"))
+def test_published_file_download_uses_its_path_without_a_config_name(monkeypatch):
+    _remote(monkeypatch, lambda: b'{"language":"French"}')
     manifest = _manifest(managed_settings_json=WORKSPACE_FILE)
     del manifest["name"]
-    with pytest.raises(ValueError, match="configuration name"):
-        _resolve(manifest, token="test-token")
+    result = _resolve(manifest, token="test-token")
+    assert result["enabled_agents"]["claude"]["claude_code"]["managed_settings"] == {
+        "language": "French"
+    }
 
 
 @pytest.mark.parametrize(
-    "tool,reference,role,content,expected",
+    "tool,reference,content,expected",
     [
-        (
-            "claude",
-            "managed_settings_json",
-            "CODING_AGENT_NATIVE_FILE_ROLE_CLAUDE_MANAGED_SETTINGS_JSON",
-            b'{"language":"French"}',
-            {"language": "French"},
-        ),
-        (
-            "codex",
-            "config_toml",
-            "CODING_AGENT_NATIVE_FILE_ROLE_CODEX_CONFIG_TOML",
-            b'file_opener = "none"',
-            {"file_opener": "none"},
-        ),
+        ("claude", "managed_settings_json", b'{"language":"French"}', {"language": "French"}),
+        ("codex", "config_toml", b'file_opener = "none"', {"file_opener": "none"}),
         (
             "codex",
             "requirements_toml",
-            "CODING_AGENT_NATIVE_FILE_ROLE_CODEX_REQUIREMENTS_TOML",
             b'allowed_sandbox_modes = ["read-only"]',
             {"allowed_sandbox_modes": ["read-only"]},
         ),
     ],
 )
-def test_download_is_scoped_to_the_published_config_and_role(
-    monkeypatch, tool, reference, role, content, expected
+def test_download_uses_workspace_sdk_with_bounded_closed_stream(
+    monkeypatch, tool, reference, content, expected
 ):
+    from databricks.sdk.service.workspace import ExportFormat
+
     requests = []
 
-    def request(method, url, **kwargs):
-        requests.append((method, url, kwargs))
-        return {"path": WORKSPACE_FILE, "content": base64.b64encode(content).decode()}
+    class DownloadStream(io.BytesIO):
+        def read(self, size=-1):
+            requests.append(size)
+            return super().read(size)
+
+    stream = DownloadStream(content)
+
+    def download(path, *, format):
+        assert path == WORKSPACE_FILE.removeprefix("/Workspace")
+        assert format == ExportFormat.AUTO
+        return stream
 
     monkeypatch.setattr(
         "databricks.sdk.WorkspaceClient",
         lambda **kwargs: SimpleNamespace(
-            config=SimpleNamespace(workspace_id=""), api_client=SimpleNamespace(do=request)
+            config=SimpleNamespace(workspace_id=""), workspace=SimpleNamespace(download=download)
         ),
     )
     result = _resolve(_manifest(tool, **{reference: WORKSPACE_FILE}), token="test-token")
     variant, roles = files._NATIVE_FILE_ROLES[tool]
     native_role = next(key for key, value in roles.items() if value == reference)
     assert result["enabled_agents"][tool][variant][native_role] == expected
-    assert requests[0][0:2] == (
-        "GET",
-        f"/api/ai-gateway/v2/coding-agent-configs/policy/native-files/{role}",
-    )
-
-
-@pytest.mark.parametrize("returned_path", [None, "/Workspace/replacement.json"])
-def test_changed_or_missing_source_path_stops_before_materializing(monkeypatch, returned_path):
-    _remote(
-        monkeypatch,
-        lambda: {
-            "path": returned_path,
-            "content": base64.b64encode(b'{"language":"French"}').decode(),
-        },
-    )
-    manifest = _manifest(managed_settings_json=WORKSPACE_FILE)
-    before = copy.deepcopy(manifest)
-    with pytest.raises(OSError, match="reference changed"):
-        _resolve(manifest, token="test-token")
-    assert manifest == before
+    assert requests == [files.MAX_NATIVE_CONFIG_FILE_BYTES + 1]
+    assert stream.closed

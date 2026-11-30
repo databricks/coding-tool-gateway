@@ -236,14 +236,11 @@ class TestHelperArgv:
             clients.append(kwargs)
             config = SimpleNamespace(workspace_id="stale-environment-value")
 
-            def request(method, path, **kwargs):
-                requests.append(kwargs["headers"])
-                return {
-                    "path": "/Workspace/Coding Agent Configuration/settings.json",
-                    "content": "eyJsYW5ndWFnZSI6ICJGcmVuY2gifQ==",
-                }
+            def download(path, **kwargs):
+                requests.append(config.workspace_id)
+                return io.BytesIO(b'{"language": "French"}')
 
-            return SimpleNamespace(config=config, api_client=SimpleNamespace(do=request))
+            return SimpleNamespace(config=config, workspace=SimpleNamespace(download=download))
 
         # The SDK transport is external; assert the resolver supplies the selected workspace.
         monkeypatch.setattr("databricks.sdk.WorkspaceClient", client)
@@ -263,7 +260,7 @@ class TestHelperArgv:
             token="test-token",
         )
         assert clients[0]["custom_headers"] == workspace_headers(SHARED)
-        assert requests[0].get("X-Databricks-Workspace-Id") == workspace_id
+        assert requests[0] == (workspace_id or "")
         assert result["enabled_agents"]["claude"]["claude_code"]["managed_settings"] == {
             "language": "French"
         }
