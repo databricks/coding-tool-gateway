@@ -2315,6 +2315,11 @@ home with the same installed binaries and recorded public CLI arguments.
 Definitive API errors and the client's exhausted retry limit fail the TUI wait
 immediately with the actual screen. A transient 429/503 while the client is still
 retrying is not treated as terminal; the suite adds no task retries of its own.
+Codex can show `Exceeded retry limit` for an inner HTTP attempt beneath its active native
+reconnect status. That detail remains nonterminal for 429/5xx responses while native recovery
+is in progress. Separate terminal failures and permanent errors still fail immediately;
+the original task deadline and completed-answer assertions remain in force.
+`../test_terminal_api_errors.py` covers this distinction offline, not live gateway recovery.
 
 ## Colima / Docker
 

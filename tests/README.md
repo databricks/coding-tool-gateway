@@ -1507,6 +1507,10 @@ forwarding, app-server initialization, and catalog fallback retain their origina
 and on/off coverage; preset-specific behavior there is not covered.
 `test_integration_evidence.py` checks native tool-result extraction for both agents,
 including collapsed-output records, and excludes user echoes and assistant claims.
+`test_terminal_api_errors.py` distinguishes Codex's active native reconnect from terminal
+retry exhaustion, including an exhausted inner HTTP attempt shown beneath the reconnect
+status. Permanent errors and separate terminal failures still fail. These offline checks
+do not establish recovery from live gateway rate limits; task completion remains required.
 
 Dedicated regression coverage is missing for root-only Smart Router Orchestrator activation,
 compaction, retained skills in ineligible sessions,
