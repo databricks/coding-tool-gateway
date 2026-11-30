@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import threading
 import time
 import uuid
@@ -462,11 +463,22 @@ async def _handle_tui(
         tasks = {a, b}
         if controller is not None:
             tasks.add(asyncio.create_task(read_tui()))
+        test_validation = (
+            asyncio.create_task(picker.watch_test_validation())
+            if picker is not None and os.environ.get("UG_TEST_AUTO_VALIDATION_DELAY_SECONDS")
+            else None
+        )
+        if test_validation is not None:
+            log(f"[TEST] watching delayed validation: {session_controls}")
+            test_validation.add_done_callback(tool_done)
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 task.result()
         finally:
+            if test_validation is not None:
+                test_validation.cancel()
+                await asyncio.gather(test_validation, return_exceptions=True)
             for task in tool_tasks:
                 task.cancel()
             await asyncio.gather(*tool_tasks, return_exceptions=True)

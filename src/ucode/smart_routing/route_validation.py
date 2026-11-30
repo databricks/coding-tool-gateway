@@ -8,6 +8,8 @@ is the flag-off answer from the endpoint, so it leaves routing on and records no
 from __future__ import annotations
 
 import contextvars
+import math
+import os
 import re
 import threading
 import time
@@ -166,6 +168,21 @@ def _check_route_options(
     body: dict[str, Any],
     provider: str | None,
 ) -> tuple[object, str | None]:
+    # Test branch only: exercise delayed client fallback without contacting Gateway validation.
+    if delay := os.environ.get("UG_TEST_AUTO_VALIDATION_DELAY_SECONDS"):
+        seconds = float(delay)
+        if not math.isfinite(seconds) or not 0 <= seconds <= 300:
+            raise ValueError("UG_TEST_AUTO_VALIDATION_DELAY_SECONDS must be between 0 and 300")
+        time.sleep(seconds)
+        return {
+            "is_supported": False,
+            "eligible_route_options": [],
+            "ineligible_route_options": [
+                {**option, "reason": "model_not_in_recipe"} for option in body["route_options"]
+            ],
+            "available_route_options": [],
+            "metadata": {"routing_unsupported_reason": "insufficient_eligible_options"},
+        }, None
     outcome: dict[str, Any] = {}
     # The probe shares this measurement, so its HTTP status labels it; a late probe only fills `outcome`.
     probe = threading.Thread(

@@ -32,6 +32,29 @@ const OPTIONS = {
 };
 const START = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
+for (const scenario of ['unsupported', 'manual', 'supported', 'failed', 'unset'] as const) {
+  test(`test-only delayed validation fallback: ${scenario}`, { options: { ...OPTIONS, startupValidation: '1' } }, async ($, on) => {
+    const session = staticCatalogSession($, on, DEFAULT_ALIAS);
+    captureSteps(on);
+    session.env.UG_TEST_AUTO_VALIDATION_DELAY_SECONDS = scenario === 'unset' ? undefined : '15';
+    const logs: string[] = [];
+    on('ui.log', ($, e) => { logs.push(e.text); return { value: undefined }; });
+    await $.session.start(START);
+    await session.clock.advance(scenario === 'unset' ? 1000 : 15000);
+    if (scenario === 'manual') session.setSelected(OTHER);
+    session.files['/session/env.validation.json'] = JSON.stringify({ routing_disabled: scenario !== 'supported', validation_failed: scenario === 'failed' });
+    await session.clock.advance(100);
+    expect(session.commands).toEqual(scenario === 'unsupported' ? [{ command: 'model', args: MAIN }] : []);
+    expect(session.selected()).toBe(scenario === 'unsupported' ? MAIN : scenario === 'manual' ? OTHER : DEFAULT_ALIAS);
+    expect(logs.filter(line => line.includes('UG_TEST_AUTO_FALLBACK')).length).toBe(scenario === 'unsupported' ? 2 : 0);
+    if (scenario === 'unsupported') {
+      session.setSelected(DEFAULT_ALIAS);
+      await step($, DEFAULT_ALIAS);
+      expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    }
+  });
+}
+
 // The engine answers everything the Auto flow reads; the native session model is
 // the static Auto row's alias, as a replacement picker's selected row resolves to.
 function staticCatalogSession($: any, on: On, initial: string, saved?: string, contextTokens = 0) {
@@ -77,7 +100,8 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     store[e.key] = e.value;
     return { value: undefined };
   });
-  on('fs.read', () => ({ value: '{}' }));
+  const files: Record<string, string> = {};
+  on('fs.read', ($, e) => ({ value: files[e.path] ?? '{}' }));
   on('process.run', ($, e) => {
     runs.push(e.argv);
     return { value: { exitCode: 0, stderr: '', stdout: '' } };
@@ -106,7 +130,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   on('session.start', () => ({ cwd: '/work' }));
   on('session.end', () => ({sessionId:'session'}));
   return {
-    env, writes, runs, opened, closed, toasts, store, commands, clock, chooser,
+    env, writes, runs, opened, closed, toasts, store, commands, clock, chooser, files,
     async picker() {
       return $.ui.mount({
         plugin:'ug-smart-router', component:'Pane', requestId:'auto-models', surface:'terminal',
