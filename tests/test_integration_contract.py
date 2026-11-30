@@ -420,6 +420,66 @@ def test_isolated_sessions_disable_antigravity_updates(tmp_path, monkeypatch):
     assert clean_environment(tmp_path)["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
 
 
+def test_claude_launch_smoke_does_not_inherit_repo_instructions(tmp_path, monkeypatch):
+    from tests import test_e2e
+    from ucode.agents import claude
+
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    (repository / "CLAUDE.md").write_text("repository instruction sentinel")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.chdir(repository)
+    monkeypatch.setattr(test_e2e, "_require_binary", lambda _name: None)
+    monkeypatch.setattr(claude, "write_tool_config", lambda *_args: None)
+    # A real child checks its working-directory ancestry; no live model or credentials are needed.
+    command = (
+        "from pathlib import Path; "
+        f"assert Path({str(repository)!r}) not in (Path.cwd(), *Path.cwd().parents); "
+        "print('isolated')"
+    )
+    monkeypatch.setattr(claude, "validate_cmd", lambda _binary: [sys.executable, "-c", command])
+    test_e2e.TestClaudeLaunch().test_launch_claude_per_model(
+        ("opus", "system.ai.claude-opus-5-5"),
+        scratch,
+        monkeypatch,
+        {},
+        "https://example.invalid",
+        "synthetic-token",
+    )
+
+
+def test_claude_gateway_cache_diagnostics_capture_missing_and_present_cache(tmp_path, monkeypatch):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    cache = session.home / ".claude/cache/gateway-models.json"
+    output = session.artifacts / "claude-gateway-cache-diagnostics.json"
+
+    session.record_claude_gateway_diagnostics(["model-a"])
+    missing = json.loads(output.read_text())
+    assert missing["path"] == str(cache)
+    assert missing["expected_ids"] == ["model-a"]
+    assert missing["contents"] is None
+    assert missing["mtime_ns"] is None
+
+    cache.parent.mkdir(parents=True)
+    cache.write_text('{"models": []}')
+    session.record_claude_gateway_diagnostics(["model-a"])
+    captured = json.loads(output.read_text())
+    assert captured["contents"] == '{"models": []}'
+    assert captured["mtime_ns"] == cache.stat().st_mtime_ns
+
+    secret = 'synthetic"credential\\with-escape'
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", secret)
+    cache.write_text(json.dumps({"models": [{"id": secret}]}))
+    session.record_claude_gateway_diagnostics(["model-a"])
+    contents = json.loads(output.read_text())["contents"]
+    assert json.loads(contents)["models"][0]["id"] == "<redacted>"
+    assert secret not in contents
+
+
 def test_isolated_sessions_capture_proxy_diagnostics(tmp_path, monkeypatch):
     monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "0")
     root, project = tmp_path / "session", tmp_path / "project"
@@ -644,7 +704,7 @@ def test_soft_fail_ci_is_non_blocking_on_both_platforms():
     assert "continue-on-error: true" in job
     assert "os: [ubuntu-22.04, windows-latest]" in job
     assert "runs-on: ${{ matrix.os }}" in job
-    assert "needs: [workspace, full, managed]" in job
+    assert "needs: [workspace, full, full-codex-windows, managed]" in job
     assert "!cancelled() && needs.workspace.result == 'success'" in job
     assert "fail-fast: false" in job
     assert "max-parallel: 1" in job
@@ -898,6 +958,29 @@ def test_smoke_and_full_journeys_run_every_agent_and_os_in_parallel():
     assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in jobs["full"]
     assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in jobs["full"]
     assert "E2E_ADMIN_SP_CLIENT_ID" not in jobs["full"]
+
+
+def test_full_codex_windows_queues_only_its_balanced_shards():
+    jobs = _integration_jobs()
+    job = jobs["full-codex-windows"]
+    assert "max-parallel: 2" in job
+    assert "fail-fast: false" in job
+    assert "concurrency:" not in job
+    assert "needs: workspace" in job
+    assert "continue-on-error:" not in job
+    assert "steps: *live-steps" in job
+    assert _ci_marker_expression(job, "codex") == _ci_marker_expression(jobs["full"], "codex")
+    full_legs = jobs["full"].split("          - os: ")[1:]
+    windows_codex = [
+        leg for leg in full_legs if leg.startswith("windows-latest\n            agent: codex\n")
+    ]
+    assert len(windows_codex) == 1
+    assert windows_codex[0].startswith(
+        "windows-latest\n            agent: codex\n            smart_routing: true\n"
+    )
+    for gate in ("cujs", "live-shard-times"):
+        needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs[gate]).group(1)
+        assert "full-codex-windows" in {name.strip() for name in needs.split(",")}
 
 
 def test_full_claude_lane_includes_both_desktop_journeys():
@@ -1180,6 +1263,7 @@ SKIPPED_ON_FORK_PRS = {
     "smoke",
     "headless-windows",
     "full",
+    "full-codex-windows",
     "soft-fail",
     "opencode",
     "copilot",
@@ -2242,6 +2326,7 @@ def test_windows_integration_ci_uses_shared_claude_version():
         "workspace",
         "smoke",
         "full",
+        "full-codex-windows",
         "codex-relay",
         "antigravity",
         "managed",
@@ -2269,6 +2354,7 @@ def test_integration_ci_gate_requires_every_job(failed_job, job_result):
             "workspace",
             "smoke",
             "full",
+            "full-codex-windows",
             "codex-relay",
             "antigravity",
             "managed",
@@ -2994,6 +3080,7 @@ def test_unit_test_times_rejects_incomplete_shard_runs(defect, tmp_path):
 LIVE_SHARD_LANES = (
     # (job, lane, agent) for the integration lanes CI splits by test file and case.
     ("full", "full-claude", "claude"),
+    ("full-codex-windows", "full-codex", "codex"),
     ("anthropic-mps", "anthropic-mps-claude", "claude"),
 )
 
@@ -3043,14 +3130,19 @@ def test_live_shard_loads_stay_balanced(lane):
     assert max(weights) - min(weights) <= max(times["slow"].values()), weights
 
 
-@pytest.mark.parametrize(("lane", "job_name"), [(entry[1], entry[0]) for entry in LIVE_SHARD_LANES])
-def test_live_shard_matrix_matches_the_recorded_shard_count(lane, job_name):
+@pytest.mark.parametrize(("job_name", "lane", "agent"), LIVE_SHARD_LANES)
+def test_live_shard_matrix_matches_the_recorded_shard_count(job_name, lane, agent):
     from tests import live_shard
 
     jobs = _integration_jobs()
     total = live_shard.lane_times(lane, "Windows")["shards"]
-    legs = re.findall(r'(?m)^            shard: "(\d+)/(\d+)"$', jobs[job_name])
-    if legs:  # full: the shard legs are plain matrix entries.
+    matrix = "\n".join(
+        leg
+        for leg in jobs[job_name].split("          - os: ")[1:]
+        if f"            agent: {agent}\n" in leg
+    )
+    legs = re.findall(r'(?m)^            shard: "(\d+)/(\d+)"$', matrix)
+    if job_name != "anthropic-mps":  # Full shards are plain matrix entries.
         assert sorted(legs, key=lambda leg: int(leg[0])) == [
             (str(index), str(total)) for index in range(1, total + 1)
         ]
@@ -3187,7 +3279,7 @@ def test_run_integration_accepts_both_shard_flags():
 def test_live_shard_coverage_gate_downloads_every_shard_artifact():
     job = _workflow_job("live-shard-times", "cujs")
     for pattern in (
-        "integration-full-claude-windows-latest-shard*",
+        "integration-full-*-windows-latest-shard*",
         "integration-anthropic-mps-claude-windows-latest-shard*",
         "e2e-cujs-*shard*",
     ):
@@ -3374,7 +3466,14 @@ def test_integration_mode_union_covers_the_unsplit_workflow():
     assert executed["required"] | executed["advisory"] == (
         SKIPPED_ON_FORK_PRS | {"installation", "installation-windows"}
     )
-    assert {"full", "managed", "managed-smart", "live-shard-times", "cujs"} <= executed["required"]
+    assert {
+        "full",
+        "full-codex-windows",
+        "managed",
+        "managed-smart",
+        "live-shard-times",
+        "cujs",
+    } <= executed["required"]
     assert {"soft-fail", "opencode", "copilot", "vscode", "managed-opencode"} <= executed[
         "advisory"
     ]
@@ -3401,6 +3500,7 @@ def test_integration_modes_preserve_blocking_and_advisory_lanes():
         "smoke",
         "headless-windows",
         "full",
+        "full-codex-windows",
         "codex-relay",
         "antigravity",
         "managed",
@@ -3418,7 +3518,7 @@ def test_integration_modes_preserve_blocking_and_advisory_lanes():
         assert "inputs.mode != 'required'" in jobs[name], name
     assert "inputs.mode == 'required'" in jobs["anthropic-mps"]
     assert "inputs.mode == 'advisory'" in jobs["anthropic-mps"]
-    assert "needs: [workspace, full, managed]" in jobs["soft-fail"]
+    assert "needs: [workspace, full, full-codex-windows, managed]" in jobs["soft-fail"]
     cujs_needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
     assert cujs_needs is not None
     assert {name.strip() for name in cujs_needs.group(1).split(",")} == {
@@ -3430,6 +3530,7 @@ def test_integration_modes_preserve_blocking_and_advisory_lanes():
         "workspace",
         "smoke",
         "full",
+        "full-codex-windows",
         "codex-relay",
         "anthropic-mps",
         "antigravity",
@@ -3446,3 +3547,53 @@ def test_integration_modes_preserve_blocking_and_advisory_lanes():
         if FORK_GUARD in condition:
             assert f"({FORK_GUARD})" in condition, name
     assert "default: all" in _workflow("integration.yml").split("  workflow_dispatch:", 1)[0]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "DATABRICKS_CLIENT_SECRET",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "UG_CUJ_SP_CLIENT_SECRET",
+        "UG_BUDGET_CUJ_SP_CLIENT_SECRET",
+        "UG_BENCH_CLIENT_SECRET",
+        "SLACK_WEBHOOK",
+        "UG_COWORK_PAT",
+        "UG_INTEGRATION_ISSUER_BEARER",
+        "CODEX_OAUTH_TOKEN",
+        "E2E_ADMIN_SP_CLIENT_SECRET",
+        "UG_ANTHROPIC_MPS_CLIENT_SECRET",
+        "UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET",
+        "SLACK_WEBHOOK_UG_CODING_AGENTS_POD",
+    ],
+)
+def test_session_artifacts_redact_workflow_credentials(tmp_path, monkeypatch, name):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    monkeypatch.setenv(name, "outer-fixture-credential")
+    session.env[name] = "session-fixture-credential"
+
+    session.record(
+        "evidence.json", {"message": "outer-fixture-credential session-fixture-credential"}
+    )
+    assert json.loads((session.artifacts / "evidence.json").read_text()) == {
+        "message": "<redacted> <redacted>"
+    }
+
+
+def test_session_artifacts_redact_overlapping_and_json_escaped_credentials(tmp_path, monkeypatch):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    monkeypatch.setenv("DATABRICKS_BEARER", "abc")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", 'abc"long\\value')
+    session.record("evidence.json", {"message": 'abc"long\\value abc'})
+    assert json.loads((session.artifacts / "evidence.json").read_text()) == {
+        "message": "<redacted> <redacted>"
+    }
