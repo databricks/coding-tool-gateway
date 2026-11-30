@@ -391,10 +391,12 @@ in `~/.ucode/claude-desktop.json`; profile contents are not restored on revert.
 Old random-ID and workspace-derived profiles are left untouched.
 Desktop setup is configure-only and best-effort. Writes retain atomic replacement,
 failure rollback, and the Desktop-only five-second lock timeout.
-Desktop receives gateway discovery IDs unchanged, including OSS aliases. Static IDs use
+Desktop omits non-Claude Databricks-hosted models in `system.ai`, including gateway aliases
+for those models, to avoid Desktop's rejected-model configuration warnings. Other gateway
+discovery IDs pass through unchanged. Static IDs use
 Claude Code's `anthropic-aigw-<hash>-<id>` format when scoped gateway discovery advertises
-that alias; otherwise the original ID is retained. UG does not filter model service names
-against Desktop's acceptance rules. Desktop decides which models it accepts.
+that alias; otherwise the original ID is retained. Custom service names are left to
+Desktop's own acceptance rules.
 Shared discovery and Claude Code lists are unchanged.
 Custom UC services outside `system.ai` display their full entity names in `labelOverride`,
 with any gateway alias removed. Routing IDs in `name` remain unchanged.

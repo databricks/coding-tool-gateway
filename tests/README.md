@@ -817,7 +817,10 @@ and revert. Inference requires HTTP 200 and nonempty assistant text; MCP calls u
 to find Databricks' official website without SQL compute. See
 [integration coverage](integration/README.md) for prerequisites and evidence.
 CUJ1/CUJ2 compare complete Desktop profile/metadata JSON for system.ai models and non-relay
-Anthropic MPS. CUJ3's existing picker journey checks Desktop exposes its scoped
+Anthropic MPS. CUJ1 excludes hosted GPT routes from Desktop while keeping them in Claude Code.
+The hosted lifecycle checks that Desktop lists only Claude models; component cases cover
+raw and aliased non-Claude hosted IDs in discovery/static lists and preserve existing files
+when no eligible models remain. CUJ3's existing picker journey checks Desktop exposes its scoped
 `claude_haiku` and `claude_sonnet` routes, retains GPT/Kimi aliases, and preserves unrelated
 profiles. `test_ug_configure_claude_desktop_custom_model` configures an existing custom service
 without `claude-` in its ID and completes both ordinary and streamed Messages inference

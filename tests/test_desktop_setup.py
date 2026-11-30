@@ -78,9 +78,6 @@ def test_configure_uses_claude_catalog_and_absolute_helper(desktop, tmp_path, ca
     profile = configured_profile(desktop)
     assert profile["inferenceModels"] == [
         {"name": "system.ai.claude-haiku-4-5", "labelOverride": "Claude Haiku 4.5"},
-        {"name": "system.ai.oss-model", "labelOverride": "Oss Model"},
-        {"name": "anthropic-aigw-2b40afe0-system.ai.gpt-5-6-luna", "labelOverride": "GPT 5.6 Luna"},
-        {"name": "anthropic-aigw-12e8d1ee-system.ai.gpt-5-6-sol", "labelOverride": "GPT 5.6 Sol"},
     ]
     assert profile["inferenceGatewayBaseUrl"] == "https://workspace.example/ai-gateway/anthropic"
     assert profile["inferenceCredentialHelper"] == str(tmp_path / "venv with spaces" / "python")
@@ -334,13 +331,17 @@ def test_reconfigure_repairs_otel_helper_execute_permission(desktop):
 
 
 @pytest.mark.parametrize("source", ["discovery", "static"])
-def test_configure_preserves_model_ids_for_desktop_to_validate(desktop, monkeypatch, source):
+def test_configure_filters_hosted_non_claude_models_and_preserves_custom_ids(
+    desktop, monkeypatch, source
+):
     model_ids = [
         "system.ai.claude-opus-5",
         "main.models.claude_haiku",
         "anthropic-aigw-42886d28-main.models.custom",
         "anthropic-aigw-2b40afe0-system.ai.gpt-5-6-luna",
         "system.ai.glm-5-3",
+        "anthropic-aigw-726013b5-system.ai.kimi-k3-1-pro",
+        "system.ai.gemini-4-argon",
         "main.models.claude-gpt-route",
         "main.models.claudecode",
         "main.models.claude_haiku",
@@ -358,9 +359,14 @@ def test_configure_preserves_model_ids_for_desktop_to_validate(desktop, monkeypa
 
     desktop_setup.configure_claude_desktop(state)
 
-    assert [
-        model["name"] for model in configured_profile(desktop)["inferenceModels"]
-    ] == original_ids
+    assert [model["name"] for model in configured_profile(desktop)["inferenceModels"]] == [
+        "system.ai.claude-opus-5",
+        "main.models.claude_haiku",
+        "anthropic-aigw-42886d28-main.models.custom",
+        "main.models.claude-gpt-route",
+        "main.models.claudecode",
+        "main.models.claude_haiku",
+    ]
     assert model_ids == original_ids
 
 
@@ -439,10 +445,13 @@ def test_static_custom_models_keep_original_when_alias_unavailable(desktop, monk
 
 @pytest.mark.parametrize("source", ["discovery", "static"])
 @pytest.mark.parametrize("existing", [False, True])
-def test_only_oss_models_still_configure_desktop(desktop, monkeypatch, capsys, source, existing):
+def test_only_non_claude_hosted_models_preserve_desktop(
+    desktop, monkeypatch, capsys, source, existing
+):
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
     if existing:
         desktop_setup.configure_claude_desktop(state)
+    before = {path.name: path.read_bytes() for path in desktop.iterdir()}
     model_ids = [
         "anthropic-aigw-2b40afe0-system.ai.gpt-5-6-luna",
         "system.ai.glm-5-3",
@@ -459,8 +468,10 @@ def test_only_oss_models_still_configure_desktop(desktop, monkeypatch, capsys, s
 
     desktop_setup.configure_claude_desktop(state)
 
-    assert [model["name"] for model in configured_profile(desktop)["inferenceModels"]] == model_ids
-    assert "gateway profile configured" in capsys.readouterr().out
+    assert {path.name: path.read_bytes() for path in desktop.iterdir()} == before
+    output = " ".join(capsys.readouterr().out.split())
+    assert "No Claude models are available for Claude Desktop" in output
+    assert "gateway profile configured" not in output
 
 
 def test_reconfigure_refreshes_existing_profile_without_deletion(desktop, capsys, tmp_path):
@@ -625,7 +636,6 @@ def test_configure_refreshes_model_labels_from_discovery(desktop, monkeypatch):
 
     assert configured_profile(desktop)["inferenceModels"] == [
         {"name": sonnet, "labelOverride": "Claude Sonnet 5"},
-        {"name": gpt, "labelOverride": "GPT"},
         {"name": opus, "labelOverride": "Claude Opus 5"},
         {"name": haiku, "labelOverride": "Claude Haiku 4.5"},
         {"name": sonnet, "labelOverride": "Claude Sonnet 5"},
@@ -638,7 +648,6 @@ def test_configure_refreshes_model_labels_from_discovery(desktop, monkeypatch):
     desktop_setup.configure_claude_desktop(state)
     assert configured_profile(desktop)["inferenceModels"] == [
         {"name": sonnet, "labelOverride": "Sonnet — Updated label"},
-        {"name": gpt, "labelOverride": "GPT"},
         {"name": opus, "labelOverride": "Claude Opus 5"},
         {"name": haiku, "labelOverride": "Claude Haiku 4.5"},
         {"name": sonnet, "labelOverride": "Sonnet — Updated label"},
@@ -649,7 +658,6 @@ def test_configure_refreshes_model_labels_from_discovery(desktop, monkeypatch):
     desktop_setup.configure_claude_desktop(state)
     assert configured_profile(desktop)["inferenceModels"] == [
         {"name": sonnet, "labelOverride": "Claude Sonnet 5"},
-        {"name": gpt, "labelOverride": "GPT"},
         {"name": opus, "labelOverride": "Claude Opus 5"},
         {"name": haiku, "labelOverride": "Claude Haiku 4.5"},
         {"name": sonnet, "labelOverride": "Claude Sonnet 5"},
@@ -1067,9 +1075,6 @@ def test_reconfigure_recreates_deleted_profile_with_fixed_id(desktop, capsys):
     assert json.loads(metadata_path.read_text()) == original_metadata
     assert configured_profile(desktop)["inferenceModels"] == [
         {"name": "system.ai.claude-haiku-4-5", "labelOverride": "Claude Haiku 4.5"},
-        {"name": "system.ai.oss-model", "labelOverride": "Oss Model"},
-        {"name": "anthropic-aigw-2b40afe0-system.ai.gpt-5-6-luna", "labelOverride": "GPT 5.6 Luna"},
-        {"name": "anthropic-aigw-12e8d1ee-system.ai.gpt-5-6-sol", "labelOverride": "GPT 5.6 Sol"},
     ]
     assert {path.name for path in desktop.glob("*.json")} == {
         "_meta.json",
@@ -1153,15 +1158,6 @@ def test_windows_configure_claude_desktop(desktop, installation, monkeypatch, ca
         assert profile["inferenceProvider"] == "gateway"
         assert profile["inferenceModels"] == [
             {"name": "system.ai.claude-haiku-4-5", "labelOverride": "Claude Haiku 4.5"},
-            {"name": "system.ai.oss-model", "labelOverride": "Oss Model"},
-            {
-                "name": "anthropic-aigw-2b40afe0-system.ai.gpt-5-6-luna",
-                "labelOverride": "GPT 5.6 Luna",
-            },
-            {
-                "name": "anthropic-aigw-12e8d1ee-system.ai.gpt-5-6-sol",
-                "labelOverride": "GPT 5.6 Sol",
-            },
         ]
         return
     output = " ".join(capsys.readouterr().out.split())

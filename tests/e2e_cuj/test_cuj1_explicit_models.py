@@ -10,7 +10,6 @@ import tomllib
 import pytest
 
 from tests.integration.utils.evidence import FileTask, fresh_id
-from tests.integration.utils.model_discovery import claude_discovery_model_id
 from tests.integration.utils.sql import query_count, resolve_trace_table, resolve_warehouse_id
 from tests.integration.utils.terminal import AgentTerminal
 
@@ -421,14 +420,6 @@ class TestCujManagedConfiguration(BaseCujTest):
                 {"name": CLAUDE_OPUS_MODEL, "labelOverride": "Claude Opus 4.8"},
                 {"name": CLAUDE_SONNET_MODEL, "labelOverride": "Claude Sonnet 4.6"},
                 {"name": CLAUDE_HAIKU_MODEL, "labelOverride": "Claude Haiku 4.5"},
-                {
-                    "name": claude_discovery_model_id(CLAUDE_GPT_LUNA_MODEL),
-                    "labelOverride": "GPT-6 Luna",
-                },
-                {
-                    "name": claude_discovery_model_id(CLAUDE_GPT_SOL_MODEL),
-                    "labelOverride": "GPT-6.1 Sol",
-                },
             ],
             custom_headers={
                 "x-databricks-use-coding-agent-mode": "true",

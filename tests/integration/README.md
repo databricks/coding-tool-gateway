@@ -1272,14 +1272,18 @@ commands. It preserves managed skills and excludes project-local, other-workspac
 user-authored skills. These checks substitute skill APIs and the native plugin CLI;
 the integration suite does not validate native Cowork skill discovery or invocation.
 
-CUJ1 requires both GPT discovery aliases in its complete static Desktop profile. CUJ3's
+CUJ1 requires only Claude hosted models in its complete static Desktop profile while
+Claude Code retains the configured GPT routes. The hosted lifecycle also requires every
+Desktop model to be a Claude route. CUJ3's
 complete profile assertion includes its existing metadata/reader MCP registrations.
 The custom-service lifecycle exercises interactive custom-location selection followed by
 selected-agent reconfigure using the saved location. Component checks cover that selection,
 single-agent and selected-agent reconfigure, and the explicit `--model-location` flag.
 
-Model-source tests require Desktop profiles to preserve discovered IDs, including OSS
-aliases and names that Desktop may reject. Static lists use Claude Code's alias format
+Model-source tests exclude non-Claude hosted `system.ai` entries, both raw and aliased,
+from Desktop discovery and static lists. An all-ineligible hosted list warns without
+changing existing Desktop files. Custom service IDs, including names Desktop may reject,
+are preserved. Static lists use Claude Code's alias format
 only when the gateway advertises that exact alias; unavailable aliases retain the original
 ID. Other advertised services are not added to the admin's list. Tests preserve ordering,
 duplicates, labels, and input lists. Component checks do not verify which model backs a

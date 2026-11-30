@@ -222,6 +222,13 @@ def resolve_gateway_profile(
     queried_schemas: set[str] = set()
     desktop_ids = []
     for model_id in model_ids:
+        entity_name = unwrap_anthropic_gateway_model(model_id)
+        if (
+            not provider
+            and entity_name.startswith("system.ai.")
+            and not entity_name.startswith("system.ai.claude-")
+        ):
+            continue
         candidate = claude_discovery_model_id(model_id) if static_models else model_id
         if candidate != model_id:
             if candidate not in advertised_ids and is_valid_catalog_schema_name(model_id):
@@ -236,6 +243,8 @@ def resolve_gateway_profile(
             if candidate not in advertised_ids:
                 candidate = model_id
         desktop_ids.append(candidate)
+    if not desktop_ids:
+        raise RuntimeError("No Claude models are available for Claude Desktop")
     model_ids = desktop_ids
 
     display_names = {}

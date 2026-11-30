@@ -104,7 +104,6 @@ def test_provision_without_account_has_no_admin_credentials_or_user_writes(devic
     assert policy["inferenceGatewayBaseUrl"] == f"{WORKSPACE}/ai-gateway/anthropic"
     assert json.loads(policy["inferenceModels"]) == [
         {"name": "system.ai.claude-sonnet-4-6", "labelOverride": "Claude Sonnet 4.6"},
-        {"name": "system.ai.gpt-5", "labelOverride": "GPT 5"},
     ]
     assert policy["modelDiscoveryEnabled"] == "false"
     assert policy["toolSearchEnabled"] == "true"
@@ -224,7 +223,6 @@ def test_provision_without_managed_config(device, monkeypatch, reason):
     policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
     assert json.loads(policy["inferenceModels"]) == [
         {"name": "system.ai.claude-sonnet-4-6", "labelOverride": "Claude Sonnet 4.6"},
-        {"name": "system.ai.gpt-5", "labelOverride": "GPT 5"},
     ]
     assert not (device.source / ".mcp.json").exists()
 

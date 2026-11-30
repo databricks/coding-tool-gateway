@@ -351,11 +351,13 @@ in Cowork scope; Claude Code's existing configuration is unchanged.
 
 UG uses an admin's static model list when supplied. Otherwise it obtains the
 Anthropic-compatible gateway catalog, scoped to the same provider service or
-Unity Catalog location when applicable. Discovery IDs pass through unchanged,
-including GPT/OSS aliases. Static lists use Claude Code's
+Unity Catalog location when applicable. Desktop omits non-Claude Databricks-hosted models
+in `system.ai`, including their gateway aliases, so GPT/Gemini/Kimi/GLM entries do not
+trigger Desktop's rejected-model configuration warnings. Custom-service discovery IDs
+pass through unchanged. Static lists use Claude Code's
 `anthropic-aigw-<hash>-<id>` format when the gateway advertises that alias for the
 service's schema; otherwise UG retains the original ID. UG preserves model order
-and leaves name acceptance to Desktop.
+and leaves custom-service name acceptance to Desktop. Claude Code retains its full model list.
 
 Interactive custom-location selections and later configure runs reuse Claude Code's saved
 model location. An explicit location, provider service, or managed static model list takes
