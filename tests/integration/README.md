@@ -336,6 +336,15 @@ CUJ6 compares parsed Claude user settings across repeated configure calls. Its
 preservation check requires the exact UG Code plugin and marketplace entries
 alongside every seeded user setting; unexpected additions or changes still fail.
 
+`test_ug_configure_claude_desktop_custom_model` configures a custom model service whose ID
+has no `claude-` marker, requires its exact gateway-discovered ID in Desktop's profile,
+and uses the generated credential helper and profile headers for ordinary and streamed
+Messages inference. It checks repeat configure, unrelated-profile preservation, and revert.
+Pass `--parent-schema` and `--claude-parent-model` for an existing service in an explicitly
+selected workspace without a managed CodingAgentConfig. The test fails its prerequisite
+check when a policy controls model sources; it never bypasses that policy. This checks
+installed CLI behavior and live inference; no Desktop GUI is launched.
+
 Claude Desktop has installed-CLI lifecycle and subscription-relay coverage on Linux and
 Windows. The lifecycle journey configures twice and reverts against an isolated native profile
 path, preserves an unrelated profile and metadata, then runs the exact generated credential
@@ -1260,12 +1269,14 @@ commands. It preserves managed skills and excludes project-local, other-workspac
 user-authored skills. These checks substitute skill APIs and the native plugin CLI;
 the integration suite does not validate native Cowork skill discovery or invocation.
 
-Model-source tests require Desktop-only, case-insensitive `\bclaude-` filtering
-instead of copying every catalog entry. Mixed static/discovered lists exclude GPT/OSS
-aliases and lookalikes while preserving Claude IDs, order, duplicates, and source lists.
-Empty filtered lists warn and preserve all existing profile, metadata, and selection-state
-files, or leave fresh installs untouched. Tests cover modern, Bedrock, Vertex, and custom
-Claude-named routes; they do not verify the model behind a name.
+Model-source tests match Desktop 5.11492.5's gateway name validation: Anthropic and
+Claude-family markers are accepted without a `claude-` requirement, while rejected family
+substrings take precedence across the entire ID, including gateway aliases and namespaces.
+Static opaque services use only exact aliases advertised by scoped gateway discovery;
+other advertised services are not added to the admin's list. Tests preserve ordering,
+duplicates, labels, and input lists. Missing aliases and empty compatible lists preserve
+existing profile, metadata, and selection-state files. Component checks do not verify
+which model backs a service or establish live inference.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
 routing IDs and order/duplicates, and readable fallback labels for missing/empty names

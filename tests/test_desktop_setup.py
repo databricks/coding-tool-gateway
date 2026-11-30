@@ -341,6 +341,13 @@ def test_configure_filters_claude_names_without_changing_source(desktop, monkeyp
         "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
         "claude-sonnet-4-5@20250929",
         "CLAUDE-OPUS-5",
+        "main.models.claude_haiku",
+        "main.models.anthropic_route",
+        "main.models.notclaude-opus-5",
+        "main.models.claudecode",
+        "sonnet",
+        "OPUS-4.8",
+        "anthropic-aigw-42886d28-main.models.custom",
         "system.ai.claude-opus-5",
     ]
     model_ids = [
@@ -348,8 +355,11 @@ def test_configure_filters_claude_names_without_changing_source(desktop, monkeyp
         *claude_models[:3],
         "anthropic-aigw-12e8d1ee-system.ai.gpt-5-6-sol",
         "system.ai.glm-5-3",
-        "main.models.notclaude-opus-5",
-        "main.models.claudecode",
+        "main.models.claude-gpt-route",
+        "claude-gemini",
+        "anthropic-kimi",
+        "claude-codeX",
+        "main.models.custom",
         *claude_models[3:],
     ]
     original_ids = list(model_ids)
@@ -369,6 +379,53 @@ def test_configure_filters_claude_names_without_changing_source(desktop, monkeyp
         model["name"] for model in configured_profile(desktop)["inferenceModels"]
     ] == claude_models
     assert model_ids == original_ids
+
+
+def test_static_custom_models_use_only_advertised_gateway_aliases(desktop, monkeypatch):
+    models = ["main.models.custom", "main.models.other", "main.models.claude_haiku"]
+    alias = "anthropic-aigw-42886d28-main.models.custom"
+    calls = []
+
+    def catalog(workspace, token, *, provider=None, parent_schema=None):
+        calls.append((provider, parent_schema))
+        if parent_schema == "main.models":
+            return AnthropicModelCatalog(
+                [alias, "main.models.claude_haiku"], {alias: "Custom Haiku"}
+            )
+        return AnthropicModelCatalog([], {})
+
+    monkeypatch.setattr(desktop_setup, "list_anthropic_model_catalog", catalog)
+    state = {
+        "workspace": "https://workspace.example",
+        "profile": "chosen-profile",
+        "claude_static_models": models,
+    }
+    desktop_setup.configure_claude_desktop(state)
+
+    assert configured_profile(desktop)["inferenceModels"] == [
+        {"name": alias, "labelOverride": "Custom Haiku"},
+        {"name": "main.models.claude_haiku", "labelOverride": "Claude_Haiku"},
+    ]
+    assert calls == [(None, None), (None, "main.models")]
+    assert state["claude_static_models"] == models
+
+
+def test_static_custom_models_preserve_profile_when_alias_unavailable(desktop, monkeypatch, capsys):
+    state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
+    desktop_setup.configure_claude_desktop(state)
+    before = {path.name: path.read_bytes() for path in desktop.iterdir()}
+    monkeypatch.setattr(
+        desktop_setup,
+        "list_anthropic_model_catalog",
+        lambda *args, **kwargs: AnthropicModelCatalog(["main.models.custom"], {}, error_msg=None),
+    )
+
+    desktop_setup.configure_claude_desktop(
+        {**state, "claude_static_models": ["main.models.custom"]}
+    )
+
+    assert {path.name: path.read_bytes() for path in desktop.iterdir()} == before
+    assert "No Claude-family models found" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("source", ["discovery", "static"])

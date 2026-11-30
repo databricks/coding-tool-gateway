@@ -531,9 +531,13 @@ orchestration; they do not prove GUI inference on every app version.
   does not guess a field or claim that list order selects the default.
 - Inspected Desktop code rejects model IDs containing other vendors' model names,
   including `glm` and `kimi`, before inference. Gateway protocol compatibility does
-  not remove this client restriction. UG filters Desktop's catalog to Claude-named
-  models without renaming them; that name filter does not reproduce every native
-  validation rule.
+  not remove this client restriction. UG matches Desktop 5.11492.5's gateway name
+  check: IDs containing `claude`, `anthropic`, or a Claude-family name are accepted
+  unless a rejected substring is present anywhere in the ID. No `claude-` prefix
+  is required. Discovered gateway aliases are preserved. Opaque IDs in static admin
+  lists use the same `anthropic-aigw-<hash>-<id>` alias as Claude Code discovery,
+  only when the gateway advertises that alias for the service's schema. Underlying
+  services are not renamed, and aliases do not override Desktop's rejection list.
 - Custom OAuth/PAT profiles, Desktop Smart Routing, and native HTTP/OAuth connectors that
   bypass UG's MCP proxy are not implemented here. Native OTEL settings are generated, but native export and
   ingestion remain unverified; session auth limits are described above.
@@ -561,8 +565,8 @@ the body lists every configured connector and carries sign-in recovery instructi
 Service metadata is looked up when needed, without caching or a retry cooldown.
 Slow metadata discovery does not delay unrelated MCP responses.
 
-Two automated Desktop journeys run in the existing Linux/Windows Claude integration jobs:
-system.ai models and subscription-relay MPS. Each asserts the generated profile, executes its
+System.ai and subscription-relay Desktop journeys run in the Linux/Windows Claude integration
+jobs. Each asserts the generated profile, executes its
 credential helper, completes real Messages inference, installs Cowork through the Claude CLI,
 and discovers/calls web_search using the profile's stdio registration to find Databricks' official website.
 They also verify that the installed plugin contains no duplicate MCP declarations.
@@ -571,7 +575,10 @@ Both platforms invoke the Claude CLI's installed Cowork plugin and check registr
 the user source, a matching cached manifest, and no generated root organization plugin.
 All calls use the journey's existing model workspace. CUJ1 and CUJ2 compare complete Desktop
 profile/metadata JSON for system.ai models and non-relay Anthropic MPS. CUJ3's existing configure
-journey checks that its incompatible scoped aliases preserve all Desktop profile/metadata bytes.
+journey checks Desktop includes its scoped `claude_haiku` and `claude_sonnet` routes,
+excludes GPT/Kimi routes, and preserves unrelated profile data. A separate custom-service
+Desktop journey completes ordinary and streamed Messages requests using its generated profile
+and credential helper, then checks repeat configure and revert.
 These checks do not launch Desktop or validate native tool search, context savings, OAuth consent,
 skill use, or app reconnects. Native validation must confirm direct connectors appear once,
 a real connector call succeeds through tool search, and skills/hooks still execute.

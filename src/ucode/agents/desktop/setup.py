@@ -26,6 +26,7 @@ from ucode.agents.desktop.claude import (
 from ucode.agents.desktop.claude import (
     configure_claude_desktop as write_claude_desktop_profile,
 )
+from ucode.agents.desktop.claude_models import compatible_model_id
 from ucode.agents.desktop.cowork import configure_code, configure_cowork, revert_code, revert_cowork
 from ucode.config_io import is_dry_run
 from ucode.constants import (
@@ -35,11 +36,9 @@ from ucode.constants import (
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
 from ucode.state import desktop_uses_claude_subscription_relay, get_provider_service
-from ucode.string_utils import model_picker_label
+from ucode.string_utils import is_valid_catalog_schema_name, model_picker_label
 from ucode.ui import print_kv, print_note, print_success, print_warning
 from ucode.workspace import workspace_headers, workspace_id_args
-
-_CLAUDE_MODEL_PATTERN = re.compile(r"\bclaude-", re.IGNORECASE)
 
 
 def configure_claude_desktop(state: dict, *, parent_schema: str | None = None) -> None:
@@ -206,7 +205,30 @@ def resolve_gateway_profile(
             raise RuntimeError(catalog.error_msg or "Gateway model discovery returned no models.")
         model_ids = catalog.model_ids
 
-    model_ids = [model_id for model_id in model_ids if _CLAUDE_MODEL_PATTERN.search(model_id)]
+    advertised_ids = set(catalog.model_ids)
+    catalog_display_names = dict(catalog.model_id_to_display_name)
+    queried_schemas: set[str] = set()
+    desktop_ids = []
+    for model_id in model_ids:
+        candidate = compatible_model_id(model_id)
+        if candidate is None:
+            continue
+        if candidate != model_id:
+            if not static_models:
+                continue
+            if candidate not in advertised_ids and is_valid_catalog_schema_name(model_id):
+                schema = model_id.rsplit(".", 1)[0]
+                if schema not in queried_schemas:
+                    queried_schemas.add(schema)
+                    scoped_catalog = list_anthropic_model_catalog(
+                        workspace, token, parent_schema=schema
+                    )
+                    advertised_ids.update(scoped_catalog.model_ids)
+                    catalog_display_names.update(scoped_catalog.model_id_to_display_name)
+            if candidate not in advertised_ids:
+                continue
+        desktop_ids.append(candidate)
+    model_ids = desktop_ids
     if not model_ids:
         raise RuntimeError(
             "No Claude-family models found for Desktop. "
@@ -215,7 +237,7 @@ def resolve_gateway_profile(
 
     display_names = {}
     for model_id in model_ids:
-        label = catalog.model_id_to_display_name.get(model_id)
+        label = catalog_display_names.get(model_id)
         if not label or label == model_id:
             label = model_picker_label(claude_model_name(model_id))
         display_names[model_id] = label
