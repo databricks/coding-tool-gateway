@@ -41,7 +41,6 @@ from ucode.constants import (
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
 from ucode.smart_routing.routing import (
-    claude_discovery_model_id,
     unwrap_anthropic_gateway_model,
 )
 from ucode.state import (
@@ -214,7 +213,7 @@ def resolve_gateway_profile(
         parent_schema = get_model_location(state, "claude")
     token = token if token is not None else get_databricks_token(workspace, profile)
     catalog = list_anthropic_model_catalog(
-        workspace, token, provider=provider, parent_schema=parent_schema
+        workspace, token, provider=provider, parent_schema=parent_schema, alias_version="2"
     )
     if static_models:
         model_ids = static_models
@@ -223,31 +222,39 @@ def resolve_gateway_profile(
             raise RuntimeError(catalog.error_msg or "Gateway model discovery returned no models.")
         model_ids = catalog.model_ids
 
-    advertised_ids = set(catalog.model_ids)
+    advertised_ids = {unwrap_anthropic_gateway_model(model): model for model in catalog.model_ids}
     catalog_display_names = dict(catalog.model_id_to_display_name)
     queried_schemas: set[str] = set()
     desktop_ids = []
     for model_id in model_ids:
         entity_name = unwrap_anthropic_gateway_model(model_id)
         if (
+            static_models
+            and entity_name not in advertised_ids
+            and is_valid_catalog_schema_name(entity_name)
+        ):
+            schema = entity_name.rsplit(".", 1)[0]
+            if schema not in queried_schemas:
+                queried_schemas.add(schema)
+                scoped_catalog = list_anthropic_model_catalog(
+                    workspace, token, parent_schema=schema, alias_version="2"
+                )
+                advertised_ids.update(
+                    (unwrap_anthropic_gateway_model(model), model)
+                    for model in scoped_catalog.model_ids
+                )
+                catalog_display_names.update(scoped_catalog.model_id_to_display_name)
+        candidate = advertised_ids.get(entity_name, model_id) if static_models else model_id
+        desktop_safe = candidate.startswith("anthropic-aigw-v2-") and (
+            unwrap_anthropic_gateway_model(candidate) != candidate
+        )
+        if (
             not provider
+            and not desktop_safe
             and entity_name.startswith(SYSTEM_AI_PREFIX)
             and not entity_name.startswith(f"{SYSTEM_AI_PREFIX}claude-")
         ):
             continue
-        candidate = claude_discovery_model_id(model_id) if static_models else model_id
-        if candidate != model_id:
-            if candidate not in advertised_ids and is_valid_catalog_schema_name(model_id):
-                schema = model_id.rsplit(".", 1)[0]
-                if schema not in queried_schemas:
-                    queried_schemas.add(schema)
-                    scoped_catalog = list_anthropic_model_catalog(
-                        workspace, token, parent_schema=schema
-                    )
-                    advertised_ids.update(scoped_catalog.model_ids)
-                    catalog_display_names.update(scoped_catalog.model_id_to_display_name)
-            if candidate not in advertised_ids:
-                candidate = model_id
         desktop_ids.append(candidate)
     if not desktop_ids:
         raise RuntimeError("No Claude models are available for Claude Desktop")

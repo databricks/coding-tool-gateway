@@ -15,6 +15,12 @@ A [20-run fresh-Windows soak](https://github.com/databricks/unity-gateway/action
 passed without retries before enabling the inference gate. File/skill tasks have separate
 live validation; that soak does not establish their flake rate. Whole-test retries are not used.
 
+Set `UG_COWORK_VERIFY_MODEL` to a canonical service ID for explicit-model file/skill checks.
+The native transcript must report that model (qualified or unqualified) on every assistant
+message, in addition to completing the task and its correlated tool calls. Missing model
+evidence or a silent Claude fallback fails the check. This does not verify child models;
+those require child transcripts correlated to the parent's Agent/Task calls.
+
 The test installs a signed, SHA256-pinned Claude MSIX and drives the real app
 through Windows UI Automation. `--force-renderer-accessibility` exposes the app's
 accessible controls. Controls are polled until enabled and visible, with a 60-second deadline per

@@ -403,8 +403,9 @@ class TestDiscoverClaudeModels:
         ],
         ids=["parent-schema", "provider-service"],
     )
+    @pytest.mark.parametrize("alias_version", [None, "2"])
     def test_lists_anthropic_display_names_with_model_ids(
-        self, monkeypatch, scope_kwargs, expected_headers
+        self, monkeypatch, scope_kwargs, expected_headers, alias_version
     ):
         payload = {
             "data": [
@@ -424,7 +425,14 @@ class TestDiscoverClaudeModels:
 
         monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
 
-        catalog = db_mod.list_anthropic_model_catalog(WS, "token", **scope_kwargs)
+        catalog = db_mod.list_anthropic_model_catalog(
+            WS, "token", **scope_kwargs, alias_version=alias_version
+        )
+        if alias_version is not None:
+            expected_headers = {
+                **expected_headers,
+                "Databricks-Anthropic-Model-Alias-Version": "2",
+            }
 
         assert catalog.model_ids == ["system.ai.glm-5-3-flash", "opaque-model-id"]
         assert catalog.model_id_to_display_name == {"system.ai.glm-5-3-flash": "GLM 5.3 Flash"}

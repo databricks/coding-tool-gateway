@@ -148,6 +148,19 @@ def evaluate(records, task):
     if not answers:
         return {"status": "pending"}
     answer = answers[-1].strip()
+    expected_model = task.get("expectedModel")
+    if expected_model:
+        assistant_models = [
+            message.get("model") for message in messages if message.get("role") == "assistant"
+        ]
+        allowed_models = {expected_model, expected_model.removeprefix("system.ai.")}
+        if not assistant_models or any(model not in allowed_models for model in assistant_models):
+            return {
+                "status": "failed",
+                "error": "Native assistant model differs from the requested model",
+                "expectedModel": expected_model,
+                "assistantModels": assistant_models,
+            }
     blocks = [block for message in messages for block in content_blocks(message.get("content"))]
     results = {
         block["tool_use_id"]: block
@@ -199,6 +212,7 @@ def evaluate(records, task):
         return {"status": "failed", "error": "No successful invocation of the expected skill"}
     return {
         "status": "passed",
+        **({"assistantModels": assistant_models} if expected_model else {}),
         "answer": answer,
         "file": read["input"]["file_path"],
         "readToolId": read["id"],

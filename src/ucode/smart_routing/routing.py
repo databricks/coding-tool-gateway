@@ -43,6 +43,7 @@ SUBAGENT_ROUTING_DISCLAIMER = (
 )
 ROUTING_BOX_WIDTH = 73
 _ANTHROPIC_AIGW_MODEL_RE = re.compile(r"^anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)$")
+_ANTHROPIC_AIGW_V2_MODEL_RE = re.compile(r"anthropic-aigw-v2-([0-9]{12})-([0-9]+)(\[[^\]]*\])?")
 _FERNET_TOKEN_RE = re.compile(r"^gAAAAA[A-Za-z0-9_-]+={0,2}$")
 _EXPLANATION_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,159}")
 
@@ -209,6 +210,17 @@ def claude_discovery_model_id(model_id: str) -> str:
 
 def unwrap_anthropic_gateway_model(model: str) -> str:
     """Strip Claude's synthetic Anthropic gateway prefix from a model id."""
+    if match := _ANTHROPIC_AIGW_V2_MODEL_RE.fullmatch(model):
+        checksum, payload, suffix = match.groups()
+        if len(payload) % 3:
+            return model
+        try:
+            raw = bytes(int(payload[index : index + 3]) for index in range(0, len(payload), 3))
+            original = raw.decode("utf-8")
+        except ValueError:
+            return model
+        expected = "".join(f"{byte:03d}" for byte in hashlib.sha256(raw).digest()[:4])
+        return original + (suffix or "") if checksum == expected else model
     if match := _ANTHROPIC_AIGW_MODEL_RE.fullmatch(model):
         return match.group(1)
     return model
