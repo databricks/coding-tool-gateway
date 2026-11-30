@@ -48,6 +48,10 @@ Collection started 2026-11-21.
 | 2026-11-26 | Windows Cowork UI Automation exception | caught regression | #1830 | Jobs 139596088043 and 139596088133 failed because the short exception name in a catch could not resolve on Windows. The earlier Linux test created that short name as a synthetic type. Catches now use the fully qualified type after loading the UI Automation assemblies; a static regression pins the name and exercises the stale-read path. |
 | 2026-11-26 | MCP 401 retry trace correlation | caught regression | #1830 | Polly identified that the auth flow resubmits the same request after a connection login, causing the request hook to wrap its own trace a second time and record duplicate phases. The hook now recognizes its existing wrapper; a 401-to-200 regression checks one logical request ID and one phase record per attempt. |
 
+| 2026-11-30 | Native Cowork routing probe plugin setup | test bug | diagnostic branch | Run 46484947521 completed native baseline inference in both modes, then probe setup concatenated byte stdout with text. Plugin subprocess capture now requests text decoding; no product code changed. |
+
+| 2026-11-30 | Native Cowork routing probe transcript selection | test bug | diagnostic branch | Run 46486223116 counted the same root in Desktop's event stream and canonical Claude transcript, then timed out despite recorded hook execution. Discovery now reads canonical project transcripts and correlates children by native agent IDs instead of requiring the model to repeat a marker. |
+
 Pending investigations and third-party defects are recorded separately and do not count toward test-retirement decisions.
 
 | date | test | kind | PR | status |

@@ -1,4 +1,5 @@
 import copy
+import json
 import runpy
 from pathlib import Path
 
@@ -100,3 +101,31 @@ def test_rejects_parent_model_change(evidence):
     result = PROBE["evaluate"](root, children, events, task)
     assert result["status"] == "failed"
     assert "Parent model" in result["error"]
+
+
+def test_native_transcript_discovery_excludes_desktop_event_stream(tmp_path):
+    folder = tmp_path / ".claude/projects/session"
+    folder.mkdir(parents=True)
+    root = folder / "root.jsonl"
+    root.write_text(
+        json.dumps({"sessionId": "root", "message": {"role": "user", "content": "probe"}})
+    )
+    (tmp_path / "desktop-events.jsonl").write_bytes(root.read_bytes())
+    transcripts = PROBE["native_transcripts"](tmp_path, 0)
+    assert [path for path, _ in transcripts] == [root]
+
+
+def test_child_correlation_uses_native_receipt_when_prompt_marker_is_omitted(tmp_path):
+    root_path = tmp_path / "session/root.jsonl"
+    root = [{"toolUseResult": {"agentId": "actual-child"}}]
+    expected = (
+        tmp_path / "session/root/subagents/agent-actual-child.jsonl",
+        [
+            {
+                "agentId": "actual-child",
+                "message": {"role": "user", "content": "Calculate 17 times 19"},
+            }
+        ],
+    )
+    unrelated = (tmp_path / "session/root/subagents/agent-other.jsonl", [{"agentId": "other"}])
+    assert PROBE["spawned_children"]([expected, unrelated], root_path, root, []) == [expected]

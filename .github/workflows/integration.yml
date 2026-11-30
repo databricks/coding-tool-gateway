@@ -29,6 +29,7 @@ jobs:
         shell: pwsh
     env:
       UG_COWORK_MODEL: system.ai.claude-haiku-4-5
+      UG_COWORK_ROUTING_TARGET: system.ai.claude-sonnet-4-6
       UG_COWORK_ROUTING_OVERRIDE: ${{ matrix.mode == 'override' && 'true' || 'false' }}
       UG_COWORK_PACKAGE_INDEX: https://pypi-proxy.cloud.databricks.com/simple
       UG_COWORK_NPM_REGISTRY: https://npm-proxy.cloud.databricks.com

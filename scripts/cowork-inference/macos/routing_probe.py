@@ -35,7 +35,11 @@ def prepare_task(desktop):
     targets = [row["name"] for row in profile["inferenceModels"] if row["name"] != desktop.MODEL]
     if not targets:
         raise RuntimeError("The real Desktop catalog has no second Claude model")
-    target = next((model for model in targets if "sonnet" in model.lower()), targets[0])
+    target = os.environ.get("UG_COWORK_ROUTING_TARGET") or next(
+        (model for model in targets if "sonnet" in model.lower()), targets[0]
+    )
+    if target not in targets:
+        raise RuntimeError("The requested child model is not in Desktop's configured catalog")
     assignment = (
         f"Calculate seventeen multiplied by nineteen. Task marker: {marker}. "
         "Reply with only the numeric result. Do not delegate further."
@@ -306,22 +310,47 @@ def evaluate(root, children, events, task):
     return {**report, "status": "passed"}
 
 
-def capture(desktop, task):
-    started = datetime.fromisoformat(task["startedAfter"]).timestamp()
+def native_transcripts(directory, started):
     sessions = []
-    for path in session_root().glob("**/*.jsonl"):
+    for path in directory.glob("**/projects/session/**/*.jsonl"):
         try:
             if path.stat().st_mtime < started:
                 continue
             rows = read_records(path)
         except FileNotFoundError:
             continue
-        if any(task["marker"] in text(row.get("message", {}).get("content")) for row in rows):
-            sessions.append((path, rows))
+        sessions.append((path, rows))
+    return sessions
+
+
+def spawned_children(sessions, root_path, root, events):
+    identifiers = {
+        result["agentId"]
+        for row in root
+        if isinstance(result := row.get("toolUseResult"), dict) and result.get("agentId")
+    }
+    identifiers.update(
+        event["agent_id"]
+        for event in events
+        if event.get("hook_event_name") == "SubagentStart" and event.get("agent_id")
+    )
+    return [
+        (path, rows)
+        for path, rows in sessions
+        if path != root_path
+        and "subagents" in path.parts
+        and any(row.get("agentId") in identifiers for row in rows)
+    ]
+
+
+def capture(desktop, task):
+    started = datetime.fromisoformat(task["startedAfter"]).timestamp()
+    sessions = native_transcripts(session_root(), started)
     roots = [
         (path, rows)
         for path, rows in sessions
-        if any(
+        if path.parent.name == "session"
+        and any(
             task["prompt"] in text(row.get("message", {}).get("content"))
             and row.get("message", {}).get("role") == "user"
             for row in rows
@@ -341,19 +370,17 @@ def capture(desktop, task):
                 continue
             seen.add(path)
             events.extend(read_records(path))
-    for index, (path, _rows) in enumerate(sessions):
-        desktop.save(f"routing-session-{index}.jsonl", path.read_text(errors="replace"))
     desktop.save("routing-events.json", json.dumps(events, indent=2))
     if len(roots) != 1:
         return {"status": "pending", "rootTranscriptCount": len(roots), "hookEvents": events}
     root_path, root = roots[0]
-    children = [
-        rows
-        for path, rows in sessions
-        if path != root_path
-        and ("subagents" in path.parts or any(row.get("isSidechain") is True for row in rows))
-    ]
-    return {**evaluate(root, children, events, task), "rootTranscript": str(root_path)}
+    children = spawned_children(sessions, root_path, root, events)
+    for index, (path, _rows) in enumerate([(root_path, root), *children]):
+        desktop.save(f"routing-session-{index}.jsonl", path.read_text(errors="replace"))
+    return {
+        **evaluate(root, [rows for _, rows in children], events, task),
+        "rootTranscript": str(root_path),
+    }
 
 
 def run_task(desktop, task, report):
@@ -413,7 +440,9 @@ def main():
         parser.error("Use the existing disposable Windows Desktop runner")
     desktop = WindowsEvidence(args.evidence)
     if args.action == "prepare":
-        args.task.write_text(json.dumps(prepare_task(desktop)), encoding="utf-8")
+        task = json.dumps(prepare_task(desktop))
+        args.task.write_text(task, encoding="utf-8")
+        desktop.save("task.json", task)
         return
     task = json.loads(args.task.read_text(encoding="utf-8-sig"))
     result = capture(desktop, task)
