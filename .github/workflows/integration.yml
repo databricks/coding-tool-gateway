@@ -225,6 +225,7 @@ jobs:
             'x-databricks-traffic-id' = 'testenv://liteswap/mason-aigtwy5758'
             'Databricks-Anthropic-Model-Alias-Version' = '2'
           }
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/cowork-inference" | Out-Null
           $deadline = (Get-Date).AddMinutes(18)
           do {
             $catalog = Invoke-RestMethod -Uri "$env:UCODE_TEST_WORKSPACE/ai-gateway/anthropic/v1/models?limit=1000" -Headers $headers -TimeoutSec 30
