@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing';
 import {
-  ROUTE_VALIDATION_FAILED_REASON, ROUTE_VALIDATION_FAILED_ROW, ROUTE_VALIDATION_ON_ROW, ROUTE_VALIDATION_ROW, modelReason, routeValidationReason,
+  AUTO_RETRY_HINT, ROUTE_VALIDATION_FAILED_REASON, ROUTE_VALIDATION_FAILED_ROW, ROUTE_VALIDATION_ON_ROW, ROUTE_VALIDATION_ROW, modelReason, routeValidationReason,
 } from '../hooks/routing-logs.ts';
 
 const options = { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1', logsCommand: ['/bin/ug', 'smart-router-logs'] };
@@ -138,10 +138,16 @@ const failedValidation = {
   eligible_route_options: [], ineligible_route_options: [], available_route_options: [], validation_ms: 1234,
 };
 
-for (const [reason, shown] of [
-  ['Smart Router returned an error (HTTP 500)', 'Smart Router returned an error (HTTP 500)'],
-  [null, ROUTE_VALIDATION_FAILED_REASON],
-] as const) test(`a failed route validation row with reason ${reason} opens a detail with no model lists`, { options }, async ($, on) => {
+const AUTO_OPTIONS = {
+  ...options, ENABLE_SMART_ROUTER_AUTO_MODE: '1',
+  autoPicker: JSON.stringify({ model: 'ug-auto', mainModel: 'system.ai.claude-sonnet', storeKey: 'main', description: '', models: [] }),
+};
+
+for (const [reason, shown, auto] of [
+  ['Smart Router returned an error (HTTP 500)', 'Smart Router returned an error (HTTP 500)', false],
+  [null, ROUTE_VALIDATION_FAILED_REASON, false],
+  ["Smart Router didn't respond in time", "Smart Router didn't respond in time", true],
+] as const) test(`a failed route validation row with reason ${reason}${auto ? ' in Auto' : ''} opens a detail with no model lists`, { options: auto ? AUTO_OPTIONS : options }, async ($, on) => {
   on('session.id', () => ({ value: 'session-one' }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
   const validation = { ...failedValidation, validation_failure_reason: reason };
@@ -159,6 +165,8 @@ for (const [reason, shown] of [
   expect(tree).toContain('1.2s');
   expect(tree).not.toContain('Models');
   expect(tree).not.toContain('Supported models');
+  // Only Auto can retry a failed check, by choosing Auto again.
+  expect(tree.includes(AUTO_RETRY_HINT)).toBe(auto);
   await ui.unmount();
 });
 

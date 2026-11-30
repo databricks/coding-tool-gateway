@@ -14,7 +14,7 @@ const band = { isVisible: true, isHideArmed: false, isUnsupported: false, isVali
 let validationWatchStarted = false
 // Claude draws before session.start, so the band starts held until the route validation settles;
 // an unsupported model list turns routing off and must never flash ON.
-const validation = { isPending: true }
+const validation = { isPending: true, isModelListUnsupported: false }
 
 export function skipStartupValidation(): void {
   validationWatchStarted = true
@@ -77,6 +77,16 @@ export function startStartupValidation(): boolean {
 
 export function settleStartupValidation(): void {
   validation.isPending = false
+}
+
+// Holds the band while an Auto pick reruns the route validation.
+export function holdStatusBand(): void {
+  validation.isPending = true
+}
+
+// Auto can never route an unsupported model list, so its OFF band drops the reenable hint.
+export function markModelListUnsupported(): void {
+  validation.isModelListUnsupported = true
 }
 
 export function warnUnsupportedModelList(): void {
@@ -143,12 +153,14 @@ export const registerStatusBand = (on: On, auto?: AutoPicker): void => {
           italic: true,
           children: ['— ' + (firstPrompt ? 'routing first prompt + subagents' : 'routing subagents')],
         })
+      : auto && validation.isModelListUnsupported
+      ? undefined
       : Text({ dimColor: true, children: [auto ? "— Reenable with Auto in '/model'" : "— Reenable with '/smart-router on'"] })
 
     const line = Box({
       flexDirection: 'row',
       columnGap: 1,
-      children: [Text({ bold: true, children: [BANNER] }), pill, trailer],
+      children: [Text({ bold: true, children: [BANNER] }), pill, ...(trailer ? [trailer] : [])],
     })
     const children = [line]
     if (theirs) children.push(theirs)

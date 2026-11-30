@@ -204,7 +204,9 @@ the prompt hint without adding a transcript notice. The managed replacement
 picker contains one Auto row; only regular model rows supply alternate inference targets.
 The journey completes a real main-model file task with paired gateway request/response
 evidence, dismisses a pending choice with Escape, and reopens on the saved model.
-Saving that same model skips the cache warning. After restart, it serves a second file task.
+Saving that same model skips the cache warning. Before the restart, the session has sent exactly
+one routes:validate request (HTTP 200, `is_supported: true`), so returning to Auto reused that
+result. After restart, it serves a second file task.
 Managed settings stay byte-identical across model selections. Launch may retarget only
 the gateway URL and auth helper host to the recording proxy; all other configured settings
 must remain identical. The existing main/subagent journey also includes Auto

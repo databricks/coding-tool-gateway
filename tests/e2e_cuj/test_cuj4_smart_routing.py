@@ -362,6 +362,8 @@ class TestCujAutoModelPicker(BaseCujTest):
 
         Expected: Auto starts with the managed default and ON in its band and footer.
         Both show OFF for a regular model and ON after selecting a different Auto main model.
+        The session sends one routes:validate request, answered HTTP 200 with is_supported true,
+        and choosing Auto again reuses that verdict without another request.
         Launch preserves model metadata while retargeting the recording proxy.
         Model selections preserve the launched managed settings.
         The selected alternate main model serves a file task before and after restarting
@@ -405,6 +407,7 @@ class TestCujAutoModelPicker(BaseCujTest):
                     request.path == ROUTING_PATH for request in recorder.requests_after(checkpoint)
                 )
 
+            validation_checkpoint = recorder.checkpoint()
             recorder.prepare_launch()
             evidence = SessionEvidence(session.home, CLAUDE)
             with Terminal(session, "auto-preset-toggles", [CLAUDE]) as tui:
@@ -509,6 +512,15 @@ class TestCujAutoModelPicker(BaseCujTest):
                 )
                 assert "re-read the full conversation" not in " ".join(tui.visible.split())
                 tui.exit_normally()
+            [validation] = [
+                request
+                for request in recorder.requests_after(validation_checkpoint)
+                if request.path == routing.VALIDATION_PATH
+            ]
+            assert {option["harness"] for option in validation.payload["route_options"]} == {CLAUDE}
+            validation_response = recorder.response_for(validation)
+            assert validation_response.status_code == 200
+            assert validation_response.payload["is_supported"] is True
             recorder.prepare_launch()
             with Terminal(session, "auto-preset-restarted", [CLAUDE]) as tui:
                 tui.boot(timeout=150)
