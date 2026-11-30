@@ -223,7 +223,7 @@ try {
   $resp = Invoke-RestMethod -UseBasicParsing -Method Post `
     -Uri "$Workspace/oidc/v1/token" -Headers @{ Authorization = "Basic $basic" } `
     -ContentType 'application/x-www-form-urlencoded' `
-    -Body @{ grant_type = 'client_credentials'; scope = 'ai-gateway:read unity-catalog:read' }
+    -Body @{ grant_type = 'client_credentials'; scope = 'ai-gateway:read unity-catalog:read workspace:read' }
   if (-not $resp.access_token) { throw 'Token request returned no access_token.' }
   $env:DATABRICKS_BEARER = $resp.access_token
   $env:UG_SKIP_OS_SETTINGS = $null

@@ -53,12 +53,12 @@ A service principal is used only while the Jamf policy runs, to download the wor
 1. In the workspace, go to **Settings → Identity and access → Service principals → Add service
    principal → Add new**, and name it, for example, `ug-jamf-provisioning`.
 2. On its **Configurations** tab, leave only **Workspace access** enabled. It needs no other
-   entitlements: the policy run only reads the coding-agent config and lists models.
+   entitlements: the policy reads the coding-agent config, its native files, and models.
 3. Grant it access to the models, MCP servers, and skills in the published configuration, including
    the Unity Catalog privileges they need. Without this, `ug configure` finds no models and
    configures no agents.
 4. On its **Secrets** tab, choose **Generate secret** with a short lifetime. Under **Scope**, choose
-   **Other APIs**, add the `ai-gateway` and `unity-catalog` scopes, and set each to **Read**. Copy
+   **Other APIs**, add the `ai-gateway`, `unity-catalog`, and `workspace` scopes, and set each to **Read**. Copy
    the client id and secret; you can't view the secret again after you close the dialog.
 5. Check that it can see your models. With a token for the service principal:
 
@@ -160,7 +160,7 @@ update the machine-wide settings with sudo and stop. To run Claude Code itself w
 | Policy log shows | Cause |
 | --- | --- |
 | `Token request to … failed: {"error":"invalid_client"…}` | Wrong client id or secret in parameters 5 and 6, or the secret expired. |
-| `Token request … failed: … Scopes … are not assigned to the client` | The secret lacks the `ai-gateway:read` and `unity-catalog:read` scopes. |
+| `Token request … failed: … Scopes … are not assigned to the client` | The secret lacks the `ai-gateway:read`, `unity-catalog:read`, and `workspace:read` scopes. |
 | `Token request … failed` with an HTTP 403 page | The workspace blocks the Mac's network (IP access list or private link). |
 | `Connection refused` or a timeout fetching PyPI or GitHub | A network or DNS block on the Mac. See the access list in "Before you start". |
 | `None of the coding agents enabled by your workspace configuration are available` | No enabled agent has models the service principal can use, for example Claude Code configured with non-Claude models. |

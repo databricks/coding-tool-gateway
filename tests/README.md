@@ -86,7 +86,7 @@ provision a machine or establish an Intune end-to-end pass.
 
 `test_macos_provision.py` runs the Jamf script with sandboxed paths and stubbed installers.
 It covers shared Node/npm reuse and installation, checksum rejection, configure's MDM flag and
-npm prefix, credential cleanup before alias setup, single-agent workspaces, configure failures,
+npm prefix, read scopes for CAC, UC and Workspace downloads, credential cleanup before alias setup, single-agent workspaces, configure failures,
 and idempotent aliases.
 It does not install real packages, contact Databricks, or establish a macOS/Jamf integration pass.
 
@@ -2188,3 +2188,8 @@ do not establish live Gateway or classifier compatibility.
 caller-authorized direct Workspace SDK downloads, same-path refresh, source conflicts, bounded reads and parsing
 failures. `test_workspace_selection.py` covers workspace selector headers on the download client.
 These component tests do not establish live Workspace permissions or agent inference.
+
+`test_published_agent_config.py` covers file-backed configure composition, gateway-owned fields,
+unchanged reference persistence, offline draft previews, spec gating, and download/parse failures
+leaving existing settings, saved policy, and marker unchanged. Live Workspace ACLs and inference
+remain unverified.

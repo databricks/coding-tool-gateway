@@ -53,6 +53,7 @@ def provision(tmp_path):
         'if [ "$1" = -fsSL ]; then\n'
         '  printf "node installer fixture" > "$3"\n'
         "else\n"
+        '  printf "%s\\n" "$@" > "$TEST_ROOT/token-request-args"\n'
         "  cat >/dev/null\n"
         '  printf \'{"access_token":"test-token"}\'\n'
         "fi\n",
@@ -135,6 +136,10 @@ def test_provision_delegates_agents_and_marks_mdm(provision):
         str(root / "root"),
         "test-token",
     ]
+    token_args = (root / "token-request-args").read_text().splitlines()
+    assert token_args[token_args.index("--data-urlencode") + 1] == (
+        "scope=ai-gateway:read unity-catalog:read workspace:read"
+    )
     assert (root / "node-install").read_text() == "installed\n"
     assert list((root / "downloads").iterdir()) == []
     for name in ("zshrc", "bashrc"):
