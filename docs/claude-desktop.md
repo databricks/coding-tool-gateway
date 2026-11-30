@@ -23,7 +23,7 @@ headers as Claude Code. There is no separate Desktop checkbox or managed field.
   `DATABRICKS_BEARER` and `DATABRICKS_BEARER_COMMAND` never reach UG's connector proxy.
   The proxy reads an OAuth login or the profile's PAT from disk instead. Custom OAuth
   profiles are not supported, and macOS MDM provisioning still requires OAuth profiles.
-- At least one Claude-named model in the configured static list or gateway catalog.
+- At least one model in the configured static list or gateway catalog that Desktop accepts.
 - For an Anthropic subscription relay, Claude Code installed and signed in on the
   same OS user account.
 
@@ -351,17 +351,16 @@ in Cowork scope; Claude Code's existing configuration is unchanged.
 
 UG uses an admin's static model list when supplied. Otherwise it obtains the
 Anthropic-compatible gateway catalog, scoped to the same provider service or
-Unity Catalog location when applicable. For Desktop only, either source is filtered
-with case-insensitive `\bclaude-`: IDs such as `system.ai.claude-sonnet-5`,
-`databricks-claude-opus-5`, and `us.anthropic.claude-3-7-sonnet-20250219-v1:0`
-are retained; GPT/OSS IDs and their `anthropic-aigw-*` aliases are excluded unless
-their names also match. Retained IDs and their order are unchanged. This is a name
-filter, not verification of the underlying model-service destinations.
+Unity Catalog location when applicable. Discovery IDs pass through unchanged,
+including GPT/OSS aliases. Static lists use Claude Code's
+`anthropic-aigw-<hash>-<id>` format when the gateway advertises that alias for the
+service's schema; otherwise UG retains the original ID. UG preserves model order
+and leaves name acceptance to Desktop.
 
-The filtered list is written into the profile with Desktop's model discovery
-disabled. It refreshes when `ug configure` runs again, not when the app opens or
-on a timer. If no Claude-named models remain, setup warns without changing Desktop
-files. Shared discovery and Claude Code's model list are unchanged.
+The list is written into the profile with Desktop's model discovery disabled.
+It refreshes when `ug configure` runs again, not when the app opens or on a timer.
+If discovery returns no models, setup warns without changing Desktop files.
+Shared discovery and Claude Code's model list are unchanged.
 
 When the catalog provides a display name, UG writes it as
 [`labelOverride`](https://claude.com/docs/third-party/claude-desktop/configuration#models).
