@@ -34,7 +34,14 @@ from .catalog_discovery_expectations import (
     MODEL_SCHEMA,
     OTHER_MODEL_SCHEMA,
 )
-from .helpers.constants import CLAUDE, CODEX, COPILOT, INFERENCE_PATHS
+from .helpers.constants import (
+    CLAUDE,
+    CODEX,
+    COPILOT,
+    FIXTURE_METADATA_MCP_SERVICE_NAME,
+    FIXTURE_READER_MCP_SERVICE_NAME,
+    INFERENCE_PATHS,
+)
 from .helpers.desktop import assert_claude_desktop_profile, enable_claude_desktop
 from .helpers.evidence import (
     SessionEvidence,
@@ -139,6 +146,7 @@ class TestCatalogDiscovery(BaseCujTest):
                 "x-databricks-use-coding-agent-mode": "true",
                 MODEL_SERVICE_PARENT_SCHEMA_HEADER.lower(): MODEL_SCHEMA,
             },
+            mcp_services=(FIXTURE_METADATA_MCP_SERVICE_NAME, FIXTURE_READER_MCP_SERVICE_NAME),
         )
 
         task = claude_file_task(session)

@@ -151,15 +151,27 @@ def test_successful_claude_setup_configures_desktop_once(configuration, monkeypa
         == 0
     )
     configure.assert_called_once_with(
-        configuration,
-        **(
-            {"parent_schema": "main.models"}
-            if flow == "managed"
-            else {"parent_schema": None}
-            if flow == "single"
-            else {}
-        ),
+        configuration, parent_schema="main.models" if flow == "managed" else None
     )
+
+
+@pytest.mark.parametrize("selection", [{"tool": "claude"}, {"selected_tools": ["claude"]}])
+def test_custom_model_location_is_forwarded_to_desktop(configuration, monkeypatch, selection):
+    configure = Mock()
+    monkeypatch.setattr(desktop_setup, "configure_claude_desktop", configure)
+
+    assert (
+        cli._configure_workspace_command(
+            **selection,
+            workspaces=[("https://workspace.example", "chosen-profile")],
+            model_location="main.models",
+        )
+        == 0
+    )
+
+    assert configure.call_count == 1
+    assert configure.call_args.kwargs == {"parent_schema": "main.models"}
+    assert configure.call_args.args[0]["workspace"] == configuration["workspace"]
 
 
 def test_failed_claude_is_not_setup_from_prior_available_tools(configuration, monkeypatch):

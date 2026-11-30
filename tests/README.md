@@ -1029,6 +1029,11 @@ while preserving managed skills; project-local skills stay excluded during plugi
 Skill APIs and the native plugin CLI are substituted; native Cowork skill invocation
 remains unverified.
 
+CUJ1 requires both GPT discovery aliases in its complete static Desktop profile. CUJ3's
+complete profile assertion includes its existing metadata/reader MCP registrations.
+The custom-service lifecycle exercises `--model-location` reaching Desktop for selected
+agents; component checks cover both single-agent and selected-agent configure paths.
+
 Model-source tests require Desktop profiles to preserve discovered IDs, including OSS
 aliases and names that Desktop may reject. Static lists use Claude Code's alias format
 only when the gateway advertises that exact alias; unavailable aliases retain the original
