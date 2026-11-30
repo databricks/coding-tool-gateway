@@ -315,6 +315,9 @@ File tools, desktop configure/revert, desktop inference, and browser sign-in are
 `UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE` to run the journey against a seat-backed model
 service. `UG_INTEGRATION_LITESWAP_ID` sends the test requests to the named gateway swap.
 
+First-run CLI component tests cover native login selection for an explicit Codex model service,
+Databricks auth for a stored-credential service, and preservation of existing machine policy.
+
 The shared integration redactor masks both original and stripped credentials, even after
 removal from the session environment. Component checks cover padded bearer and Codex tokens
 in stdin/stdout/stderr artifacts and leave ordinary whitespace intact for blank credentials.

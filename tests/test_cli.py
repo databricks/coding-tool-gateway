@@ -5486,14 +5486,18 @@ class TestAutoConfigureOnFirstRun:
             ) as mock_configure,
             patch("ucode.cli.ensure_provider_state", return_value=configured_state),
             patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
-            patch("ucode.cli.configure_tool", return_value=configured_state),
+            patch("ucode.cli.configure_tool", return_value=configured_state) as write_config,
             patch("ucode.cli.restore_file") as mock_restore,
             patch("ucode.cli.launch_agent") as mock_launch,
         ):
             result = runner.invoke(app, [tool])
 
         assert result.exit_code == 0, result.output
-        mock_configure.assert_called_once_with(tool, configured_state, provider=None)
+        if tool == "codex":
+            mock_configure.assert_not_called()
+            write_config.assert_called_once()
+        else:
+            mock_configure.assert_called_once_with(tool, configured_state, provider=None)
         mock_restore.assert_not_called()
         mock_launch.assert_called_once()
         assert mock_launch.call_args.args[:2] == (tool, configured_state)
@@ -5548,6 +5552,98 @@ class TestAutoConfigureOnFirstRun:
         assert result.exit_code == 0, result.output
         mock_bootstrap.assert_called_once_with("claude", skip_cli_version_check=False)
         mock_auto.assert_called_once_with("claude", provider=None)
+
+    @pytest.fixture
+    def codex_first_run(self, monkeypatch, tmp_path):
+        codex = cli_mod.codex_agent
+        policy = tmp_path / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: policy)
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.171.0")
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
+        monkeypatch.setattr(managed_files, "managed_writes_allowed", lambda **_: True)
+        monkeypatch.setattr(managed_files, "managed_files_supported", lambda: True)
+        monkeypatch.setattr(managed_files, "_privileged_replace", Path.write_text)
+        monkeypatch.setattr(codex, "_launch_token", lambda *_: "token")
+        monkeypatch.delenv("CODEX_ACCESS_TOKEN", raising=False)
+        with _launch_policy_patches(None) as calls:
+            calls["state"]["available_tools"] = ["claude"]
+            calls["configure"].side_effect = agents.configure_tool
+            yield policy, calls
+
+    @pytest.mark.parametrize(
+        ("args", "signed_in", "relay"),
+        [
+            (["--model", "main.team.seat"], False, True),
+            (["--", "exec", "-m", "main.team.seat"], True, True),
+            (["--model", "main.team.stored"], False, False),
+        ],
+    )
+    def test_first_codex_model_service_launch(self, codex_first_run, args, signed_in, relay):
+        policy, calls = codex_first_run
+        codex = cli_mod.codex_agent
+        lookup = db_mod.RelayLookup.RELAYED if relay else db_mod.RelayLookup.NOT_RELAYED
+        ensure_login = codex._ensure_chatgpt_login
+        native_login = MagicMock()
+
+        def login(binary):
+            with patch.object(codex.subprocess_cross_os, "run", native_login):
+                ensure_login(binary)
+
+        with (
+            patch.object(db_mod, "model_service_relay_lookup", return_value=lookup),
+            patch.object(codex, "_has_chatgpt_login", return_value=signed_in),
+            patch.object(codex, "_ensure_chatgpt_login", side_effect=login),
+            patch("ucode.cli.redirect_output_to_stderr"),
+            patch("ucode.gateway_proxy.start_codex_model_service_proxy") as proxy,
+            patch.object(cli_mod.codex_agent, "_run_codex") as run_codex,
+        ):
+            calls["launch"].side_effect = agents.launch
+            result = runner.invoke(app, ["codex", "--disable-smart-routing", *args])
+
+        assert result.exit_code == 0, result.output
+        run_codex.assert_called_once()
+        assert proxy.called is relay
+        assert native_login.called is (relay and not signed_in)
+        if native_login.called:
+            assert native_login.call_args.args[0][-1] == "login"
+        assert policy.exists() is (not relay)
+        if not relay:
+            assert (
+                "model_providers.Databricks.auth"
+                in cli_mod.codex_agent._managed_relayed_conflicts(policy)
+            )
+        assert set(calls["launch"].call_args.args[1]["available_tools"]) == {"claude", "codex"}
+
+    def test_first_codex_launch_requires_an_available_gateway_model(self, codex_first_run):
+        policy, calls = codex_first_run
+        calls["state"]["codex_models"] = []
+        result = runner.invoke(app, ["codex", "--disable-smart-routing"])
+
+        assert result.exit_code == 1
+        assert "Codex is not available on this workspace" in result.output
+        assert calls["state"]["available_tools"] == ["claude"]
+        assert not policy.exists()
+        calls["launch"].assert_not_called()
+
+    @pytest.mark.parametrize("filename", ["managed_config.toml", "requirements.toml"])
+    def test_first_codex_seat_launch_respects_existing_policy(self, codex_first_run, filename):
+        managed_path, calls = codex_first_run
+        policy = managed_path.with_name(filename)
+        original = b'# installed by the administrator\nmodel_provider = "Enterprise"\n'
+        policy.write_bytes(original)
+        with patch.object(
+            db_mod, "model_service_relay_lookup", return_value=db_mod.RelayLookup.RELAYED
+        ):
+            result = runner.invoke(
+                app, ["codex", "--disable-smart-routing", "--model", "main.team.seat"]
+            )
+
+        assert result.exit_code == 1
+        assert "needs your ChatGPT subscription" in result.output
+        assert policy.read_bytes() == original
+        assert managed_path.exists() is (policy == managed_path)
+        assert calls["state"]["available_tools"] == ["claude"]
+        calls["launch"].assert_not_called()
 
     def test_first_run_configures_through_launch_provider(self):
         """A default-gateway first-run setup would write the managed auth keys that a relayed

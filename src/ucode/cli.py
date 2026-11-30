@@ -44,10 +44,12 @@ from ucode.agents import (
     install_databricks_ai_tools_for_agents,
     install_tool_binary,
     normalize_tool,
+    record_configured_tool,
     refuse_user_scope_over_managed_config,
     refuse_user_scope_over_managed_files,
     request_vscode_code,
     request_vscode_with_copilot,
+    require_gateway_endpoint,
     resolve_gemini_provider_model,
     resolve_launch_model,
     resolve_provider_models,
@@ -4001,14 +4003,7 @@ def claude_router_hook_cmd(
         sys.stdout.write(json.dumps(output))
 
 
-def _auto_configure_tool(
-    tool: str, custom_oauth: CustomOAuthConfig | None = None, provider: str | None = None
-) -> None:
-    """Configure a tool for launch without sending a separate validation prompt.
-
-    The real agent session follows immediately; explicit configure retains the
-    test-prompt validation.
-    """
+def _first_run_workspace(tool: str, custom_oauth: CustomOAuthConfig | None) -> dict:
     existing = load_state()
     workspace = existing.get("workspace")
     profile = existing.get("profile")
@@ -4019,7 +4014,18 @@ def _auto_configure_tool(
     if not workspace:
         workspace, profile = _prompt_for_configuration(tool)
     configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
-    state = configure_shared_state(workspace, profile=profile, tools=[tool], **configure_kwargs)
+    return configure_shared_state(workspace, profile=profile, tools=[tool], **configure_kwargs)
+
+
+def _auto_configure_tool(
+    tool: str, custom_oauth: CustomOAuthConfig | None = None, provider: str | None = None
+) -> None:
+    """Configure a tool for launch without sending a separate validation prompt.
+
+    The real agent session follows immediately; explicit configure retains the
+    test-prompt validation.
+    """
+    state = _first_run_workspace(tool, custom_oauth)
     # A managed config rejects --provider later in the launch; resolving it here would replace that
     # error with a lookup failure.
     if provider is not None:
@@ -4866,14 +4872,15 @@ def _launch_tool(
             tool,
             skip_cli_version_check=skip_preflight,
         )
-        if needs_auto_configure:
-            # Configure through this launch's --provider: a default-gateway setup would write the
-            # managed auth keys that a relayed provider's launch then refuses to start over.
-            if custom_oauth is None:
-                _auto_configure_tool(tool, provider=provider)
-            else:
-                _auto_configure_tool(tool, custom_oauth=custom_oauth, provider=provider)
-        state = ensure_provider_state(tool)
+        first_codex_launch = needs_auto_configure and tool == AGENT_CODEX
+        configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
+        if first_codex_launch:
+            # Resolve the launch source and its authentication before writing Codex settings.
+            state = _first_run_workspace(tool, custom_oauth)
+        else:
+            if needs_auto_configure:
+                _auto_configure_tool(tool, provider=provider, **configure_kwargs)
+            state = ensure_provider_state(tool)
         # Remembered before the fallback below collapses the two cases: a managed config may not
         # silently override a provider the user typed on the command line (it errors instead).
         explicit_provider = provider
@@ -4982,7 +4989,6 @@ def _launch_tool(
         # tools like pi which read multiple model bundles never run on
         # stale state from before a tool added a new bundle). Under a provider
         # this heavy discovery is skipped (only a web-search model is fetched).
-        configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
         family_defaults = (
             claude_agent.get_family_defaults(
                 state,
@@ -5332,19 +5338,28 @@ def _launch_tool(
                 launch_model=model or forwarded_model or route_root_model,
                 discovered_catalog=picker_catalog,
             )
-        state = configure_tool(
-            tool,
-            state,
-            resolved_model,
-            provider=provider,
-            provider_models=provider_models,
-            picker_catalog=picker_catalog,
-            relayed=relayed,
-            route_root_model=route_root_model,
-            custom_model=None,
-            coding_agent_config_defaults=coding_agent_config_defaults,
-            parent_schema=parent_schema,
-        )
+        if first_codex_launch and not (provider or parent_schema or relayed):
+            require_gateway_endpoint(state, tool)
+        with (
+            managed_files.managed_write_batch([TOOL_SPECS[tool]["display"]])
+            if first_codex_launch
+            else nullcontext()
+        ):
+            state = configure_tool(
+                tool,
+                state,
+                resolved_model,
+                provider=provider,
+                provider_models=provider_models,
+                picker_catalog=picker_catalog,
+                relayed=relayed,
+                route_root_model=route_root_model,
+                custom_model=None,
+                coding_agent_config_defaults=coding_agent_config_defaults,
+                parent_schema=parent_schema,
+            )
+        if first_codex_launch:
+            record_configured_tool(state, tool)
         # A plain launch keeps Claude Code's own starting model, as its own picker did.
         if (
             picker_catalog
