@@ -296,14 +296,17 @@ class CodexAutoPicker:
                 )
         choice = self.selections.pop(request_id, None) if is_reply else None
         if choice and "error" in message:
-            self.busy = False
             self.default_selection = None
             captured = choice[1] if isinstance(choice[1], CapturedEffort) else None
             if captured is not None and captured.effort is not None:
                 # The failed save leaves the placeholder the reselect applied upstream.
+                # busy stays closed until the undo lands, so a newer /model choice
+                # cannot complete first and race the restore.
                 task = asyncio.create_task(self.undo_placeholder(captured))
                 self.upload_tasks.add(task)
                 task.add_done_callback(self.upload_tasks.discard)
+            else:
+                self.busy = False
             choice = None
         if choice and choice[0] != AUTO_MODEL and choice[1] is None and self.busy:
             # Enter saves its effort in a later batch write; the session shortcut sends it here.
@@ -347,16 +350,22 @@ class CodexAutoPicker:
             pass
 
     async def undo_placeholder(self, captured: CapturedEffort) -> None:
-        """Undo the placeholder a failed reselect save left applied on the thread."""
+        """Undo the placeholder a failed reselect save left applied on the thread.
+
+        observe() keeps busy closed across this undo, so a newer /model choice
+        cannot overwrite the thread effort or settings first.
+        """
         try:
             await self.request(
                 "thread/settings/update",
                 {"threadId": self.thread_id, "effort": captured.effort},
             )
             self.settings["effort"] = captured.effort
-        except (OSError, RuntimeError, ValueError, TimeoutError, KeyError):
+        except (OSError, RuntimeError, ValueError, TimeoutError, KeyError, ConnectionClosed):
             # Keep reporting the placeholder the thread still runs on.
             pass
+        finally:
+            self.busy = False
 
     async def choose(self, choice: tuple[str, str | CapturedEffort | None]) -> None:
         selection, requested_effort = choice
