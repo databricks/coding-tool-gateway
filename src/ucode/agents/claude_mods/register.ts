@@ -429,8 +429,8 @@ async function fallbackAuto($: EngineInterface, state: AutoValidationState): Pro
     if (state.fallback === request) state.fallback = undefined;
     return;
   }
+  state.fallback = undefined;
   await runInternalModel($, state.internalModels, model);
-  if (state.fallback === request) state.fallback = undefined;
 }
 
 async function validateAutoSelection($: EngineInterface, state: AutoValidationState): Promise<void> {

@@ -60,6 +60,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     validate?: () => Promise<string>;
     disable?: () => Promise<string | void>;
     toast?: () => void;
+    beforeCommand?: () => Promise<void>;
   } = {};
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => {
@@ -90,8 +91,9 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     return { value: { exitCode: 0, stderr: '', stdout } };
   });
   on('command.register', () => ({ value: undefined }));
-  on('command.run', ($, e) => {
+  on('command.run', async ($, e) => {
     commands.push({ command: e.command, args: e.args });
+    await chooser.beforeCommand?.();
     // Native /model <id> selects that model and appends its confirmation.
     if (e.command === 'model' && e.args) selected = e.args;
     return { value: { ref: 1, text: '' } };
@@ -764,4 +766,28 @@ test('Auto reports a failed retry control write and permits the next explicit re
   expect(session.selected()).toBe(DEFAULT_ALIAS);
   expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   expect(session.toasts.length).toBe(1);
+});
+
+test('overlapping idle fallback callbacks dispatch the underlying model only once', {options:VALIDATION_OPTIONS}, async ($, on) => {
+  on('ui.log', () => ({value:undefined}));
+  on('turn.complete', () => ({text:''}));
+  const session = staticCatalogSession($, on, DEFAULT_ALIAS);
+  session.files[VALIDATION_FILE] = '{"routing_disabled":true}';
+  let entered: () => void = () => {};
+  let release: () => void = () => {};
+  const dispatched = new Promise<void>(resolve => {entered = resolve;});
+  const command = new Promise<void>(resolve => {release = resolve;});
+  session.chooser.beforeCommand = () => {entered(); return command;};
+  await $.session.start(START);
+  await session.clock.advance(0);
+  await dispatched;
+  await $.turn.complete({answer:''});
+  await session.clock.advance(0);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const calls = [...session.commands];
+  release();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(calls).toEqual([{command:'model', args:MAIN}]);
+  expect(session.selected()).toBe(MAIN);
+  expect(session.toasts).toEqual([]);
 });
