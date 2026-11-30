@@ -48,8 +48,8 @@ def reject_links(path: Path) -> None:
             raise RuntimeError(f"Refusing linked machine path: {candidate}")
         if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
             raise RuntimeError(f"Not a regular machine path: {candidate}")
-        if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
-            raise RuntimeError(f"Refusing hard-linked machine file: {candidate}")
+        # Hard links are allowed: uv links installed packages from its cache, and a link shares
+        # its target's ACL, which validate() checks.
 
 
 def validate(path: Path, *, required: bool = False) -> None:

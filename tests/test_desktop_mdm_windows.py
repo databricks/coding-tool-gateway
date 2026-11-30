@@ -407,3 +407,15 @@ def test_acl_validation_exchanges_text_with_process(tmp_path, monkeypatch, rejec
             windows_machine_paths.validate(tmp_path, required=True)
     else:
         windows_machine_paths.validate(tmp_path, required=True)
+
+
+def test_hard_linked_package_files_are_accepted_but_symlinks_are_not(tmp_path):
+    cached = tmp_path / "cache-file.py"
+    cached.write_text("installed from uv's cache")
+    linked = tmp_path / "linked.py"
+    os.link(cached, linked)
+    windows_machine_paths.reject_links(linked)
+    symlink = tmp_path / "symlink.py"
+    symlink.symlink_to(cached)
+    with pytest.raises(RuntimeError, match="linked machine path"):
+        windows_machine_paths.reject_links(symlink)
