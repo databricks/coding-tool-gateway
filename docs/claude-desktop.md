@@ -360,7 +360,7 @@ ug cowork-smart-routing on
 Quit and reopen Desktop to load the updated plugin. Smart Routing is off by default
 and saved per workspace. It selects a Claude model for each fresh general-purpose
 subagent using the existing Unity Gateway router; the parent keeps its selected
-model. Candidates come from the configured Desktop profile, preserving its model
+model. Candidates use Claude-named entries from the configured Desktop profile, preserving its model
 source and allowlist. GPT/OSS candidates are excluded while native Desktop execution
 remains unsupported. Specialized and resumed agents keep their existing behavior.
 
@@ -576,7 +576,7 @@ orchestration; they do not prove GUI inference on every app version.
   use the same `anthropic-aigw-<hash>-<id>` alias as Claude Code discovery when the
   gateway advertises that alias for the service's schema; otherwise the original ID
   is retained. Underlying services are not renamed.
-- Custom OAuth/PAT profiles, Desktop Smart Routing, and native HTTP/OAuth connectors that
+- Custom OAuth/PAT profiles, Desktop parent-model routing, and native HTTP/OAuth connectors that
   bypass UG's MCP proxy are not implemented here. Native OTEL settings are generated, but native export and
   ingestion remain unverified; session auth limits are described above.
 - Anthropic subscription relay has native macOS proof-of-concept validation. Windows and

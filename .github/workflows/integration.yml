@@ -77,7 +77,8 @@ jobs:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
         run: |
           & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
-            -Capability routing -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-on"
+            -Capability routing -RoutingParentModel system.ai.claude-sonnet-4-6 `
+            -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-on"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Native disabled control
         if: ${{ !cancelled() && steps.baseline.outcome == 'success' }}
@@ -85,7 +86,8 @@ jobs:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
         run: |
           & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
-            -Capability routing -RoutingDisabled -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-off"
+            -Capability routing -RoutingDisabled -RoutingParentModel system.ai.claude-sonnet-4-6 `
+            -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-off"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Revoke PAT
         if: always()
