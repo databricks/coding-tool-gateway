@@ -19,7 +19,7 @@ jobs:
     # Staging rejects GitHub-hosted runners, so this lane keeps the staging MPS provider's
     # Desktop tasks on the protected group the CLI `anthropic-mps` lane uses. The ceiling
     # matches `cowork-inference-windows`: the step timeouts alone add up to 25 minutes.
-    timeout-minutes: 60
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:
@@ -214,7 +214,7 @@ jobs:
           "UG_COWORK_MODEL=$alias" | Add-Content $env:GITHUB_ENV
           "UG_COWORK_ROUTING_TARGET=$alias" | Add-Content $env:GITHUB_ENV
       - name: Require the candidate backend to advertise the selected alias
-        timeout-minutes: 20
+        timeout-minutes: 30
         shell: pwsh
         run: |
           $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
@@ -226,7 +226,7 @@ jobs:
             'Databricks-Anthropic-Model-Alias-Version' = '2'
           }
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/cowork-inference" | Out-Null
-          $deadline = (Get-Date).AddMinutes(18)
+          $deadline = (Get-Date).AddMinutes(28)
           do {
             $catalog = Invoke-RestMethod -Uri "$env:UCODE_TEST_WORKSPACE/ai-gateway/anthropic/v1/models?limit=1000" -Headers $headers -TimeoutSec 30
             if (@($catalog.data | Where-Object { $_.id -ceq $env:UG_COWORK_MODEL }).Count -eq 1) {
