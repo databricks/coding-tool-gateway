@@ -8,7 +8,8 @@ installed Claude binary on Windows. Native executable resolution has separate co
 The setup-fallback regression uses a real local listener to verify reuse and port release,
 with a stubbed native child and no upstream inference.
 `test_ug_claude_relayed.py` also covers a managed static catalog containing the existing
-subscription-relay MPS and `system.ai.glm-5-3-flash`: both must appear in the real `/model`
+subscription-relay MPS (Haiku 5.5) and `system.ai.glm-5-3-flash`: startup validation must accept
+both models with HTTP 200 and `is_supported: true`, with the exchange recorded. Both must appear in the real `/model`
 picker before a routed child and its parent complete a hidden-file task. Recorded router
 requests must offer both models, every selection must belong to that catalog, and inference
 must receive nonempty HTTP 200 responses. Proxy evidence verifies subscription-relay auth.

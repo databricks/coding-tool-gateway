@@ -7,12 +7,12 @@
       "config": {
         "models": {
           "sources": [
-            "main.ucode.ci_e2e_anthropic_relay_mps.claude-haiku-4-5-20251001",
+            "main.ucode.ci_e2e_anthropic_relay_mps.claude-haiku-5-5",
             "system.ai.glm-5-3-flash"
           ]
         },
         "default_models": {
-          "default_model": "main.ucode.ci_e2e_anthropic_relay_mps.claude-haiku-4-5-20251001"
+          "default_model": "main.ucode.ci_e2e_anthropic_relay_mps.claude-haiku-5-5"
         },
         "smart_routing": {
           "enabled": true

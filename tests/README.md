@@ -13,7 +13,9 @@ process creation is stubbed and no upstream inference is sent.
 
 `integration/test_ug_claude_relayed.py::test_ug_claude_relayed_picker_and_smart_routing`
 adds the live mixed-catalog journey with the existing subscription-relay MPS and
-`system.ai.glm-5-3-flash`. Its checked-in managed input enables routing; the real `/model`
+`system.ai.glm-5-3-flash`. Its checked-in managed input uses relay Haiku 5.5, which the current
+router recipe supports. Startup validation must accept the mixed catalog; its request and
+response are recorded before the task. The real `/model`
 picker must show both entries, every router request/response must preserve that catalog,
 and native parent and routed child must return a hidden file value. Recorded inference
 responses must be nonempty HTTP 200s, with proxy evidence of subscription-relay auth.

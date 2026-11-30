@@ -110,15 +110,15 @@ def test_ug_claude_relayed_picker_and_smart_routing(
     """Scenario: configure a subscription-relay MPS and GLM in a managed static catalog,
     open /model in the real Claude TUI, then delegate a hidden-file task with smart routing.
 
-    Expected: both catalog entries appear in numbered picker rows. The parent uses the
-    subscription relay, every router response selects an offered model from this mixed
+    Expected: startup validation accepts both models, which appear in numbered picker rows.
+    The parent uses the subscription relay, every router response selects an offered model from this mixed
     catalog, and the routed child and parent return the hidden value. Inference completes
     with real HTTP 200 responses and the native TUI exits normally.
     """
     session = live_session
     fixture = use_managed_config_fixture(session, "claude_relayed_smart_routing")
     config = json.loads(fixture.read_text())["enabled_agents"][0]["config"]
-    relay_model = f"{claude_relayed_provider}.claude-haiku-4-5-20251001"
+    relay_model = f"{claude_relayed_provider}.claude-haiku-5-5"
     expected_models = {relay_model, "system.ai.glm-5-3-flash"}
     assert set(config["models"]["sources"]) == expected_models, config
     session.env["CLAUDE_CODE_OAUTH_TOKEN"] = claude_oauth_token
@@ -138,6 +138,21 @@ def test_ug_claude_relayed_picker_and_smart_routing(
             session, "claude", [str(session.binary), "claude"], "relay-picker-smart-routing"
         ) as tui:
             tui.boot()
+            validation = recorder.expect_request(path="/ai-gateway/routing/v1/routes:validate")
+            validation_response = recorder.response_for(validation)
+            session.record(
+                "startup-route-validation.json",
+                {
+                    "request": validation.payload,
+                    "status": validation_response.status_code,
+                    "response": validation_response.body.decode(errors="replace"),
+                },
+            )
+            options = validation.payload["route_options"]
+            assert {option["model"] for option in options} == expected_models, options
+            assert all(option["harness"] == "claude" for option in options), options
+            assert validation_response.status_code == 200, validation_response.body
+            assert validation_response.payload["is_supported"] is True, validation_response.payload
             picker = tui.open_model_picker(
                 model_visible=lambda screen: all(
                     claude_model_in_picker(screen, model, None) for model in expected_models
