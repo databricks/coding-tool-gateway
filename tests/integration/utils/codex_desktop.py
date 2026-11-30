@@ -1,5 +1,6 @@
 """User-authored skill input and native rollout evidence for the desktop journeys."""
 
+import subprocess
 import time
 import tomllib
 from pathlib import Path
@@ -103,7 +104,14 @@ def click_windows_setup_continue(app, timeout: float = 60) -> None:
             return
         tree = app.read_tree()
         if any(row[0] == "ControlType.Button" and "Continue" in row[1:] for row in tree):
-            app.click("ControlType.Button", "Continue")
+            try:
+                app.click("ControlType.Button", "Continue")
+            except subprocess.TimeoutExpired:
+                raise  # The UI Automation helper stopped responding; that is not this race.
+            except AssertionError:
+                # The app can also finish setup and restart between the tree read and the click.
+                if _windows_sandbox_mode(app.session.home) != "elevated":
+                    raise
             return
         if time.monotonic() >= deadline:
             app.session.record(

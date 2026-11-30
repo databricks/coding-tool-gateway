@@ -842,20 +842,34 @@ def test_windows_setup_finishes_one_transient_readiness_error(state, monkeypatch
     assert clicks == ([("ControlType.Button", "Try again")] if first else [])
 
 
-@pytest.mark.parametrize("state", ["button", "elevated", "stuck"])
+@pytest.mark.parametrize(
+    "state", ["button", "elevated", "stuck", "finished-during-click", "click-fails", "helper-hangs"]
+)
 def test_windows_setup_continue_accepts_setup_the_app_finished_itself(state, monkeypatch, tmp_path):
     # A failed CI journey: the app ran setup and restarted between the banner check and the click.
     monkeypatch.setattr(codex_desktop.time, "sleep", lambda seconds: None)
+    config = tmp_path / ".codex/config.toml"
+    config.parent.mkdir()
     if state == "elevated":
-        (tmp_path / ".codex").mkdir()
-        (tmp_path / ".codex/config.toml").write_text('[windows]\nsandbox = "elevated"\n')
-    tree = [["ControlType.Button", "Continue", ""]] if state == "button" else []
+        config.write_text('[windows]\nsandbox = "elevated"\n')
+    shown = state not in ("elevated", "stuck")
+    tree = [["ControlType.Button", "Continue", ""]] if shown else []
     clicks = []
     evidence = {}
+
+    def click(role, label):
+        clicks.append((role, label))
+        if state == "finished-during-click":
+            config.write_text('[windows]\nsandbox = "elevated"\n')
+        if state in ("finished-during-click", "click-fails"):
+            raise AssertionError("UI Automation click failed: No enabled ControlType.Button")
+        if state == "helper-hangs":
+            raise windows_app.WindowsUIATimeout(60, "")
+
     app = SimpleNamespace(
         name="chatgpt",
         read_tree=lambda: tree,
-        click=lambda role, label: clicks.append((role, label)),
+        click=click,
         session=SimpleNamespace(
             home=tmp_path, record=lambda name, value: evidence.update({name: value})
         ),
@@ -864,9 +878,15 @@ def test_windows_setup_continue_accepts_setup_the_app_finished_itself(state, mon
         with pytest.raises(AssertionError, match="neither showed"):
             codex_desktop.click_windows_setup_continue(app, timeout=0)
         assert evidence["chatgpt-tree.json"]["waiting_for"] == ["ControlType.Button", "Continue"]
+    elif state == "click-fails":
+        with pytest.raises(AssertionError, match="click failed"):
+            codex_desktop.click_windows_setup_continue(app, timeout=0)
+    elif state == "helper-hangs":
+        with pytest.raises(windows_app.WindowsUIATimeout):
+            codex_desktop.click_windows_setup_continue(app, timeout=0)
     else:
         codex_desktop.click_windows_setup_continue(app, timeout=0)
-    assert clicks == ([("ControlType.Button", "Continue")] if state == "button" else [])
+    assert clicks == ([("ControlType.Button", "Continue")] if shown else [])
 
 
 @pytest.mark.parametrize("mode", [None, "unelevated", "elevated"])
