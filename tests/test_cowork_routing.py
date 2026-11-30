@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 import shlex
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,6 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli, config_io, state
+from ucode import databricks as db
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, cowork_routing
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
@@ -245,6 +247,40 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
     assert "private-value" not in json.dumps(config)
 
 
+def test_pat_profile_is_resolved_as_a_profile_not_used_as_bearer(configured, monkeypatch):
+    configured["use_pat"] = True
+    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+
+    def read_profile(profile):
+        assert profile == "chosen"
+        return "fixture-pat"
+
+    # Only credential storage is external. Keep the real PAT environment helper in the path.
+    monkeypatch.setattr(db, "resolve_pat_token", read_profile)
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *a: os.environ["DATABRICKS_BEARER"]
+    )
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        assert cowork_routing.hook_output(spawn(), configured)
+    assert requests[0][0].get_header("Authorization") == "Bearer fixture-pat"
+
+
+def test_validation_cache_is_bounded_and_workspace_cleanup_is_scoped(configured, monkeypatch):
+    monkeypatch.setattr(cowork_routing, "MAX_VALIDATION_SESSIONS", 2)
+    for index in range(4):
+        payload = {"hook_event_name": "SessionStart", "session_id": f"session-{index}"}
+        assert cowork_routing.hook_output(payload, configured)
+    root = config_io.APP_DIR / "cowork-routing-sessions"
+    assert len(list(root.glob("*/*.json"))) == 2
+    other = root / "other-workspace" / "verdict.json"
+    config_io.atomic_write_json(other, {"routing_disabled": False})
+    cowork_routing.clear_session_cache(WORKSPACE)
+    assert list(root.glob("*/*.json")) == [other]
+    cowork_routing.clear_session_cache()
+    assert not root.exists()
+
+
 def test_plugin_keeps_connector_hooks(configured, tmp_path):
     hooks = {"hooks": {"SessionStart": [{"hooks": [{"command": "connector"}]}]}}
     cowork._write_marketplace(
@@ -328,6 +364,39 @@ def test_routing_only_plugin_and_cli_controls(configured, tmp_path, monkeypatch)
     assert result.exit_code == 0, result.output
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
     assert not (root / "agents").exists()
+
+
+def test_unsupported_routing_inventory_keeps_workspace_skill_sync(
+    configured, tmp_path, monkeypatch
+):
+    directory = tmp_path / "desktop/configLibrary"
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
+    desktop.configure_claude_desktop(
+        model_ids=[f"system.ai.claude-sonnet-{i}" for i in range(routing.MAX_ROUTE_OPTIONS + 1)],
+        base_url=WORKSPACE + "/ai-gateway/anthropic",
+        helper_command="/absolute/python",
+        helper_args=["helper"],
+    )
+    account = tmp_path / "desktop/account"
+    account.mkdir()
+    monkeypatch.setattr(cowork, "_cowork_sessions_root_exists", lambda: True)
+    monkeypatch.setattr(cowork, "discover_cowork_root", lambda: account)
+    monkeypatch.setattr(cowork, "_install_plugin", lambda *a: None)
+    skill = tmp_path / ".claude/skills/review"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("Preserved workspace skill")
+    monkeypatch.setattr(
+        cowork,
+        "_workspace_skill_records",
+        lambda *a: [{"bundle_name": "review", "dirs": [str(skill)]}],
+    )
+    assert cowork.configure_cowork(state.load_state(), [])
+    root = config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
+    assert (root / "skills/review/SKILL.md").read_text() == "Preserved workspace skill"
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+    with pytest.raises(RuntimeError, match="Cowork routing needs"):
+        cowork.configure_cowork(state.load_state(), [], require_routing=True)
 
 
 def test_hook_cli_outputs_only_json_on_invalid_input(tmp_path):
