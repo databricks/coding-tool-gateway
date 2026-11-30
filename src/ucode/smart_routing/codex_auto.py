@@ -161,6 +161,10 @@ class CodexAutoPicker:
                         # unset real effort must never receive the placeholder instead
                         # of relying on a later restore.
                         params.pop("effort", None)
+                        # A complete collaboration mode takes precedence over the
+                        # top-level effort and its settings carry the thread's
+                        # effective effort, so clear the placeholder there too.
+                        settings["reasoning_effort"] = None
         # Native /model also saves defaults. Never persist the synthetic menu ID.
         edits = params.get("edits", []) if method == "config/batchWrite" else []
         if method == "config/value/write":

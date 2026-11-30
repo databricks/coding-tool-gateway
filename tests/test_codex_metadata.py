@@ -1112,12 +1112,14 @@ async def reselect_auto_with_placeholder(
     # The placeholder only applies when the real effort is set: an unset real effort
     # must not receive it, because the protocol cannot clear a thread effort again.
     assert forwarded["params"].get("effort") == ("medium" if settings["effort"] else None)
+    # Codex applies a complete collaboration mode in preference to the top-level
+    # effort, so the engine follows collaborationMode.settings.reasoning_effort.
+    mode_settings = forwarded["params"]["collaborationMode"]["settings"]
+    assert mode_settings.get("reasoning_effort") == ("medium" if settings["effort"] else None)
+    applied_effort = mode_settings.get("reasoning_effort")
     notification = {
         "method": "thread/settings/updated",
-        "params": {
-            "threadId": thread_id,
-            "threadSettings": {**settings, "effort": forwarded["params"].get("effort")},
-        },
+        "params": {"threadId": thread_id, "threadSettings": {**settings, "effort": applied_effort}},
     }
     if notification_before_save:
         upstream.incoming.put_nowait(notification)
@@ -1143,9 +1145,39 @@ async def reselect_auto_with_placeholder(
 
 
 def test_auto_catalog_never_uses_advanced_effort(running_interposer):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
-            await register_auto_picker(upstream, tui, base_effort="max")
+            tui.incoming.put_nowait({"id": "models", "method": "model/list", "params": {}})
+            assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["method"] == "model/list"
+            upstream.incoming.put_nowait(
+                {
+                    "id": "models",
+                    "result": {
+                        "data": [
+                            {
+                                "id": "gpt-one",
+                                "model": "gpt-one",
+                                "displayName": "gpt-one",
+                                "defaultReasoningEffort": "max",
+                                "supportedReasoningEfforts": [
+                                    {"reasoningEffort": effort, "description": effort}
+                                    for effort in ("low", "medium", "high")
+                                ],
+                            }
+                        ]
+                    },
+                }
+            )
+            auto_row = (await asyncio.wait_for(tui.outgoing.get(), 2))["result"]["data"][0]
+            # A max default would leak into the synthetic Auto row and reopen the
+            # native effort popup (an empty supported list falls back to the default).
+            assert auto_row["model"] == AUTO_MODEL
+            assert (auto_row["supportedReasoningEfforts"], auto_row["defaultReasoningEffort"]) == (
+                [],
+                "medium",
+            )
 
     asyncio.run(run())
 
