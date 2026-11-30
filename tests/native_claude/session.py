@@ -40,6 +40,8 @@ class Session:
         user_settings=None,
         launch_settings=None,
         model="claude-sonnet-4-6",
+        process_env=None,
+        settings_env=None,
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
             "Use env and auto_picker to configure the native session fixture"
@@ -71,6 +73,7 @@ class Session:
             "env": {
                 **resolve_environment(env, agent=AGENT_CLAUDE),
                 "CLAUDE_CODE_EXTRA_BODY": '{"caller_field":"keep"}',
+                **(settings_env or {}),
             },
             "pluginConfigs": {CLAUDE_ROUTING_PLUGIN_NAME: {"options": options}},
         }
@@ -90,6 +93,7 @@ class Session:
             "CLAUDE_CODE_MAX_RETRIES": "0",
             "CLAUDE_CODE_ELEGANT_MEADOW": "1",
             "DISABLE_AUTOUPDATER": "1",
+            **(process_env or {}),
         }
         self.proc = subprocess.Popen(
             [

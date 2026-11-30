@@ -183,6 +183,26 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
     assert "│ line without making the routing box wider.                                │" in lines
 
 
+@pytest.mark.parametrize(
+    ("overlay_model", "tool_args", "expected"),
+    [
+        ("start", [], "start"),
+        ("start", ["--model", "flag"], "flag"),
+        ("start", ["-m", "short"], "short"),
+        ("start", ["--model=equals"], "equals"),
+        ("start", ["-c", 'model="config"'], "config"),
+        ("start", ["--config", "model=bare"], "bare"),
+        ("start", ["--model", "flag", "-c", "model=later"], "later"),
+        ("start", ["-c", "model_provider=other"], "start"),
+        ("start", ["exec", "--", "-m", "after-separator"], "start"),
+        (None, [], None),
+        (None, ["app-server"], None),
+    ],
+)
+def test_codex_launch_model_prefers_the_callers_override(overlay_model, tool_args, expected):
+    assert v2._codex_launch_model({"model": overlay_model}, tool_args) == expected
+
+
 class TestLaunchCodex:
     @pytest.mark.parametrize(
         ("installed_version", "accept_upgrade", "upgraded_version", "auto_upgrade"),
@@ -568,6 +588,7 @@ class TestLaunchCodex:
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
+        assert config["responses_api_metadata"]["default_model"] == "gpt-start"
         native_overrides = config["features"]["multi_agent_v2"]
         assert native_overrides["non_code_mode_only"] is False
         assert "features.multi_agent_v2.non_code_mode_only=false" in config_values
@@ -739,6 +760,8 @@ class TestLaunchCodex:
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
+        # The caller's later `-c model` is what the app server starts on.
+        assert config["responses_api_metadata"]["default_model"] == "gpt-5-5"
         assert config["shell_environment_policy"]["set"] == {
             "UCODE_SESSION_ENV_FILE": os.environ["UCODE_SESSION_ENV_FILE"],
             "UCODE_SMART_ROUTER_PYTHON": os.environ["UCODE_SMART_ROUTER_PYTHON"],

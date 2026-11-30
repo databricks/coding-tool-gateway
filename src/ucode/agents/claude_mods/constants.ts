@@ -1,4 +1,7 @@
 export const RECIPE_FIELD = 'smart_router_recipe_name';
+// Root request field carrying the session's launch model; the recipe mod sends it only when
+// `UG_CLAUDE_SEND_DEFAULT_MODEL` is set, since older gateways reject it.
+export const DEFAULT_MODEL_FIELD = 'default_model';
 export const DISABLED_RECIPE = 'DISABLED';
 // Matches `routing.ROUTER_NAME` in Python: the recipe when a launch carried none of its own.
 export const DEFAULT_RECIPE = 'stable';

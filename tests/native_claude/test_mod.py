@@ -146,6 +146,65 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
         shutil.rmtree(controls.parent)
 
 
+def _launch_model_bodies(binary, root, *, gate, model=None, settings_env=None):
+    """The probe after one turn, then after a `/model` switch and another turn."""
+    with Session(
+        binary,
+        root,
+        {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
+        model=model,
+        process_env={"UG_CLAUDE_SEND_DEFAULT_MODEL": "1"} if gate else {},
+        settings_env=settings_env,
+    ) as session:
+        session.send("Reply OK.", expect_error=True)
+        launched = session.observe()
+        session.send("/model haiku")
+        session.send("Reply OK.", expect_error=True)
+        return launched, session.observe()
+
+
+def test_default_model_is_sent_only_when_enabled(native_binary, tmp_path):
+    """Gateways that predate `default_model` reject it, so the field needs the opt-in."""
+    launched, _ = _launch_model_bodies(native_binary, tmp_path / "off", gate=False)
+    assert launched["body"] == {"caller_field": "keep", "smart_router_recipe_name": "task_v3"}
+
+
+def test_default_model_is_the_opus_alias_and_ignores_model_switches(native_binary, tmp_path):
+    launched, switched = _launch_model_bodies(
+        native_binary,
+        tmp_path / "default",
+        gate=True,
+        settings_env={"ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-9-9[1m]"},
+    )
+    # With no `--model`, Default resolves through the Opus family alias that ug pins. Claude
+    # reports the model without its context-window suffix.
+    assert launched["body"] == {
+        "caller_field": "keep",
+        "smart_router_recipe_name": "task_v3",
+        "default_model": launched["pinOpus"].removesuffix("[1m]"),
+    }
+    # The field is session-level: a `/model` switch must not rewrite it.
+    assert switched["sessionModel"] != launched["sessionModel"]
+    assert switched["body"] == launched["body"]
+
+
+def test_default_model_follows_an_explicit_model_flag(native_binary, tmp_path):
+    launched, _ = _launch_model_bodies(
+        native_binary, tmp_path / "flag", gate=True, model="system.ai.claude-sonnet-9-9"
+    )
+    assert launched["body"]["default_model"] == "system.ai.claude-sonnet-9-9"
+
+
+def test_default_model_follows_a_pinned_anthropic_model(native_binary, tmp_path):
+    launched, _ = _launch_model_bodies(
+        native_binary,
+        tmp_path / "pinned",
+        gate=True,
+        settings_env={"ANTHROPIC_MODEL": "system.ai.claude-haiku-9-9"},
+    )
+    assert launched["body"]["default_model"] == "system.ai.claude-haiku-9-9"
+
+
 def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path):
     """Native and CLI toggles update request guidance without changing the Agent schema.
 

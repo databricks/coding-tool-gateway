@@ -1,6 +1,6 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
-import { RECIPE_FIELD } from '../hooks/constants.ts';
+import { DEFAULT_MODEL_FIELD, RECIPE_FIELD } from '../hooks/constants.ts';
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 const body = '{"caller_field":"keep"}';
@@ -64,4 +64,30 @@ test('session controls override the launch flags', async ($, on) => {
       caller_field: 'keep', [RECIPE_FIELD]: value ? 'task_v3' : 'DISABLED',
     });
   }
+});
+
+test('the launch model is absent unless the opt-in is set', async ($, on) => {
+  const env = setup(on, { ...routed, CLAUDE_CODE_EXTRA_BODY: body });
+  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+});
+
+test('the opt-in sends the launch model and keeps it across a model switch', async ($, on) => {
+  const env = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
+  let model = 'system.ai.claude-opus-5-5';
+  on('session.model', () => ({ value: model }));
+  await $.session.start(start);
+  const sent = { caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5' };
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(sent);
+  model = 'system.ai.claude-haiku-4-5';
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(sent);
+});
+
+test('the opt-in leaves an unrouted session alone', async ($, on) => {
+  const env = setup(on, { ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
+  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
+  await $.session.start(start);
+  expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(body);
 });

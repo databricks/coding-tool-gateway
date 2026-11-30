@@ -1200,6 +1200,28 @@ def _codex_routing_catalog(
     return str(output)
 
 
+def _codex_launch_model(overlay: dict, tool_args: list[str]) -> str | None:
+    """The model Codex starts on: the overlay's, unless the caller's ``-m``/``--model`` or
+    ``-c model=`` (the last one wins, as in Codex) overrides it."""
+    model = overlay.get("model")
+    index = 0
+    while index < len(tool_args) and tool_args[index] != "--":
+        arg = tool_args[index]
+        value = None
+        if arg in {"-m", "--model", "-c", "--config"} and index + 1 < len(tool_args):
+            index += 1
+            value = tool_args[index]
+            if arg in {"-c", "--config"}:
+                key, _, value = value.partition("=")
+                value = value if key.strip() == "model" else None
+        elif arg.startswith("--model="):
+            value = arg.partition("=")[2]
+        if value and value.strip().strip("\"'"):
+            model = value.strip().strip("\"'")
+        index += 1
+    return model if isinstance(model, str) and model else None
+
+
 def launch_codex(
     state: dict,
     tool_args: list[str],
@@ -1248,6 +1270,10 @@ def launch_codex(
             overlay["model"] = start_model
     overlay["hooks"] = _v2_hooks(state, available_models)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
+    # The model this session starts on, so the gateway can compare routed spend with it. Gateways
+    # ignore unknown metadata keys, so unlike Claude Code's body field this needs no opt-in.
+    if launch_model := _codex_launch_model(overlay, tool_args):
+        overlay["responses_api_metadata.default_model"] = launch_model
     overlay["features.hooks"] = True
     overlay["features.multi_agent_v2.non_code_mode_only"] = False
     overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (
