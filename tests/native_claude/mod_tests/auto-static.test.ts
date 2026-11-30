@@ -60,6 +60,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     beforeStore?: () => void;
     validate?: () => Promise<string>;
     disable?: (argv: readonly string[]) => Promise<string | void>;
+    enable?: () => Promise<string | void>;
     toast?: () => void;
     beforeCommand?: () => Promise<void>;
     afterCommand?: (model: string, origin?: {kind: string; name?: string}) => Promise<void>;
@@ -87,7 +88,8 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   on('fs.read', ($, e) => ({ value: files[e.path] ?? '{}' }));
   on('process.run', async ($, e) => {
     runs.push(e.argv);
-    const error = e.argv.includes('--disable-smart-routing') ? await chooser.disable?.(e.argv) : undefined;
+    const error = e.argv.includes('--disable-smart-routing') ? await chooser.disable?.(e.argv)
+      : e.argv.includes('--enable-smart-routing') ? await chooser.enable?.() : undefined;
     if (error) return {value:{exitCode:1, stderr:error, stdout:''}};
     const stdout = e.argv.includes('auto-validation-mod') ? await chooser.validate?.() ?? ''
       : e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '';
@@ -907,3 +909,41 @@ test('validation rejection during a feedback commit preserves the manual selecti
   expect(logs.some(message => message.includes('Could not turn Smart Router off'))).toBe(false);
   await form.unmount();
 });
+
+for (const explicit of [false, true]) {
+  test(`a failed Auto enable recovers on ${explicit ? 'an explicit selection' : 'a supported retry verdict'} without per-step retries`, {options:VALIDATION_OPTIONS}, async ($, on) => {
+    on('ui.log', () => ({value:undefined}));
+    const session = staticCatalogSession($, on, MAIN);
+    captureSteps(on);
+    session.files[VALIDATION_FILE] = JSON.stringify(FAILED_CHECK);
+    await $.session.start(START);
+    let attempts = 0;
+    let finish: (value: string) => void = () => {};
+    const retry = new Promise<string>(resolve => {finish = resolve;});
+    const notified = new Promise<void>(resolve => {session.chooser.toast = resolve;});
+    session.chooser.enable = async () => ++attempts === 1 ? 'enable control write failed' : undefined;
+    session.chooser.validate = () => retry;
+    await $.command.run({command:'model', args:'auto'});
+    await appendNativeNotice($, 'Set model to `Auto`');
+    await notified;
+    await step($, DEFAULT_ALIAS);
+    await step($, DEFAULT_ALIAS);
+    expect(attempts).toBe(1);
+    expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    if (explicit) {
+      await $.command.run({command:'model', args:'auto'});
+      await appendNativeNotice($, 'Kept model as `Auto`');
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    const beforeVerdict = session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY;
+    finish('{"routing_disabled":false}');
+    await session.clock.advance(0);
+    await step($, DEFAULT_ALIAS);
+    expect(beforeVerdict).toBe(explicit ? '1' : '0');
+    expect(session.selected()).toBe(DEFAULT_ALIAS);
+    expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    expect(attempts).toBe(2);
+    expect(session.toasts.length).toBe(1);
+    expect(session.runs.filter(argv => argv.includes('auto-validation-mod')).length).toBe(1);
+  });
+}

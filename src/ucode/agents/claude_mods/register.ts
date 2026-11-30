@@ -408,6 +408,7 @@ async function applyAutoVerdict($: EngineInterface, state: AutoValidationState, 
   if (!state.auto || !state.sessionActive || generation !== state.selectionGeneration) return;
   state.routingSync.denied = verdict.disabled;
   if (!verdict.disabled) {
+    state.routingSync.failedModel = undefined;
     showStatusBand();
     await syncAutoRouting($, state.options, state.auto, state.routingSync);
     $.ui.invalidate('ui.render');
@@ -871,6 +872,7 @@ export function register(on: On, options: PluginOptions): void {
         autoValidation.selectionGeneration++;
         autoValidation.autoSelection = selected && auto.models.some(row => row.autoModel === selected)
           ? {generation:autoValidation.selectionGeneration, retried:false} : undefined;
+        if (autoValidation.autoSelection) routingSync.failedModel = undefined;
         if (autoValidation.autoSelection && options.validateCommand?.length) void validateAutoSelection($, autoValidation).catch(error => $.ui.toast(`${VALIDATION_APPLY_ERROR} ${String(error)}`));
       }
       if (setModel || keptModel || cancelledModel) {
