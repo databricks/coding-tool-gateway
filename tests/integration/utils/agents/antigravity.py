@@ -16,6 +16,8 @@ AGENT_RESPONSE_STEP = 15
 DONE_STATUS = 3
 # Antigravity logs every model request's URL; in gateway mode it names the gateway it was given.
 _REQUEST = re.compile(r"Making Gateway streaming request to: (\S+)")
+_MAX_LOG_FILES = 5
+_MAX_LOG_CHARACTERS = 64_000
 RESOURCE_EXHAUSTED_MAX_ATTEMPTS = 3
 _RESOURCE_EXHAUSTED_BACKOFF_BASE_SECONDS = 5.0
 _RESOURCE_EXHAUSTED_BACKOFF_MAX_SECONDS = 20.0
@@ -114,10 +116,19 @@ def assert_mcp_web_search_answer(events: list[dict], *, server: str, query: str)
 
 
 def _web_urls(text: str) -> set[str]:
-    return {
-        match["url"].removesuffix(match["markup"] or "")
-        for match in re.finditer(r"(?P<markup>\*{1,2}|`)?(?P<url>https?://[^\s<>\"'\\)\]]+)", text)
-    }
+    urls = set()
+    for match in re.finditer(r"(?P<markup>\*{1,2}|`)?(?P<url>https?://[^\s<>\"'\\)\]]+)", text):
+        raw_url = match["url"]
+        if markup := match["markup"]:
+            raw_url = re.sub(re.escape(markup) + r"[.,!?;:]*$", "", raw_url)
+        url = urlparse(raw_url)
+        # Search citations add attribution that agents omit when returning the homepage.
+        query = "&".join(
+            part for part in url.query.split("&") if part.partition("=")[0] != "utm_source"
+        )
+        path = url.path if url.path.strip("/") else "/"
+        urls.add(url._replace(path=path, query=query).geturl())
+    return urls
 
 
 def _logs(session) -> list[Path]:
@@ -125,13 +136,29 @@ def _logs(session) -> list[Path]:
 
 
 def requested_urls(session) -> list[str]:
-    """Every model request URL Antigravity logged in this session home."""
-    urls = [
-        match.group(1)
-        for path in _logs(session)
-        for match in _REQUEST.finditer(path.read_text(errors="replace"))
-    ]
+    """Every model request URL, plus native diagnostics for retries and final errors."""
+    paths = _logs(session)
+    recent = set(sorted(paths, key=lambda path: path.stat().st_mtime_ns)[-_MAX_LOG_FILES:])
+    urls = []
+    logs = []
+    for path in paths:
+        text = path.read_text(errors="replace")
+        urls.extend(match.group(1) for match in _REQUEST.finditer(text))
+        if path in recent:
+            # Redact before truncating so a token crossing the tail boundary cannot leak.
+            text = session.redact(text)
+            logs.append(
+                {
+                    "name": path.name,
+                    "truncated": len(text) > _MAX_LOG_CHARACTERS,
+                    "tail": text[-_MAX_LOG_CHARACTERS:],
+                }
+            )
     session.record("antigravity-requests.json", {"urls": urls})
+    session.record(
+        "antigravity-logs.json",
+        {"files_omitted": max(0, len(paths) - _MAX_LOG_FILES), "logs": logs},
+    )
     return urls
 
 
