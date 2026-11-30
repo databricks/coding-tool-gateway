@@ -75,6 +75,7 @@ def prepare_task(capability, desktop):
                     "on" if enabled else "off",
                 ],
                 capture_output=True,
+                text=True,
                 stdin=subprocess.DEVNULL,
                 timeout=180,
             )

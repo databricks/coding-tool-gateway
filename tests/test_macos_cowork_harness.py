@@ -784,7 +784,10 @@ def test_routing_task_uses_cli_controls_and_a_hidden_file(
     # The native CLI installation is external; task preparation and its file stay real.
     def configure(args, **kwargs):
         assert args == [str(Path(sys.executable).parent / "ug"), "cowork-smart-routing", mode]
-        return subprocess.CompletedProcess(args, returncode, stdout="test-bearer", stderr="")
+        return subprocess.run(
+            [sys.executable, "-c", f"print('test-bearer', end=''); raise SystemExit({returncode})"],
+            **kwargs,
+        )
 
     monkeypatch.setattr(tasks, "process", SimpleNamespace(run=configure))
     if returncode:
