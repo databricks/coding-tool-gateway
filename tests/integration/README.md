@@ -2061,7 +2061,8 @@ The **harness-latest** workflow runs every six hours on `main` (00:00, 06:00,
 12:00, and 18:00 UTC), or manually through Actions. It runs marked tests against the
 latest Claude and Codex releases, recording exact versions in its artifacts. It covers
 CUJ4, routing hooks, skill toggles (including Claude's recipe-header assertions),
-and first-prompt banners. It runs separately from PR checks, so failures do not block merges.
+and first-prompt banners, including the pasted first prompt. It runs separately from PR
+checks, so failures do not block merges.
 Its `desktop` suite runs `test_ug_codex_desktop_macos.py` on macOS against the newest
 ChatGPT desktop build in OpenAI's appcast. Its `vscode` suite runs the VS Code Claude-to-GPT
 switch journey against the newest stable VS Code (version and SHA-256 from VS Code's update service,
@@ -2155,7 +2156,11 @@ The smart-routing banner journeys inject static Claude and Codex model lists wit
 `smart_routing` enabled in the agent config, run `ug configure`, then launch the real TUI with
 `first_prompt_and_subagent_no_orch_v0` and submit one small file task, asserting the
 "Using Unity Gateway Smart Router." banner naming the selected model, a routed answer completing
-the file task, and normal exit. The managed default routes Claude and supported Codex subagents
+the file task, and normal exit. The Claude journey has a pasted twin that submits the same task
+as one bracketed paste: Claude Code wraps pastes in a `<pasted_content>` marker pair only when
+one of its server flags is on, so the twin asserts the transcript holds exactly one pair when
+ug logs that it replayed the wrapped body, none when it did not, and never an escaped marker.
+The managed default routes Claude and supported Codex subagents
 with the orchestrator. The version-aware Codex journey covers old-version fallback and routed child work; the
 routing-lane journey additionally requires supported-version routing.
 
