@@ -246,8 +246,9 @@ function Invoke-Action($action, $argsList) {
                 $refocusClock = [Diagnostics.Stopwatch]::StartNew()
                 $refocuses = 0
                 while ($true) {
-                    $current = Find-Target @(Get-Windows) $script:picker[0] $script:picker[1] $false
                     try {
+                        # A window can vanish mid-lookup while the app reloads; poll again.
+                        $current = Find-Target @(Get-Windows) $script:picker[0] $script:picker[1] $false
                         if ($current -and $current.Current.HasKeyboardFocus) { break }
                         if ($current) { $current.SetFocus(); $refocuses++ }
                     } catch [Windows.Automation.ElementNotAvailableException] { }
