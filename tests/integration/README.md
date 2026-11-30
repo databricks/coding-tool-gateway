@@ -1,5 +1,15 @@
 # Integration tests
 
+The Windows Cowork hosted-model lane also runs `test-task.ps1 -Capability routing`
+and its `-RoutingDisabled` control. Setup enables/disables routing through the installed
+`ug cowork-smart-routing` command, and tasks run through the real Desktop UI. A child
+must read a hidden file and return its value. Enabled evidence correlates each recorded
+classifier decision's assignment digest and tool-use ID with native completion receipts
+and child transcript models; parent model stays unchanged. The disabled control must
+have no routing decision or UG routing role. Artifacts retain parent/child transcripts,
+decision details, UI snapshots and configuration output. Native macOS routing remains
+unverified; these additional journeys use the existing Windows runner and credentials.
+
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,
 provider/static catalogs, subscription credentials, and proxy cleanup/fallback.

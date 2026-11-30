@@ -408,6 +408,19 @@ jobs:
               "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
             }
           }
+      - name: Assert Cowork Smart Routing and disabled control
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' }}
+        timeout-minutes: 12
+        shell: pwsh
+        env:
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            -Capability routing -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-on"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            -Capability routing -RoutingDisabled -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-off"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Revoke the Desktop PAT
         if: always()
         shell: pwsh
@@ -433,6 +446,8 @@ jobs:
             ${{ runner.temp }}/cowork-inference/file/
             ${{ runner.temp }}/cowork-inference/skill/
             ${{ runner.temp }}/cowork-inference/mcp/
+            ${{ runner.temp }}/cowork-inference/routing-on/
+            ${{ runner.temp }}/cowork-inference/routing-off/
           if-no-files-found: warn
       - *budget-check
 
