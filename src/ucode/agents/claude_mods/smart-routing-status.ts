@@ -28,6 +28,11 @@ export function showStatusBand(): void {
   band.isValidationFailed = false
 }
 
+export function showAutoStatusBand(): void {
+  band.isVisible = true
+  band.isHideArmed = false
+}
+
 // Hides the band at the end of an armed turn; true when the band changed and needs a redraw.
 // The register module owns the one turn.complete handler, which the routing cards share.
 export function endStatusBandTurn(): boolean {

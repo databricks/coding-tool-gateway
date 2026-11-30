@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import sys
 import threading
 from pathlib import Path
@@ -1342,7 +1343,14 @@ class TestV2Launch:
         # Subagent routing is fully wired; only the first-prompt machinery is absent.
         assert ("UserPromptSubmit" in settings["hooks"]) is auto_picker
         assert "PreToolUse" not in settings["hooks"]
-        assert ("PreModelSwitch" in settings["hooks"]) is auto_picker
+        assert ("PreModelSwitch" in settings["hooks"]) is (auto_picker and not omnigent)
+        if auto_picker and not omnigent:
+            assert shlex.split(settings["hooks"]["PreModelSwitch"][0]["hooks"][0]["command"]) == [
+                "ug",
+                claude_hooks.ROUTING_HOOK_COMMAND_MARKER,
+                claude_hooks.AUTO_MODEL_SWITCH_EVENT,
+                *[part for row in auto["models"] for part in ("--model", row["autoModel"])],
+            ]
         expected_overrides = {"claude-opus-4-8": "system.ai.claude-opus-4-8"}
         if auto_picker:
             expected_overrides[auto["model"]] = "system.ai.claude-opus-4-8"

@@ -231,6 +231,14 @@ holds the chosen main model in memory and its `$.store` preference and resolves 
 real target from it. Main-model switches never run native `/model`.
 Entering static Auto uses Claude's native cache-warning decision and can request
 confirmation even when the underlying main model stays the same.
+Auto startup validation remains asynchronous. A result still missing after the 11-second
+watcher deadline, beyond the Python request's 10-second deadline, fails closed: routing
+turns off and Auto returns to its underlying model after the current turn. After a request
+failure, a later explicit Auto selection enables routing immediately and retries validation
+asynchronously; a cached unsupported list stays blocked. The older non-Auto watcher's
+missing-result behavior is unchanged.
+Automatic validation rejection does not request or submit user feedback; configured
+feedback requirements still apply to manual model switches.
 Saving a different main model while Auto is active asks for confirmation before changing
 the saved preference when the session has context. Cancellation keeps the current
 main model and reopens the chooser. This check includes cold contexts and does not claim

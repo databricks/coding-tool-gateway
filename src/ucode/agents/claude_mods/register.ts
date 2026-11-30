@@ -3,6 +3,7 @@ import {
   endStatusBandTurn,
   registerStatusBand,
   settleStartupValidation,
+  showAutoStatusBand,
   showStatusBand,
   skipStartupValidation,
   startStartupValidation,
@@ -122,7 +123,7 @@ async function syncAutoRouting($: EngineInterface, options: PluginOptions, auto:
     // the control file already agrees with a native manual-model selection.
     if (state.model === undefined || current !== enabled) await setRouting($, options, enabled, true);
     if (model !== state.model || current !== enabled) {
-      showStatusBand();
+      showAutoStatusBand();
       $.ui.invalidate('ui.render');
     }
     state.model = model;
@@ -281,6 +282,8 @@ const VALIDATION_POLL_MS = 100;
 const VALIDATION_WAIT_MS = 11000;
 const VALIDATE_COMMAND_TIMEOUT_MS = 16000;
 const VALIDATION_APPLY_ERROR = 'Could not apply Smart Router validation. Select a model in /model or restart ug claude.';
+const AUTO_VALIDATION_DISABLE_REASON = 'Automatic Smart Router model-list validation rejected this session.';
+const AUTO_VALIDATION_DISABLE_ARGS = ['--smart-router-feedback', AUTO_VALIDATION_DISABLE_REASON] as const;
 
 // Persists the unsupported or failed result as a Smart Router logs row; the warning band is transient.
 // A resultPath of '-' reads the result from stdin.
@@ -405,14 +408,16 @@ async function applyAutoVerdict($: EngineInterface, state: AutoValidationState, 
   if (!state.auto || !state.sessionActive || generation !== state.selectionGeneration) return;
   state.routingSync.denied = verdict.disabled;
   if (!verdict.disabled) {
+    showStatusBand();
     await syncAutoRouting($, state.options, state.auto, state.routingSync);
+    $.ui.invalidate('ui.render');
     return;
   }
-  await setRouting($, state.options, false, true);
+  await setRouting($, state.options, false, true, AUTO_VALIDATION_DISABLE_ARGS);
   if (generation !== state.selectionGeneration) return;
+  showStatusBand();
   if (verdict.failed) warnValidationFailed();
   else warnUnsupportedModelList();
-  $.ui.log(verdict.failed ? VALIDATION_FAILED_WARNING : UNSUPPORTED_MODEL_LIST_WARNING);
   $.ui.invalidate('ui.render');
   if (await autoSelected($, state.auto) && generation === state.selectionGeneration) {
     state.fallback = {generation};
@@ -793,7 +798,7 @@ export function register(on: On, options: PluginOptions): void {
       if (!internalCommand) {
         if (e.args.trim().toLowerCase() === 'auto' && autoValidation.validationVerdict?.disabled && !autoValidation.validationVerdict.failed) {
           await applyAutoVerdict($, autoValidation, autoValidation.validationVerdict, autoValidation.selectionGeneration);
-          return {text:UNSUPPORTED_MODEL_LIST_WARNING};
+          return {};
         }
         if (pendingChooser || awaitingModelChoice || autoSave) await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
         resetChooser();
@@ -887,7 +892,7 @@ export function register(on: On, options: PluginOptions): void {
       if (!internalSwitch && setModel) manualOffRequest = requested;
       // Close any chooser before forwarding the native confirmation.
       // Forwarding first can dismiss /model and expose the pane for one frame.
-      const validationFallback = internalSwitch && routingSync.denied && setModel && !await autoSelected($, auto);
+      const validationFallback = internalSwitch && routingSync.denied && manualOffRequest?.phase !== 'committing' && setModel && !await autoSelected($, auto);
       const dismiss = validationFallback || (!internalSwitch && (keptModel || cancelledModel || (setModel && !await autoSelected($, auto))));
       if (dismiss) {
         if (validationFallback) resetChooser();

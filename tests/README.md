@@ -2171,12 +2171,14 @@ and `ug upgrade` is not run against one.
 
 ## Smart Router startup validation
 
-Eligible Claude Auto launches reuse the session's startup verdict and install a native
-`PreModelSwitch` command hook for cached unsupported lists, including when session routing
+Eligible Claude Auto launches with validation enabled reuse the session's startup verdict
+and install a native `PreModelSwitch` command hook for cached unsupported lists, including when session routing
 controls are off. `test_cli.py` covers that command boundary. Native mod component cases
 in `auto-static.test.ts` cover supported/unsupported reuse, pending-startup sharing,
 one asynchronous retry after a failed check, retry recovery/fallback, and a newer manual
-selection winning over an old retry. Fallback preserves the underlying main model and
+selection winning over an old retry. They also cover automatic rejection with feedback
+required and validation arriving during a manual-feedback commit. Fallback preserves the
+underlying main model and
 waits for turn completion while busy. Model list, harness, provider and recipe are fixed
 for the launch; no verdict is reused across launches. These tests control the transport
 result and do not establish a live picker veto or gateway pass.

@@ -1,5 +1,6 @@
 import type { On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
+import { UNSUPPORTED_MODEL_LIST_WARNING, VALIDATION_FAILED_WARNING } from '../hooks/constants.ts';
 
 // The static catalog mode: configure kept `replaceBuiltInOptions: true` and the
 // native session model IS the catalog's single Auto row (the default variant alias).
@@ -58,9 +59,10 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     beforeClose?: () => void;
     beforeStore?: () => void;
     validate?: () => Promise<string>;
-    disable?: () => Promise<string | void>;
+    disable?: (argv: readonly string[]) => Promise<string | void>;
     toast?: () => void;
     beforeCommand?: () => Promise<void>;
+    afterCommand?: (model: string, origin?: {kind: string; name?: string}) => Promise<void>;
   } = {};
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => {
@@ -85,9 +87,10 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   on('fs.read', ($, e) => ({ value: files[e.path] ?? '{}' }));
   on('process.run', async ($, e) => {
     runs.push(e.argv);
-    const error = e.argv.includes('--disable-smart-routing') ? await chooser.disable?.() : undefined;
+    const error = e.argv.includes('--disable-smart-routing') ? await chooser.disable?.(e.argv) : undefined;
     if (error) return {value:{exitCode:1, stderr:error, stdout:''}};
-    const stdout = e.argv.includes('auto-validation-mod') ? await chooser.validate?.() ?? '' : '';
+    const stdout = e.argv.includes('auto-validation-mod') ? await chooser.validate?.() ?? ''
+      : e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '';
     return { value: { exitCode: 0, stderr: '', stdout } };
   });
   on('command.register', () => ({ value: undefined }));
@@ -96,6 +99,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     await chooser.beforeCommand?.();
     // Native /model <id> selects that model and appends its confirmation.
     if (e.command === 'model' && e.args) selected = e.args;
+    if (e.command === 'model' && e.args) await chooser.afterCommand?.(e.args, e.origin);
     return { value: { ref: 1, text: '' } };
   });
   on('ui.open', async ($, e) => {
@@ -408,10 +412,13 @@ test('opening /model without a pick leaves the chooser closed', { options: OPTIO
 
 test('a direct non-Auto model command never opens the chooser', { options: OPTIONS }, async ($, on) => {
   const session = staticCatalogSession($, on, DEFAULT_ALIAS);
+  const banner = await statusBand($, on);
   await $.session.start(START);
   await $.command.run({ command: 'model', args: 'system.ai.claude-opus-5' });
+  await appendNativeNotice($, 'Set model to `Opus`');
   await session.clock.advance(0);
   expect(session.opened).not.toContain('auto-models');
+  expect(await banner()).toContain("Reenable with Auto in '/model'");
 });
 
 for (const stage of ['model lookup', 'pane open', 'deferred focus', 'selection'] as const) {
@@ -632,17 +639,38 @@ const VALIDATION_OPTIONS = {...OPTIONS, startupValidation:'1', validateCommand:[
 const VALIDATION_FILE = '/session/env.validation.json';
 const FAILED_CHECK = {routing_disabled:true, validation_failed:true};
 
+async function statusBand($: any, on: On) {
+  on('ui.render', {component:'AbovePrompt'}, ($, e) => $.ui.resolve(e).Text({children:['host content']}));
+  return async () => {
+    const view = await $.ui.mount({plugin:'ug-smart-router', component:'AbovePrompt', surface:'terminal', props:{}});
+    const shown = JSON.stringify(await view.drawn());
+    await view.unmount();
+    return shown;
+  };
+}
+
 for (const disabled of [false, true]) {
   test(`Auto reuses a completed startup verdict with routing ${disabled ? 'denied' : 'allowed'}`, {options:VALIDATION_OPTIONS}, async ($, on) => {
-    on('ui.log', () => ({ value:undefined }));
+    const logs = captureNotices(on);
     const session = staticCatalogSession($, on, DEFAULT_ALIAS, OTHER);
-    session.files[VALIDATION_FILE] = JSON.stringify({routing_disabled:disabled});
     captureSteps(on);
+    const banner = await statusBand($, on);
+    expect(await banner()).not.toContain('unity gateway smart router');
+    session.files[VALIDATION_FILE] = JSON.stringify({routing_disabled:disabled});
     await $.session.start(START);
     await session.clock.advance(0);
     expect(session.selected()).toBe(disabled ? OTHER : DEFAULT_ALIAS);
     await step($, session.selected());
     expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(disabled ? '0' : '1');
+    if (disabled) {
+      await appendNativeNotice($, 'Set model to `Haiku`');
+      const reply = await $.command.run({command:'model', args:'auto'});
+      expect(reply.text).toBe(undefined);
+    }
+    const shown = await banner();
+    expect(shown.includes(UNSUPPORTED_MODEL_LIST_WARNING)).toBe(disabled);
+    expect(shown).not.toContain('Reenable');
+    expect(logs).toEqual([]);
     expect(session.runs.filter(argv => argv.includes('auto-validation-mod')).length).toBe(0);
   });
 }
@@ -664,15 +692,17 @@ test('Auto selection shares a pending startup failure without starting a retry',
 
 for (const {manual, supported} of [{manual:false, supported:false}, {manual:true, supported:false}, {manual:false, supported:true}]) {
   test(`Auto retries a completed startup failure asynchronously (${manual ? 'new manual choice' : supported ? 'supported retry' : 'failed retry with picker open'})`, {options:VALIDATION_OPTIONS}, async ($, on) => {
-    on('ui.log', () => ({ value:undefined }));
+    const logs = captureNotices(on);
     on('turn.complete', () => ({ text:'' }));
     const session = staticCatalogSession($, on, MAIN);
     captureSteps(on);
+    const banner = await statusBand($, on);
     let finish: (text: string) => void = () => {};
     const retry = new Promise<string>(resolve => {finish = resolve;});
     session.chooser.validate = () => retry;
     session.files[VALIDATION_FILE] = JSON.stringify(FAILED_CHECK);
     await $.session.start(START);
+    expect(await banner()).toContain(VALIDATION_FAILED_WARNING);
     await $.command.run({command:'model', args:'auto'});
     await appendNativeNotice($, 'Set model to `Auto`');
     expect(session.selected()).toBe(DEFAULT_ALIAS);
@@ -685,8 +715,13 @@ for (const {manual, supported} of [{manual:false, supported:false}, {manual:true
     await step($, session.selected());
     await $.turn.complete({answer:''});
     await session.clock.advance(0);
+    await step($, session.selected());
     expect(session.selected()).toBe(manual ? OTHER : supported ? DEFAULT_ALIAS : MAIN);
     expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(supported ? '1' : '0');
+    const shown = await banner();
+    expect(shown.includes(VALIDATION_FAILED_WARNING)).toBe(!supported);
+    expect(shown).not.toContain('Reenable');
+    expect(logs).toEqual([]);
     expect(session.runs.filter(argv => argv.includes('auto-validation-mod')).length).toBe(1);
   });
 }
@@ -768,11 +803,14 @@ test('Auto reports a failed retry control write and permits the next explicit re
   expect(session.toasts.length).toBe(1);
 });
 
-test('overlapping idle fallback callbacks dispatch the underlying model only once', {options:VALIDATION_OPTIONS}, async ($, on) => {
-  on('ui.log', () => ({value:undefined}));
+test('a deferred Auto fallback dispatches once and restores its warning after the first prompt', {options:VALIDATION_OPTIONS}, async ($, on) => {
+  const logs = captureNotices(on);
+  on('prompt.submit', ($, e) => ({text:e.text}));
   on('turn.complete', () => ({text:''}));
   const session = staticCatalogSession($, on, DEFAULT_ALIAS);
-  session.files[VALIDATION_FILE] = '{"routing_disabled":true}';
+  captureSteps(on);
+  const banner = await statusBand($, on);
+  session.files[VALIDATION_FILE] = JSON.stringify(FAILED_CHECK);
   let entered: () => void = () => {};
   let release: () => void = () => {};
   const dispatched = new Promise<void>(resolve => {entered = resolve;});
@@ -781,13 +819,91 @@ test('overlapping idle fallback callbacks dispatch the underlying model only onc
   await $.session.start(START);
   await session.clock.advance(0);
   await dispatched;
+  expect(await banner()).toContain(VALIDATION_FAILED_WARNING);
+  await $.prompt.submit({text:'first prompt'});
+  await step($, DEFAULT_ALIAS);
   await $.turn.complete({answer:''});
+  expect(await banner()).not.toContain('unity gateway smart router');
   await session.clock.advance(0);
   await new Promise(resolve => setTimeout(resolve, 0));
   const calls = [...session.commands];
   release();
   await new Promise(resolve => setTimeout(resolve, 0));
+  await appendNativeNotice($, 'Set model to `Sonnet`');
   expect(calls).toEqual([{command:'model', args:MAIN}]);
   expect(session.selected()).toBe(MAIN);
   expect(session.toasts).toEqual([]);
+  const shown = await banner();
+  expect(shown.split(VALIDATION_FAILED_WARNING).length).toBe(2);
+  expect(shown).not.toContain('Reenable');
+  expect(logs).toEqual([]);
+});
+
+test('automatic retry rejection supplies a machine reason without submitting user feedback', {options:VALIDATION_OPTIONS}, async ($, on) => {
+  const logs = captureNotices(on);
+  const session = staticCatalogSession($, on, MAIN);
+  session.env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
+  session.env.ISAAC_LAUNCH_MODE = undefined;
+  session.files[VALIDATION_FILE] = JSON.stringify(FAILED_CHECK);
+  await $.session.start(START);
+  session.chooser.validate = async () => JSON.stringify(FAILED_CHECK);
+  session.chooser.disable = async argv => {
+    const index = argv.indexOf('--smart-router-feedback');
+    return index >= 0 && (argv[index + 1]?.trim().length ?? 0) >= 16 ? undefined : 'A disable reason is required';
+  };
+  await $.command.run({command:'model', args:'auto'});
+  await appendNativeNotice($, 'Set model to `Auto`');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await session.clock.advance(0);
+  expect(session.selected()).toBe(MAIN);
+  expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(session.toasts).toEqual([]);
+  const off = session.runs.filter(argv => argv.includes('--disable-smart-routing')).at(-1)!;
+  expect(off[off.indexOf('--smart-router-feedback') + 1]).toContain('Automatic Smart Router');
+  expect(session.runs.some(argv => argv.includes('feedback'))).toBe(false);
+  expect(logs).toEqual([]);
+});
+
+test('validation rejection during a feedback commit preserves the manual selection and successful off reply', {options:{...VALIDATION_OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'}}, async ($, on) => {
+  const logs = captureNotices(on);
+  const session = staticCatalogSession($, on, DEFAULT_ALIAS);
+  on('session.append', {door:'command'}, async (_engine, e, next) => {
+    try {
+      return await next(e);
+    } catch (error) {
+      if (!String(error).includes('no implementation for session.append')) throw error;
+      return {message:e.message, uuid:e.uuid};
+    }
+  });
+  captureSteps(on);
+  session.env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
+  session.env.ISAAC_LAUNCH_MODE = undefined;
+  session.chooser.afterCommand = async (model, origin) => {
+    if (origin?.kind !== 'plugin' || origin.name !== 'ug-smart-router') return;
+    await $.session.append({door:'command', origin:{kind:'plugin',name:'ug-smart-router'}, uuid:'native-confirmation', message:{type:'system',content:[{type:'text',text:`<local-command-stdout>Set model to \`${model}\`</local-command-stdout>`}]}});
+  };
+  await $.session.start(START);
+  await $.command.run({command:'model', args:OTHER});
+  await appendNativeNotice($, 'Set model to `Haiku`');
+  await session.clock.advance(0);
+  await session.clock.advance(0);
+  expect(session.selected()).toBe(DEFAULT_ALIAS);
+  const form = await $.ui.mount({plugin:'ug-smart-router', surface:'terminal', component:'Pane', requestId:'auto-main', props:{title:'Turn Smart Router off', isFocused:true, bodyColumns:56, placement:'dock', scroll:{offset:0,bodyRows:6}, view:{}}});
+  let rejected = false;
+  session.chooser.disable = async () => {
+    if (rejected) return;
+    rejected = true;
+    session.files[VALIDATION_FILE] = JSON.stringify(FAILED_CHECK);
+    await session.clock.advance(100);
+    await new Promise(resolve => setTimeout(resolve, 0));
+  };
+  await step($, DEFAULT_ALIAS);
+  await form.input({key:'reason', text:'The routed model was too slow'});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(rejected).toBe(true);
+  expect(session.selected()).toBe(OTHER);
+  expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(logs).toContain('Smart Router is off');
+  expect(logs.some(message => message.includes('Could not turn Smart Router off'))).toBe(false);
+  await form.unmount();
 });

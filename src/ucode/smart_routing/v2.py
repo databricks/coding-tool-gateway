@@ -81,6 +81,7 @@ from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
     ROUTE_SUBAGENT_MOD_EVENT,
     ROUTE_VALIDATION_MOD_EVENT,
+    ROUTING_HOOK_COMMAND_MARKER,
     _routing_command_hook,
     routing_hook_argv,
     sync_first_prompt_hook,
@@ -1058,24 +1059,24 @@ def launch_claude(
                         routing_state, AUTO_VALIDATION_MOD_EVENT
                     )
 
-                settings.setdefault("hooks", {}).setdefault("PreModelSwitch", []).append(
-                    {
-                        "hooks": [
-                            _routing_command_hook(
-                                [
-                                    hook_executable,
-                                    "claude-router-hook",
-                                    AUTO_MODEL_SWITCH_EVENT,
-                                    *[
-                                        part
-                                        for row in auto_config["models"]
-                                        for part in ("--model", row["autoModel"])
-                                    ],
-                                ]
-                            )
-                        ]
-                    }
-                )
+                    settings.setdefault("hooks", {}).setdefault("PreModelSwitch", []).append(
+                        {
+                            "hooks": [
+                                _routing_command_hook(
+                                    [
+                                        hook_executable,
+                                        ROUTING_HOOK_COMMAND_MARKER,
+                                        AUTO_MODEL_SWITCH_EVENT,
+                                        *[
+                                            part
+                                            for row in auto_config["models"]
+                                            for part in ("--model", row["autoModel"])
+                                        ],
+                                    ]
+                                )
+                            ]
+                        }
+                    )
                 # Settings env is reapplied when /model saves a native selection.
                 # Keep this pointer process-local, so it cannot revert to a shared default.
                 os.environ["ANTHROPIC_CUSTOM_MODEL_OPTION"] = auto_config["model"]
