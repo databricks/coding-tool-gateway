@@ -7,6 +7,7 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from uuid import uuid4
 
 from websockets.exceptions import ConnectionClosed
@@ -25,9 +26,12 @@ from ucode.smart_routing.session_env import (
     set_session_environment,
 )
 
-# Captured Auto reselection whose real thread effort was unset (null); distinct from
-# None, which means no effort was captured for this request.
-UNSET_EFFORT = object()
+
+@dataclass(frozen=True)
+class CapturedEffort:
+    """Real thread effort an Auto placeholder replaced; `effort is None` is a real unset state."""
+
+    effort: str | None
 
 
 class CodexAutoPicker:
@@ -45,9 +49,9 @@ class CodexAutoPicker:
         self.models: dict[str, dict] = {}
         self.requests: dict[str | int, str] = {}
         self.pending: dict[str, asyncio.Future] = {}
-        self.selections: dict[str | int, tuple[str, object]] = {}
+        self.selections: dict[str | int, tuple[str, str | CapturedEffort | None]] = {}
         self.default_selection: str | None = None
-        self.effort_before_auto: object = None
+        self.effort_before_auto: CapturedEffort | None = None
         self.settings: dict = {}
         self.thread_id: str | None = None
         self.turn_id = ""
@@ -85,8 +89,9 @@ class CodexAutoPicker:
             return False
         if method in ("model/list", "thread/start", "thread/resume"):
             self.requests[request_id] = method
-        # Only the request right after a placeholder effort update may be an Auto reselection.
-        effort_before_auto, self.effort_before_auto = self.effort_before_auto, None
+            if method != "model/list":
+                # A new session invalidates a pending placeholder capture.
+                self.effort_before_auto = None
         if method == "turn/start" and params.get("threadId") == self.thread_id:
             if self.busy:
                 await self.notify(
@@ -108,6 +113,8 @@ class CodexAutoPicker:
             if isinstance(model, str) and self.main_model and not self.busy:
                 if model == AUTO_MODEL or model in self.models:
                     self.busy = True
+                    # A fresh selection displaces any pending placeholder capture.
+                    self.effort_before_auto = None
                     # Auto's effort is only the synthetic row's placeholder.
                     effort = None if model == AUTO_MODEL else params.get("effort")
                     self.selections[request_id] = (model, effort)
@@ -145,13 +152,31 @@ class CodexAutoPicker:
                     and not self.busy
                 ):
                     # Reselecting Auto applies the placeholder effort, then saves the model.
-                    # An unset real effort must stay distinct from "nothing captured".
+                    # The capture survives unrelated requests until the save consumes it.
                     effort = self.settings.get("effort")
-                    self.effort_before_auto = effort if effort is not None else UNSET_EFFORT
+                    self.effort_before_auto = CapturedEffort(effort)
+                    if effort is None:
+                        # thread/settings/update treats a null effort as "no change" (the
+                        # public protocol cannot clear a thread effort override), so an
+                        # unset real effort must never receive the placeholder instead
+                        # of relying on a later restore.
+                        params.pop("effort", None)
         # Native /model also saves defaults. Never persist the synthetic menu ID.
         edits = params.get("edits", []) if method == "config/batchWrite" else []
         if method == "config/value/write":
             edits = [params]
+        # Only a config write that saves an effort consumes the pending capture:
+        # the reselect save pairs its Auto model write with the effort default the
+        # placeholder must not overwrite, while a lone Auto selection must not.
+        saves_effort = any(
+            isinstance(edit, dict) and edit.get("keyPath") == "model_reasoning_effort"
+            for edit in edits
+        )
+        effort_before_auto = self.effort_before_auto
+        if saves_effort:
+            self.effort_before_auto = None
+        else:
+            effort_before_auto = None
         for edit in edits:
             if isinstance(edit, dict):
                 if (
@@ -171,16 +196,18 @@ class CodexAutoPicker:
                 ):
                     edit["value"] = self.main_model
                 if edit.get("keyPath") == "model_reasoning_effort" and self.busy:
-                    # An unset real effort keeps the saved default unset instead of the
-                    # placeholder leaking in.
+                    # An unset captured effort keeps the saved default unset instead of
+                    # the placeholder leaking in.
                     edit["value"] = (
-                        None
-                        if effort_before_auto is UNSET_EFFORT
-                        else effort_before_auto or self.settings.get("effort")
+                        effort_before_auto.effort
+                        if isinstance(effort_before_auto, CapturedEffort)
+                        else self.settings.get("effort")
                     )
         return False
 
-    async def observe(self, message: dict) -> tuple[bool, tuple[str, object] | None]:
+    async def observe(
+        self, message: dict
+    ) -> tuple[bool, tuple[str, str | CapturedEffort | None] | None]:
         """Consume private replies; otherwise annotate native models/settings in place."""
         request_id = message.get("id")
         is_reply = message.get("method") is None
@@ -314,11 +341,22 @@ class CodexAutoPicker:
         except (OSError, RuntimeError, ConnectionClosed):
             pass
 
-    async def choose(self, choice: tuple[str, object]) -> None:
+    async def choose(self, choice: tuple[str, str | CapturedEffort | None]) -> None:
         selection, requested_effort = choice
-        # For Auto, a captured effort is the real one its placeholder replaced upstream.
-        real_effort = None if requested_effort is UNSET_EFFORT else requested_effort
-        restore = selection == AUTO_MODEL and requested_effort is not None
+        if isinstance(requested_effort, CapturedEffort):
+            # For Auto, a captured effort is the real one its placeholder replaced upstream.
+            real_effort = requested_effort.effort
+        elif isinstance(requested_effort, str):
+            real_effort = requested_effort
+        else:
+            real_effort = None
+        # Only a captured set effort was displaced by the placeholder and needs
+        # restoring; an unset one never received the placeholder (see before_tui).
+        restore = (
+            selection == AUTO_MODEL
+            and isinstance(requested_effort, CapturedEffort)
+            and requested_effort.effort is not None
+        )
         old_settings = {**self.settings, **({"effort": real_effort} if restore else {})}
         old_controls = None
         restored = not restore
