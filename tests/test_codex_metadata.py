@@ -1395,24 +1395,6 @@ def test_reselect_auto_capture_survives_intervening_request(running_interposer):
     asyncio.run(run())
 
 
-def test_reselect_auto_failed_save_restores_effort(running_interposer):
-    async def run():
-        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
-            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
-            saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
-            upstream.incoming.put_nowait({"id": saved["id"], "error": {"code": -32602}})
-            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
-            restore = await asyncio.wait_for(upstream.outgoing.get(), 2)
-            assert restore["method"] == "thread/settings/update"
-            assert restore["params"] == {"threadId": thread_id, "effort": "high"}
-            upstream.incoming.put_nowait({"id": restore["id"], "result": {}})
-            updated = await notify_thread_settings(upstream, tui, thread_id, settings)
-            assert updated["params"]["threadSettings"]["effort"] == "high"
-            assert upstream.outgoing.empty()
-
-    asyncio.run(run())
-
-
 def test_reselect_auto_restores_when_controls_read_fails(running_interposer):
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, controls):
@@ -1470,6 +1452,8 @@ def test_reselect_auto_undo_blocks_new_selection_until_it_lands(running_interpos
 
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            # Covers the failed native save end to end: the effort-only restore goes
+            # out, the gate stays closed until it lands, and the real effort returns.
             thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
             saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
             upstream.incoming.put_nowait({"id": saved["id"], "error": {"code": -32602}})
@@ -1514,10 +1498,15 @@ def test_reselect_auto_undo_survives_closed_socket(running_interposer):
             upstream.incoming.put_nowait({"id": saved["id"], "error": {"code": -32602}})
             assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
             # The undo's restore never reaches the wire, and the picker gate reopens.
-            # The thread keeps the placeholder, so that is what stays reported, and
-            # the closed socket must not kill the fire-and-forget task unretrieved.
+            # The thread keeps the placeholder, so that is what stays reported, the
+            # failure is warned about, and the closed socket must not kill the
+            # fire-and-forget task unretrieved.
             await asyncio.sleep(0)
+            assert upstream.send_error is None
             assert upstream.outgoing.empty()
+            warning = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert warning["method"] == "warning"
+            assert "Could not restore the previous reasoning effort" in warning["params"]["message"]
             prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL)
             await answer_auto_prompt(upstream, tui, prompt, [])
             updated = await asyncio.wait_for(tui.outgoing.get(), 2)
@@ -1526,6 +1515,60 @@ def test_reselect_auto_undo_survives_closed_socket(running_interposer):
             gc.collect()
             await asyncio.sleep(0)
             assert unretrieved == []
+
+    asyncio.run(run())
+
+
+def test_auto_effort_change_reaches_thread_when_unset(running_interposer):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui)
+            settings["effort"] = None
+            await notify_thread_settings(upstream, tui, thread_id, settings)
+            tui.incoming.put_nowait(
+                {
+                    "id": "effort",
+                    "method": "thread/settings/update",
+                    "params": {
+                        "threadId": thread_id,
+                        "model": None,
+                        "effort": "high",
+                        "collaborationMode": {
+                            "mode": "default",
+                            "settings": {"model": AUTO_MODEL, "reasoning_effort": "high"},
+                        },
+                    },
+                }
+            )
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            # A real effort choice differs from the Auto row's placeholder and must
+            # reach the thread and the saved default even when the effort is unset.
+            assert forwarded["params"] == {
+                "threadId": thread_id,
+                "model": None,
+                "effort": "high",
+                "collaborationMode": {
+                    "mode": "default",
+                    "settings": {"model": "gpt-one", "reasoning_effort": "high"},
+                },
+            }
+            upstream.incoming.put_nowait({"id": "effort", "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "effort"
+            tui.incoming.put_nowait(
+                {
+                    "id": "save-effort",
+                    "method": "config/value/write",
+                    "params": {"keyPath": "model_reasoning_effort", "value": "high"},
+                }
+            )
+            saved = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert saved["params"]["value"] == "high"
+            upstream.incoming.put_nowait({"id": "save-effort", "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "save-effort"
+            await notify_thread_settings(upstream, tui, thread_id, {**settings, "effort": "high"})
+            assert upstream.outgoing.empty()
 
     asyncio.run(run())
 

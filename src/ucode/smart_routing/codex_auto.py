@@ -34,6 +34,12 @@ class CapturedEffort:
     effort: str | None
 
 
+# The synthetic Auto row's fixed placeholder effort. The TUI's reasoning shortcuts
+# walk a row's supported efforts (empty for Auto), so no user gesture can send an
+# effort-bearing Auto update with any other value while Auto is current.
+PLACEHOLDER_EFFORT = "medium"
+
+
 class CodexAutoPicker:
     def __init__(
         self,
@@ -148,10 +154,12 @@ class CodexAutoPicker:
                     method == "thread/settings/update"
                     and params.get("threadId") == self.thread_id
                     and params.get("model") is None
-                    and params.get("effort") is not None
+                    and params.get("effort") == PLACEHOLDER_EFFORT
                     and not self.busy
                 ):
-                    # Reselecting Auto applies the placeholder effort, then saves the model.
+                    # Only the Auto reselect applies the row's fixed placeholder (the
+                    # shortcuts cannot step an effort the row does not advertise), so
+                    # a real effort choice never matches and is forwarded untouched.
                     # The capture survives unrelated requests until the save consumes it.
                     effort = self.settings.get("effort")
                     self.effort_before_auto = CapturedEffort(effort)
@@ -249,7 +257,7 @@ class CodexAutoPicker:
                             "isDefault": False,
                             # Codex uses this for an empty list; max/ultra would open its effort popup.
                             "supportedReasoningEfforts": [],
-                            "defaultReasoningEffort": "medium",
+                            "defaultReasoningEffort": PLACEHOLDER_EFFORT,
                         },
                         *rows,
                     ]
@@ -361,9 +369,26 @@ class CodexAutoPicker:
                 {"threadId": self.thread_id, "effort": captured.effort},
             )
             self.settings["effort"] = captured.effort
-        except (OSError, RuntimeError, ValueError, TimeoutError, KeyError, ConnectionClosed):
-            # Keep reporting the placeholder the thread still runs on.
-            pass
+        except (OSError, RuntimeError, ValueError, TimeoutError, KeyError, ConnectionClosed) as exc:
+            # Keep reporting the placeholder the thread still runs on; the reopened
+            # picker lets the next /model choice retry the restore.
+            try:
+                await self.notify(
+                    json.dumps(
+                        {
+                            "method": "warning",
+                            "params": {
+                                "threadId": self.thread_id,
+                                "message": (
+                                    "Could not restore the previous reasoning effort: "
+                                    f"{exc}. Reopen /model to pick it again."
+                                ),
+                            },
+                        }
+                    )
+                )
+            except (OSError, RuntimeError, ConnectionClosed):
+                pass
         finally:
             self.busy = False
 
