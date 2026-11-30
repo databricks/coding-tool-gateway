@@ -2017,6 +2017,10 @@ Managed Codex uses the same marker split on its managed workspace, retaining bot
 installation in each row. The catalog-fallback routing-off parameter, direct router-hook
 contracts, and command/protocol paths that bypass routing retain 0.156.0 coverage.
 The existing Windows exclusions for native skill-toggle journeys still apply.
+The managed smart-routing lane splits into two balanced shards from recorded case times
+(`tests/live_shard.py` and `tests/live_test_times.json`) that run at once, which requires
+managed-workspace GPT-6 Sol/Luna ITPM of at least 1M; each shard still validates its own
+observed model ledger, and the lane's model set stays disjoint from the basic managed lanes.
 
 A non-blocking **OpenCode** job (`live and opencode`, one case) runs alongside them with
 `continue-on-error` and is not part of the required `cujs` gate until it is stable.

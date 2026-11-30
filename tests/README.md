@@ -1864,6 +1864,9 @@ at about 185/184/185 s. Replaying their native input-token usage with the same r
 other Codex lanes gives a worst Luna window of 447,395 tokens/60 s with two active
 shards, versus 492,113 with all three (500,000 comparison limit). These partial
 ledgers estimate load, not a quota guarantee; other PRs still share capacity.
+`Managed config · Codex · Smart routing` runs two shards at once, which needs
+managed-workspace GPT-6 Sol/Luna ITPM of at least 1M; its 17 recorded cases total
+461 s (run 45863967776), balanced at 234.43 s and 226.16 s.
 `scripts/run_integration.py --test-shard i/n --shard-lane <lane>` splits
 the lane; the suite's conftest keeps only the shard's cases, pytest stays serial inside
 each VM (configure and revert touch machine-wide settings), and every shard uploads
