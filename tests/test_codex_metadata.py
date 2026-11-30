@@ -2,7 +2,6 @@
 
 import asyncio
 import copy
-import gc
 import json
 import threading
 from contextlib import asynccontextmanager
@@ -197,12 +196,8 @@ class StreamingWire(Wire):
         self.outgoing = asyncio.Queue()
         self.read_finished = asyncio.Event()
         self.closed = False
-        self.send_error = None
 
     async def send(self, raw):
-        if self.send_error is not None:
-            error, self.send_error = self.send_error, None
-            raise error
         await super().send(raw)
         self.outgoing.put_nowait(json.loads(raw))
 
@@ -1105,11 +1100,11 @@ async def notify_thread_settings(upstream, tui, thread_id, settings):
 async def reselect_auto_with_placeholder(
     upstream, tui, thread_id, settings, *, notification_before_save=True, before_save=None
 ):
-    """Reselect Auto: Codex applies the placeholder effort, then saves the model defaults.
+    """Reselect Auto; returns the forwarded native defaults batchWrite.
 
-    Returns the native defaults batchWrite for the caller to reply to.
+    The placeholder must never reach Codex: the forwarded effort is the real one.
     """
-    from ucode.smart_routing.codex_auto import AUTO_MODEL
+    from ucode.smart_routing.codex_auto import AUTO_MODEL, PLACEHOLDER_EFFORT
 
     tui.incoming.put_nowait(
         {
@@ -1118,27 +1113,27 @@ async def reselect_auto_with_placeholder(
             "params": {
                 "threadId": thread_id,
                 "model": None,
-                "effort": "medium",
+                "effort": PLACEHOLDER_EFFORT,
                 "collaborationMode": {
                     "mode": "default",
-                    "settings": {"model": AUTO_MODEL, "reasoning_effort": "medium"},
+                    "settings": {"model": AUTO_MODEL, "reasoning_effort": PLACEHOLDER_EFFORT},
                 },
             },
         }
     )
     forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
     assert forwarded["params"]["collaborationMode"]["settings"]["model"] == "gpt-one"
-    # The placeholder only applies when the real effort is set: an unset real effort
-    # must not receive it, because the protocol cannot clear a thread effort again.
-    assert forwarded["params"].get("effort") == ("medium" if settings["effort"] else None)
-    # Codex applies a complete collaboration mode in preference to the top-level
-    # effort, so the engine follows collaborationMode.settings.reasoning_effort.
+    # The placeholder is rewritten to the real effort (or dropped when unset) before
+    # forwarding; Codex applies the collaboration mode in preference to the top level.
+    assert forwarded["params"].get("effort") == settings["effort"]
     mode_settings = forwarded["params"]["collaborationMode"]["settings"]
-    assert mode_settings.get("reasoning_effort") == ("medium" if settings["effort"] else None)
-    applied_effort = mode_settings.get("reasoning_effort")
+    assert mode_settings.get("reasoning_effort") == settings["effort"]
     notification = {
         "method": "thread/settings/updated",
-        "params": {"threadId": thread_id, "threadSettings": {**settings, "effort": applied_effort}},
+        "params": {
+            "threadId": thread_id,
+            "threadSettings": {**settings, "effort": settings["effort"]},
+        },
     }
     if notification_before_save:
         upstream.incoming.put_nowait(notification)
@@ -1154,15 +1149,14 @@ async def reselect_auto_with_placeholder(
             "params": {
                 "edits": [
                     {"keyPath": "model", "value": AUTO_MODEL},
-                    {"keyPath": "model_reasoning_effort", "value": "medium"},
+                    {"keyPath": "model_reasoning_effort", "value": PLACEHOLDER_EFFORT},
                 ]
             },
         }
     )
     saved = await asyncio.wait_for(upstream.outgoing.get(), 2)
     if not notification_before_save:
-        # The applied settings can also reach us only after the save has been sent;
-        # the effort rewrite must come from the capture, not from this notification.
+        # The applied settings can also reach us only after the save has been sent.
         upstream.incoming.put_nowait(notification)
         await asyncio.wait_for(tui.outgoing.get(), 2)
     return saved
@@ -1268,12 +1262,15 @@ def test_auto_mode_switch_preserves_collaboration_and_config_opens_picker(runnin
     asyncio.run(run())
 
 
-def test_auto_session_effort_update_does_not_open_picker(running_interposer):
+@pytest.mark.parametrize("current_effort", [None, "medium"])
+def test_auto_session_effort_update_does_not_open_picker(running_interposer, current_effort):
     from ucode.smart_routing.codex_auto import AUTO_MODEL
 
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
             thread_id, settings = await register_auto_picker(upstream, tui)
+            settings["effort"] = current_effort
+            await notify_thread_settings(upstream, tui, thread_id, settings)
             tui.incoming.put_nowait(
                 {
                     "id": "effort",
@@ -1333,7 +1330,7 @@ def test_auto_session_effort_update_does_not_open_picker(running_interposer):
 
 @pytest.mark.parametrize("notification_before_save", [False, True])
 @pytest.mark.parametrize("real_effort", [None, "high"])
-def test_reselect_auto_restores_effort_before_chooser(
+def test_reselect_auto_cancel_keeps_real_effort(
     running_interposer, real_effort, notification_before_save
 ):
     async def run():
@@ -1354,15 +1351,7 @@ def test_reselect_auto_restores_effort_before_chooser(
             }
             upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
             assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
-            if real_effort is None:
-                # An unset effort never received the placeholder, so nothing is restored.
-                prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
-            else:
-                restore = await asyncio.wait_for(upstream.outgoing.get(), 2)
-                assert restore["method"] == "thread/settings/update"
-                assert restore["params"] == {"threadId": thread_id, "effort": real_effort}
-                upstream.incoming.put_nowait({"id": restore["id"], "result": {}})
-                prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
             assert prompt["params"]["questions"][0]["id"] == "auto_main_model"
             await answer_auto_prompt(upstream, tui, prompt, [])
             updated = await asyncio.wait_for(tui.outgoing.get(), 2)
@@ -1379,7 +1368,7 @@ def test_reselect_auto_capture_survives_intervening_request(running_interposer):
 
             async def send_ping():
                 # An unrelated request between the placeholder update and the save
-                # must not drop the capture: the save must still restore the real effort.
+                # must not disturb the rewrite: the save still carries the real effort.
                 ping = {"id": "other", "method": "ping", "params": {}}
                 tui.incoming.put_nowait(ping)
                 assert await asyncio.wait_for(upstream.outgoing.get(), 2) == ping
@@ -1395,7 +1384,7 @@ def test_reselect_auto_capture_survives_intervening_request(running_interposer):
     asyncio.run(run())
 
 
-def test_reselect_auto_restores_when_controls_read_fails(running_interposer):
+def test_reselect_auto_controls_read_failure_warns(running_interposer):
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, controls):
             thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
@@ -1403,118 +1392,123 @@ def test_reselect_auto_restores_when_controls_read_fails(running_interposer):
             controls.unlink()
             upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
             assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
-            restore = await asyncio.wait_for(upstream.outgoing.get(), 2)
-            assert restore["method"] == "thread/settings/update"
-            assert restore["params"] == {"threadId": thread_id, "effort": "high"}
-            upstream.incoming.put_nowait({"id": restore["id"], "result": {}})
+            # The failure only warns: the real effort is already on the thread and
+            # stays reported, and no routing rollback or restore is attempted.
             warning = await asyncio.wait_for(tui.outgoing.get(), 2)
             assert warning["method"] == "warning"
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == "high"
             assert upstream.outgoing.empty()
 
     asyncio.run(run())
 
 
-def test_reselect_auto_confirmation_saves_real_effort(running_interposer):
+@pytest.mark.parametrize("real_effort,chosen", [(None, "medium"), ("high", "high")])
+def test_reselect_auto_confirmation_saves_real_effort(running_interposer, real_effort, chosen):
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
-            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
+            thread_id, settings = await register_auto_picker(upstream, tui)
+            settings["effort"] = real_effort
+            await notify_thread_settings(upstream, tui, thread_id, settings)
             saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
+            assert {edit["keyPath"]: edit["value"] for edit in saved["params"]["edits"]} == {
+                "model": "gpt-one",
+                "model_reasoning_effort": real_effort,
+            }
             upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
             assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
-            restore = await asyncio.wait_for(upstream.outgoing.get(), 2)
-            assert restore["params"] == {"threadId": thread_id, "effort": "high"}
-            upstream.incoming.put_nowait({"id": restore["id"], "result": {}})
             prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
             assert prompt["params"]["questions"][0]["id"] == "auto_main_model"
             await answer_auto_prompt(upstream, tui, prompt, ["gpt-one"])
             prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
             question = prompt["params"]["questions"][0]
-            assert (question["id"], question["options"][0]["label"]) == ("auto_effort", "high")
-            await answer_auto_prompt(upstream, tui, prompt, ["high"])
+            # The prefill is the real effort; an unset one falls back to the row default
+            # and completing the flow makes the user's pick an explicit choice.
+            assert (question["id"], question["options"][0]["label"]) == ("auto_effort", chosen)
+            await answer_auto_prompt(upstream, tui, prompt, [chosen])
             update = await asyncio.wait_for(upstream.outgoing.get(), 2)
-            assert update["params"] == {"threadId": thread_id, "model": "gpt-one", "effort": "high"}
+            assert update["params"] == {"threadId": thread_id, "model": "gpt-one", "effort": chosen}
             upstream.incoming.put_nowait({"id": update["id"], "result": {}})
             request = await asyncio.wait_for(upstream.outgoing.get(), 2)
             assert {edit["keyPath"]: edit["value"] for edit in request["params"]["edits"]} == {
                 "model": "gpt-one",
-                "model_reasoning_effort": "high",
+                "model_reasoning_effort": chosen,
             }
             upstream.incoming.put_nowait({"id": request["id"], "result": {}})
             updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == chosen
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+def test_reselect_auto_failed_save_keeps_real_effort(running_interposer):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            # The placeholder never landed, so a failed save needs no undo: the real
+            # effort stays on the thread and the picker gate reopens.
+            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
+            saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
+            upstream.incoming.put_nowait({"id": saved["id"], "error": {"code": -32602}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
+            assert upstream.outgoing.empty()
+            prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL)
+            await answer_auto_prompt(upstream, tui, prompt, [])
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
             assert updated["params"]["threadSettings"]["effort"] == "high"
             assert upstream.outgoing.empty()
 
     asyncio.run(run())
 
 
-def test_reselect_auto_undo_blocks_new_selection_until_it_lands(running_interposer):
-    from ucode.smart_routing.codex_auto import AUTO_MODEL
+def test_reselect_auto_lone_model_save_keeps_real_effort(running_interposer):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL, PLACEHOLDER_EFFORT
 
     async def run():
         async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
-            # Covers the failed native save end to end: the effort-only restore goes
-            # out, the gate stays closed until it lands, and the real effort returns.
             thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
-            saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
-            upstream.incoming.put_nowait({"id": saved["id"], "error": {"code": -32602}})
-            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
-            restore = await asyncio.wait_for(upstream.outgoing.get(), 2)
-            assert restore["params"] == {"threadId": thread_id, "effort": "high"}
-            # A /model choice made while the undo is still in flight must not be
-            # treated as a selection: the picker gate stays closed until it lands.
             tui.incoming.put_nowait(
                 {
-                    "id": "racing-pick",
+                    "id": "native-effort",
                     "method": "thread/settings/update",
-                    "params": {"threadId": thread_id, "model": "gpt-two", "effort": "high"},
+                    "params": {
+                        "threadId": thread_id,
+                        "model": None,
+                        "effort": PLACEHOLDER_EFFORT,
+                        "collaborationMode": {
+                            "mode": "default",
+                            "settings": {
+                                "model": AUTO_MODEL,
+                                "reasoning_effort": PLACEHOLDER_EFFORT,
+                            },
+                        },
+                    },
                 }
             )
             forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
-            assert forwarded["params"] == {"threadId": thread_id, "model": "gpt-two"}
-            upstream.incoming.put_nowait({"id": restore["id"], "result": {}})
-            prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL)
+            assert forwarded["params"].get("effort") == "high"
+            upstream.incoming.put_nowait({"id": "native-effort", "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-effort"
+            await notify_thread_settings(upstream, tui, thread_id, settings)
+            # A save without an effort edit must not touch the saved default.
+            tui.incoming.put_nowait(
+                {
+                    "id": "native-save",
+                    "method": "config/batchWrite",
+                    "params": {"edits": [{"keyPath": "model", "value": AUTO_MODEL}]},
+                }
+            )
+            saved = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert saved["params"]["edits"] == [{"keyPath": "model", "value": "gpt-one"}]
+            upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
             await answer_auto_prompt(upstream, tui, prompt, [])
             updated = await asyncio.wait_for(tui.outgoing.get(), 2)
             assert updated["params"]["threadSettings"]["effort"] == "high"
             assert upstream.outgoing.empty()
-
-    asyncio.run(run())
-
-
-def test_reselect_auto_undo_survives_closed_socket(running_interposer):
-    from websockets.exceptions import ConnectionClosed
-
-    from ucode.smart_routing.codex_auto import AUTO_MODEL
-
-    async def run():
-        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
-            unretrieved = []
-            asyncio.get_running_loop().set_exception_handler(
-                lambda loop, context: unretrieved.append(context.get("exception"))
-            )
-            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
-            saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
-            upstream.send_error = ConnectionClosed(1011, None)
-            upstream.incoming.put_nowait({"id": saved["id"], "error": {"code": -32602}})
-            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
-            # The undo's restore never reaches the wire, and the picker gate reopens.
-            # The thread keeps the placeholder, so that is what stays reported, the
-            # failure is warned about, and the closed socket must not kill the
-            # fire-and-forget task unretrieved.
-            await asyncio.sleep(0)
-            assert upstream.send_error is None
-            assert upstream.outgoing.empty()
-            warning = await asyncio.wait_for(tui.outgoing.get(), 2)
-            assert warning["method"] == "warning"
-            assert "Could not restore the previous reasoning effort" in warning["params"]["message"]
-            prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL)
-            await answer_auto_prompt(upstream, tui, prompt, [])
-            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
-            assert updated["params"]["threadSettings"]["effort"] == "medium"
-            assert upstream.outgoing.empty()
-            gc.collect()
-            await asyncio.sleep(0)
-            assert unretrieved == []
 
     asyncio.run(run())
 
@@ -1589,53 +1583,6 @@ def test_auto_selection_ignores_synthetic_effort(running_interposer):
             await answer_auto_prompt(upstream, tui, prompt, [])
             updated = await asyncio.wait_for(tui.outgoing.get(), 2)
             assert updated["params"]["threadSettings"]["effort"] == "high"
-            assert upstream.outgoing.empty()
-
-    asyncio.run(run())
-
-
-def test_reselect_auto_restore_failure_is_retried(running_interposer):
-    async def run():
-        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
-            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
-            saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
-            assert {edit["keyPath"]: edit["value"] for edit in saved["params"]["edits"]} == {
-                "model": "gpt-one",
-                "model_reasoning_effort": "high",
-            }
-            upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
-            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
-            restore = await asyncio.wait_for(upstream.outgoing.get(), 2)
-            assert restore["params"] == {"threadId": thread_id, "effort": "high"}
-            upstream.incoming.put_nowait({"id": restore["id"], "error": {"code": -32602}})
-            retry = await asyncio.wait_for(upstream.outgoing.get(), 2)
-            assert retry["method"] == "thread/settings/update"
-            assert retry["params"] == {"threadId": thread_id, "model": "gpt-one", "effort": "high"}
-            upstream.incoming.put_nowait({"id": retry["id"], "result": {}})
-            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["method"] == "warning"
-            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
-            assert updated["params"]["threadSettings"]["effort"] == "high"
-            assert upstream.outgoing.empty()
-
-    asyncio.run(run())
-
-
-def test_reselect_auto_double_restore_failure_keeps_placeholder(running_interposer):
-    async def run():
-        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
-            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
-            saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
-            upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
-            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
-            restore = await asyncio.wait_for(upstream.outgoing.get(), 2)
-            upstream.incoming.put_nowait({"id": restore["id"], "error": {"code": -32602}})
-            retry = await asyncio.wait_for(upstream.outgoing.get(), 2)
-            upstream.incoming.put_nowait({"id": retry["id"], "error": {"code": -32602}})
-            warning = await asyncio.wait_for(tui.outgoing.get(), 2)
-            assert warning["method"] == "warning"
-            assert "Could not restore" in warning["params"]["message"]
-            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
-            assert updated["params"]["threadSettings"]["effort"] == "medium"
             assert upstream.outgoing.empty()
 
     asyncio.run(run())
