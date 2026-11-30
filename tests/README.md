@@ -8,6 +8,39 @@ and malformed/compressed response outcomes, redact credentials, keep separate sc
 artifacts, and preserve the journey's original failure if artifact writing also fails.
 These component checks do not establish live routing success.
 
+`test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
+and subagent routing with provider catalogs and managed static lists. Component checks
+verify subscription credential precedence, user-scope exclusion, MCP forwarding,
+provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
+The three launch modes share provider-catalog coverage; one subagent case also checks the
+managed static catalog.
+These use controlled transport and process boundaries; they do not establish live inference.
+Executable lookup is stubbed in these launcher cases so Windows unit runs need no installed
+Claude binary; native Windows executable resolution is covered in `test_agent_claude.py`.
+The setup-fallback regression retains real loopback listeners while injecting a routing setup
+error. It verifies one login/proxy, a stable fallback URL, preserved server-side search and
+unrelated permission denies, and port release on exit; native
+process creation is stubbed and no upstream inference is sent.
+
+`integration/test_ug_claude_relayed.py::test_ug_claude_relayed_picker_and_smart_routing`
+adds the live mixed-catalog journey with the existing subscription-relay MPS and
+`system.ai.glm-5-3-flash`. Its checked-in managed input uses relay Haiku 5.5, which the current
+router recipe supports. Startup validation must accept the mixed catalog; its request and
+response are recorded before the task. The real `/model`
+picker must show both entries, every router request/response must preserve that catalog,
+and native parent and routed child must return a hidden file value. Recorded inference
+responses must be nonempty HTTP 200s, with proxy evidence of subscription-relay auth.
+The fixture owns the expected relay target. Routing assertions correlate every matching
+request with the task's filename so unrelated native work can proceed independently.
+The `claude_relay` marker keeps this case in the live workspace's required Full journeys
+jobs on Linux and Windows, alongside the existing relay/hybrid headless case.
+Relay-auth component checks cover provider-qualified targets (including dotted model versions),
+API-key and OpenAI providers retaining their existing auth, failed metadata lookup, and preserved
+OAuth/swap headers. Three-part model services retain their existing primary-destination checks.
+Provider metadata and failure backoff are shared across that provider's targets within one
+workspace; regression checks cover recovery, workspace isolation, and separate model-service
+cache entries.
+
 CUJ4 covers Codex's native Auto row appearing first, main-model and reasoning-effort
 choices, and completed gateway inference on the selected model and effort. This live
 journey has not been run locally.
@@ -1602,6 +1635,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_ug_claude_preserves_preexisting_managed_family_defaults` | Launch fresh Claude with pre-existing OS-managed family defaults and select the Sonnet family | Every default survives unchanged; the selected family completes a file task through the preconfigured Sonnet service |
 | `test_ug_claude_exports_trace_to_configured_table`, `test_ug_codex_exports_trace_to_configured_table` | Configure tracing, complete a headless task carrying a unique trace marker, then wait for ingestion | The configured trace table contains an agent span with the same trace-safe marker and requested model |
 | `test_ug_claude_headless_explicit_model_bypasses_routing` | Pass `--model VALUE` / `--model=VALUE` before and after ug's separator with smart routing enabled, without workspace policy | Real file task completes; JSON `modelUsage` reports the requested model with output tokens; no routing wrapper |
+| `test_ug_claude_relayed_picker_and_smart_routing` | Configure the relay MPS plus GLM from a checked-in managed fixture, open `/model`, and delegate a hidden-file task | Both models appear in native picker rows; every real router request offers the mixed catalog and selects one of its models; parent and child return the hidden value; inference receives nonempty HTTP 200 responses with subscription-relay auth evidence; normal TUI exit |
 | `test_ug_codex_headless_explicit_model_bypasses_routing` | Pass `--model VALUE` / `--model=VALUE` / `-m VALUE` before ug's separator and within Codex `exec`, with smart routing enabled | Real file task completes; completed-turn model matches the selection; no routing wrapper |
 | `test_ug_claude_preserves_caller_settings_and_hook` | Pass a settings path containing spaces | Real SessionStart hook executes; caller file unchanged; file task completes |
 | `test_ug_claude_reports_unsupported_short_model_option` | Pass Claude's unsupported `-m` | Actual agent error and exit status preserved |
@@ -1747,7 +1781,10 @@ prompt through the GUI, and assert the exact answer, model, and completed turn f
 Both also invoke a user-authored `$CODEX_HOME/skills` skill whose reference file supplies a hidden
 query and completion token, after registering `system.ai.web_search` with `ug mcp add`.
 The token must render in the GUI and complete on the managed model; native successful MCP receipts
-must carry the query in that same Codex Desktop/Databricks turn. The pinned app versions are
+must carry the query in that same Codex Desktop/Databricks turn, and every matching call must succeed.
+Before sending the Windows skill prompt, the test waits up to 120 seconds for the app's first-launch
+runtime install to report `installed`, because the app restarts MCP servers when the install finishes.
+The pinned app versions are
 macOS `26.1103.31037` and Windows `26.1103.7773.0`; harness-latest also selects the macOS journey.
 `test_codex_desktop_evidence.py` rejects false positives from failed/missing calls, unrelated
 turns/queries/servers, wrong origins/models and echoed or incomplete answers. Skill/MCP evidence
@@ -1803,7 +1840,16 @@ so the fable ping-pong itself is covered by unit tests.
 The existing e2e workflow runs seven parallel shards: gateway checks plus one for
 each of Claude, Codex, Gemini, OpenCode, Copilot, and Pi. Each agent shard installs
 its own CLI. Configure-subset checks run in the Claude shard because configuration
-invokes the Claude CLI. The `All agent tests` check requires every shard to pass.
+invokes the Claude CLI. The Windows OpenCode leg runs as two time-balanced shards
+(`launch-opencode` in `tests/live_test_times.json`, planned by `tests/live_shard.py`
+from recorded case times): each leg collects only `TestOpencodeLaunch`, keeps the
+cases its shard owns, verifies its JUnit ran exactly that slice
+(`python -m tests.live_shard verify`), and uploads its JUnit and shard report. The
+`All agent tests` check requires every shard to pass, then proves the launch shards
+together ran every case once and uploads fresh times as `live-test-times-launch`
+(`scripts/live_shard_times.py --launch`). The proof runs there, not in `Live shard
+coverage`, because the Integration workflow can't wait on CI's shards and
+fork-integration.yml never runs them.
 Copilot's per-model greeting smoke uses Anthropic Messages for Claude, Responses for
 GPT-5+, and Chat Completions for other models. Existing
 Codex-specific, and Grok exclusions remain. `test_agent_copilot.py` covers API
@@ -1819,7 +1865,9 @@ settings — except a file recorded with several shards in `tests/live_test_time
 The slowest blocking live lanes shard the same way, balanced by `tests/live_shard.py`
 from per-case times in `tests/live_test_times.json` (measured on hosted runners, like
 the unit shards): `Full journeys · Claude · Windows` runs four shards,
-`Full journeys · Codex · Windows` three, and `Anthropic MPS ... · Claude · Windows`
+`Full journeys · Claude · Linux` two (its 40 recorded cases total 470 s, run
+45863967776, balanced at about 235 s per shard), `Full journeys · Codex · Windows`
+three, and `Anthropic MPS ... · Claude · Windows`
 three (its Cowork Desktop steps stay on the first shard). Ordinary Codex Windows
 uses a separate job with at most two active shards, leaving other Full lanes parallel.
 Its 43 recorded cases total 554 s (run 45672220380, artifact 15050747212), balanced

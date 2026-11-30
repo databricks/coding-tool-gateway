@@ -3825,37 +3825,48 @@ class RelayLookup(Enum):
 _RELAY_LOOKUP_TIMEOUT_S = 5
 _RELAY_LOOKUP_RETRY_AFTER_S = 60
 
-# Per-process memos keyed by (workspace, service): confirmed answers, and when a lookup last failed.
-_RELAY_BACKED_MODEL_SERVICES_CACHE: dict[tuple[str, str], bool] = {}
-_RELAY_LOOKUP_FAILED_AT: dict[tuple[str, str], float] = {}
+# Service kinds keep model-service answers separate from provider-wide answers.
+_RELAY_BACKED_MODEL_SERVICES_CACHE: dict[tuple[str, str, str], bool] = {}
+_RELAY_LOOKUP_FAILED_AT: dict[tuple[str, str, str], float] = {}
+
+
+def _custom_model_parts(model: str) -> list[str]:
+    if not isinstance(model, str):
+        return []
+    parts = model.removesuffix("[1m]").split(".", 3)
+    if len(parts) not in (3, 4) or parts[0] == "system" or not all(parts):
+        return []
+    return parts
 
 
 def custom_model_services(models: list[str]) -> list[str]:
     """The entries of ``models`` that name a customer model service (``catalog.schema.name``,
     not ``system.*``). Preserve context suffixes used by the caller."""
-    candidates: list[str] = []
-    for model in models:
-        if not isinstance(model, str):
-            continue
-        parts = model.removesuffix("[1m]").split(".")
-        if len(parts) == 3 and parts[0] != "system":
-            candidates.append(model)
-    return candidates
+    return [model for model in models if len(_custom_model_parts(model)) == 3]
+
+
+def subscription_relay_candidates(models: list[str]) -> list[str]:
+    """Custom model services and provider-qualified targets that may need Claude OAuth."""
+    return [model for model in models if _custom_model_parts(model)]
 
 
 def model_service_relay_lookup(workspace: str, token: str, model: str) -> RelayLookup:
-    """Whether ``model`` routes to a Claude subscription relay: a live primary destination on an
-    Anthropic MPS with relayed auth.
+    """Whether a model service or provider-qualified target needs Claude subscription auth.
+
+    Model services must have a live primary destination on a relayed Anthropic MPS.
+    Provider-qualified targets share their provider's cached result and retry window.
 
     Such a service only accepts a credential-swapped request (the caller's subscription OAuth plus
     the Databricks token in the swap header). A relayed OpenAI (ChatGPT) MPS needs a different
     credential, so it doesn't count. Confirmed answers are cached for the process; after a failed
     lookup the answer stays UNKNOWN, without a refetch, for ``_RELAY_LOOKUP_RETRY_AFTER_S``.
     """
-    if not custom_model_services([model]):
+    parts = _custom_model_parts(model)
+    if not parts:
         return RelayLookup.NOT_RELAYED
-    name = model.removesuffix("[1m]")
-    key = (workspace, name)
+    name = ".".join(parts)
+    service_kind = "model_provider_service" if len(parts) == 4 else "model_service"
+    key = (workspace, service_kind, ".".join(parts[:3]))
     if key in _RELAY_BACKED_MODEL_SERVICES_CACHE:
         return (
             RelayLookup.RELAYED
@@ -3884,12 +3895,17 @@ def model_services_need_subscription_relay(workspace: str, token: str, models: l
 
 
 def _fetch_model_service_relay_lookup(name: str, workspace: str, token: str) -> RelayLookup:
-    service, reason = get_model_service(name, workspace, token, timeout=_RELAY_LOOKUP_TIMEOUT_S)
-    if service is None:
-        _debug("relay detection", f"{name}: {reason}")
-        return RelayLookup.UNKNOWN
+    parts = _custom_model_parts(name)
+    if len(parts) == 3:
+        service, reason = get_model_service(name, workspace, token, timeout=_RELAY_LOOKUP_TIMEOUT_S)
+        if service is None:
+            _debug("relay detection", f"{name}: {reason}")
+            return RelayLookup.UNKNOWN
+        providers = model_service_primary_providers(service)
+    else:
+        providers = [".".join(parts[:3])]
     lookup = RelayLookup.NOT_RELAYED
-    for provider in model_service_primary_providers(service):
+    for provider in providers:
         entry, reason = get_model_provider_service(
             provider, workspace, token, timeout=_RELAY_LOOKUP_TIMEOUT_S
         )
