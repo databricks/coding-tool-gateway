@@ -3198,7 +3198,7 @@ def cowork_router_hook_cmd(
     if workspace_id:
         pin(host, workspace_id)
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(sys.stdin.buffer.read() or b"{}")
     except ValueError:
         return
     with redirect_stdout(sys.stderr):
@@ -3223,7 +3223,7 @@ def cowork_hook_cmd(
     from ucode.agents.desktop.cowork_hooks import hook_output
 
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(sys.stdin.buffer.read() or b"{}")
     except ValueError:
         return
     servers = dict(entry.split("=", 1) for entry in server if "=" in entry)

@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][ValidateSet('file', 'skill', 'mcp', 'routing')][string]$Capability,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [switch]$RoutingDisabled
+    [switch]$RoutingDisabled,
+    [string]$RoutingParentModel
 )
 
 $ErrorActionPreference = 'Stop'
@@ -230,7 +231,7 @@ try {
         & $python "$PSScriptRoot/desktop-policy.py" apply $profilePath $policyBackup
         if ($LASTEXITCODE -ne 0) { throw 'Could not restrict native web search for the MCP task' }
     }
-    $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence -RoutingEnabled (-not $RoutingDisabled)
+    $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence -RoutingEnabled (-not $RoutingDisabled) -RoutingParentModel $RoutingParentModel
     $task.startedAfter = $started.ToUniversalTime().ToString('o')
     $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
     Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' | Out-Null
@@ -256,8 +257,22 @@ try {
     $newTask = Find-Control -Names @('New', 'New task', 'New Task')
     if ($newTask) { Invoke-Control $newTask }
     $configuration = Get-Content (Join-Path (Split-Path $evidence -Parent) 'configuration.json') -Raw | ConvertFrom-Json
-    $report.initialModel = Select-CoworkModel -Root $script:window -Label $configuration.targetModelLabel
-    $report.model = $configuration.targetModel
+    $targetModel = $configuration.targetModel
+    $targetModelLabel = $configuration.targetModelLabel
+    if ($Capability -eq 'routing' -and $RoutingParentModel) {
+        $desktopProfile = Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json
+        $models = @($desktopProfile.inferenceModels | Where-Object { $_.name -eq $RoutingParentModel })
+        if ($models.Count -ne 1) { throw "Expected routing parent $RoutingParentModel is missing from the configured profile" }
+        $targetModel = $RoutingParentModel
+        $targetModelLabel = $models[0].labelOverride
+        if (-not $targetModelLabel) { $targetModelLabel = $targetModel }
+        $matchingLabels = @($desktopProfile.inferenceModels | Where-Object {
+            $_.labelOverride -eq $targetModelLabel -or $_.name -eq $targetModelLabel
+        })
+        if ($matchingLabels.Count -ne 1) { throw 'Configured routing parent label is ambiguous' }
+    }
+    $report.initialModel = Select-CoworkModel -Root $script:window -Label $targetModelLabel
+    $report.model = $targetModel
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     Save-UI 'new-task'
     if ($task.capability -in @('file', 'routing')) { Select-Folder }
