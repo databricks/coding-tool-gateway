@@ -392,8 +392,15 @@ in `~/.ucode/claude-desktop.json`; profile contents are not restored on revert.
 Old random-ID and workspace-derived profiles are left untouched.
 Desktop setup is configure-only and best-effort. Writes retain atomic replacement,
 failure rollback, and the Desktop-only five-second lock timeout.
-Desktop filters both static and discovered model IDs with case-insensitive `\bclaude-`;
-shared discovery and Claude Code lists are unchanged. If no IDs match, setup warns without writes.
+Desktop omits non-Claude Databricks-hosted models in `system.ai`, including gateway aliases
+for those models, to avoid Desktop's rejected-model configuration warnings. Other gateway
+discovery IDs pass through unchanged. Static IDs use
+Claude Code's `anthropic-aigw-<hash>-<id>` format when scoped gateway discovery advertises
+that alias; otherwise the original ID is retained. Custom service names are left to
+Desktop's own acceptance rules.
+Shared discovery and Claude Code lists are unchanged.
+Custom UC services outside `system.ai` display their full entity names in `labelOverride`,
+with any gateway alias removed. Routing IDs in `name` remain unchanged.
 When `claude_otel_tracing` is enabled, Desktop's reserved profile also owns
 `otlpEndpoint`, `otlpProtocol`, `otlpHeadersHelper`, and `otlpTracesEnabled`. A generated
 `.sh`/`.cmd` wrapper pins the configuring Python installation, workspace, and profile

@@ -362,6 +362,20 @@ CUJ6 compares parsed Claude user settings across repeated configure calls. Its
 preservation check requires the exact UG Code plugin and marketplace entries
 alongside every seeded user setting; unexpected additions or changes still fail.
 
+`test_ug_configure_claude_desktop_custom_model` configures a custom model service whose ID
+has no `claude-` marker, requires its exact gateway-discovered ID and full entity-name
+label in Desktop's profile,
+and uses the generated credential helper and profile headers for ordinary and streamed
+Messages inference. Request artifacts retain the actual payload, endpoint, header names,
+and an allowlisted set of routing/protocol header values; credential values are omitted.
+An empty stream fails with an explicit diagnostic. Initial setup selects Custom Model Location
+through the real interactive picker. Reconfigure without a source flag must preserve the profile and complete another
+Messages request. It also checks unrelated-profile preservation and revert.
+Pass `--parent-schema` and `--claude-parent-model` for an existing service in an explicitly
+selected workspace without a managed CodingAgentConfig. The test fails its prerequisite
+check when a policy controls model sources; it never bypasses that policy. This checks
+installed CLI behavior and live inference; no Desktop GUI is launched.
+
 Claude Desktop has installed-CLI lifecycle and subscription-relay coverage on Linux and
 Windows. The lifecycle journey configures twice and reverts against an isolated native profile
 path, preserves an unrelated profile and metadata, then runs the exact generated credential
@@ -1295,14 +1309,27 @@ commands. It preserves managed skills and excludes project-local, other-workspac
 user-authored skills. These checks substitute skill APIs and the native plugin CLI;
 the integration suite does not validate native Cowork skill discovery or invocation.
 
-Model-source tests require Desktop-only, case-insensitive `\bclaude-` filtering
-instead of copying every catalog entry. Mixed static/discovered lists exclude GPT/OSS
-aliases and lookalikes while preserving Claude IDs, order, duplicates, and source lists.
-Empty filtered lists warn and preserve all existing profile, metadata, and selection-state
-files, or leave fresh installs untouched. Tests cover modern, Bedrock, Vertex, and custom
-Claude-named routes; they do not verify the model behind a name.
+CUJ1 requires only Claude hosted models in its complete static Desktop profile while
+Claude Code retains the configured GPT routes. The hosted lifecycle also requires every
+Desktop model to be a Claude route. CUJ3's
+complete profile assertion includes its existing metadata/reader MCP registrations.
+The custom-service lifecycle exercises interactive custom-location selection followed by
+selected-agent reconfigure using the saved location. Component checks cover that selection,
+single-agent and selected-agent reconfigure, and the explicit `--model-location` flag.
 
-Model-label component tests cover catalog display names in `labelOverride`, unchanged
+Model-source tests exclude non-Claude hosted `system.ai` entries, both raw and aliased,
+from Desktop discovery and static lists. An all-ineligible hosted list warns without
+changing existing Desktop files. Custom service IDs, including names Desktop may reject,
+are preserved. Static lists use Claude Code's alias format
+only when the gateway advertises that exact alias; unavailable aliases retain the original
+ID. Other advertised services are not added to the admin's list. Tests preserve ordering,
+duplicates, labels, and input lists. Component checks do not verify which model backs a
+service or establish live inference; the native Desktop app owns model-name validation.
+
+Model-label component tests require custom UC services outside `system.ai` to use their
+full entity names without gateway alias prefixes, including static lists and services
+with the same backing-model display name. Provider and system models retain catalog
+display names in `labelOverride`. Tests preserve
 routing IDs and order/duplicates, and readable fallback labels for missing/empty names
 or display names that echo the routing ID.
 Cases include Anthropic release IDs, Bedrock regional/global IDs, Mantle-style IDs,

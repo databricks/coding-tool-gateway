@@ -858,15 +858,28 @@ metadata, and previous-selection state, and verify subsequent configure is a no-
 Existing CLI URL normalization is unchanged. Native Desktop activation,
 GUI/helper/browser behavior, project and chat import, and inference remain untested
 by these component checks; they do not establish native Windows or Linux support.
-The installed-CLI integration suite covers two complete Desktop journeys on Linux and Windows:
-system.ai models and subscription-relay Anthropic MPS. Both verify profile configuration,
+The system.ai and subscription-relay Desktop journeys run on Linux and Windows.
+Both verify profile configuration,
 credential-helper execution, live Messages inference, native profile MCP calls, preservation,
 and revert. Inference requires HTTP 200 and nonempty assistant text; MCP calls use web_search
 to find Databricks' official website without SQL compute. See
 [integration coverage](integration/README.md) for prerequisites and evidence.
 CUJ1/CUJ2 compare complete Desktop profile/metadata JSON for system.ai models and non-relay
-Anthropic MPS. CUJ3's existing picker journey checks its incompatible scoped aliases preserve
-all Desktop profile/metadata bytes after its existing configure call.
+Anthropic MPS. CUJ1 excludes hosted GPT routes from Desktop while keeping them in Claude Code.
+The hosted lifecycle checks that Desktop lists only Claude models; component cases cover
+raw and aliased non-Claude hosted IDs in discovery/static lists and preserve existing files
+when no eligible models remain. CUJ3's existing picker journey checks Desktop exposes its scoped
+`claude_haiku` and `claude_sonnet` routes, retains GPT/Kimi aliases, and preserves unrelated
+profiles. `test_ug_configure_claude_desktop_custom_model` configures an existing custom service
+without `claude-` in its ID and completes both ordinary and streamed Messages inference
+using its generated Desktop credential helper, URL, headers, and exact discovered model ID.
+Its Desktop label must be the full custom service entity name without a gateway alias prefix.
+It selects the custom location through the interactive picker, reconfigures without a source
+flag, checks inference again, and reverts. Component tests reproduce interactive selection and
+saved-location reconfigure through both single-agent and selected-agent setup, checking the
+actual Desktop profile and routing header. Select the live journey with `--parent-schema` and
+`--claude-parent-model` pointing to an existing service in an explicitly selected workspace
+without a managed CodingAgentConfig; model-source overrides do not bypass admin policy.
 These cases do not launch Desktop, execute connector skills, or exercise browser login/renewal.
 The [native integration plan](../docs/claude-desktop-integration-testing.md) defines the
 separate interactive macOS and Windows coverage needed for those claims.
@@ -1071,12 +1084,17 @@ while preserving managed skills; project-local skills stay excluded during plugi
 Skill APIs and the native plugin CLI are substituted; native Cowork skill invocation
 remains unverified.
 
-Model-source tests require Desktop-only, case-insensitive `\bclaude-` filtering
-instead of copying every catalog entry. Mixed static/discovered lists exclude GPT/OSS
-aliases and lookalikes while preserving Claude IDs, order, duplicates, and source lists.
-Empty filtered lists warn and preserve all existing profile, metadata, and selection-state
-files, or leave fresh installs untouched. Tests cover modern, Bedrock, Vertex, and custom
-Claude-named routes; they do not verify the model behind a name.
+CUJ1 requires both GPT discovery aliases in its complete static Desktop profile. CUJ3's
+complete profile assertion includes its existing metadata/reader MCP registrations.
+The custom-service lifecycle exercises `--model-location` reaching Desktop for selected
+agents; component checks cover both single-agent and selected-agent configure paths.
+
+Model-source tests require Desktop profiles to preserve discovered IDs, including OSS
+aliases and names that Desktop may reject. Static lists use Claude Code's alias format
+only when the gateway advertises that exact alias; unavailable aliases retain the original
+ID. Other advertised services are not added to the admin's list. Tests preserve ordering,
+duplicates, labels, and input lists. Component checks do not verify which model backs a
+service or establish live inference; the native Desktop app owns model-name validation.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
 routing IDs and order/duplicates, and readable fallback labels for missing/empty names

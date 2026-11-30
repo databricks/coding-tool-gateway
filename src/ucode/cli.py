@@ -1712,7 +1712,7 @@ def _configure_workspace_command(
     if "claude" in configured_set and "claude" in picked:
         from ucode.agents.desktop.setup import configure_claude_desktop
 
-        configure_claude_desktop(state)
+        configure_claude_desktop(state, parent_schema=model_location)
         if not is_dry_run():
             _sync_claude_cowork_plugin(state)
     summary_lines = [f"[bold]Workspace:[/bold] [cyan]{state['workspace']}[/cyan]"]
