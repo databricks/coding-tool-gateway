@@ -32,6 +32,15 @@ CLI_PROFILE = "desktop-integration"
 UNRELATED_PROFILE = {"inferenceProvider": "anthropic", "userSetting": "keep"}
 UNRELATED_PLUGIN_ID = "personal@desktop-integration"
 UNRELATED_PLUGIN_MANIFEST = {"name": "personal", "version": "1.0.0"}
+REQUEST_EVIDENCE_HEADERS = {
+    "anthropic-version",
+    "content-type",
+    "databricks-model-provider-service",
+    "databricks-model-service-parent-schema",
+    "x-databricks-org-id",
+    "x-databricks-use-coding-agent-mode",
+    "x-databricks-workspace-id",
+}
 
 
 def _prepare_desktop(session, workspace):
@@ -190,6 +199,19 @@ def _assert_desktop_message(session, profile, model, headers, evidence_name, *, 
             "Content-Type": "application/json",
         },
     )
+    session.record(
+        evidence_name.removesuffix(".json") + "-request.json",
+        {
+            "url": request.full_url,
+            "payload": json.loads(request.data),
+            "header_names": sorted(name.casefold() for name, _ in request.header_items()),
+            "headers": {
+                name.casefold(): value
+                for name, value in request.header_items()
+                if name.casefold() in REQUEST_EVIDENCE_HEADERS
+            },
+        },
+    )
     try:
         with urllib.request.urlopen(request, timeout=120) as response:
             assert response.status == 200
@@ -203,6 +225,7 @@ def _assert_desktop_message(session, profile, model, headers, evidence_name, *, 
                     evidence_name,
                     {"status": response.status, "requested_model": model, "events": events},
                 )
+                assert events, "Desktop Messages stream returned no data events"
                 assert events[0]["type"] == "message_start", events
                 assert events[0]["message"]["role"] == "assistant", events
                 assert events[0]["message"]["type"] == "message", events

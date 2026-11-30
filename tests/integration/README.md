@@ -340,8 +340,10 @@ alongside every seeded user setting; unexpected additions or changes still fail.
 has no `claude-` marker, requires its exact gateway-discovered ID and full entity-name
 label in Desktop's profile,
 and uses the generated credential helper and profile headers for ordinary and streamed
-Messages inference. Initial setup selects Custom Model Location through the real interactive
-picker. Reconfigure without a source flag must preserve the profile and complete another
+Messages inference. Request artifacts retain the actual payload, endpoint, header names,
+and an allowlisted set of routing/protocol header values; credential values are omitted.
+An empty stream fails with an explicit diagnostic. Initial setup selects Custom Model Location
+through the real interactive picker. Reconfigure without a source flag must preserve the profile and complete another
 Messages request. It also checks unrelated-profile preservation and revert.
 Pass `--parent-schema` and `--claude-parent-model` for an existing service in an explicitly
 selected workspace without a managed CodingAgentConfig. The test fails its prerequisite

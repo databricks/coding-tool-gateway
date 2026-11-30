@@ -417,9 +417,9 @@ class TestCujManagedConfiguration(BaseCujTest):
             config_library,
             workspace.url,
             models=[
-                {"name": CLAUDE_OPUS_MODEL, "labelOverride": "Claude Opus 4.8"},
-                {"name": CLAUDE_SONNET_MODEL, "labelOverride": "Claude Sonnet 4.6"},
-                {"name": CLAUDE_HAIKU_MODEL, "labelOverride": "Claude Haiku 4.5"},
+                {"name": option["model"], "labelOverride": option["label"]}
+                for option in CLAUDE_PICKER_OPTIONS
+                if option["model"] in CLAUDE_FAMILY_MODELS
             ],
             custom_headers={
                 "x-databricks-use-coding-agent-mode": "true",
