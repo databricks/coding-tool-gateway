@@ -244,6 +244,7 @@ def model_identity(model):
         model = raw.decode("utf-8")
     model = re.sub(r"^anthropic-aigw-[0-9a-fA-F]{7,8}-", "", model).removesuffix("[1m]")
     model = model.removeprefix("system.ai.").removeprefix("databricks-")
+    model = re.sub(r"(?<=\d)\.(?=\d)", "-", model)
     return re.sub(r"-\d{8}$", "", model)
 
 
