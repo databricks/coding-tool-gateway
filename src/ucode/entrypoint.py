@@ -9,8 +9,10 @@ module that runs them without the full CLI. Every other invocation goes to ``uco
 
 from __future__ import annotations
 
+import functools
 import os
 import sys
+import time
 
 _DISTRIBUTION = "unity_gateway"
 _VERSION_ARGV = (["--version"], ["-V"])
@@ -68,6 +70,7 @@ def _read_installed_version() -> str | None:
 
 
 def main() -> None:
+    started = time.perf_counter()
     if sys.argv[1:] in _VERSION_ARGV:
         version = _read_installed_version()
         if version is None:
@@ -76,19 +79,34 @@ def main() -> None:
             version = ug_version()
         print(version)
         return
-    if sys.argv[1:2] == ["mcp-proxy"]:
-        from ucode.mcp_proxy_runtime import main as proxy_main
+    from ucode import metrics, tls
 
-        proxy_main()
-        return
+    # Before any import that could open a connection, so every client sees the same trust store.
+    tls.apply()
     args = sys.argv[1:]
-    helper = _AGENT_HELPERS.get(" ".join(args[:1])) or _AGENT_HELPERS.get(" ".join(args[:2]))
-    if helper is not None:
-        from importlib import import_module
+    is_mcp_proxy = args[:1] == ["mcp-proxy"]
+    helper = None
+    if not is_mcp_proxy:
+        helper = _AGENT_HELPERS.get(" ".join(args[:1])) or _AGENT_HELPERS.get(" ".join(args[:2]))
+    enabled = not any(arg in {"--help", "-h"} for arg in args)
+    if enabled:
+        metrics.begin("mcp-proxy" if is_mcp_proxy else metrics.COMMAND_OPERATION, started)
+    try:
+        import_started = time.perf_counter()
+        if is_mcp_proxy:
+            from ucode.mcp_proxy_runtime import main as command_main
+        elif helper is not None:
+            from importlib import import_module
 
-        import_module(helper).run(sys.argv[1:])
-        return
-
-    from ucode.cli import main as cli_main
-
-    cli_main()
+            command_main = functools.partial(import_module(helper).run, args)
+        else:
+            from ucode.cli import main as command_main
+        metrics.record(
+            metrics.CLI_IMPORT_DURATION_MS, (time.perf_counter() - import_started) * 1000
+        )
+        command_main()
+    except BaseException as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        raise
+    finally:
+        metrics.finish()

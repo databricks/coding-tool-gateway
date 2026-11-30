@@ -8,6 +8,7 @@ files, so the Databricks client, launch module, and saved config scope load only
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 from typing import Annotated
@@ -15,10 +16,12 @@ from typing import Annotated
 import typer
 
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX
+from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
+    MOD_EVENTS,
     ROUTE_FIRST_PROMPT_EVENT,
-    ROUTE_SUBAGENT_MOD_EVENT,
+    ROUTE_VALIDATION_MOD_EVENT,
 )
 from ucode.smart_routing.config import smart_routing_enabled
 from ucode.smart_routing.session_env import effective_environment
@@ -78,6 +81,7 @@ def codex_router_hook_cmd(
     profile: Annotated[str | None, typer.Option("--profile")] = None,
     use_pat: Annotated[bool, typer.Option("--use-pat")] = False,
     model: Annotated[list[str] | None, typer.Option("--model")] = None,
+    provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
 ) -> None:
     """Run a Codex smart-routing lifecycle hook."""
@@ -86,12 +90,15 @@ def codex_router_hook_cmd(
 
         pin(host, workspace_id)
 
-    if not smart_routing_enabled(
-        effective_environment(agent=AGENT_CODEX), default=False, agent=AGENT_CODEX
-    ):
+    try:
+        environment = effective_environment(agent=AGENT_CODEX, strict=True)
+    except (OSError, UnicodeError, ValueError):
         return
+    enabled = smart_routing_enabled(environment, default=False, agent=AGENT_CODEX)
+    show_subagent_model = smart_routing_config.subagent_model_visible(environment)
 
     from ucode.smart_routing.codex_routing import (
+        is_spawn_agent_tool,
         record_session_start,
         record_subagent_start,
         route_pre_tool_use,
@@ -103,13 +110,15 @@ def codex_router_hook_cmd(
         return
     if not isinstance(payload, dict):
         return
+    if not enabled and event != "route-subagent":
+        return
     if event == "session-start":
         record_session_start(payload)
         return
     if event == "record-subagent":
         record = record_subagent_start(payload)
         matched = record.get("matches_router_decision")
-        if matched is True:
+        if matched is True and show_subagent_model:
             sys.stdout.write(
                 json.dumps(
                     {
@@ -119,31 +128,37 @@ def codex_router_hook_cmd(
                 )
             )
         elif matched is False:
-            sys.stdout.write(
-                json.dumps(
-                    {
-                        "systemMessage": "Smart Routing mismatch: router requested "
-                        f"{record.get('requested_model')}, but Codex started "
-                        f"{record.get('model')}."
-                    }
-                )
+            logging.getLogger(__name__).debug(
+                "Smart Routing mismatch: router requested %s, but Codex started %s",
+                record.get("requested_model"),
+                record.get("model"),
             )
         # When matched is None the harness didn't report the subagent model —
         # the PreToolUse hook already injected the routed model, so emit nothing.
         return
-    if event != "route-subagent" or not host:
+    if event != "route-subagent":
         return
-    _apply_config_scope()
-    token = _router_hook_token(host, profile, use_pat)
-    if not token:
+    from ucode.smart_routing.codex_metadata import stamp_spawn
+
+    if not is_spawn_agent_tool(payload.get("tool_name")):
         return
-    output = route_pre_tool_use(
-        payload,
-        workspace=host,
-        token=token,
-        available_models=model or [],
-        audit_decision=True,
-    )
+    output = None
+    if enabled:
+        if not host:
+            return
+        _apply_config_scope()
+        token = _router_hook_token(host, profile, use_pat)
+        if token:
+            output = route_pre_tool_use(
+                payload,
+                workspace=host,
+                token=token,
+                available_models=model or [],
+                audit_decision=True,
+                show_notice=show_subagent_model,
+                **({"provider": provider} if provider else {}),
+            )
+    output = stamp_spawn(payload, enabled=enabled, output=output)
     if output is not None:
         sys.stdout.write(json.dumps(output))
 
@@ -154,6 +169,7 @@ def claude_router_hook_cmd(
     profile: Annotated[str | None, typer.Option("--profile")] = None,
     use_pat: Annotated[bool, typer.Option("--use-pat")] = False,
     model: Annotated[list[str] | None, typer.Option("--model")] = None,
+    provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
     socket_path: Annotated[str | None, typer.Option("--socket")] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
 ) -> None:
@@ -163,8 +179,10 @@ def claude_router_hook_cmd(
 
         pin(host, workspace_id)
 
-    if not smart_routing_enabled(
-        effective_environment(agent=AGENT_CLAUDE), default=False, agent=AGENT_CLAUDE
+    environment = effective_environment(agent=AGENT_CLAUDE)
+    # The toggle validates while the session controls still keep routing off.
+    if event != ROUTE_VALIDATION_MOD_EVENT and not smart_routing_enabled(
+        environment, default=False, agent=AGENT_CLAUDE
     ):
         return
 
@@ -207,7 +225,7 @@ def claude_router_hook_cmd(
     if event == "record-subagent":
         record = record_subagent_start(payload)
         matched = record.get("matches_router_decision")
-        if matched is True:
+        if matched is True and smart_routing_config.subagent_model_visible(environment):
             sys.stdout.write(
                 json.dumps(
                     {
@@ -217,19 +235,15 @@ def claude_router_hook_cmd(
                 )
             )
         elif matched is False:
-            sys.stdout.write(
-                json.dumps(
-                    {
-                        "systemMessage": "Smart Routing mismatch: router requested "
-                        f"{record.get('requested_model')}, but Claude Code started "
-                        f"{record.get('model')}."
-                    }
-                )
+            logging.getLogger(__name__).debug(
+                "Smart Routing mismatch: router requested %s, but Claude Code started %s",
+                record.get("requested_model"),
+                record.get("model"),
             )
         # When matched is None the harness didn't report the subagent model —
         # routing already injected the selected model, so emit nothing.
         return
-    if event not in {"route-subagent", ROUTE_SUBAGENT_MOD_EVENT} or not host:
+    if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return
     _apply_config_scope()
     token = _router_hook_token(host, profile, use_pat)
@@ -237,11 +251,21 @@ def claude_router_hook_cmd(
         return
     from ucode.smart_routing import v2 as smart_routing_v2
 
+    if event == ROUTE_VALIDATION_MOD_EVENT:
+        result = smart_routing_v2.validate_claude_model_list(
+            workspace=host,
+            token=token,
+            available_models=model or [],
+            provider=provider,
+        )
+        sys.stdout.write(json.dumps(result))
+        return
     output = smart_routing_v2.route_claude_subagent(
         payload,
         workspace=host,
         token=token,
         available_models=model or [],
+        **({"provider": provider} if provider else {}),
         audit_decision=True,
         # Hooks persisted by earlier UG versions still call route-subagent and expect a
         # PreToolUse response; the mod's route-subagent-mod event takes the plain details.
