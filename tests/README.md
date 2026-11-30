@@ -328,6 +328,11 @@ external MCP calls, and file writes remain outside this native coverage. CI cont
 verify workspace-credential event guards, installation without OIDC permissions,
 and required Cowork success in the integration gate. Desktop jobs always test the checkout
 with pinned dependencies; manual CLI version/dependency inputs apply to CLI jobs only.
+The macOS job restores the pinned CLI and a dependencies-only runtime from trusted main caches;
+it installs the current checkout after restoring, and saves caches before installing the checkout
+or exposing test credentials. Explicit-ref fork runs do not use these caches. Contract tests
+check the cache ordering, the trusted-writer guard, and that the runtime installs the locked
+`uv.lock` dependency set.
 Failure, cancellation, and skips fail the integration gate.
 
 `TestSpinner` in `test_ui.py` covers interrupting the animation's frame wait on
@@ -1352,8 +1357,10 @@ Codex decisions carry the same request metadata. These use mocked HTTP responses
 command, and the replay must arrive unchanged after a switch, a switch timeout, or a missing
 quiet window. Another models Claude Code 2.1.325, which reads 64 or more bytes that arrive
 together as a paste: clearing a long held prompt and typing `/model` must still run as keys,
-also when that fake stops reading partway through the clear. These are component checks; live
-first-prompt routing on a pinned Claude Code version is not executed here.
+also when that fake stops reading partway through the clear. A held prompt that is exactly one
+`<pasted_content>` marker pair is replayed as its body, since Claude Code wraps the replay paste
+again; any other prompt is replayed unchanged. These are component checks; live first-prompt
+routing on a pinned Claude Code version is not executed here.
 
 Codex version tests cover one longer probe after an inconclusive cached result. Supported
 versions can pass that probe; old, unparseable, or repeatedly timed-out versions still fail
@@ -1748,6 +1755,8 @@ Windows PowerShell and native UI Automation. It waits for the enabled, on-screen
 and edit controls within one 30-second deadline, then exercises the same native interactions; it does
 not require WPF's separate `ContentRendered` event. The native-Windows case is skipped on other platforms.
 A stub case requires the model picker's Enter to wait until the picker holds keyboard focus.
+Before typing, the helper re-focuses the clicked composer until it holds keyboard focus, and fails
+after 45 seconds so its own error, not the 60-second response timeout, is reported.
 Both inference and skill journeys wait for the typed draft, click Send, and require the submitted user prompt
 in the rollout before waiting for an answer. Windows first completes its visible sandbox setup.
 The app's saved elevated sandbox mode proves completion even after its short-lived banner disappears;

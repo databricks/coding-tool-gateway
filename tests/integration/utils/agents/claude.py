@@ -18,6 +18,7 @@ __all__ = [
     "completed_task_models",
     "discovery_model_id",
     "model_in_picker",
+    "user_texts",
 ]
 
 SESSION_DIRECTORY = ".claude/projects"
@@ -40,6 +41,27 @@ def assistant_answers(records: list[dict]) -> list[str]:
                 elif _is_subagent_handback(record, part):
                     answers.append(part["input"]["message"])
     return answers
+
+
+def user_texts(records: list[dict]) -> list[str]:
+    """The submitted user prompts, without tool results or agent-generated meta records."""
+    texts = []
+    for record in records:
+        message = record.get("message", {})
+        if record.get("type") != "user" or record.get("isMeta") is True:
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            texts.append(content)
+        elif isinstance(content, list):
+            texts.extend(
+                part["text"]
+                for part in content
+                if isinstance(part, dict)
+                and part.get("type") == "text"
+                and isinstance(part.get("text"), str)
+            )
+    return texts
 
 
 def _is_subagent_handback(record: dict, part: dict) -> bool:
