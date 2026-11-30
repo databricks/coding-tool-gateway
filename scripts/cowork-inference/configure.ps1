@@ -44,7 +44,7 @@ $mcpArgs = if ($env:UG_COWORK_MCP -eq 'true') { @('--mcp', $mcpService) } else {
 # @(...) keeps a one-item list an array, so splatting passes the flag, not its characters.
 $patArgs = @(if ($usePat) { '--use-pat' })
 & $env:UG_COWORK_TEST_BINARY configure --profile desktop-ci `
-    --agents claude --user --disable-databricks-ai-tools --skip-validate --skip-upgrade @providerArgs @mcpArgs @patArgs
+    --agents claude --disable-databricks-ai-tools --skip-validate --skip-upgrade @providerArgs @mcpArgs @patArgs
 if ($LASTEXITCODE -ne 0) { throw 'UG configure failed' }
 $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json'
 if (-not (Test-Path $profilePath)) { throw 'UG did not create its Desktop profile' }

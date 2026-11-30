@@ -214,6 +214,7 @@ jobs:
           "UG_COWORK_MODEL=$alias" | Add-Content $env:GITHUB_ENV
           "UG_COWORK_ROUTING_TARGET=$alias" | Add-Content $env:GITHUB_ENV
       - name: Require the candidate backend to advertise the selected alias
+        id: candidate-aliases
         timeout-minutes: 30
         shell: pwsh
         run: |
@@ -238,7 +239,7 @@ jobs:
           } while ($true)
       - name: Configure fixed Desktop inventory
         id: desktop-configure
-        if: ${{ !cancelled() && steps.desktop-dependencies.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.desktop-dependencies.outcome == 'success' && steps.candidate-aliases.outcome == 'success' }}
         shell: pwsh
         run: ./scripts/cowork-inference/configure.ps1
       - name: Assert Cowork inference through Windows UI Automation
