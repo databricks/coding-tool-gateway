@@ -108,7 +108,7 @@ async function initStaticVariant($: EngineInterface, auto: AutoPicker): Promise<
 
 type RouteVerdict = 'pending' | 'supported' | 'unsupported' | 'failed';
 // Auto routes unless the route validation rejects or fails; the verdict is kept for later Auto picks.
-type RoutingSyncState = {model?: string; failedModel?: string; verdict: RouteVerdict};
+type RoutingSyncState = {model?: string; failedModel?: string; verdict: RouteVerdict; queue?: Promise<void>};
 type ManualOffRequest = {autoModel: string; manualModel: string; phase: 'restoring' | 'feedback' | 'committing'};
 type AutoSaveRequest = {
   model: string;
@@ -118,7 +118,20 @@ type AutoSaveRequest = {
   finish: () => Promise<void>;
 };
 // `picked` is a person choosing Auto again; `validated` is a new route validation verdict.
-async function syncAutoRouting(
+// Syncs run one at a time, so an older sync can never write after a newer one.
+function syncAutoRouting(
+  $: EngineInterface,
+  options: PluginOptions,
+  auto: AutoPicker,
+  state: RoutingSyncState,
+  change?: 'picked' | 'validated',
+): Promise<void> {
+  const sync = (state.queue ?? Promise.resolve()).then(() => applyAutoRouting($, options, auto, state, change));
+  state.queue = sync.catch(() => {});
+  return sync;
+}
+
+async function applyAutoRouting(
   $: EngineInterface,
   options: PluginOptions,
   auto: AutoPicker,
@@ -132,7 +145,8 @@ async function syncAutoRouting(
     const selected = await autoSelected($, auto);
     const picked = selected && (change === 'picked' || model !== state.model);
     // Choosing Auto is the retry for a failed check, which routes like a pending one.
-    const rerun = picked && state.verdict === 'failed';
+    const command = options.validateCommand as string[] | undefined;
+    const rerun = picked && state.verdict === 'failed' && !!command?.length;
     const enabled = selected && (rerun || state.verdict === 'supported' || state.verdict === 'pending');
     const current = isRoutingEnabled(await readSessionEnvironment($));
     // Fresh Auto controls start OFF. Initialize the process too, even when
@@ -148,7 +162,7 @@ async function syncAutoRouting(
     state.model = model;
     state.failedModel = undefined;
     // Starts after this sync's writes, so a fast verdict is never overwritten.
-    if (rerun) void revalidateAutoRouting($, options, auto, state)
+    if (rerun) void revalidateAutoRouting($, options, auto, state, command!)
       .catch(() => settleAutoValidation($, options, auto, state, 'failed'));
   } catch (error) {
     state.failedModel = model;
@@ -342,6 +356,10 @@ async function validateToggle($: EngineInterface, command: string[]): Promise<To
   return { disabled: true, failed: true };
 }
 
+function toVerdict({ disabled, failed }: Pick<ToggleVerdict, 'disabled' | 'failed'>): RouteVerdict {
+  return !disabled ? 'supported' : failed ? 'failed' : 'unsupported';
+}
+
 async function settleAutoValidation(
   $: EngineInterface,
   options: PluginOptions,
@@ -355,15 +373,19 @@ async function settleAutoValidation(
   await syncAutoRouting($, options, auto, state, 'validated');
 }
 
-async function revalidateAutoRouting($: EngineInterface, options: PluginOptions, auto: AutoPicker, state: RoutingSyncState): Promise<void> {
-  const command = options.validateCommand as string[] | undefined;
-  if (!command?.length) return;
+async function revalidateAutoRouting(
+  $: EngineInterface,
+  options: PluginOptions,
+  auto: AutoPicker,
+  state: RoutingSyncState,
+  command: string[],
+): Promise<void> {
   state.verdict = 'pending';
   holdStatusBand();
   $.ui.invalidate('ui.render');
   const verdict = await validateToggle($, command);
   if (verdict.record) void recordRouteValidation($, options, '-', verdict.record).catch(() => {});
-  await settleAutoValidation($, options, auto, state, !verdict.disabled ? 'supported' : verdict.failed ? 'failed' : 'unsupported');
+  await settleAutoValidation($, options, auto, state, toVerdict(verdict));
 }
 
 // Auto applies every verdict through the routing sync, so a pick or switch before the
@@ -428,7 +450,7 @@ async function watchStartupValidation(
           $.ui.log(failed ? VALIDATION_FAILED_WARNING : UNSUPPORTED_MODEL_LIST_WARNING);
         }
       }
-      await finish(!disabled ? 'supported' : failed ? 'failed' : 'unsupported');
+      await finish(toVerdict({ disabled, failed }));
     };
     await check();
     if (!complete) {

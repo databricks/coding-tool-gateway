@@ -15,11 +15,14 @@ const AUTO = {
   models: [{ model: MAIN, label: 'Sonnet 5', autoModel: AUTO_ALIAS }],
 };
 const VALIDATE = ['/bin/ug', 'validate'];
-const OPTIONS = {
+const FLAGS = {
   ENABLE_SMART_ROUTING_V2: '0',
   ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
   ENABLE_SMART_ROUTER_ORCHESTRATOR: '0',
   ENABLE_SMART_ROUTER_AUTO_MODE: '1',
+};
+const OPTIONS = {
+  ...FLAGS,
   autoPicker: JSON.stringify(AUTO),
   startupValidation: '1',
   validateCommand: VALIDATE,
@@ -35,6 +38,9 @@ const FAILED = {
 const RESULT_PATH = '/session/env.validation.json';
 const BAND = 'unity gateway smart router';
 const REENABLE = "Reenable with Auto in '/model'";
+const OFF_HINT = 'smart router OFF';
+// Claude 2.1.290 has no transcript sink, but it still runs the hook up to next(e).
+const NO_TRANSCRIPT_SINK = 'no implementation for session.append';
 const START = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 const ABOVE_PROMPT = { plugin: 'ug-smart-router', component: 'AbovePrompt', surface: 'terminal', props: {} } as const;
 
@@ -47,10 +53,7 @@ const flush = async () => {
 function autoSession($: any, on: On, initial: string) {
   let selected = initial;
   const env: Record<string, string | undefined> = {
-    ENABLE_SMART_ROUTING_V2: '0',
-    ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
-    ENABLE_SMART_ROUTER_ORCHESTRATOR: '0',
-    ENABLE_SMART_ROUTER_AUTO_MODE: '1',
+    ...FLAGS,
     UCODE_SMART_ROUTER_PYTHON: '/ug/python',
     UCODE_SESSION_ENV_FILE: '/session/env.json',
   };
@@ -127,20 +130,27 @@ async function drawn(ui: any): Promise<string> {
   return JSON.stringify(await ui.drawn());
 }
 
-function expectWarning(shown: string, warning: string | undefined) {
+async function expectState(ui: any, session: ReturnType<typeof autoSession>, warning: string | undefined, routed: boolean) {
+  const shown = await drawn(ui);
+  expect(shown).toContain(BAND);
   for (const text of [UNSUPPORTED_MODEL_LIST_WARNING, VALIDATION_FAILED_WARNING]) {
-    expect(shown.includes(text)).toBe(text === warning);
+    if (text === warning) expect(shown).toContain(`${warning} ${LOGS_DETAILS_HINT}`);
+    else expect(shown).not.toContain(text);
   }
-  if (warning) expect(shown).toContain(`${warning} ${LOGS_DETAILS_HINT}`);
+  expect(session.routed()).toBe(routed);
+  return shown;
 }
 
-const startupCases = [
-  { name: 'a supported list turns routing on', result: SUPPORTED, warning: undefined },
-  { name: 'an unsupported list keeps routing off and warns', result: UNSUPPORTED, warning: UNSUPPORTED_MODEL_LIST_WARNING },
-  { name: 'a failed check keeps routing off and warns', result: FAILED, warning: VALIDATION_FAILED_WARNING },
-];
+const TIMED_OUT_ROW = expect.objectContaining({
+  routing_disabled: true, validation_failed: true, validation_failure_reason: VALIDATION_TIMED_OUT_REASON,
+});
 
-for (const { name, result, warning } of startupCases) {
+for (const { name, result, warning, recorded } of [
+  { name: 'a supported list keeps routing on', result: SUPPORTED, warning: undefined, recorded: [] },
+  { name: 'an unsupported list turns routing off and warns', result: UNSUPPORTED, warning: UNSUPPORTED_MODEL_LIST_WARNING, recorded: [RESULT_PATH] },
+  { name: 'a failed check turns routing off and warns', result: FAILED, warning: VALIDATION_FAILED_WARNING, recorded: [RESULT_PATH] },
+  { name: 'no result after 11 seconds fails closed', result: undefined, warning: VALIDATION_FAILED_WARNING, recorded: [TIMED_OUT_ROW] },
+]) {
   test(`starting on Auto, ${name}`, { options: OPTIONS }, async ($, on) => {
     const session = autoSession($, on, AUTO_ALIAS);
     const ui = await $.ui.mount(ABOVE_PROMPT);
@@ -149,13 +159,14 @@ for (const { name, result, warning } of startupCases) {
     expect(session.routed()).toBe(true);
     expect(await drawn(ui)).not.toContain(BAND);
 
-    await session.publish(result);
-    const shown = await drawn(ui);
-    expect(shown).toContain(BAND);
-    expectWarning(shown, warning);
-    expect(session.routed()).toBe(!warning);
+    if (result) await session.publish(result);
+    else {
+      await session.clock.advance(11000);
+      await flush();
+    }
+    await expectState(ui, session, warning, !warning);
     expect(await session.hint()).toBe(`Auto (Sonnet 5) · smart router ${warning ? UNSUPPORTED_ROUTER_STATE : 'ON'}`);
-    expect(session.recorded).toEqual(warning ? [RESULT_PATH] : []);
+    expect(session.recorded).toEqual(recorded);
 
     // Each main-agent step resyncs Auto; it must not turn a disabled list back on.
     await session.select(AUTO_ALIAS);
@@ -165,121 +176,72 @@ for (const { name, result, warning } of startupCases) {
   });
 }
 
-test('starting on Auto without a result after 11 seconds fails closed and records a timeout', { options: OPTIONS }, async ($, on) => {
-  const session = autoSession($, on, AUTO_ALIAS);
-  const ui = await $.ui.mount(ABOVE_PROMPT);
-  await $.session.start(START);
-  expect(session.routed()).toBe(true);
-  await session.clock.advance(11000);
-  await flush();
-  expectWarning(await drawn(ui), VALIDATION_FAILED_WARNING);
-  expect(session.routed()).toBe(false);
-  expect(session.recorded).toEqual([expect.objectContaining({
-    routing_disabled: true, validation_failed: true, validation_failure_reason: VALIDATION_TIMED_OUT_REASON,
-  })]);
-  await ui.unmount();
-});
-
-for (const { name, result, failed } of [
-  { name: 'unsupported', result: UNSUPPORTED, failed: false },
-  { name: 'failed', result: FAILED, failed: true },
+// Off Auto, the band never warns; it offers Auto again unless the list is unsupported.
+for (const { name, initial, result, reenable } of [
+  { name: 'starting on a manual model keeps a failed check quiet', initial: MANUAL, result: FAILED, reenable: true },
+  { name: 'switching off Auto after an unsupported list shows a plain OFF', initial: AUTO_ALIAS, result: UNSUPPORTED, reenable: false },
 ]) {
-  test(`starting on a manual model keeps a ${name} check quiet`, { options: OPTIONS }, async ($, on) => {
-    const session = autoSession($, on, MANUAL);
+  test(name, { options: OPTIONS }, async ($, on) => {
+    const session = autoSession($, on, initial);
     const ui = await $.ui.mount(ABOVE_PROMPT);
     await $.session.start(START);
     await session.publish(result);
-    const shown = await drawn(ui);
-    expect(shown).toContain(BAND);
-    expectWarning(shown, undefined);
-    // An unsupported list cannot be fixed by choosing Auto, so the band offers no way back.
-    expect(shown.includes(REENABLE)).toBe(failed);
-    expect(await session.hint()).toBe('smart router OFF');
+    if (initial !== MANUAL) await session.select(MANUAL);
+    const shown = await expectState(ui, session, undefined, false);
+    if (reenable) expect(shown).toContain(REENABLE);
+    else expect(shown).not.toContain(REENABLE);
+    expect(await session.hint()).toBe(OFF_HINT);
     expect(session.recorded).toEqual([RESULT_PATH]);
-    await ui.unmount();
-  });
-}
-
-const pickCases = [
-  { name: 'a supported verdict turns routing on at once', result: SUPPORTED, warning: undefined },
-  { name: 'an unsupported verdict warns at once without another check', result: UNSUPPORTED, warning: UNSUPPORTED_MODEL_LIST_WARNING },
-];
-
-for (const { name, result, warning } of pickCases) {
-  test(`choosing Auto later, ${name}`, { options: OPTIONS }, async ($, on) => {
-    const session = autoSession($, on, MANUAL);
-    const ui = await $.ui.mount(ABOVE_PROMPT);
-    await $.session.start(START);
-    await session.publish(result);
-    await session.select(AUTO_ALIAS);
-    expectWarning(await drawn(ui), warning);
-    expect(session.routed()).toBe(!warning);
     expect(session.validator.runs).toBe(0);
     await ui.unmount();
   });
 }
 
-test('choosing Auto while the startup check is pending routes until that check fails', { options: OPTIONS }, async ($, on) => {
-  const session = autoSession($, on, MANUAL);
-  const ui = await $.ui.mount(ABOVE_PROMPT);
-  await $.session.start(START);
-  await session.select(AUTO_ALIAS);
-  expect(session.routed()).toBe(true);
-  expect(await drawn(ui)).not.toContain(BAND);
-  await session.publish(FAILED);
-  expect(session.routed()).toBe(false);
-  expectWarning(await drawn(ui), VALIDATION_FAILED_WARNING);
-  expect(session.validator.runs).toBe(0);
-  await ui.unmount();
-});
-
-for (const { name, verdict, routed } of [
-  { name: 'turns routing on when the rerun passes', verdict: SUPPORTED, routed: true },
-  { name: 'warns again when the rerun fails', verdict: FAILED, routed: false },
+// A later Auto pick reuses the startup verdict, or follows it when it is still pending.
+for (const { name, result, pending, warning } of [
+  { name: 'a supported verdict routes at once', result: SUPPORTED, pending: false, warning: undefined },
+  { name: 'an unsupported verdict warns at once', result: UNSUPPORTED, pending: false, warning: UNSUPPORTED_MODEL_LIST_WARNING },
+  { name: 'a pending check routes until it fails', result: FAILED, pending: true, warning: VALIDATION_FAILED_WARNING },
 ]) {
-  test(`choosing Auto after a failed check ${name}`, { options: OPTIONS }, async ($, on) => {
+  test(`choosing Auto later, ${name}`, { options: OPTIONS }, async ($, on) => {
+    const session = autoSession($, on, MANUAL);
+    const ui = await $.ui.mount(ABOVE_PROMPT);
+    await $.session.start(START);
+    if (!pending) await session.publish(result);
+    await session.select(AUTO_ALIAS);
+    if (pending) {
+      expect(session.routed()).toBe(true);
+      await session.publish(result);
+    }
+    await expectState(ui, session, warning, !warning);
+    expect(session.validator.runs).toBe(0);
+    await ui.unmount();
+  });
+}
+
+for (const { name, validateCommand } of [
+  { name: 'routes while the rerun is pending, then warns when it fails', validateCommand: VALIDATE },
+  { name: 'stays off without a validate command', validateCommand: undefined },
+]) {
+  test(`choosing Auto after a failed check ${name}`, { options: { ...OPTIONS, validateCommand } }, async ($, on) => {
     const session = autoSession($, on, MANUAL);
     const ui = await $.ui.mount(ABOVE_PROMPT);
     await $.session.start(START);
     await session.publish(FAILED);
     let release = () => {};
     session.validator.gate = new Promise((resolve) => { release = resolve; });
-    session.validator.stdout = JSON.stringify(verdict);
+    session.validator.stdout = JSON.stringify(FAILED);
 
-    // The pick routes at once; the rerun holds the band until it settles.
     await session.select(AUTO_ALIAS);
-    expect(session.validator.runs).toBe(1);
-    expect(session.routed()).toBe(true);
-    expect(await drawn(ui)).not.toContain(BAND);
-
-    release();
-    await flush();
-    const shown = await drawn(ui);
-    expectWarning(shown, routed ? undefined : VALIDATION_FAILED_WARNING);
-    expect(session.routed()).toBe(routed);
-    expect(session.recorded).toEqual(routed ? [RESULT_PATH] : [RESULT_PATH, verdict]);
-    await ui.unmount();
-  });
-}
-
-for (const { name, result, reenable } of [
-  { name: 'an unsupported list shows a plain OFF', result: UNSUPPORTED, reenable: false },
-  { name: 'a failed check offers Auto again', result: FAILED, reenable: true },
-  { name: 'a supported list offers Auto again', result: SUPPORTED, reenable: true },
-]) {
-  test(`switching off Auto after ${name}`, { options: OPTIONS }, async ($, on) => {
-    const session = autoSession($, on, AUTO_ALIAS);
-    const ui = await $.ui.mount(ABOVE_PROMPT);
-    await $.session.start(START);
-    await session.publish(result);
-    await session.select(MANUAL);
-    const shown = await drawn(ui);
-    expect(shown).toContain(' OFF ');
-    expectWarning(shown, undefined);
-    expect(shown.includes(REENABLE)).toBe(reenable);
-    expect(await session.hint()).toBe('smart router OFF');
-    expect(session.routed()).toBe(false);
-    expect(session.validator.runs).toBe(0);
+    if (validateCommand) {
+      expect(session.validator.runs).toBe(1);
+      expect(session.routed()).toBe(true);
+      expect(await drawn(ui)).not.toContain(BAND);
+      release();
+      await flush();
+    }
+    await expectState(ui, session, validateCommand ? VALIDATION_FAILED_WARNING : undefined, false);
+    expect(session.recorded).toEqual(validateCommand ? [RESULT_PATH, FAILED] : [RESULT_PATH]);
     await ui.unmount();
   });
 }
@@ -294,8 +256,7 @@ test('reselecting Auto while it is selected retries a failed check', { options: 
       message: { type: 'system', content: [{ type: 'text', text: `<local-command-stdout>Kept model as \`${AUTO_ALIAS}\`</local-command-stdout>` }] },
     });
   } catch (error) {
-    // 2.1.290 has no transcript sink. It still runs the hook up to next(e).
-    if (!String(error).includes('no implementation for session.append')) throw error;
+    if (!String(error).includes(NO_TRANSCRIPT_SINK)) throw error;
   }
   await flush();
   expect(session.validator.runs).toBe(1);

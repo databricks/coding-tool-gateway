@@ -374,13 +374,13 @@ Claude mod entry-point coverage lives in `test_claude_mod.py` (generated plugin 
 TypeScript event-forwarding and launch-option tests in CI. Auto picker tests cover
 selecting the last model in a large catalog, silent saves, and restoring a kept per-model alias.
 `mod_tests/auto-validation.test.ts` covers Auto with the route validation: Auto routes while the
-check is pending and stops on an unsupported or failed result, a manual start keeps an unsupported
-or failed result quiet, a later Auto pick reuses the saved result (a pending one routes until the
-same check fails), choosing Auto after a failed check routes while it reruns in the background
-(pass and fail), reselecting Auto retries, and a missing result after
-11 seconds fails closed and records a timeout row. Switching off Auto shows a plain OFF band for an
-unsupported list and the Auto reenable hint otherwise. `mod_tests/routing-logs.test.ts` checks that
-only Auto adds the retry hint to a failed check's detail. These control the validation result and
+startup check is pending and stops on an unsupported, failed or missing result (a missing result
+after 11 seconds records a timeout row). Off Auto, a failed result stays quiet and offers Auto
+again, while an unsupported list shows a plain OFF band. A later Auto pick reuses the saved result,
+or routes until a pending check fails. Choosing Auto after a failed check routes while the check
+reruns (or stays off with no validate command), and reselecting Auto retries.
+`mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto adds the retry
+hint. These control the validation result and
 the validate command's reply; the live journeys use the real Gateway.
 A fresh Claude process reads a saved custom Auto alias. Its `/context` output verifies the catalog
 window and an explicit compaction preference.

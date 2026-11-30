@@ -166,7 +166,21 @@ for (const [reason, shown, auto] of [
   expect(tree).not.toContain('Models');
   expect(tree).not.toContain('Supported models');
   // Only Auto can retry a failed check, by choosing Auto again.
-  expect(tree.includes(AUTO_RETRY_HINT)).toBe(auto);
+  if (auto) expect(tree).toContain(AUTO_RETRY_HINT);
+  else expect(tree).not.toContain(AUTO_RETRY_HINT);
+  await ui.unmount();
+});
+
+test('an unsupported route validation row in Auto offers no retry', { options: AUTO_OPTIONS }, async ($, on) => {
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ v: 1, decisions: [], route_validations: [validation] }) } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'c1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('At least two supported models are required');
+  expect(tree).not.toContain(AUTO_RETRY_HINT);
   await ui.unmount();
 });
 

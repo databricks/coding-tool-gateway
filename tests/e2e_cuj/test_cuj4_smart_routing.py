@@ -166,6 +166,17 @@ def _run_session(session, recorder, agent, task, launch_args):
     return evidence.observe(task), recorder.requests_after(checkpoint)
 
 
+def _assert_single_supported_validation(recorder, checkpoint, agent):
+    [request] = [
+        r for r in recorder.requests_after(checkpoint) if r.path == routing.VALIDATION_PATH
+    ]
+    options = request.payload["route_options"]
+    assert options and {option["harness"] for option in options} == {agent}
+    response = recorder.response_for(request)
+    assert response.status_code == 200
+    assert response.payload["is_supported"] is True
+
+
 def _assert_published_config_matches_expectations(published):
     assert published["spec_version"] == 1
     assert published["default_agent"] == CodingAgent.CLAUDE_CODE
@@ -512,15 +523,7 @@ class TestCujAutoModelPicker(BaseCujTest):
                 )
                 assert "re-read the full conversation" not in " ".join(tui.visible.split())
                 tui.exit_normally()
-            [validation] = [
-                request
-                for request in recorder.requests_after(validation_checkpoint)
-                if request.path == routing.VALIDATION_PATH
-            ]
-            assert {option["harness"] for option in validation.payload["route_options"]} == {CLAUDE}
-            validation_response = recorder.response_for(validation)
-            assert validation_response.status_code == 200
-            assert validation_response.payload["is_supported"] is True
+            _assert_single_supported_validation(recorder, validation_checkpoint, CLAUDE)
             recorder.prepare_launch()
             with Terminal(session, "auto-preset-restarted", [CLAUDE]) as tui:
                 tui.boot(timeout=150)
@@ -911,14 +914,7 @@ class TestCujSmartRouting(BaseCujTest):
                     )
                 assert not any("isn't supported" in line for line in tui.screen.display)
                 tui.exit_normally()
-            [request] = [
-                r for r in recorder.requests_after(checkpoint) if r.path == routing.VALIDATION_PATH
-            ]
-            options = request.payload["route_options"]
-            assert options and {option["harness"] for option in options} == {agent}
-            response = recorder.response_for(request)
-            assert response.status_code == 200
-            assert response.payload["is_supported"] is True
+            _assert_single_supported_validation(recorder, checkpoint, agent)
 
     @pytest.mark.parametrize("agent", AGENTS)
     def test_agent_completes_real_first_prompt_file_task_without_model_override(
