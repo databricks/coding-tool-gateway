@@ -61,7 +61,7 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     monkeypatch.setattr(
         v2,
         "list_anthropic_model_catalog",
-        lambda *_args: AnthropicModelCatalog(
+        lambda *_args, provider=None: AnthropicModelCatalog(
             model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
         ),
     )

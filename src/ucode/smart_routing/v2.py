@@ -837,9 +837,8 @@ def launch_claude(
     if picker_catalog is None:
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-        provider = state.get("_claude_launch_provider")
         catalog = list_anthropic_model_catalog(
-            workspace, token, **({"provider": provider} if provider else {})
+            workspace, token, provider=state.get("_claude_launch_provider")
         )
     else:
         catalog = picker_catalog

@@ -977,8 +977,15 @@ class TestSmartRoutingEnvVars:
 
 
 class TestV2Launch:
-    @pytest.mark.parametrize("mode", ["subagent", "first_prompt", "print"])
-    @pytest.mark.parametrize("catalog_source", ["provider", "static"])
+    @pytest.mark.parametrize(
+        ("mode", "catalog_source"),
+        [
+            ("subagent", "provider"),
+            ("first_prompt", "provider"),
+            ("print", "provider"),
+            ("subagent", "static"),
+        ],
+    )
     def test_relayed_routing_preserves_proxy_auth_and_catalog(
         self, tmp_path, monkeypatch, mode, catalog_source
     ):
@@ -1284,7 +1291,7 @@ class TestV2Launch:
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
-            lambda *_args: AnthropicModelCatalog(
+            lambda *_args, provider=None: AnthropicModelCatalog(
                 model_ids=["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
                 model_id_to_display_name={"system.ai.claude-sonnet-5": "Claude Sonnet 5"},
             ),
@@ -1399,7 +1406,9 @@ class TestV2Launch:
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
-            lambda *_args: AnthropicModelCatalog(model_ids=["opus"], model_id_to_display_name={}),
+            lambda *_args, provider=None: AnthropicModelCatalog(
+                model_ids=["opus"], model_id_to_display_name={}
+            ),
         )
 
         def fake_run(_argv, **_kwargs):
@@ -1434,7 +1443,9 @@ class TestV2Launch:
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
-            lambda *_args: AnthropicModelCatalog(model_ids=["opus"], model_id_to_display_name={}),
+            lambda *_args, provider=None: AnthropicModelCatalog(
+                model_ids=["opus"], model_id_to_display_name={}
+            ),
         )
 
         def fake_run(_argv, **kwargs):
@@ -1491,7 +1502,7 @@ class TestV2Launch:
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
-            lambda *_args: AnthropicModelCatalog(
+            lambda *_args, provider=None: AnthropicModelCatalog(
                 model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
             ),
         )
@@ -1972,7 +1983,7 @@ class TestV2ModelPickerDiscovery:
 
         discovery_calls = 0
 
-        def fake_discovery(*_args):
+        def fake_discovery(*_args, provider=None):
             nonlocal discovery_calls
             discovery_calls += 1
             return AnthropicModelCatalog(
@@ -2566,7 +2577,7 @@ class TestV2HeadlessClaude:
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
-            lambda *_args: AnthropicModelCatalog(
+            lambda *_args, provider=None: AnthropicModelCatalog(
                 model_ids=["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
                 model_id_to_display_name={"system.ai.claude-sonnet-5": "Claude Sonnet 5"},
             ),

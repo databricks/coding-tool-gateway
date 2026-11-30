@@ -4,6 +4,8 @@
 and subagent routing with provider catalogs and managed static lists. Component checks
 verify subscription credential precedence, user-scope exclusion, MCP forwarding,
 provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
+The three launch modes share provider-catalog coverage; one subagent case also checks the
+managed static catalog.
 These use controlled transport and process boundaries; they do not establish live inference.
 Executable lookup is stubbed in these launcher cases so Windows unit runs need no installed
 Claude binary; native Windows executable resolution is covered in `test_agent_claude.py`.
@@ -20,11 +22,16 @@ response are recorded before the task. The real `/model`
 picker must show both entries, every router request/response must preserve that catalog,
 and native parent and routed child must return a hidden file value. Recorded inference
 responses must be nonempty HTTP 200s, with proxy evidence of subscription-relay auth.
+The fixture owns the expected relay target. Routing assertions correlate every matching
+request with the task's filename so unrelated native work can proceed independently.
 The `claude_relay` marker keeps this case in the live workspace's required Full journeys
 jobs on Linux and Windows, alongside the existing relay/hybrid headless case.
 Relay-auth component checks cover provider-qualified targets (including dotted model versions),
 API-key and OpenAI providers retaining their existing auth, failed metadata lookup, and preserved
 OAuth/swap headers. Three-part model services retain their existing primary-destination checks.
+Provider metadata and failure backoff are shared across that provider's targets within one
+workspace; regression checks cover recovery, workspace isolation, and separate model-service
+cache entries.
 
 CUJ4 covers Codex's native Auto row appearing first, main-model and reasoning-effort
 choices, and completed gateway inference on the selected model and effort. This live

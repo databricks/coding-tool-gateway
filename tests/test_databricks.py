@@ -7507,6 +7507,74 @@ class TestModelServicesNeedSubscriptionRelay:
             is db_mod.RelayLookup.UNKNOWN
         )
 
+    @pytest.mark.parametrize(
+        "relayed,provider_type,expected",
+        [
+            (True, "anthropic", db_mod.RelayLookup.RELAYED),
+            (False, "anthropic", db_mod.RelayLookup.NOT_RELAYED),
+            (True, "openai", db_mod.RelayLookup.NOT_RELAYED),
+        ],
+    )
+    def test_provider_targets_share_metadata_within_each_workspace(
+        self, monkeypatch, relayed, provider_type, expected
+    ):
+        provider = "main.default.mps"
+        get_provider = Mock(
+            return_value=(self._mps(provider, relayed=relayed, provider_type=provider_type), None)
+        )
+        monkeypatch.setattr(db_mod, "get_model_provider_service", get_provider)
+        for workspace in ("https://ws", "https://other-ws"):
+            for target in ("claude-haiku-5-5", "claude-sonnet-4.6[1m]"):
+                assert (
+                    db_mod.model_service_relay_lookup(workspace, "tok", f"{provider}.{target}")
+                    is expected
+                )
+        assert get_provider.call_count == 2
+        assert [call.args[:2] for call in get_provider.call_args_list] == [
+            (provider, "https://ws"),
+            (provider, "https://other-ws"),
+        ]
+
+    def test_provider_targets_share_failure_backoff_and_recovery(self, monkeypatch):
+        provider = "main.default.mps"
+        now = [1000.0]
+        monkeypatch.setattr(db_mod.time, "monotonic", lambda: now[0])
+        get_provider = Mock(
+            side_effect=[(None, "timeout"), (self._mps(provider, relayed=True), None)]
+        )
+        monkeypatch.setattr(db_mod, "get_model_provider_service", get_provider)
+        lookup = db_mod.model_service_relay_lookup
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-haiku-5-5")
+            is db_mod.RelayLookup.UNKNOWN
+        )
+        now[0] += db_mod._RELAY_LOOKUP_RETRY_AFTER_S - 1
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-sonnet-4.6[1m]")
+            is db_mod.RelayLookup.UNKNOWN
+        )
+        assert get_provider.call_count == 1
+        now[0] += 2
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-sonnet-4.6[1m]")
+            is db_mod.RelayLookup.RELAYED
+        )
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-haiku-5-5")
+            is db_mod.RelayLookup.RELAYED
+        )
+        assert get_provider.call_count == 2
+
+    def test_provider_and_model_service_cache_entries_stay_distinct(self, monkeypatch):
+        name = "main.default.shared"
+        self._patch(
+            monkeypatch, {name: self._service(name, self._hosted("system.ai.kimi"))}, {name}
+        )
+        lookup = db_mod.model_service_relay_lookup
+        assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
+        assert lookup("https://ws", "tok", f"{name}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
+        assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
+
 
 def test_model_service_backing_model_reads_the_first_live_foundation_model():
     from ucode.databricks import model_service_backing_model

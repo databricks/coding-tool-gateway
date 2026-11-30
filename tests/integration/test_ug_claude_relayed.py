@@ -104,9 +104,7 @@ def test_ug_claude_relayed_serves_subscription_and_databricks_models(
 
 @pytest.mark.managed_fixture
 @pytest.mark.tui
-def test_ug_claude_relayed_picker_and_smart_routing(
-    live_session, workspace, claude_relayed_provider, claude_oauth_token
-):
+def test_ug_claude_relayed_picker_and_smart_routing(live_session, workspace, claude_oauth_token):
     """Scenario: configure a subscription-relay MPS and GLM in a managed static catalog,
     open /model in the real Claude TUI, then delegate a hidden-file task with smart routing.
 
@@ -118,7 +116,7 @@ def test_ug_claude_relayed_picker_and_smart_routing(
     session = live_session
     fixture = use_managed_config_fixture(session, "claude_relayed_smart_routing")
     config = json.loads(fixture.read_text())["enabled_agents"][0]["config"]
-    relay_model = f"{claude_relayed_provider}.claude-haiku-5-5"
+    relay_model = config["default_models"]["default_model"]
     expected_models = {relay_model, "system.ai.glm-5-3-flash"}
     assert set(config["models"]["sources"]) == expected_models, config
     session.env["CLAUDE_CODE_OAUTH_TOKEN"] = claude_oauth_token
@@ -179,10 +177,15 @@ def test_ug_claude_relayed_picker_and_smart_routing(
         task.assert_completed(session, "claude", child=True)
         assert_subagent_routed(session, "claude", task)
         requests = recorder.requests_after(checkpoint)
-        routes = [request for request in requests if request.path.endswith("/routes:select")]
+        routes = [
+            request
+            for request in requests
+            if request.method == "POST"
+            and request.path.endswith("/routes:select")
+            and task.filename in request.payload.get("task", {}).get("prompt", "")
+        ]
         assert routes, "No real routing request for the relayed task"
         for route in routes:
-            assert task.filename in route.payload["task"]["prompt"], route.payload
             options = route.payload["route_options"]
             assert {option["model"] for option in options} == expected_models, options
             assert all(option["harness"] == "claude" for option in options), options

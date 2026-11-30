@@ -3,6 +3,7 @@
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,
 provider/static catalogs, subscription credentials, and proxy cleanup/fallback.
+The three modes use a provider catalog, with one additional subagent case for the static list.
 These component cases stub executable lookup and process creation; they do not require an
 installed Claude binary on Windows. Native executable resolution has separate component coverage.
 The setup-fallback regression uses a real local listener to verify reuse and port release,
@@ -14,6 +15,8 @@ both models with HTTP 200 and `is_supported: true`, with the exchange recorded. 
 picker before a routed child and its parent complete a hidden-file task. Recorded router
 requests must offer both models, every selection must belong to that catalog, and inference
 must receive nonempty HTTP 200 responses. Proxy evidence verifies subscription-relay auth.
+The expected relay target comes from the fixture rather than the discovery override. Router
+assertions check every request mentioning the task's filename and its paired response.
 This `managed_fixture` case carries `claude_relay` and runs in the existing blocking Full
 journeys lane on the live CI workspace, where the relay MPS and OAuth credential already exist;
 it is excluded from the other workspace's Managed config lane.
