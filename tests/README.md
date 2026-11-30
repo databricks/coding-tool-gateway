@@ -1,5 +1,14 @@
 # Test suites and user journeys
 
+CUJ4 covers Codex's native Auto row appearing first, main-model and reasoning-effort
+choices, and completed gateway inference on the selected model and effort. This live
+journey has not been run locally.
+`test_codex_metadata.py` enables Auto in the existing interposer wire harness to cover
+interrupt/reopen and effort cancellation, Shift+Tab collaboration updates, synthetic-ID
+sanitization, model/effort saves, rejected-update rollback, validation-denied activation,
+and manual-model feedback cancellation and delivery monitoring. These component checks
+do not exercise a real TUI or contact the gateway.
+
 `test_ci_live_contract.py` checks draft and ready scheduling, conversion cancellation,
 unchanged fork and merge-group conditions, security-gate dependencies, and the required
 `e2e` rollup's response to passing, failed, skipped, and cancelled results. These are
@@ -444,6 +453,13 @@ OpenCode or Kilo behavior.
 model and check the installed version: the exact error messages, Kilo's configure hint and Kilo
 ignoring `opencode_default_model`. The installed version is patched on each wrapper module, so these
 are component checks and do not establish live OpenCode or Kilo behavior.
+
+`test_opencode_family_write.py` covers how both agents write their config file and `mcp` table:
+the tool name and keys recorded as managed, the one state save, when a token is fetched, the
+backup, the stale provider list (OpenCode also removes `databricks-openai`, Kilo does not), and
+the MCP writers' return values and untouched files. The version, token, state and path names are
+patched on each wrapper module, so these are component checks and do not establish live
+OpenCode or Kilo behavior.
 
 `ug configure --global` (machine-wide settings only) is covered by unit/component checks:
 `TestConfigureScopeFlags` in `test_cli.py` (the flag lasts one run, per-user-only agents are
@@ -1301,8 +1317,10 @@ Codex decisions carry the same request metadata. These use mocked HTTP responses
 `test_claude_pty_replay.py` drives `run_claude_pty` against fake TUIs. One models Claude Code
 2.1.295 and later, which keep a hook-blocked prompt in the input box: `/model` must run as a
 command, and the replay must arrive unchanged after a switch, a switch timeout, or a missing
-quiet window. These are component checks; live first-prompt routing on a pinned Claude Code
-version is not executed here.
+quiet window. Another models Claude Code 2.1.325, which reads 64 or more bytes that arrive
+together as a paste: clearing a long held prompt and typing `/model` must still run as keys,
+also when that fake stops reading partway through the clear. These are component checks; live
+first-prompt routing on a pinned Claude Code version is not executed here.
 
 Codex version tests cover one longer probe after an inconclusive cached result. Supported
 versions can pass that probe; old, unparseable, or repeatedly timed-out versions still fail
@@ -1749,9 +1767,16 @@ settings — except a file recorded with several shards in `tests/live_test_time
 (`CUJ 4` runs three), which runs that many runners, each keeping only its cases.
 The slowest blocking live lanes shard the same way, balanced by `tests/live_shard.py`
 from per-case times in `tests/live_test_times.json` (measured on hosted runners, like
-the unit shards): `Full journeys · Claude · Windows` runs four shards and
-`Anthropic MPS ... · Claude · Windows` three (its Cowork Desktop steps stay on the
-first shard). `scripts/run_integration.py --test-shard i/n --shard-lane <lane>` splits
+the unit shards): `Full journeys · Claude · Windows` runs four shards,
+`Full journeys · Codex · Windows` three, and `Anthropic MPS ... · Claude · Windows`
+three (its Cowork Desktop steps stay on the first shard). Ordinary Codex Windows
+uses a separate job with at most two active shards, leaving other Full lanes parallel.
+Its 43 recorded cases total 554 s (run 45672220380, artifact 15050747212), balanced
+at about 185/184/185 s. Replaying their native input-token usage with the same run's
+other Codex lanes gives a worst Luna window of 447,395 tokens/60 s with two active
+shards, versus 492,113 with all three (500,000 comparison limit). These partial
+ledgers estimate load, not a quota guarantee; other PRs still share capacity.
+`scripts/run_integration.py --test-shard i/n --shard-lane <lane>` splits
 the lane; the suite's conftest keeps only the shard's cases, pytest stays serial inside
 each VM (configure and revert touch machine-wide settings), and every shard uploads
 its JUnit XML and shard report. `Live shard coverage` fails unless the shards together
