@@ -54,6 +54,10 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        id: staging-python
+        with:
+          python-version: '3.12'
       - name: Verify aligned workspace authentication
         shell: pwsh
         run: |
@@ -86,10 +90,6 @@ jobs:
         with:
           path: ${{ runner.tool_cache }}/node/22.19.0
           key: node-toolcache-${{ runner.os }}-${{ runner.arch }}-22.19.0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        id: staging-python
-        with:
-          python-version: '3.12'
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
         with:
           version: 0.13.5
