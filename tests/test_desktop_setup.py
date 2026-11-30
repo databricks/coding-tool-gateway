@@ -534,6 +534,7 @@ def test_managed_static_catalog_keeps_models_missing_from_discovery(desktop, mon
             "workspace": "https://workspace.example",
             "profile": "chosen-profile",
             "claude_static_models": [haiku, "main.models.gpt-5-6-sol"],
+            "model_locations": {"claude": "previous.models"},
             "claude_http_headers": {"X-Admin": "configured"},
         }
     )
@@ -712,6 +713,7 @@ def test_discovery_and_native_headers_use_same_source(desktop, monkeypatch, pare
             "workspace": "https://workspace.example",
             "profile": "chosen-profile",
             "provider_services": {"claude": "main.models.provider"},
+            "model_locations": {"claude": "previous.models"},
             "claude_static_models": ["ignored-static-model"],
         },
         parent_schema=parent,

@@ -339,7 +339,9 @@ alongside every seeded user setting; unexpected additions or changes still fail.
 `test_ug_configure_claude_desktop_custom_model` configures a custom model service whose ID
 has no `claude-` marker, requires its exact gateway-discovered ID in Desktop's profile,
 and uses the generated credential helper and profile headers for ordinary and streamed
-Messages inference. It checks repeat configure, unrelated-profile preservation, and revert.
+Messages inference. Initial setup selects Custom Model Location through the real interactive
+picker. Reconfigure without a source flag must preserve the profile and complete another
+Messages request. It also checks unrelated-profile preservation and revert.
 Pass `--parent-schema` and `--claude-parent-model` for an existing service in an explicitly
 selected workspace without a managed CodingAgentConfig. The test fails its prerequisite
 check when a policy controls model sources; it never bypasses that policy. This checks
@@ -1271,8 +1273,9 @@ the integration suite does not validate native Cowork skill discovery or invocat
 
 CUJ1 requires both GPT discovery aliases in its complete static Desktop profile. CUJ3's
 complete profile assertion includes its existing metadata/reader MCP registrations.
-The custom-service lifecycle exercises `--model-location` reaching Desktop for selected
-agents; component checks cover both single-agent and selected-agent configure paths.
+The custom-service lifecycle exercises interactive custom-location selection followed by
+selected-agent reconfigure using the saved location. Component checks cover that selection,
+single-agent and selected-agent reconfigure, and the explicit `--model-location` flag.
 
 Model-source tests require Desktop profiles to preserve discovered IDs, including OSS
 aliases and names that Desktop may reject. Static lists use Claude Code's alias format

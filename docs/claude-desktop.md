@@ -357,6 +357,10 @@ including GPT/OSS aliases. Static lists use Claude Code's
 service's schema; otherwise UG retains the original ID. UG preserves model order
 and leaves name acceptance to Desktop.
 
+Interactive custom-location selections and later configure runs reuse Claude Code's saved
+model location. An explicit location, provider service, or managed static model list takes
+precedence over a saved location.
+
 The list is written into the profile with Desktop's model discovery disabled.
 It refreshes when `ug configure` runs again, not when the app opens or on a timer.
 If discovery returns no models, setup warns without changing Desktop files.

@@ -239,13 +239,13 @@ def _assert_desktop_message(session, profile, model, headers, evidence_name, *, 
 def test_ug_configure_claude_desktop_custom_model(
     live_session, unmanaged_workspace, parent_schema, claude_parent_model
 ):
-    """Scenario: configure Desktop on an unmanaged workspace with a custom service.
+    """Scenario: select a custom model location interactively on an unmanaged workspace.
 
     Expected: installed ug preserves the unrelated profile, exposes the service using the
     same gateway discovery ID as Claude Code without a claude- requirement, and completes
     ordinary and streamed Messages inference using the generated profile and credential helper.
-    Reconfigure is
-    stable and revert restores the previous selection. No Desktop GUI is launched.
+    Reconfigure without a source flag retains the profile and completes another inference;
+    revert restores the previous selection. No Desktop GUI is launched.
     """
     session = live_session
     workspace = unmanaged_workspace
@@ -254,16 +254,24 @@ def test_ug_configure_claude_desktop_custom_model(
     config_library, root, unrelated_plugin = _prepare_desktop(session, workspace)
     configure_args = (
         "configure",
-        "--agents",
-        "claude",
         "--profile",
         CLI_PROFILE,
-        "--model-location",
-        parent_schema,
         "--skip-upgrade",
         "--disable-databricks-ai-tools",
     )
-    session.run(*configure_args, timeout=240)
+    with ConfigureTerminal(
+        session,
+        "claude",
+        [str(session.binary), *configure_args],
+        "configure-desktop-custom",
+    ) as configure:
+        configure.select_agent("Claude Code")
+        configure.choose("How should Claude Code get its models?", "Custom Model Location")
+        configure.wait_for(
+            lambda text: "Model location (<catalog>.<schema>" in text, "model location prompt"
+        )
+        configure.submit(parent_schema)
+        configure.finish(timeout=240)
     profile = _desktop_profile(session, config_library, workspace)
     model = claude_discovery_model_id(claude_parent_model)
     assert model in {entry["name"] for entry in profile["inferenceModels"]}, profile
@@ -287,8 +295,16 @@ def test_ug_configure_claude_desktop_custom_model(
         stream=True,
     )
     _assert_desktop_selection(config_library, configured=True)
-    session.run(*configure_args, timeout=240)
-    assert _desktop_profile(session, config_library, workspace) == profile
+    session.run(*configure_args, "--agents", "claude", timeout=240)
+    reconfigured_profile = _desktop_profile(session, config_library, workspace)
+    assert reconfigured_profile == profile
+    _assert_desktop_message(
+        session,
+        reconfigured_profile,
+        model,
+        {"Authorization": "Bearer " + token},
+        "desktop-custom-reconfigure-message.json",
+    )
     _assert_unrelated_cowork_plugin(root, unrelated_plugin)
     _revert_desktop(session, config_library, root, unrelated_plugin)
 

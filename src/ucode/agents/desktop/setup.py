@@ -34,7 +34,11 @@ from ucode.constants import (
 )
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
-from ucode.state import desktop_uses_claude_subscription_relay, get_provider_service
+from ucode.state import (
+    desktop_uses_claude_subscription_relay,
+    get_model_location,
+    get_provider_service,
+)
 from ucode.string_utils import (
     claude_discovery_model_id,
     is_valid_catalog_schema_name,
@@ -197,6 +201,8 @@ def resolve_gateway_profile(
     static_models = (
         state.get("claude_static_models") if not provider and not parent_schema else None
     )
+    if not parent_schema and not provider and not static_models:
+        parent_schema = get_model_location(state, "claude")
     token = token if token is not None else get_databricks_token(workspace, profile)
     catalog = list_anthropic_model_catalog(
         workspace, token, provider=provider, parent_schema=parent_schema

@@ -822,7 +822,10 @@ Anthropic MPS. CUJ3's existing picker journey checks Desktop exposes its scoped
 profiles. `test_ug_configure_claude_desktop_custom_model` configures an existing custom service
 without `claude-` in its ID and completes both ordinary and streamed Messages inference
 using its generated Desktop credential helper, URL, headers, and exact discovered model ID.
-It also checks repeat configure and revert. Select it with `--parent-schema` and
+It selects the custom location through the interactive picker, reconfigures without a source
+flag, checks inference again, and reverts. Component tests reproduce interactive selection and
+saved-location reconfigure through both single-agent and selected-agent setup, checking the
+actual Desktop profile and routing header. Select the live journey with `--parent-schema` and
 `--claude-parent-model` pointing to an existing service in an explicitly selected workspace
 without a managed CodingAgentConfig; model-source overrides do not bypass admin policy.
 These cases do not launch Desktop, execute connector skills, or exercise browser login/renewal.
