@@ -25,6 +25,10 @@ from ucode.smart_routing.session_env import (
     set_session_environment,
 )
 
+# Captured Auto reselection whose real thread effort was unset (null); distinct from
+# None, which means no effort was captured for this request.
+UNSET_EFFORT = object()
+
 
 class CodexAutoPicker:
     def __init__(
@@ -41,9 +45,9 @@ class CodexAutoPicker:
         self.models: dict[str, dict] = {}
         self.requests: dict[str | int, str] = {}
         self.pending: dict[str, asyncio.Future] = {}
-        self.selections: dict[str | int, tuple[str, str | None]] = {}
+        self.selections: dict[str | int, tuple[str, object]] = {}
         self.default_selection: str | None = None
-        self.effort_before_auto: str | None = None
+        self.effort_before_auto: object = None
         self.settings: dict = {}
         self.thread_id: str | None = None
         self.turn_id = ""
@@ -141,7 +145,9 @@ class CodexAutoPicker:
                     and not self.busy
                 ):
                     # Reselecting Auto applies the placeholder effort, then saves the model.
-                    self.effort_before_auto = self.settings.get("effort")
+                    # An unset real effort must stay distinct from "nothing captured".
+                    effort = self.settings.get("effort")
+                    self.effort_before_auto = effort if effort is not None else UNSET_EFFORT
         # Native /model also saves defaults. Never persist the synthetic menu ID.
         edits = params.get("edits", []) if method == "config/batchWrite" else []
         if method == "config/value/write":
@@ -165,10 +171,16 @@ class CodexAutoPicker:
                 ):
                     edit["value"] = self.main_model
                 if edit.get("keyPath") == "model_reasoning_effort" and self.busy:
-                    edit["value"] = effort_before_auto or self.settings.get("effort")
+                    # An unset real effort keeps the saved default unset instead of the
+                    # placeholder leaking in.
+                    edit["value"] = (
+                        None
+                        if effort_before_auto is UNSET_EFFORT
+                        else effort_before_auto or self.settings.get("effort")
+                    )
         return False
 
-    async def observe(self, message: dict) -> tuple[bool, tuple[str, str | None] | None]:
+    async def observe(self, message: dict) -> tuple[bool, tuple[str, object] | None]:
         """Consume private replies; otherwise annotate native models/settings in place."""
         request_id = message.get("id")
         is_reply = message.get("method") is None
@@ -302,22 +314,25 @@ class CodexAutoPicker:
         except (OSError, RuntimeError, ConnectionClosed):
             pass
 
-    async def choose(self, choice: tuple[str, str | None]) -> None:
+    async def choose(self, choice: tuple[str, object]) -> None:
         selection, requested_effort = choice
-        # For Auto, an effort is the real one its placeholder replaced upstream.
+        # For Auto, a captured effort is the real one its placeholder replaced upstream.
+        real_effort = None if requested_effort is UNSET_EFFORT else requested_effort
         restore = selection == AUTO_MODEL and requested_effort is not None
-        old_settings = {**self.settings, **({"effort": requested_effort} if restore else {})}
+        old_settings = {**self.settings, **({"effort": real_effort} if restore else {})}
         old_controls = None
+        restored = not restore
         try:
-            if restore:
-                await self.request(
-                    "thread/settings/update",
-                    {"threadId": self.thread_id, "effort": requested_effort},
-                )
-                self.settings["effort"] = requested_effort
             old_controls = json.loads(await asyncio.to_thread(self.router.controls.read_text))
             if not isinstance(old_controls, dict):
                 raise ValueError("Invalid Smart Router session controls.")
+            if restore:
+                await self.request(
+                    "thread/settings/update",
+                    {"threadId": self.thread_id, "effort": real_effort},
+                )
+                self.settings["effort"] = real_effort
+                restored = True
             model = selection
             if selection == AUTO_MODEL:
                 ordered = sorted(self.models, key=lambda name: name != self.main_model)
@@ -376,7 +391,7 @@ class CodexAutoPicker:
             row = self.models.get(model)
             if row is None:
                 raise ValueError("The selected model is no longer available. Reopen /model.")
-            effort = requested_effort or old_settings.get("effort")
+            effort = real_effort or old_settings.get("effort")
             supported_efforts = row["supportedReasoningEfforts"]
             if effort not in {option["reasoningEffort"] for option in supported_efforts}:
                 effort = row["defaultReasoningEffort"]
@@ -444,7 +459,8 @@ class CodexAutoPicker:
             )
             self.settings.update(model=model, effort=effort)
         except (OSError, RuntimeError, ValueError, TimeoutError, KeyError) as exc:
-            # Restore the accepted model and routing state if a later step fails.
+            # Restore the accepted model and routing state if a later step fails. The
+            # settings restore doubles as a retry of a failed placeholder restore.
             message = str(exc)
             if old_controls is not None:
                 try:
@@ -459,9 +475,12 @@ class CodexAutoPicker:
                             "effort": old_settings.get("effort"),
                         },
                     )
+                    restored = True
                 except (OSError, RuntimeError, ValueError, TimeoutError, KeyError) as rollback:
                     message += f" Could not restore the previous selection: {rollback}"
-            self.settings = old_settings
+            if restored:
+                # A failed restore leaves the thread on the placeholder; keep reporting it.
+                self.settings = old_settings
             await self.notify(
                 json.dumps(
                     {
