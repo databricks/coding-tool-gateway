@@ -39,20 +39,20 @@ def _markers(nodes):
 
 @pytest.mark.parametrize("policy", ["true", "false"])
 @pytest.mark.parametrize("failing", ["", "npm", "uv", "sudo", "bwrap"])
-def test_native_mod_setup_propagates_parallel_failures(tmp_path, policy, failing):
+def test_native_mod_setup_propagates_parallel_failures(policy, failing):
     job = _workflow("ci.yml").split("  claude-mod:\n", 1)[1].split("\n  vscode-extension:", 1)[0]
     step = job.split("      - name: Install Claude and prepare native tests\n", 1)[1]
     script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
     functions = "\n".join(
-        f'{name}() {{ echo {name} >> "$CALLS"; [ "$FAILING" != {name} ]; }}'
+        f'{name}() {{ echo {name}; [ "$FAILING" != {name} ]; }}'
         for name in ("npm", "uv", "sudo", "bwrap")
     )
-    calls = tmp_path / "calls"
+    bash = shutil.which("bash")
+    assert bash is not None
     result = subprocess.run(
-        ["/bin/bash", "-e", "-c", functions + "\n" + script],
+        [bash, "-e", "-c", functions + "\n" + script],
         env={
-            "PATH": os.environ["PATH"],
-            "CALLS": str(calls),
+            **os.environ,
             "FAILING": failing,
             "MANAGED_POLICY": policy,
             "UCODE_TEST_CLAUDE_VERSION": "2.1.325",
@@ -66,7 +66,7 @@ def test_native_mod_setup_propagates_parallel_failures(tmp_path, policy, failing
     )
     assert (result.returncode != 0) == expected_failure, result.stderr
     if not expected_failure:
-        recorded = calls.read_text().splitlines()
+        recorded = result.stdout.splitlines()
         assert "npm" in recorded and "uv" in recorded
         assert ("bwrap" in recorded) == (policy == "true")
 
