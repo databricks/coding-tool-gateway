@@ -17,7 +17,7 @@
           "default_model": "system.ai.claude-haiku-4-5"
         },
         "http_headers": {
-          "x-databricks-traffic-id": "testenv://liteswap/mason-aigtwy5758"
+          "x-databricks-traffic-id": "testenv://liteswap/mason-aigtwy5758-west"
         }
       }
     }
