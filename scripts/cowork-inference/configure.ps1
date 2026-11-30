@@ -50,6 +50,7 @@ $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56
 if (-not (Test-Path $profilePath)) { throw 'UG did not create its Desktop profile' }
 $desktopProfile = Get-Content -Raw $profilePath | ConvertFrom-Json
 if ($desktopProfile.inferenceProvider -ne 'gateway') { throw 'Desktop profile is not using gateway inference' }
+if ($desktopProfile.modelDiscoveryEnabled -ne $false) { throw 'Expected a fixed Desktop inventory' }
 $configuredProvider = [string]$desktopProfile.inferenceCustomHeaders.'Databricks-Model-Provider-Service'
 if ($configuredProvider -cne [string]$provider) {
     throw "Desktop profile routes to model provider service '$configuredProvider', expected '$provider'"

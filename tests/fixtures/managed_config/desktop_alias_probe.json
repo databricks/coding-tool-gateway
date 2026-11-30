@@ -1,0 +1,25 @@
+{
+  "spec_version": 1,
+  "default_agent": "CODING_AGENT_CLAUDE_CODE",
+  "enabled_agents": [
+    {
+      "agent": "CODING_AGENT_CLAUDE_CODE",
+      "config": {
+        "models": {
+          "model_services": [
+            "system.ai.claude-haiku-4-5",
+            "system.ai.claude-sonnet-4-6",
+            "system.ai.gpt-6-luna",
+            "system.ai.glm-5-3-flash"
+          ]
+        },
+        "default_models": {
+          "default_model": "system.ai.claude-haiku-4-5"
+        },
+        "http_headers": {
+          "x-databricks-traffic-id": "testenv://liteswap/mason-aigtwy5758"
+        }
+      }
+    }
+  ]
+}
