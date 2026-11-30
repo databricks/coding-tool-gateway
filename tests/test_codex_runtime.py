@@ -871,3 +871,48 @@ def test_unrecognized_shapes_forward_unchanged_without_touching_state():
         ).adapt_response
         is True
     )
+
+
+@pytest.mark.parametrize("arguments", ["{invalid", '{"message":"  "}'])
+def test_malformed_plaintext_collaboration_arguments_reach_native_validation(arguments):
+    instance = runtime()
+    prepared = instance.prepare_request(
+        json.dumps(root_payload(tools=collaboration_tools())).encode(), {"thread-id": "root"}
+    )
+    item = _response_item()
+    item["arguments"] = arguments
+    response = instance.transform_json_response(json.dumps({"output": [item]}).encode(), prepared)
+    transformed = json.loads(response)["output"][0]
+    assert transformed["namespace"] == "collaboration"
+    assert transformed["arguments"] == arguments
+
+
+def test_opaque_collaboration_message_still_fails_closed():
+    instance = runtime()
+    prepared = instance.prepare_request(
+        json.dumps(root_payload(tools=collaboration_tools())).encode(), {"thread-id": "root"}
+    )
+    item = _response_item(arguments={"message": "gAAAAA" + "A" * 100})
+    with pytest.raises(ValueError, match="opaque"):
+        instance.transform_json_response(json.dumps({"output": [item]}).encode(), prepared)
+
+
+def test_rejected_request_does_not_evict_an_activated_parent(monkeypatch):
+    import ucode.smart_routing.codex_runtime as runtime_module
+
+    monkeypatch.setattr(runtime_module, "_MAX_TRACKED_THREADS", 2)
+    instance = runtime()
+    instance.prepare_request(json.dumps(root_payload()).encode(), {"thread-id": "root"})
+    instance.prepare_request(
+        json.dumps(root_payload(input_items=[])).encode(), {"thread-id": "other"}
+    )
+    invalid = root_payload(
+        input_items=[], tools=[{"type": "namespace", "name": "ucode_collaboration", "tools": []}]
+    )
+    body = json.dumps(invalid).encode()
+    assert instance.prepare_request(body, {"thread-id": "invalid"}).body == body
+    child = instance.prepare_request(
+        json.dumps(root_payload(input_items=[])).encode(),
+        {"thread-id": "child", "x-codex-parent-thread-id": "root"},
+    )
+    assert "<delegated_owner_contract " in child.body.decode()

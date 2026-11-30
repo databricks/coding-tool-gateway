@@ -176,9 +176,12 @@ class CodexRuntime:
                 dict(previous_state.call_items) if previous_state else {},
             )
             try:
-                return self._apply_locked(
+                prepared = self._apply_locked(
                     payload, body, thread_id, parent_thread_id, request_kind, snapshot
                 )
+                self._threads[thread_id] = self._threads.pop(thread_id)
+                self._evict_oldest_threads(thread_id)
+                return prepared
             except _UnrecognizedRequest:
                 # Identity detection raises before any mutation; a later rejection
                 # in the payload walk rolls this call's writes back, so state is
@@ -331,9 +334,6 @@ class CodexRuntime:
             self._threads[thread_id] = state
         elif state.root_id is None:
             state.root_id = root_id
-        # LRU: the thread just served moves to the end, so eviction keeps active roots.
-        self._threads[thread_id] = self._threads.pop(thread_id)
-        self._evict_oldest_threads(thread_id)
         return state
 
     def _evict_oldest_threads(self, current: str) -> None:
@@ -1144,18 +1144,17 @@ def _contains_opaque_message(arguments: Any) -> bool:
 
 
 def _validate_plaintext_arguments(arguments: Any) -> None:
-    if not isinstance(arguments, str) or not arguments.strip():
-        raise ValueError("wire collaboration response has empty arguments")
+    if not isinstance(arguments, str):
+        raise ValueError("wire collaboration response arguments must be text")
     if _contains_opaque_message(arguments):
         raise ValueError("wire collaboration response contains an opaque message")
     try:
         parsed = json.loads(arguments)
-    except json.JSONDecodeError as exc:
-        raise ValueError("wire collaboration response arguments are not valid JSON") from exc
+    except json.JSONDecodeError:
+        # Codex rejects malformed arguments as a tool error before dispatch.
+        return
     if not isinstance(parsed, dict) or not isinstance(parsed.get("message"), str):
         raise ValueError("wire collaboration response arguments lack a string message")
-    if not parsed["message"].strip():
-        raise ValueError("wire collaboration response arguments have an empty message")
 
 
 def extend_collaboration_schema(payload: dict[str, Any]) -> bool:
