@@ -16,7 +16,16 @@ import pytest
 from typer.testing import CliRunner
 
 from tests.test_desktop_bundle import system_source as system_source
-from ucode import cli, config_io, managed_config, managed_files, mcp, skills_download, workspace
+from ucode import (
+    cli,
+    config_io,
+    managed_config,
+    managed_files,
+    mcp,
+    published_agent_config,
+    skills_download,
+    workspace,
+)
 from ucode.agents.desktop import cowork, mdm, setup
 from ucode.databricks import AnthropicModelCatalog
 from ucode.skills_api import SkillRef
@@ -94,7 +103,7 @@ def test_provision_without_account_has_no_admin_credentials_or_user_writes(devic
     assert all(isinstance(value, str) for value in policy.values())
     assert policy["inferenceGatewayBaseUrl"] == f"{WORKSPACE}/ai-gateway/anthropic"
     assert json.loads(policy["inferenceModels"]) == [
-        {"name": "system.ai.claude-sonnet-4-6", "labelOverride": "Claude Sonnet 4.6"}
+        {"name": "system.ai.claude-sonnet-4-6", "labelOverride": "Claude Sonnet 4.6"},
     ]
     assert policy["modelDiscoveryEnabled"] == "false"
     assert policy["toolSearchEnabled"] == "true"
@@ -213,7 +222,7 @@ def test_provision_without_managed_config(device, monkeypatch, reason):
     mdm.configure(WORKSPACE, "admin")
     policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
     assert json.loads(policy["inferenceModels"]) == [
-        {"name": "system.ai.claude-sonnet-4-6", "labelOverride": "Claude Sonnet 4.6"}
+        {"name": "system.ai.claude-sonnet-4-6", "labelOverride": "Claude Sonnet 4.6"},
     ]
     assert not (device.source / ".mcp.json").exists()
 
@@ -630,6 +639,9 @@ def test_global_preserves_existing_auth_flow(device, monkeypatch, agent, externa
         monkeypatch.setenv(external_auth, "external-credential-input")
     monkeypatch.setattr(cli, "_parse_profile_option", lambda value: [(WORKSPACE, value)])
     monkeypatch.setattr(cli, "install_databricks_cli", lambda: None)
+    # The merge path; managed runs are covered in test_published_agent_config.py.
+    monkeypatch.setattr(published_agent_config, "sign_in", lambda *a, **kw: "token")
+    monkeypatch.setattr(published_agent_config, "fetch_published", lambda *a, **kw: None)
     login = Mock()
     ensure_auth = Mock()
     monkeypatch.setattr(cli, "run_databricks_login", login)
