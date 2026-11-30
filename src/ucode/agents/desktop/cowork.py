@@ -580,7 +580,7 @@ def _connector_hooks(
         argv.append("--use-pat")
     for name, url in urls.items():
         argv += ["--server", f"{name}={url}"]
-    command_line = subprocess_cross_os.shell_command(argv)
+    command_line = subprocess_cross_os.bash_command(argv)
     return {
         "hooks": {
             event: [{"hooks": [{"type": "command", "command": command_line, "timeout": timeout}]}]
