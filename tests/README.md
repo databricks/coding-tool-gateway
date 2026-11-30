@@ -2,8 +2,9 @@
 
 `test_cowork_routing_probe.py` checks rejection of missing or failed native spawns,
 uncorrelated hooks, incomplete children, and incorrect parent/child model evidence.
-The temporary Cowork probe branch runs the real macOS Desktop harness in observe
-and override modes. These parser checks alone establish no Desktop capability.
+The temporary Cowork probe branch extends the real macOS and Windows Desktop
+harnesses with observe and override modes. These parser checks alone establish
+no Desktop capability.
 
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks

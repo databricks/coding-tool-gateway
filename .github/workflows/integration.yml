@@ -11,65 +11,82 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/Claude-8175c354eda704cea00fdeddfa69cea329dd321a.zip
-  CLAUDE_DESKTOP_MACOS_SHA256: 5b8feee3da048e26bbb29a5d601e97034f674ac3b76f7d0237751c46d6034b23
+  CLAUDE_DESKTOP_WINDOWS_SHA256: D737861F0DA3175C6B663172AF0E602494CD99FF1B350D57DAE5910A49519FC9
 
 jobs:
   routing-capability:
-    name: Native Cowork routing · macOS · ${{ matrix.mode }}
-    runs-on: macos-15-intel
+    name: Native Cowork routing · protected Windows · ${{ matrix.mode }}
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: windows-server-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         mode: [observe, override]
+    defaults:
+      run:
+        shell: pwsh
     env:
       UG_COWORK_MODEL: system.ai.claude-haiku-4-5
       UG_COWORK_ROUTING_OVERRIDE: ${{ matrix.mode == 'override' && 'true' || 'false' }}
+      UG_COWORK_PACKAGE_INDEX: https://pypi-proxy.cloud.databricks.com/simple
+      UG_COWORK_NPM_REGISTRY: https://npm-proxy.cloud.databricks.com
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Use existing runner runtimes
+      - name: Record existing runner runtimes
         run: |
-          python3 --version
+          python --version
           node --version
-          mkdir -p "$RUNNER_TEMP/probe-bin"
-          ln -s "$(command -v python3)" "$RUNNER_TEMP/probe-bin/python"
-          echo "$RUNNER_TEMP/probe-bin" >> "$GITHUB_PATH"
       - name: Restore the existing verified Desktop installer
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: ${{ runner.temp }}/Claude.zip
-          key: claude-desktop-macos-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}
-      - name: Require the approved cached installer
-        run: test -f "$RUNNER_TEMP/Claude.zip"
-      - name: Install and verify native Claude Desktop
-        run: bash scripts/cowork-inference/macos/install-desktop.sh
-      - name: Install existing pinned dependencies through internal proxies
-        run: bash scripts/cowork-inference/macos/install-dependencies.sh
+          path: ${{ runner.temp }}/Claude.msix
+          key: claude-desktop-windows-${{ env.CLAUDE_DESKTOP_WINDOWS_SHA256 }}
+      - name: Install and verify cached native Claude Desktop
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'Claude.msix'
+          if (-not (Test-Path -LiteralPath $installer)) { throw 'Approved cached Desktop installer is missing' }
+          ./scripts/cowork-inference/install-desktop.ps1 -InstallerPath $installer `
+            -ExpectedSha256 $env:CLAUDE_DESKTOP_WINDOWS_SHA256 `
+            -OutputDirectory "$env:RUNNER_TEMP/cowork-inference"
+      - name: Install existing dependencies through internal proxies
+        run: ./scripts/cowork-inference/install-dependencies.ps1
+      - name: Validate native PowerShell probe syntax
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            "$env:GITHUB_WORKSPACE/scripts/cowork-inference/test-task.ps1", [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Configure native Desktop with existing CI credentials
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: ./scripts/cowork-inference/configure.ps1
       - name: Complete baseline native Cowork inference
         id: baseline
         env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-        run: '"$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py'
+        run: |
+          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
+            -OutputDirectory "$env:RUNNER_TEMP/cowork-inference"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Measure native delegation and hooks
         if: ${{ !cancelled() && steps.baseline.outcome == 'success' }}
         env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-        run: '"$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing'
-      - name: Stop native Desktop processes
-        if: always()
         run: |
-          pkill -f '/Applications/Claude.app/Contents/' || test "$?" = 1
-          pkill -x Terminal || test "$?" = 1
+          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            -Capability routing -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload redacted native evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cowork-routing-macos-${{ matrix.mode }}
-          path: ${{ runner.temp }}/macos-cowork-evidence/
+          name: cowork-routing-protected-windows-${{ matrix.mode }}
+          path: ${{ runner.temp }}/cowork-inference/
           retention-days: 3
           if-no-files-found: warn

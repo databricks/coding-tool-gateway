@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('file', 'skill', 'mcp')][string]$Capability,
+    [Parameter(Mandatory)][ValidateSet('file', 'skill', 'mcp', 'routing')][string]$Capability,
     [Parameter(Mandatory)][string]$OutputDirectory
 )
 
@@ -65,8 +65,12 @@ $started = Get-Date
 $vmLog = Join-Path $env:LOCALAPPDATA 'Claude-3p/logs/cowork_vm_node.log'
 
 function Get-SessionEvidence {
-    $raw = & $python "$PSScriptRoot/session-evidence.py" --task $taskPath `
-        --sessions-root (Join-Path $env:LOCALAPPDATA 'Claude-3p/local-agent-mode-sessions') | Out-String
+    $raw = if ($Capability -eq 'routing') {
+        & $python "$PSScriptRoot/macos/routing_probe.py" inspect --task $taskPath --evidence $evidence | Out-String
+    } else {
+        & $python "$PSScriptRoot/session-evidence.py" --task $taskPath `
+            --sessions-root (Join-Path $env:LOCALAPPDATA 'Claude-3p/local-agent-mode-sessions') | Out-String
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the native Desktop session' }
     return $raw | ConvertFrom-Json
 }
@@ -216,7 +220,13 @@ try {
         & $python "$PSScriptRoot/desktop-policy.py" apply $profilePath $policyBackup
         if ($LASTEXITCODE -ne 0) { throw 'Could not restrict native web search for the MCP task' }
     }
-    $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence
+    $task = if ($Capability -eq 'routing') {
+        & $python "$PSScriptRoot/macos/routing_probe.py" prepare --task $taskPath --evidence $evidence
+        if ($LASTEXITCODE -ne 0) { throw 'Could not install the native Cowork routing probe' }
+        Get-Content -LiteralPath $taskPath -Raw | ConvertFrom-Json
+    } else {
+        New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence
+    }
     $task.startedAfter = $started.ToUniversalTime().ToString('o')
     $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
     Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' | Out-Null
@@ -258,7 +268,7 @@ try {
     $toolPermissionLabels = @('Allow once', 'Allow for this task', 'Allow for this chat', 'Always allow')
     do {
         Start-Sleep -Seconds 3
-        if ($task.capability -eq 'mcp') {
+        if ($task.capability -in @('mcp', 'routing')) {
             $allow = Find-Control -Names $toolPermissionLabels
             if ($allow) {
                 $report.toolPermission = $allow.Current.Name

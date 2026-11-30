@@ -1,10 +1,12 @@
 """Measure Cowork's native spawn hooks and a plugin-agent model override."""
 
+import argparse
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -27,8 +29,6 @@ EVENTS = (
 
 
 def prepare_task(desktop):
-    import tasks
-
     marker = uuid.uuid4().hex[:8]
     override = os.environ.get("UG_COWORK_ROUTING_OVERRIDE") == "true"
     profile = json.loads((Path.home() / desktop.DESKTOP_PROFILE).read_text())
@@ -93,13 +93,25 @@ def prepare_task(desktop):
         '  cat "$root/hooks/spawn-response.json"\n'
         "else\n  printf '%s\\n' '{}'\nfi\n"
     )
+    (plugin / "hooks/record.py").write_text(
+        "import json, os, pathlib, sys\n"
+        "root = pathlib.Path(os.environ['CLAUDE_PLUGIN_ROOT']) / 'hooks'\n"
+        f"path = root / ('events-{marker}-' + sys.argv[1] + '.jsonl')\n"
+        "with path.open('a', encoding='utf-8') as handle:\n"
+        "    handle.write(json.dumps(json.load(sys.stdin)) + '\\n')\n"
+        "print((root / 'spawn-response.json').read_text() if sys.argv[1] == 'PreToolUse' else '{}')\n"
+    )
     hooks = {}
     for event in EVENTS:
         group = {
             "hooks": [
                 {
                     "type": "command",
-                    "command": f'/bin/sh "${{CLAUDE_PLUGIN_ROOT}}/hooks/record.sh" {event}',
+                    "command": (
+                        f'"{Path(sys.executable).as_posix()}" "${{CLAUDE_PLUGIN_ROOT}}/hooks/record.py" {event}'
+                        if sys.platform == "win32"
+                        else f'/bin/sh "${{CLAUDE_PLUGIN_ROOT}}/hooks/record.sh" {event}'
+                    ),
                     "timeout": 10,
                 }
             ]
@@ -112,7 +124,7 @@ def prepare_task(desktop):
         "---\nname: routed-child\ndescription: Native Cowork routing capability probe\n"
         f"model: {json.dumps(target)}\n---\nComplete the assigned calculation. Do not delegate.\n"
     )
-    accounts = list(tasks.session_root().glob("*/*/cowork_account_settings.json"))
+    accounts = list(session_root().glob("*/*/cowork_account_settings.json"))
     if len(accounts) != 1:
         raise RuntimeError("Expected one native Cowork account after baseline inference")
     claude = shutil.which("claude")
@@ -147,7 +159,7 @@ def prepare_task(desktop):
         raise RuntimeError("Expected one enabled native Cowork routing plugin")
     return {
         "capability": "routing",
-        "platform": "macos",
+        "platform": "windows" if sys.platform == "win32" else "macos",
         "marker": marker,
         "startedAfter": datetime.now(UTC).isoformat(),
         "prompt": prompt,
@@ -290,11 +302,9 @@ def evaluate(root, children, events, task):
 
 
 def capture(desktop, task):
-    import tasks
-
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
     sessions = []
-    for path in tasks.session_root().glob("**/*.jsonl"):
+    for path in session_root().glob("**/*.jsonl"):
         try:
             if path.stat().st_mtime < started:
                 continue
@@ -316,7 +326,7 @@ def capture(desktop, task):
     search_roots = (
         Path(task["pluginRoot"]),
         Path(task["installedPluginRoot"]),
-        tasks.session_root(),
+        session_root(),
         Path(tempfile.gettempdir()) / "claude-hostloop-plugins",
     )
     seen = set()
@@ -363,3 +373,48 @@ def run_task(desktop, task, report):
             result.get("error", "Native routing probe did not finish within 300 seconds")
         )
     report.update(passed=True, responseAsserted=True)
+
+
+def session_root():
+    if sys.platform != "win32":
+        return Path.home() / "Library/Application Support/Claude-3p/local-agent-mode-sessions"
+    return Path(os.environ["LOCALAPPDATA"]) / "Claude-3p/local-agent-mode-sessions"
+
+
+class WindowsEvidence:
+    def __init__(self, directory):
+        self.directory = directory
+        directory.mkdir(parents=True, exist_ok=True)
+        self.TEMP = Path(os.environ["RUNNER_TEMP"])
+        self.DESKTOP_PROFILE = (
+            Path(os.environ["LOCALAPPDATA"])
+            / "Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+        )
+        self.MODEL = os.environ["UG_COWORK_MODEL"]
+
+    def save(self, name, contents):
+        from diagnostics import redact
+
+        (self.directory / name).write_text(redact(contents), encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("prepare", "inspect"))
+    parser.add_argument("--task", type=Path, required=True)
+    parser.add_argument("--evidence", type=Path, required=True)
+    args = parser.parse_args()
+    if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
+        parser.error("Use the existing disposable Windows Desktop runner")
+    desktop = WindowsEvidence(args.evidence)
+    if args.action == "prepare":
+        args.task.write_text(json.dumps(prepare_task(desktop)), encoding="utf-8")
+        return
+    task = json.loads(args.task.read_text(encoding="utf-8-sig"))
+    result = capture(desktop, task)
+    desktop.save("routing-result.json", json.dumps(result, indent=2))
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()
