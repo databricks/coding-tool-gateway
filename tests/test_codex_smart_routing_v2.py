@@ -195,8 +195,13 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
         ("start", ["--model=equals"], "equals"),
         ("start", ["-c", 'model="config"'], "config"),
         ("start", ["--config", "model=bare"], "bare"),
+        ("start", ["--config=model=inline"], "inline"),
+        ("start", ['--config=model="inline-quoted"'], "inline-quoted"),
         ("start", ["--model", "flag", "-c", "model=later"], "later"),
+        ("start", ["-c", "model=early", "--model", "flag"], "flag"),
+        ("start", ["--model", "flag", "--config=model=later"], "later"),
         ("start", ["-c", "model_provider=other"], "start"),
+        ("start", ["--config=model_provider=other"], "start"),
         ("start", ["exec", "--", "-m", "after-separator"], "start"),
         (None, [], None),
         (None, ["app-server"], None),
@@ -706,8 +711,16 @@ class TestLaunchCodex:
 
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     @pytest.mark.parametrize("managed_model", [None, "admin-model"])
+    @pytest.mark.parametrize(
+        "app_server_args",
+        [
+            ["-c", 'model="gpt-5-5"', "app-server", "--listen", "ws://127.0.0.1:4310"],
+            ['--config=model="gpt-5-5"', "app-server", "--listen", "ws://127.0.0.1:4310"],
+        ],
+        ids=["split-config", "inline-config"],
+    )
     def test_app_server_launch_runs_the_given_command_with_routing_settings(
-        self, monkeypatch, managed_model, platform_name
+        self, monkeypatch, managed_model, platform_name, app_server_args
     ):
         launches = []
         validations = []
@@ -728,13 +741,6 @@ class TestLaunchCodex:
             raise SystemExit(0)
 
         monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
-        app_server_args = [
-            "-c",
-            'model="gpt-5-5"',
-            "app-server",
-            "--listen",
-            "ws://127.0.0.1:4310",
-        ]
         state = {"workspace": WS, "profile": "myprof", "codex_models": ["system.ai.gpt-5-6-sol"]}
         if managed_model:
             state["codex_default_model"] = managed_model
@@ -763,7 +769,7 @@ class TestLaunchCodex:
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
-        # The caller's later `-c model` is what the app server starts on.
+        # The caller's later `-c`/`--config` model entry is what the app server starts on.
         assert config["responses_api_metadata"]["default_model"] == "gpt-5-5"
         assert config["shell_environment_policy"]["set"] == {
             "UCODE_SESSION_ENV_FILE": os.environ["UCODE_SESSION_ENV_FILE"],

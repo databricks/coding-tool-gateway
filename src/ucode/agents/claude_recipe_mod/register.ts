@@ -1,6 +1,6 @@
 import type { EngineInterface, On } from 'claude-code';
 import {
-  DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD, envBool,
+  DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD, envBool, isAutoModel,
 } from './constants.ts';
 import { mergeExtraBody } from './extra-body.ts';
 import { isRoutingEnabled } from './routing-state.ts';
@@ -12,20 +12,19 @@ import { isRoutingEnabled } from './routing-state.ts';
 // the flags on every turn step, so the next request carries it whatever the order of the mods.
 // Only the recipe field and, when `UG_CLAUDE_SEND_DEFAULT_MODEL` opts in, the launch model are
 // managed: every other request field is preserved, and a session ug did not route is left untouched.
-// The launch model lets the gateway compare routed spend with the model the session would have
-// used. It is opt-in because a gateway that predates `default_model` rejects the field with a 400.
+// The launch model lets the gateway compare routed spend with the model the session would have used.
 
-// The launch model is captured on first use: it is session-level, so a later `/model` switch must
-// not change it. Claude resolves `--model`, a pinned `ANTHROPIC_MODEL` and the Default family
-// alias itself, so the mod only reads the result.
-interface LaunchModel { value?: string }
+// The launch model is read once, at session start: it is session-level, so a later `/model`
+// switch must not change it, and a report that is empty then leaves the field out. Claude
+// resolves `--model` and a pinned `ANTHROPIC_MODEL` itself; under static Auto it reports UG's
+// synthetic picker alias instead, which is no model the gateway could compare against.
+interface LaunchModel { value?: string; read?: boolean }
 
-async function sessionLaunchModel($: EngineInterface, launch: LaunchModel): Promise<string | undefined> {
-  if (launch.value === undefined) {
-    const model = await $.session.model();
-    if (typeof model === 'string' && model) launch.value = model;
-  }
-  return launch.value;
+async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Promise<void> {
+  if (launch.read) return;
+  launch.read = true;
+  const model = await $.session.model();
+  if (typeof model === 'string' && model && !isAutoModel(model)) launch.value = model;
 }
 
 async function routingFlags($: EngineInterface): Promise<Record<string, unknown> | null> {
@@ -50,7 +49,7 @@ async function routingFlags($: EngineInterface): Promise<Record<string, unknown>
   return environment;
 }
 
-async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
+async function apply($: EngineInterface, launch: LaunchModel, sessionStart: boolean): Promise<void> {
   const flags = await routingFlags($);
   if (flags === null) return;
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
@@ -72,8 +71,8 @@ async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
   }
   const fields: Record<string, unknown> = {[RECIPE_FIELD]: recipe};
   if (envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'))) {
-    const model = await sessionLaunchModel($, launch);
-    if (model) fields[DEFAULT_MODEL_FIELD] = model;
+    if (sessionStart) await captureLaunchModel($, launch);
+    if (launch.value) fields[DEFAULT_MODEL_FIELD] = launch.value;
   }
   let merged: string;
   try {
@@ -87,13 +86,13 @@ async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
 export function register(on: On): void {
   const launch: LaunchModel = {};
   on('session.start', async ($, e, next) => {
-    await apply($, launch);
+    await apply($, launch, true);
     return next(e);
   });
   // Claude rebuilds its client per request and a settings reload resets the variable, so add the
   // recipe again before each one.
   on('turn.step', async function* ($, e, next) {
-    await apply($, launch);
+    await apply($, launch, false);
     return yield* next(e);
   });
 }

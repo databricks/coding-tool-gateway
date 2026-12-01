@@ -220,7 +220,9 @@ session's launch model into the body as `default_model`, so the gateway can comp
 with the model the session would have used. Claude resolves that model itself: `--model`, a pinned
 `ANTHROPIC_MODEL`, or else the Default family alias (Opus). Depending on the Claude version it
 keeps or drops a `[1m]` context hint, which the gateway strips.
-The mod reads it once, at the first request, so a later `/model` switch does not change it.
+The mod reads it once, at session start, so a later `/model` switch does not change it; a report
+that is empty then leaves the field out. Under static Auto the session reports UG's synthetic
+picker alias rather than a real model, so the field is skipped there too.
 The field stays off by default: a gateway that predates `default_model` rejects the request with
 HTTP 400 (`default_model: Extra inputs are not permitted`), so enable it only once every gateway
 accepts it. The managed mod files change, so run `ug configure` again to install them.

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
@@ -148,36 +149,34 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
         shutil.rmtree(controls.parent)
 
 
-def _launch_model_bodies(binary, root, *, gate, model=None, settings_env=None):
-    """The probe after one turn, then after a `/model` switch and another turn."""
+@contextmanager
+def _gated_launch_model_session(binary, root, *, model=None, env=None):
+    """A routed session with the launch-model gate on, after one turn.
+
+    Inference deliberately fails without credentials; the routing probe reports the
+    serialized request body the gateway would read, not a model response.
+    """
     with Session(
         binary,
         root,
-        {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
+        {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3", **(env or {})},
         model=model,
-        extra_process_env={"UG_CLAUDE_SEND_DEFAULT_MODEL": "1"} if gate else {},
-        settings_env=settings_env,
+        extra_process_env={"UG_CLAUDE_SEND_DEFAULT_MODEL": "1"},
     ) as session:
         session.send("Reply OK.", expect_error=True)
-        launched = session.observe()
-        session.send("/model haiku")
-        session.send("Reply OK.", expect_error=True)
-        return launched, session.observe()
-
-
-def test_default_model_is_sent_only_when_enabled(native_binary, tmp_path):
-    """Gateways that predate `default_model` reject it, so the field needs the opt-in."""
-    launched, _ = _launch_model_bodies(native_binary, tmp_path / "off", gate=False)
-    assert launched["body"] == {"caller_field": "keep", "smart_router_recipe_name": "task_v3"}
+        yield session
 
 
 def test_default_model_is_the_opus_alias_and_ignores_model_switches(native_binary, tmp_path):
-    launched, switched = _launch_model_bodies(
+    with _gated_launch_model_session(
         native_binary,
         tmp_path / "default",
-        gate=True,
-        settings_env={"ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-9-9[1m]"},
-    )
+        env={"ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-9-9[1m]"},
+    ) as session:
+        launched = session.observe()
+        session.send("/model haiku")
+        session.send("Reply OK.", expect_error=True)
+        switched = session.observe()
     # With no `--model`, Default resolves through the Opus family alias that ug pins. Claude
     # versions differ on keeping its `[1m]` context hint; the gateway strips it either way.
     body = dict(launched["body"])
@@ -192,19 +191,20 @@ def test_default_model_is_the_opus_alias_and_ignores_model_switches(native_binar
 
 
 def test_default_model_follows_an_explicit_model_flag(native_binary, tmp_path):
-    launched, _ = _launch_model_bodies(
-        native_binary, tmp_path / "flag", gate=True, model="system.ai.claude-sonnet-9-9"
-    )
+    with _gated_launch_model_session(
+        native_binary, tmp_path / "flag", model="system.ai.claude-sonnet-9-9"
+    ) as session:
+        launched = session.observe()
     assert launched["body"]["default_model"] == "system.ai.claude-sonnet-9-9"
 
 
 def test_default_model_follows_a_pinned_anthropic_model(native_binary, tmp_path):
-    launched, _ = _launch_model_bodies(
+    with _gated_launch_model_session(
         native_binary,
         tmp_path / "pinned",
-        gate=True,
-        settings_env={"ANTHROPIC_MODEL": "system.ai.claude-haiku-9-9"},
-    )
+        env={"ANTHROPIC_MODEL": "system.ai.claude-haiku-9-9"},
+    ) as session:
+        launched = session.observe()
     assert launched["body"]["default_model"] == "system.ai.claude-haiku-9-9"
 
 

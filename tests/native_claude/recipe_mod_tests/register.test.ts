@@ -85,6 +85,29 @@ test('the opt-in sends the launch model and keeps it across a model switch', asy
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(sent);
 });
 
+test('a model report that is empty at session start is not captured later', async ($, on) => {
+  const env = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
+  let model = '';
+  on('session.model', () => ({ value: model }));
+  const event = { turnId: 'parent', index: 0, model: 'parent-model', messageCount: 1 } as const;
+  const chunk = { kind: 'text', index: 0, text: 'Answer' } as const;
+  const result = { turnId: event.turnId, index: event.index, answer: chunk.text, toolUses: [], stopReason: 'end_turn', usage: null } as const;
+  on('turn.step', async function* () { yield chunk; return result; });
+  await $.session.start(start);
+  model = 'system.ai.claude-haiku-4-5';
+  const stream = $.turn.step(event);
+  expect(await stream.next()).toEqual({ done: false, value: chunk });
+  expect(await stream.next()).toEqual({ done: true, value: result });
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+});
+
+test("static Auto's picker alias is not sent as the launch model", async ($, on) => {
+  const env = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
+  on('session.model', () => ({ value: 'ug-auto-0123456789ab-claude-opus-5-5' }));
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+});
+
 test('the opt-in leaves an unrouted session alone', async ($, on) => {
   const env = setup(on, { ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
   on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));

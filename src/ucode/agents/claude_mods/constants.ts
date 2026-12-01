@@ -28,5 +28,11 @@ export function envBool(value: string | undefined): boolean {
   return TRUE_ENV_VALUES.includes((value ?? '').trim().toLowerCase());
 }
 
+// Matches `is_auto_model` in Python (claude_auto.py): UG's synthetic Auto picker aliases, which
+// stand for a main model rather than naming one.
+export function isAutoModel(model: string): boolean {
+  return model === 'ug-auto' || model.startsWith('ug-auto-');
+}
+
 export const MODEL_SET_PREFIX = '<local-command-stdout>Set model to ';
 export const MODEL_KEPT_PREFIX = '<local-command-stdout>Kept model';

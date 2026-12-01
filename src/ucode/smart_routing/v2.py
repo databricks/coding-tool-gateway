@@ -1209,25 +1209,49 @@ def _codex_routing_catalog(
     return str(output)
 
 
+def _codex_config_model(tool_args: list[str]) -> tuple[str | None, int]:
+    """The last ``-c``/``--config`` ``model=`` entry, with its option's index.
+
+    Both the split and the ``--config=`` inline form are accepted, quoted TOML values included,
+    matching how the app-server launcher forwards them.
+    """
+    model: str | None = None
+    index = 0
+    position = -1
+    while index < len(tool_args):
+        arg = tool_args[index]
+        if arg == "--":
+            break
+        option_index = index
+        entry: str | None = None
+        if arg in {"-c", "--config"} and index + 1 < len(tool_args):
+            index += 1
+            entry = tool_args[index]
+        elif arg.startswith("--config="):
+            entry = arg.partition("=")[2]
+        if entry is not None:
+            key, _, value = entry.partition("=")
+            if key.strip() == "model":
+                value = value.strip().strip("\"'")
+                if value:
+                    model = value
+                    position = option_index
+        index += 1
+    return model, position
+
+
 def _codex_launch_model(overlay: dict, tool_args: list[str]) -> str | None:
     """The model Codex starts on: the overlay's, unless the caller's ``-m``/``--model`` or
     ``-c model=`` (the last one wins, as in Codex) overrides it."""
+    # Imported here: ucode.agents reads this module at import time, so a top-level import cycles.
+    from ucode.agents.args import explicit_model_arg
+
     model = overlay.get("model")
-    index = 0
-    while index < len(tool_args) and tool_args[index] != "--":
-        arg = tool_args[index]
-        value = None
-        if arg in {"-m", "--model", "-c", "--config"} and index + 1 < len(tool_args):
-            index += 1
-            value = tool_args[index]
-            if arg in {"-c", "--config"}:
-                key, _, value = value.partition("=")
-                value = value if key.strip() == "model" else None
-        elif arg.startswith("--model="):
-            value = arg.partition("=")[2]
-        if value and value.strip().strip("\"'"):
-            model = value.strip().strip("\"'")
-        index += 1
+    flagged, flagged_at = explicit_model_arg(tool_args)
+    configured, configured_at = _codex_config_model(tool_args)
+    override = flagged if flagged_at > configured_at else configured
+    if override and override.strip().strip("\"'"):
+        model = override.strip().strip("\"'")
     return model if isinstance(model, str) and model else None
 
 

@@ -43,7 +43,6 @@ class Session:
         managed_settings=None,
         extra_body='{"caller_field":"keep"}',
         extra_process_env=None,
-        settings_env=None,
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
             "Use env and auto_picker to configure the native session fixture"
@@ -77,7 +76,7 @@ class Session:
             session_env.setdefault("CLAUDE_CODE_EXTRA_BODY", extra_body)
         settings = {
             **(launch_settings or {}),
-            "env": {**session_env, **(settings_env or {})},
+            "env": session_env,
             "pluginConfigs": {CLAUDE_ROUTING_PLUGIN_NAME: {"options": options}},
         }
         header_root = install_header_mod(root / "managed-mod")
