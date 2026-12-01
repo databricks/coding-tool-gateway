@@ -25,6 +25,16 @@ def nodeid(case: ElementTree.Element) -> str:
     return "::".join([f"tests/{module}.py", *classes, case.get("name", "")])
 
 
+def stale_file_weights(recorded: dict, measured: dict) -> dict:
+    """Find material underestimates that can overload a shard."""
+    stale = {}
+    for path, (seconds, _) in measured.items():
+        previous = recorded.get(path, [shard.UNKNOWN_FILE_SECONDS])[0]
+        if seconds >= 4 * previous and seconds - previous >= 10:
+            stale[path] = (previous, seconds)
+    return stale
+
+
 def main() -> None:
     artifacts, output = Path(sys.argv[1]), Path(sys.argv[2])
     files = shard.test_files()
@@ -88,6 +98,17 @@ def main() -> None:
             },
         }
     output.write_text(json.dumps(times, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    stale = []
+    for system, result in times.items():
+        for path, (previous, seconds) in stale_file_weights(
+            shard.load_times(system)["files"], result["files"]
+        ).items():
+            stale.append(f"{system}: {path}: recorded {previous:.2f}s, measured {seconds:.2f}s")
+    if stale:
+        raise SystemExit(
+            "::error::Unit test weights are stale; refresh tests/unit_test_times.json "
+            "from this run's unit-test-times artifact:\n" + "\n".join(stale)
+        )
 
 
 if __name__ == "__main__":
