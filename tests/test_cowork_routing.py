@@ -7,6 +7,9 @@ import json
 import os
 import shlex
 import sys
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -130,6 +133,50 @@ def test_selects_generated_agent_for_each_candidate(configured, tmp_path, select
     assert f"model: {json.dumps(selected)}" in (tmp_path / "agents" / f"{agent}.md").read_text()
 
 
+def test_routes_when_classifier_takes_longer_than_ten_seconds(configured):
+    release_response = Event()
+
+    # Only the external classifier is replaced; use a real delayed HTTP response.
+    class Classifier(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            release_response.wait(11)
+            body = json.dumps(
+                {"route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}]}
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # A timed-out client can close the socket before teardown.
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Classifier)
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    workspace = f"http://127.0.0.1:{server.server_port}"
+    configured["workspace"] = workspace
+    saved = state.load_state()
+    saved["workspace"] = workspace
+    state.save_state(saved)
+    try:
+        output = cowork_routing.hook_output(spawn(), configured)
+    finally:
+        release_response.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+    assert output["hookSpecificOutput"]["updatedInput"]["subagent_type"] == (
+        f"ug:{claude_routing.routed_agent_slug(SONNET)}"
+    )
+    assert session_log.read_decisions("cowork", "session")[0]["selected_model"] == SONNET
+
+
 @pytest.mark.parametrize("agent_type", ["Explore", "Plan", "foreign:custom"])
 def test_preserves_specialized_agents_without_auth_or_routing(configured, agent_type, monkeypatch):
     payload = spawn()
@@ -177,8 +224,43 @@ def test_router_failures_preserve_original_spawn(configured, failure):
         status=503 if failure == "http" else 200,
         body={} if failure == "malformed" else None,
     )
+    payload = spawn()
+    original = copy.deepcopy(payload)
     with patch.object(routing.urllib.request, "urlopen", opener):
-        assert cowork_routing.hook_output(spawn(), configured) == {}
+        output = cowork_routing.hook_output(payload, configured)
+    assert set(output) == {"systemMessage"}
+    assert "normal delegation" in output["systemMessage"]
+    assert payload == original
+    assert session_log.read_decisions("cowork", "session") == []
+
+
+@pytest.mark.parametrize(
+    "failure, diagnostic",
+    [("timeout", "timed out"), ("http", "HTTP 403"), ("network", "could not be reached")],
+)
+def test_router_failure_reports_safe_reason_without_backend_contents(
+    configured, caplog, failure, diagnostic
+):
+    private_detail = "private-backend-detail"
+    if failure == "http":
+        private_detail += " timeout"
+
+    def unavailable(request, **kwargs):
+        if failure == "timeout":
+            raise TimeoutError(f"timed out: {private_detail}")
+        if failure == "http":
+            raise urllib.error.HTTPError(
+                request.full_url, 403, "Forbidden", {}, io.BytesIO(private_detail.encode())
+            )
+        raise urllib.error.URLError(private_detail)
+
+    with patch.object(routing.urllib.request, "urlopen", unavailable):
+        output = cowork_routing.hook_output(spawn(), configured)
+    assert set(output) == {"systemMessage"}
+    assert diagnostic in output["systemMessage"]
+    assert diagnostic in caplog.text
+    assert private_detail not in json.dumps(output)
+    assert private_detail not in caplog.text
     assert session_log.read_decisions("cowork", "session") == []
 
 
@@ -327,8 +409,9 @@ def test_windows_hooks_use_bash_quoting(configured, tmp_path, monkeypatch):
     assert shlex.split(command)[0] == "C:/a/_temp/runtime/ug.exe"
 
 
-def test_off_during_classifier_request_preserves_original_spawn(configured):
-    opener, _ = transport()
+@pytest.mark.parametrize("status", [200, 503])
+def test_off_during_classifier_request_preserves_original_spawn(configured, status):
+    opener, _ = transport(status=status)
 
     def disable_then_respond(*args, **kwargs):
         saved = state.load_state()

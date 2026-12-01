@@ -18,6 +18,9 @@ on macOS 15.7.9 Intel with Desktop 4.23118.0 and embedded agent 2.1.317:
 [run 46544975523](https://github.com/databricks/unity-gateway/actions/runs/46544975523).
 Both modes returned exact hidden file values; enabled children matched the classifier
 selection, the parent stayed on Sonnet 4.6, and disabled routing produced no decisions.
+The later 30-second deadline and safe fallback notices have component coverage in
+`../test_cowork_routing.py`, including an actual HTTP response after 11 seconds; the
+native run above predates that follow-up. Apple Silicon retesting remains pending.
 
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,

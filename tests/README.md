@@ -4,7 +4,9 @@
 auth and HTTP transport: offered-model selection, preserved assignments, immediate off,
 specialized/resumed/encrypted-task exclusions, UTF-8 assignments through Windows stdin,
 validation failures, source/workspace
-headers, routing-only plugin installation and cleanup. `test_cowork_session_evidence.py`
+headers, routing-only plugin installation and cleanup. A real loopback HTTP response
+delayed by 11 seconds verifies routing beyond the old ten-second deadline. Failure
+notices preserve delegation, omit backend contents, and remain silent after off. `test_cowork_session_evidence.py`
 rejects native false passes from silent model fallback, missing child reads, mismatched
 assignments and absent decisions. These component tests do not establish native execution.
 Windows Desktop and the macOS hosted-model file leg include routing-on/off hidden-file
