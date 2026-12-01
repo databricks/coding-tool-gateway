@@ -2642,6 +2642,9 @@ class TestV2HeadlessClaude:
         argv = launched["argv"]
         assert argv[argv.index("--model") + 1] == "system.ai.claude-sonnet-5[1m]"
         assert launched["stdin_bytes"] == b"fix the parser\n"
+        # Subagents still route; the PTY's first-prompt hook isn't installed.
+        assert launched["settings"]["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
+        assert v2.FIRST_PROMPT_SOCKET_ENV not in launched["settings"]["env"]
 
     def test_headless_launch_never_publishes_into_an_inherited_status_file(
         self, tmp_path, monkeypatch
@@ -2650,9 +2653,6 @@ class TestV2HeadlessClaude:
         launched, _ = self._launch(monkeypatch, tmp_path, ["-p", "Say OK"])
         assert launched["settings"]["env"][claude_program_status.SNAPSHOT_ENV] == ""
         assert os.environ[claude_program_status.SNAPSHOT_ENV] == "/parent/subagents.json"
-        # Subagents still route; the PTY's first-prompt hook isn't installed.
-        assert launched["settings"]["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
-        assert v2.FIRST_PROMPT_SOCKET_ENV not in launched["settings"]["env"]
 
     def test_prompt_argument_is_routed_without_reading_stdin(self, tmp_path, monkeypatch):
         launched, prompts = self._launch(
