@@ -650,7 +650,8 @@ order remain unchanged, and exactly one marker is moved with its original TTL. E
 controls win. Hook tests retain the original transport fields and cancellation signal.
 The managed-mod test uses Linux bubblewrap to isolate `/etc/claude-code`; the host policy is untouched.
 It skips before 2.1.321, where the launcher unit tests cover the unsupported-version guard.
-The existing 2.1.290 CI compatibility lane does not execute the managed-policy proof.
+CI retains the 2.1.290 compatibility lane and runs the native suite on 2.1.325 with bubblewrap.
+The latter lane checks user-namespace support before testing; a failed prerequisite fails the job.
 Claude 2.1.325 rejects rewritten authenticated requests when `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`
 is nonempty (including `0`); the optimization passes through in that mode, retaining the policy.
 Inactive launch reasons are recorded with `UCODE_DEBUG=1` rather than warning on every launch.
@@ -1554,10 +1555,9 @@ and matching prompt/compaction hook content for Claude and Codex. It also checks
 installed Codex discovery instruction requires both coverage and validation, and covers
 shared `SKILL.md` bundles. These are component checks, not live agent execution.
 
-`test_smart_routing_config.py` includes a 756-case Cartesian component oracle run for both
-agents: the three legacy routing flags take unset, `0`, and `1`, while the selector takes unset
-or one of the supported presets, including the customer first-prompt-and-subagent mode. It uses
-the named version constants but independently hardcodes each preset's settings and asserts exact
+`test_smart_routing_config.py` checks unset, disabled, enabled, and conflicting routing,
+orchestration, runtime, display, and savings flags against the supported presets for both agents. It uses the named
+version constants but independently hardcodes each preset's settings and asserts exact
 `resolve_environment` and `apply_config` settings, true-unset omission, unrelated-key and
 input preservation, valid-selector consumption, and environment restoration.
 Absent/unknown selectors are no-ops, and the runtime flag alone does not enable routing (a focused case checks
@@ -1914,7 +1914,7 @@ so the fable ping-pong itself is covered by unit tests.
 The existing e2e workflow runs seven parallel shards: gateway checks plus one for
 each of Claude, Codex, Gemini, OpenCode, Copilot, and Pi. Each agent shard installs
 its own CLI. Configure-subset checks run in the Claude shard because configuration
-invokes the Claude CLI. The Windows OpenCode leg runs as two time-balanced shards
+invokes the Claude CLI. The Windows OpenCode leg runs as four time-balanced shards
 (`launch-opencode` in `tests/live_test_times.json`, planned by `tests/live_shard.py`
 from recorded case times): each leg collects only `TestOpencodeLaunch`, keeps the
 cases its shard owns, verifies its JUnit ran exactly that slice
@@ -1924,6 +1924,10 @@ together ran every case once and uploads fresh times as `live-test-times-launch`
 (`scripts/live_shard_times.py --launch`). The proof runs there, not in `Live shard
 coverage`, because the Integration workflow can't wait on CI's shards and
 fork-integration.yml never runs them.
+Windows OpenCode and Full Claude weights use each case's maximum duration across
+runs 46576959447, 46581021523 and 46581303711 (12 and 36 cases respectively).
+The existing balancer caps recorded work at 188 s for OpenCode and 174 s for Claude;
+contracts reserve 80 s of the 4.5-minute target for setup. Live CI measures the actual total.
 Copilot's per-model greeting smoke uses Anthropic Messages for Claude, Responses for
 GPT-5+, and Chat Completions for other models. Existing
 Codex-specific, and Grok exclusions remain. `test_agent_copilot.py` covers API
@@ -1942,7 +1946,7 @@ Codex desktop macOS and Windows run independently: their app state, managed fixt
 profiles and task files are runner-local; only inference capacity is shared.
 The slowest blocking live lanes shard the same way, balanced by `tests/live_shard.py`
 from per-case times in `tests/live_test_times.json` (measured on hosted runners, like
-the unit shards): `Full journeys · Claude · Windows` runs four shards,
+the unit shards): `Full journeys · Claude · Windows` runs six shards,
 `Full journeys · Claude · Linux` two (its 40 recorded cases total 470 s, run
 45863967776, balanced at about 235 s per shard), `Full journeys · Codex · Windows`
 three, and `Anthropic MPS ... · Claude · Windows`
@@ -2430,3 +2434,42 @@ refresh without workspace configuration, including the feature-disabled response
 assert discovered Claude models, removal of obsolete managed connectors/tracing/hooks,
 retained connectors for unrestricted managed configs, and preserved policy on fetch errors
 or explicit Claude exclusion. This additional coverage is not a native Windows UI run.
+
+## Smart Routing savings
+
+Config tests preserve model blinding and legacy defaults,
+and cover the Claude-only Auto savings preset and explicit-version precedence.
+Launch tests check the reused token/model list, workspace-scoped per-launch prices,
+exit cleanup and durable per-session totals. Late price/validation results cannot
+recreate removed launch files. Snapshot tests cover 30-day inactivity retention,
+workspace isolation and write/cleanup failures. Windows read-denial cases preserve
+the validation result reader's three-second deadline and persistent-failure signal.
+These are component checks; they do not establish new live gateway or video evidence.
+
+Native savings fixtures cover per-model Auto aliases, saved static-catalog baselines,
+and changing the static main model away and back between requests. They also preserve
+OFF after an optional savings-flag write is denied, version-aware baseline flags on resume,
+and visible toggle confirmations and warnings over cached estimates. The malformed-count
+component matrix runs the real pricer entry point in-process; separate subprocess cases
+retain CLI and snapshot-preservation coverage. Native plugin checks use controlled responses,
+not live model calls. Snapshot loading preserves totals within the 30-day inactivity window
+and starts new accounting after expiry. Unreadable timestamps leave the snapshot untouched
+and hide savings. Real native exit/resume fixtures cover recent and expired files, including
+expiry after routing OFF. Pytest schedules every native mod test file as a separate case;
+each native invocation retains its 30-second deadline and full timeout diagnostics.
+The savings fixture also covers a routed child's first response finishing OFF, followed
+by snapshot restoration and native resume on a different model. It excludes the OFF
+usage and prevents attribution from leaking into another session. Launch component
+tests inject optional price-worker construction/start failures and verify preserved
+cache bytes and fallback telemetry. Snapshot checks distinguish durable pending work
+from malformed pending counts and incomplete pricing.
+The returned-usage matrix exercises the shared token validator; stored-snapshot
+cases cover rejection without overwriting saved totals. Clear, same-session resume,
+and cross-session resume each retain pending-save and pending-price coverage.
+
+## CUJ2 request matching
+
+CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable task
+request before following a successful retry. Session-title traffic repeating the
+marker cannot satisfy model/provider checks. The shared matcher has component
+coverage in `test_cuj_evidence.py`; a live CUJ run is still required.

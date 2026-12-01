@@ -1575,10 +1575,9 @@ selected model and rationale and matches the decision log. The native mod applie
 that model at spawn without rewriting the reviewed tool input. Native task-header
 rendering is outside that CLI-contract check.
 
-The unit/component `../test_smart_routing_config.py` includes a Cartesian oracle over
-both agents, the three legacy routing flags (`None`, `0`, `1`), all supported presets,
-and an absent selector. Separate no-op cases cover absent, blank, whitespace and
-unknown selectors. The oracle independently hardcodes preset values and asserts exact
+The unit/component `../test_smart_routing_config.py` checks unset, disabled, enabled, and
+conflicting routing, orchestration, runtime, display, and savings flags against the supported presets for both agents. It independently
+hardcodes preset values and asserts exact
 `resolve_environment` and `apply_config` settings, true-unset omission, unrelated-key and
 input preservation, valid-selector consumption, and environment restoration.
 Absent/unknown selectors are no-ops; CLI checks cover auth, revert, and launch dispatch.
@@ -2099,7 +2098,9 @@ except ordinary Codex Windows: its own job balances all cases across three runne
 once. That requires managed-workspace GPT-6 Sol/Luna ITPM of at least 1M: the replayed
 3-shard Luna peak is 492,113 tokens per 60 s. Each shard has about 185 s of recorded tests,
 so one wave replaces the two; the replay estimated the lane's case time going from 368.75 s
-to 185.34 s. The Full Claude legs remain fully parallel (Windows four shards, Linux two).
+to 185.34 s. The Full Claude legs remain fully parallel (Windows six shards, Linux two).
+Windows weights use each of the 36 cases' maximum duration across runs 46576959447,
+46581021523 and 46581303711; six shards keep recorded work at 168–174 s before setup.
 The native-usage replay and its partial-coverage caveat
 are documented in the [test guide](../README.md).
 Ordinary Full Codex Linux also runs two time-balanced shards using run 46561132535's
@@ -2735,3 +2736,14 @@ refresh without workspace configuration, including the feature-disabled response
 assert discovered Claude models, removal of obsolete managed connectors/tracing/hooks,
 retained connectors for unrestricted managed configs, and preserved policy on fetch errors
 or explicit Claude exclusion. This additional coverage is not a native Windows UI run.
+
+## Smart Routing savings
+
+See the [component and native coverage](../README.md#smart-routing-savings).
+
+## CUJ2 request matching
+
+CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable task
+request before following a successful retry. Session-title traffic repeating the
+marker cannot satisfy model/provider checks. The shared matcher has component
+coverage in `test_cuj_evidence.py`; a live CUJ run is still required.

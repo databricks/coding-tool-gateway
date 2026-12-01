@@ -109,11 +109,15 @@ def real_transport(monkeypatch):
 
 def _wait_for_result(path):
     deadline = time.monotonic() + 3
+    last_error = None
     while time.monotonic() < deadline:
-        if path.exists():
+        try:
             return json.loads(path.read_text())
+        except (FileNotFoundError, PermissionError) as error:
+            # Windows can briefly deny a reader while the worker atomically replaces the file.
+            last_error = error
         time.sleep(0.01)
-    pytest.fail("validation worker did not publish a result")
+    pytest.fail(f"validation worker result could not be read: {last_error}")
 
 
 def _run_check(workspace, tmp_path, available_harness=ROUTER_HARNESS_CLAUDE_CODE):
@@ -767,3 +771,78 @@ def test_validate_disables_routing_with_the_unsupported_details(monkeypatch):
 )
 def test_enabled_skips_omnigent(source, expected):
     assert validation.is_route_validation_enabled(source) is expected
+
+
+@pytest.mark.parametrize("recovers", [False, True], ids=["persistent-denial", "transient-denial"])
+def test_result_reader_retries_denial_only_within_its_deadline(monkeypatch, recovers):
+    clock = [0.0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(
+        sys.modules[__name__], "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
+    )
+    # Windows file replacement can deny a read; preserve the real helper's three-second budget.
+    reader = Mock()
+    reader.read_text.side_effect = (
+        [PermissionError("file in use"), '{"routing_disabled":false}']
+        if recovers
+        else PermissionError("file in use")
+    )
+    if recovers:
+        assert _wait_for_result(reader) == {"routing_disabled": False}
+        assert reader.read_text.call_count == 2
+    else:
+        with pytest.raises(pytest.fail.Exception, match="file in use"):
+            _wait_for_result(reader)
+        assert 3 <= clock[0] < 3.02
+
+
+def test_late_validation_does_not_recreate_an_exited_launch(tmp_path, monkeypatch):
+    launch = tmp_path / "launch"
+    launch.mkdir()
+    controls = launch / "env.json"
+    controls.write_text("{}")
+
+    def late_response(*_args, **_kwargs):
+        controls.unlink()
+        launch.rmdir()
+        return {"is_supported": False}, None
+
+    # Complete the HTTP response after launch cleanup; run the publisher inline to observe it.
+    monkeypatch.setattr(validation, "threading", SimpleNamespace(Thread=_SynchronousThread))
+    monkeypatch.setattr(validation, "_http_post_json", late_response)
+    validation.start(
+        "https://workspace.example",
+        "test-token",
+        [("m", "claude")],
+        router_name="stable",
+        session_controls=controls,
+    )
+    assert not launch.exists()
+
+
+def test_closed_launch_rejects_late_validation_without_changing_existing_files(
+    tmp_path, monkeypatch
+):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    writer = validation.SessionFileWrites()
+
+    def late_response(*_args, **_kwargs):
+        writer.close()
+        return {"is_supported": False}, None
+
+    monkeypatch.setattr(validation, "threading", SimpleNamespace(Thread=_SynchronousThread))
+    monkeypatch.setattr(validation, "_http_post_json", late_response)
+    validation.start(
+        "https://workspace.example",
+        "test-token",
+        [("m", "claude")],
+        router_name="stable",
+        session_controls=controls,
+        file_writes=writer,
+    )
+    assert controls.read_text() == "{}"
+    assert not validation_result_path(controls).exists()

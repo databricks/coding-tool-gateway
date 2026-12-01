@@ -10,7 +10,7 @@ const BANNER = 'unity gateway smart router'
 
 // The band shows once the route validation finishes and after each toggle, and hides once the
 // next prompt's turn completes. A prompt submitted while it shows arms the hide for that turn.
-const band = { isVisible: true, isHideArmed: false, isUnsupported: false, isValidationFailed: false }
+const band = { isVisible: true, isHideArmed: false, isConfirmation: false, isUnsupported: false, isValidationFailed: false }
 let validationWatchStarted = false
 // Claude draws before session.start, so the band starts held until the route validation settles;
 // an unsupported model list turns routing off and must never flash ON.
@@ -21,11 +21,16 @@ export function skipStartupValidation(): void {
   validation.isPending = false
 }
 
-export function showStatusBand(): void {
+export function showStatusBand(isConfirmation = true): void {
   band.isVisible = true
   band.isHideArmed = false
+  band.isConfirmation = isConfirmation
   band.isUnsupported = false
   band.isValidationFailed = false
+}
+
+export function startStatusBandTurn(): void {
+  if (band.isVisible) band.isHideArmed = true
 }
 
 // Hides the band at the end of an armed turn; true when the band changed and needs a redraw.
@@ -35,6 +40,7 @@ export function endStatusBandTurn(): boolean {
   if (!band.isHideArmed || validation.isPending) return false
   band.isVisible = false
   band.isHideArmed = false
+  band.isConfirmation = false
   return true
 }
 
@@ -102,14 +108,14 @@ function routingWarning(): string | undefined {
   return band.isUnsupported ? UNSUPPORTED_MODEL_LIST_WARNING : undefined
 }
 
-export const registerStatusBand = (on: On, auto?: AutoPicker): void => {
+export function statusBandTakesPriority(): boolean {
+  return band.isVisible && (band.isConfirmation || band.isUnsupported || band.isValidationFailed)
+}
+
+// An estimate may replace the ordinary band, but not a toggle confirmation or warning.
+export const registerStatusBand = (on: On, auto?: AutoPicker, isReplaced: () => boolean = () => false): void => {
   let running = 0
   let refresh: { cancel: () => void } | undefined
-  on('prompt.submit', ($, e, next) => {
-    if (band.isVisible) band.isHideArmed = true
-    return next(e)
-  })
-
   // The prompt hint row always carries the state as a plain tail, so it stays visible after
   // the band hides and flips as soon as a toggle succeeds.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
@@ -136,7 +142,7 @@ export const registerStatusBand = (on: On, auto?: AutoPicker): void => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const theirs = await next(e)
-    const isBandShown = band.isVisible && !validation.isPending
+    const isBandShown = band.isVisible && !validation.isPending && (statusBandTakesPriority() || !isReplaced())
     if (!isBandShown) return theirs
     const { Box, Text } = $.ui.resolve(e)
     const { enabled, firstPrompt } = await readRoutingState($)

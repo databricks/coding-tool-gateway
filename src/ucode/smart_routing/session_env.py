@@ -8,8 +8,10 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +32,29 @@ CONTROLS_READ_RETRY_SECONDS = 0.1
 _ALLOWED_KEYS = frozenset(SMART_ROUTING_ENV_KEYS)
 
 
-def start_session(env: MutableMapping[str, str] | None = None) -> Path:
+class SessionFileWrites:
+    """Stop background publication before cleanup, without waiting for network work."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._closed = False
+
+    @contextmanager
+    def publish(self) -> Iterator[bool]:
+        with self._lock:
+            yield not self._closed
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+
+
+def start_session(
+    env: MutableMapping[str, str] | None = None, *, directory: Path | None = None
+) -> Path:
     """Create an empty override file and expose it to the launched harness."""
     target = os.environ if env is None else env
-    path = Path(tempfile.mkdtemp(prefix="ug-session-env-")) / "env.json"
+    path = (directory or Path(tempfile.mkdtemp(prefix="ug-session-env-"))) / "env.json"
     atomic_write_json(path, {})
     target[SESSION_ENV_VAR] = str(path)
     # Preserve the virtualenv executable: resolving its symlink can select system Python.
@@ -171,7 +192,7 @@ def set_session_environment(
     if current == requested:
         return False
     try:
-        atomic_write_json(path, requested)
+        atomic_write_json(path, requested, create_parent=False)
     except (OSError, RuntimeError) as exc:
         # The atomic writer wraps mkdir and replacement failures, but not mkstemp failures.
         cause = exc.__cause__ if isinstance(exc, RuntimeError) else exc

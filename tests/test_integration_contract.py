@@ -37,6 +37,40 @@ def _markers(nodes):
     }
 
 
+@pytest.mark.parametrize("policy", ["true", "false"])
+@pytest.mark.parametrize("failing", ["", "npm", "uv", "sudo", "bwrap"])
+def test_native_mod_setup_propagates_parallel_failures(policy, failing):
+    job = _workflow("ci.yml").split("  claude-mod:\n", 1)[1].split("\n  vscode-extension:", 1)[0]
+    step = job.split("      - name: Install Claude and prepare native tests\n", 1)[1]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+    functions = "\n".join(
+        f'{name}() {{ echo {name}; [ "$FAILING" != {name} ]; }}'
+        for name in ("npm", "uv", "sudo", "bwrap")
+    )
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-e", "-c", functions + "\n" + script],
+        env={
+            **os.environ,
+            "FAILING": failing,
+            "MANAGED_POLICY": policy,
+            "UCODE_TEST_CLAUDE_VERSION": "2.1.325",
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    expected_failure = failing in {"npm", "uv"} or (
+        policy == "true" and failing in {"sudo", "bwrap"}
+    )
+    assert (result.returncode != 0) == expected_failure, result.stderr
+    if not expected_failure:
+        recorded = result.stdout.splitlines()
+        assert "npm" in recorded and "uv" in recorded
+        assert ("bwrap" in recorded) == (policy == "true")
+
+
 def test_integration_model_ledger_captures_before_session_cleanup():
     source = (Path(__file__).parent / "integration/conftest.py").read_text()
     assert 'os.environ.get("UG_MODEL_LEDGER")' in source
@@ -3302,6 +3336,8 @@ def test_unit_test_times_rejects_incomplete_shard_runs(defect, tmp_path):
         assert "Windows: no unit shard artifacts" in result.stderr
 
 
+WINDOWS_SHARD_TEST_LOAD_BUDGET_SECONDS = 190
+
 LIVE_SHARD_LANES = (
     # (job, lane, agent, matrix os) for the integration lanes CI splits by test file and case.
     ("full", "full-claude", "claude", "windows-latest"),
@@ -3363,6 +3399,9 @@ def test_live_shard_loads_stay_balanced(lane, os_value):
                 load += max(times["files"].get(unit[1], [1.0])[0] - slow, 0.0) / unit[3]
         weights.append(load)
     assert max(weights) - min(weights) <= max(times["slow"].values()), weights
+    if (lane, system) == ("full-claude", "Windows"):
+        # Reserve 80 seconds of the 4.5-minute target for measured Windows setup.
+        assert max(weights) <= WINDOWS_SHARD_TEST_LOAD_BUDGET_SECONDS, weights
 
 
 @pytest.mark.parametrize(("job_name", "lane", "agent", "os_value"), LIVE_SHARD_LANES)
@@ -3457,6 +3496,8 @@ def test_e2e_launch_shard_loads_stay_balanced():
                 load += max(times["files"].get(unit[1], [1.0])[0] - slow, 0.0) / unit[3]
         weights.append(load)
     assert max(weights) - min(weights) <= max(times["slow"].values()), weights
+    # The three sampled runs spend up to 67 seconds outside these test cases.
+    assert max(weights) <= WINDOWS_SHARD_TEST_LOAD_BUDGET_SECONDS, weights
 
 
 def test_e2e_launch_shard_matrix_matches_the_recorded_shard_count():
@@ -3810,7 +3851,10 @@ def test_live_shard_times_launch_proves_only_the_ci_launch_lanes(tmp_path):
 
 
 def test_live_shard_times_counts_a_rerun_once_but_not_a_case_in_two_shards(tmp_path):
-    lane, system, total = LAUNCH_SHARD_LANE, "Windows", 2
+    from tests import live_shard
+
+    lane, system = LAUNCH_SHARD_LANE, "Windows"
+    total = live_shard.lane_times(lane, system)["shards"]
     for index in range(1, total + 1):
         _fake_shard(
             tmp_path,
@@ -3831,7 +3875,7 @@ def test_live_shard_times_counts_a_rerun_once_but_not_a_case_in_two_shards(tmp_p
     result = _run_live_shard_times("--launch", tmp_path, recorded)
     assert result.returncode == 0, result.stdout + result.stderr
     slow = json.loads(recorded.read_text())[lane][system]["slow"]
-    assert slow == {"tests/test_e2e.py::T::c1": 5.0, "tests/test_e2e.py::T::c2": 5.0}
+    assert slow == {f"tests/test_e2e.py::T::c{index}": 5.0 for index in range(1, total + 1)}
     # The second shard running the first shard's case still fails the proof.
     junit = tmp_path / f"{lane}-shard2" / "junit.xml"
     junit.write_text(
