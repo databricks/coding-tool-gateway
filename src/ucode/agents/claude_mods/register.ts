@@ -994,11 +994,11 @@ export function register(on: On, options: PluginOptions): void {
         const index = internalModels.indexOf(saving.model);
         if (index >= 0) internalModels.splice(index, 1);
       }
-      const internalIndex = selected && e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router'
-        ? internalModels.indexOf(selected) : -1;
       const fallbackSwitch = setModel && e.origin.kind === 'engine' && routingSync.sessionActive
         && routingSync.fallbackCommand?.model === selected
         && routingSync.fallbackCommand.generation === routingSync.selectionGeneration;
+      const internalIndex = selected && (fallbackSwitch || (e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router'))
+        ? internalModels.indexOf(selected) : -1;
       const internalSwitch = Boolean(saving) || internalIndex >= 0 || fallbackSwitch;
       if (!internalSwitch && (setModel || keptModel)) {
         pendingManualOff?.cancel();

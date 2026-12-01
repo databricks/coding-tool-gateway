@@ -683,6 +683,39 @@ for (const phase of ['before restoration', 'before the form opens']) {
   });
 }
 
+test('a feedback form placement failure after rejected validation offers retry guidance and finishes fallback', {
+  options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
+}, async ($, on) => {
+  const session = await feedbackSession($, on);
+  session.native.placePane = id => id !== 'auto-main';
+  let accept: () => void = () => {};
+  const nativeAcceptance = new Promise<void>(resolve => { accept = resolve; });
+  session.native.confirmModel = async model => {
+    if (model === AUTO_ALIAS) {
+      session.setSelected(MANUAL);
+      await nativeAcceptance;
+      session.setSelected(AUTO_ALIAS);
+      Object.assign(session.env, FLAGS);
+    }
+    await confirmModel($, model, false, {kind:'plugin', name:'ug-smart-router'});
+  };
+  session.setSelected(MANUAL);
+  await confirmModel($, MANUAL);
+  await session.clock.advance(0);
+  await session.publish(FAILED);
+  accept();
+  await flush();
+  await session.clock.advance(0);
+  await flush();
+  await session.clock.advance(0);
+  await flush();
+  expect(session.toasts.some(text => text.includes('Smart Router is'))).toBe(false);
+  expect(session.toasts.some(text => text.includes('Retry selecting a model in /model'))).toBe(true);
+  expect(session.selected()).toBe(MAIN);
+  expect(session.routed()).toBe(false);
+  expect(session.panes.has('auto-main')).toBe(false);
+});
+
 test('a newer direct Auto chooser supersedes queued manual-selection feedback', {
   options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
 }, async ($, on) => {

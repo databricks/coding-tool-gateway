@@ -455,7 +455,8 @@ open with routing OFF: submitting finishes the requested manual selection, while
 the pending fallback. Failed checks arriving before Auto restoration or before the feedback form
 opens preserve that request and its fallback after cancellation. A newer direct `/auto` chooser
 supersedes queued manual-selection feedback. A session restart clears an unfinished turn's
-fallback deferral.
+fallback deferral. A feedback form placement failure after rejection offers retry guidance
+without a routing-state claim and allows the pending fallback to finish.
 `mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto with a validate
 command adds the retry hint. These control the validation result and
 the validate command's reply; the live journeys use the real Gateway.
