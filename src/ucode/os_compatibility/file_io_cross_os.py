@@ -111,10 +111,17 @@ def replace_file(source: str, destination: Path) -> None:
     ctypes.memmove(ctypes.addressof(buffer) + RenameInfo.FileName.offset, name, len(name))
     kernel32 = _windows_api()
     handle = _open_windows_file(source, 0x00010000)  # DELETE
+    unsupported = False
     try:
         if not kernel32.SetFileInformationByHandle(
             handle, 22, buffer, len(buffer)
         ):  # FileRenameInfoEx
-            raise ctypes.WinError(ctypes.get_last_error())
+            error = ctypes.get_last_error()
+            if error not in (50, 87):  # ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER
+                raise ctypes.WinError(error)
+            unsupported = True
     finally:
         kernel32.CloseHandle(handle)
+    if unsupported:
+        # Preserve legacy writes on filesystems without POSIX rename support.
+        os.replace(source, destination)

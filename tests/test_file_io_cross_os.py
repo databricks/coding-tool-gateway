@@ -92,3 +92,34 @@ def test_windows_replace_uses_posix_flags_and_closes_the_source_handle(
     expected_name = str(tmp_path / "snapshot-\U0001f680.json").encode("utf-16-le")
     assert requests == [(0x123456789, 22, 3, None, expected_name)]
     assert closed == [0x123456789]
+
+
+@pytest.mark.parametrize("error", [50, 87], ids=["not-supported", "invalid-parameter"])
+def test_unsupported_windows_rename_preserves_legacy_replacement(error, monkeypatch, tmp_path):
+    source = tmp_path / "source.json"
+    destination = tmp_path / "destination.json"
+    source.write_text("new snapshot")
+    destination.write_text("old snapshot")
+    closed = []
+    kernel32 = SimpleNamespace(
+        CreateFileW=lambda *_: 123,
+        SetFileInformationByHandle=lambda *_: False,
+        CloseHandle=closed.append,
+    )
+    monkeypatch.setattr(files, "_windows_api", lambda: kernel32)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: error, raising=False)
+    monkeypatch.setattr(
+        ctypes, "WinError", lambda code: OSError(code, "unsupported"), raising=False
+    )
+    replace = os.replace
+
+    def replace_after_close(old, new):
+        assert closed == [123]
+        replace(old, new)
+
+    monkeypatch.setattr(files.os, "replace", replace_after_close)
+    with monkeypatch.context() as windows:
+        windows.setattr(sys, "platform", "win32")
+        files.replace_file(str(source), destination)
+    assert destination.read_text() == "new snapshot"
+    assert not source.exists()
