@@ -31,9 +31,6 @@ from .conftest import (
 PROMPT = "What is 6 times 7? Reply with only the number."
 # The final answer is a line of its own on stdout, allowing markdown around it.
 ANSWER = re.compile(r"(?m)^\W*42\W*$")
-# The managed catalog carries no opus-family entry, so Claude Code's own default is not
-# routable; launch on the entry the managed lanes pin (tests/integration's CLAUDE_TEST_MODEL).
-CLAUDE_MODEL = "system.ai.claude-haiku-4-5"
 # The CI workspace publishes an agent configuration, so root's configure is a managed run: it
 # rebuilds the machine-wide files from that configuration and leaves this marker.
 AGENTS_STATE = POLICY.parent / "agents-state.json"
@@ -53,8 +50,6 @@ LAUNCH = {
     "claude": [
         "ug",
         "claude",
-        "--model",
-        CLAUDE_MODEL,
         "-p",
         PROMPT,
         "--max-turns",
@@ -169,8 +164,14 @@ def test_shell_aliases_installed(machine, demoted):
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_demoted_user_launches_agent(machine, demoted, agent):
+    argv = LAUNCH[agent]
+    if agent == "claude":
+        # The published catalog carries no Claude-family model, so Claude Code's own default
+        # is not routable; launch on the catalog's first entry, as its /model picker lists it.
+        catalog = json.loads(CLAUDE_SETTINGS.read_text())["availableModels"]
+        argv = ["ug", "claude", "--model", catalog[0], *argv[2:]]
     result = machine.as_user(
-        with_secret("DATABRICKS_BEARER", LAUNCH[agent]),
+        with_secret("DATABRICKS_BEARER", argv),
         timeout=240,
         secret=demoted.bearer,
         merge_stderr=False,
