@@ -1,4 +1,13 @@
-"""Live budget recommendation and default-model checks for a fixed workspace tier."""
+"""Live budget recommendation and default-model checks for a fixed workspace tier.
+
+If the above-tier cases fail with ``current_spend: '0'`` and a Claude recommendation, usually on
+the 1st-2nd of a month: the monthly budget reset cleared ``UG_CUJ_SP_CLIENT_ID``'s spend, and
+nothing else spends as that principal on this workspace. Run
+``gh workflow run cuj5-spend-seed.yml --repo databricks/unity-gateway``, wait for the spend to
+register (it can take a few hours), then re-run CUJ 5; don't change the assertions. If spend is at
+or above the tier and it still fails, it is a real regression. See "If the above-tier CUJ5 cases
+fail" in ``tests/integration/README.md``.
+"""
 
 import json
 import re

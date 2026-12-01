@@ -787,6 +787,21 @@ four budget cases in the shared `E2E CUJs` job against the fixed 1% tier. The ab
 cases use `UG_CUJ_SP_CLIENT_ID` / `UG_CUJ_SP_CLIENT_SECRET`; the below-tier case uses
 `UG_BUDGET_CUJ_SP_CLIENT_ID` / `UG_BUDGET_CUJ_SP_CLIENT_SECRET`.
 
+### If the above-tier CUJ5 cases fail
+
+- **Symptom:** the three above-tier cases fail on `recommended_agent == CODING_AGENT_CODEX` with
+  `current_spend: '0'` and `recommended_agent: 'CODING_AGENT_CLAUDE_CODE'`, usually on the 1st–2nd
+  of a month. The below-tier case still passes.
+- **Cause:** budgets reset monthly. These cases need `UG_CUJ_SP_CLIENT_ID`'s monthly spend at or
+  above the tier on budget `25c4ce5c-fcd6-4d00-8266-69030cc1a236` in
+  `https://dbc-497adeef-62c0.cloud.databricks.com`, and nothing else spends as that principal there.
+  The daily [`cuj5-spend-seed`](../../.github/workflows/cuj5-spend-seed.yml) workflow restores it.
+- **Fix:** run `gh workflow run cuj5-spend-seed.yml --repo databricks/unity-gateway`, wait for the
+  spend to register (it can take a few hours), then re-run CUJ 5. Don't change the assertions or
+  treat it as a code regression.
+- If `current_spend` is at or above the tier and the backend still recommends Claude, it is a real
+  backend or recommendation regression: investigate it normally.
+
 Run from a clean POSIX runner with both credential pairs set:
 
 ```bash
