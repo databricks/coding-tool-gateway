@@ -166,10 +166,19 @@ def test_shell_aliases_installed(machine, demoted):
 def test_demoted_user_launches_agent(machine, demoted, agent):
     argv = LAUNCH[agent]
     if agent == "claude":
-        # The published catalog carries no Claude-family model, so Claude Code's own default
-        # is not routable; launch on the catalog's first entry, as its /model picker lists it.
+        # The published catalog carries no Claude-family model, so Claude Code's own default is
+        # not routable, and its first, relay-prefixed entry never answered. Launch on the entry
+        # matching Codex's machine-wide model when present, else the first native one.
         catalog = json.loads(CLAUDE_SETTINGS.read_text())["availableModels"]
-        argv = ["ug", "claude", "--model", catalog[0], *argv[2:]]
+        codex_model = tomllib.loads(CODEX_CONFIG.read_text())["model"]
+        native = [entry for entry in catalog if entry.startswith("system.ai.")]
+        model = (
+            next((entry for entry in native if entry == codex_model), None)
+            or (native[0] if native else None)
+            or next((entry for entry in catalog if entry.endswith(codex_model)), catalog[0])
+        )
+        save_evidence("claude-launch-model.txt", f"{model}\n" + "\n".join(catalog))
+        argv = ["ug", "claude", "--model", model, *argv[2:]]
     result = machine.as_user(
         with_secret("DATABRICKS_BEARER", argv),
         timeout=240,

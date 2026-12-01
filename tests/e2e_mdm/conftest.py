@@ -195,8 +195,9 @@ def run(argv, *, timeout, check=False, merge_stderr=True, secret=None) -> Run:
     # Outside the except block, so the failure doesn't chain TimeoutExpired, whose message holds
     # argv and with it any minted bearer, which GitHub doesn't mask.
     if timed_out:
+        logs = f"stdout:\n{(stdout or '')[-4000:]}\nstderr:\n{(stderr or '')[-4000:]}"
         pytest.fail(
-            f"{scrub(str(argv[:4]))} timed out after {timeout}s:\n{scrub(stdout or '')[-4000:]}",
+            f"{scrub(str(argv[:4]))} timed out after {timeout}s:\n{scrub(logs)}",
             pytrace=False,
         )
     result = Run(proc.returncode, scrub(stdout), scrub(stderr or ""))
