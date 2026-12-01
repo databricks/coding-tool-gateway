@@ -375,8 +375,9 @@ settings prevent changing streamed labels, routing continues with the original l
 If the native tool call still carries that original label, UG also requests a native SDK
 plugin notice with the selected model and reason after successful tool completion.
 This fallback does not require a spawn callback. Notice rendering depends on the
-Desktop version; SDK 2.1.331 emission is verified, while Desktop 7.37095.0 rendering
-remains under investigation. Completed calls record the rewrite guard, selection phase,
+Desktop version. Desktop 7.37095.0 with embedded agent 2.1.331 has a confirmed display
+failure in tested server-review sessions: routing succeeds, but neither the selected
+model nor reason appears in the native activity or SDK notice. Completed calls record the rewrite guard, selection phase,
 produced label, observed spawn and notice request in `~/.ucode/smart-router/sessions/cowork-*.jsonl`
 as `cowork_display` records. Recording uses the existing local CLI helper, requires no
 authentication, and does not depend on writing into the plugin cache. The SDK notice is
@@ -406,7 +407,12 @@ passed on Intel macOS 15.7.9 with Desktop 4.23118.0 and embedded agent 2.1.317:
 [run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
 Native activity labels contained the selected model and full reason; matching child
 execution, exact hidden-file completion, unchanged parent, and the disabled control
-also passed. New native-module Windows and Apple Silicon validation remain pending.
+also passed. On Intel macOS with Desktop 7.37095.0 and agent 2.1.331,
+[run 46667318836](https://github.com/databricks/unity-gateway/actions/runs/46667318836)
+verified the actual server-review guard, unchanged parent, selected/launched child model,
+child Read, exact hidden-file response and disabled control. Its visible model/reason
+assertion failed. Earlier Desktop 4 results do not establish Desktop 7 display support.
+New native-module Windows and Apple Silicon validation remain pending.
 
 ### Model inventory
 
