@@ -410,7 +410,7 @@ class VSCode:
                     raise AssertionError(f"The model picker lists no {label}")
                 # The session hasn't listed its copy yet: close the picker and search again later.
                 self._act("model picker: Escape", lambda: self.page.keyboard.press("Escape"))
-                last = None
+                last, acted = None, time.monotonic()
                 continue
             if state == last and (state != "picker closed" or time.monotonic() - acted < SETTLE_S):
                 time.sleep(POLL_S)
