@@ -1,7 +1,7 @@
 # Test suites and user journeys
 
 `native_claude/mod_tests/smart-router-debug.test.ts` checks the opt-in diagnostic pane:
-nonblocking capture, feedback identity and evidence reuse, cancellation and session resume,
+nonblocking capture, feedback identity and evidence reuse, questions and answers in follow-up revisions, cancellation and session resume,
 failed model calls, result retries after storage failures and unchanged main-session controls. The existing
 native plugin validation runner executes these with controlled model and Isaac boundaries;
 these are component checks, not live feedback delivery or inference coverage.

@@ -13,11 +13,13 @@ One expensive request does not establish most or all session cost. Never attribu
 cached input tokens are not dollar charges. Missing child usage means you cannot compare parent and child cost.
 Do not invent routing rationale, effort, failures, fixes or release status. Do not claim another model would do better.
 You have no tools and cannot change the session. Suggest only a useful next step supported by the evidence.
-Start with a direct answer to the person's question, then briefly explain what happened and what they can do.
-Default to two short paragraphs, around 80-150 words; expand only when asked. A simple follow-up may need only one or two sentences.
-Use everyday language and explain technical terms when needed. Do not produce an incident report or a list of every fact.
-Include at most one or two short evidence quotes when helpful. Only show file paths, IDs or raw metadata if asked.
-Use readable Markdown, without a table or a heading for every paragraph. If the evidence cannot resolve the concern, say why.`;
+Keep the answer brief: usually 50-90 words, and only one to three sentences for a follow-up.
+Lead with the answer in plain English. Bold only the short key conclusion, then give the essential reason.
+Add at most one short next-step bullet if it helps. Expand only when asked or essential to avoid a misleading answer.
+Answer only the new question on follow-ups; do not repeat the earlier diagnosis, examples or caveats.
+State an evidence gap once, without listing every missing field. Do not narrate the investigation.
+Use everyday language. Omit paths, IDs, raw token counts and technical jargon unless the question needs them.
+No headings, tables, long quotations or inventory of facts. Leave a blank line between paragraphs.`;
 
 type Result = {
   schema_version: 1; revision: number; status: 'completed' | 'cancelled' | 'failed';
@@ -65,7 +67,7 @@ async function deliverResult($: EngineInterface, executable: string, s: Investig
   s.executing = false;
   try { await checkpoint($, s); }
   catch (error) { s.pending = pending; throw error; }
-  s.note = 'Feedback and diagnostic result saved for background delivery.';
+  s.note = 'Feedback saved. Upload queued.';
 }
 
 async function recordResult(
@@ -264,16 +266,18 @@ export function registerSmartRouterDebug(
   on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => {
     const { Box, Text, Markdown, Input, Button } = $.ui.resolve(e);
     const s = state.current;
-    const children = [Text({ bold: true, children: ['Smart Router debug'] }),
-      Text({ dimColor: true, children: ['Investigating shares session details and results with the Isaac team.'] })];
+    const children = [Box({ marginBottom: 1, flexDirection: 'column', children: [
+      Text({ bold: true, color: 'cyan', children: ['Smart Router debug'] }),
+      Text({ dimColor: true, children: ['Questions and answers are saved as Isaac feedback.'] }),
+    ] })];
     if (s) {
-      if (s.displayQuestion) children.push(Text({ bold: true, children: [s.displayQuestion] }));
-      if (s.answer) children.push(Markdown({ key: 'answer', text: s.answer }));
-      if (s.captureMs !== undefined) children.push(Text({ dimColor: true, children: [
-        `Capture ${(s.captureMs / 1000).toFixed(1)}s${s.answerMs === undefined ? '' : `; answer ${(s.answerMs / 1000).toFixed(1)}s`}.`,
+      if (s.displayQuestion) children.push(Box({ marginBottom: 1, flexDirection: 'column', children: [
+        Text({ dimColor: true, children: ['You asked'] }),
+        Text({ children: [s.displayQuestion] }),
       ] }));
+      if (s.answer) children.push(Box({ marginBottom: 1, children: [Markdown({ key: 'answer', text: s.answer })] }));
     }
-    children.push(Text({ children: [s?.note || state.note] }));
+    children.push(Box({ marginBottom: 1, children: [Text({ dimColor: !s?.busy && !s?.pending, children: [s?.note || state.note] })] }));
     if (s?.busy) {
       children.push(Button({ key: 'stop', label: 'Stop investigation', onPress: cancel }));
     } else if (s?.pending) {
@@ -290,19 +294,17 @@ export function registerSmartRouterDebug(
     } else if (s && s.context === undefined && s.revision === 0) {
       children.push(Button({ key: 'retry-capture', label: 'Retry capture', onPress: () => submit($, state, s.question) }));
     } else {
-      children.push(Input({ key: 'question', label: s ? 'Follow-up question' : 'Question', value: state.input,
+      children.push(Input({ key: 'question', label: s ? 'Follow-up' : 'Question', value: state.input,
         autoFocus: true, submitLabel: 'Investigate', onInput: value => { state.input = value; }, onSubmit: value => submit($, state, value) }));
     }
+    const actions = [];
     if (s) {
-      children.push(Button({ key: 'details', label: state.showDetails ? 'Hide details' : 'Show details', onPress: () => {
+      actions.push(Button({ key: 'details', label: state.showDetails ? 'Hide details' : 'Details', onPress: () => {
         state.showDetails = !state.showDetails;
         $.ui.invalidate('ui.render');
       } }));
-      if (state.showDetails) children.push(Text({ dimColor: true, children: [
-        `Feedback ID: ${s.id}\nTask: ${s.turnId}\nDiagnostic model: ${s.model}\nOutput tokens: ${s.outputTokens ?? 0} (included in session usage)`,
-      ] }));
     }
-    if (s && !s.busy && !s.pending) children.push(Button({ key: 'new', label: 'Investigate the latest task', onPress: async () => {
+    if (s && !s.busy && !s.pending) actions.push(Button({ key: 'new', label: 'New investigation', onPress: async () => {
       s.busy = true;
       state.active.set(s.sessionId, s);
       try {
@@ -314,7 +316,15 @@ export function registerSmartRouterDebug(
         $.ui.invalidate('ui.render');
       }
     } }));
-    children.push(Button({ key: 'close', label: 'Close', onPress: () => { cancel(); return $.ui.close({ id: PANE }); } }));
-    return Box({ flexDirection: 'column', children });
+    actions.push(Button({ key: 'close', label: 'Close', onPress: () => { cancel(); return $.ui.close({ id: PANE }); } }));
+    children.push(Box({ marginTop: 1, flexDirection: 'row', children: actions }));
+    if (s && state.showDetails) {
+      const timing = s.captureMs === undefined ? ''
+        : `\nCapture ${(s.captureMs / 1000).toFixed(1)}s${s.answerMs === undefined ? '' : `; answer ${(s.answerMs / 1000).toFixed(1)}s`}.`;
+      children.push(Box({ marginTop: 1, children: [Text({ dimColor: true, children: [
+        `Feedback ID: ${s.id}\nTask: ${s.turnId}\nDiagnostic model: ${s.model}\nOutput tokens: ${s.outputTokens ?? 0} (included in session usage)${timing}`,
+      ] })] }));
+    }
+    return Box({ flexDirection: 'column', paddingLeft: 1, paddingRight: 1, children });
   });
 }

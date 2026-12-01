@@ -286,18 +286,26 @@ The opt-in `ISAAC_DEBUG_CHAT_ENABLED=1` preview adds `/smart-router debug <quest
 It opens a separate diagnostic pane about the latest task and its captured children,
 using the same native side dock as `/smart-router off` in fullscreen terminals at least
 110 columns wide. Classic or narrower terminals show it above the prompt; `/tui fullscreen`
-selects Claude's fullscreen layout. Answers use the native Markdown renderer.
+selects Claude's fullscreen layout. Answers use the native Markdown renderer, with
+spacing between the question, answer and follow-up controls.
 The pane discloses automatic Isaac feedback before investigation. Each investigation
 saves one feedback ID and a bounded evidence snapshot, then uploads in the background.
 Answers and follow-up questions append results under that ID without recapturing the task.
 The companion Isaac `feedback --debug-start` and `--debug-result` commands are required.
+Each immutable result revision stores the most recent 6,000 characters of the diagnostic
+questions and answers. All revisions remain local; background
+delivery may coalesce them to the latest revision. The companion intake stores accepted
+updates as authenticated `client_hypothesis` attachments under the report's `diagnostics/`
+directory, including updates to already-processed reports. They do not overwrite the
+original capture or independent analysis, and are not yet shown in the dashboard summary.
 
 Diagnostics use the session's selected model, resolving Auto to its real model at the
 start. The request has no tools or inherited conversation, uses medium effort, and is
 limited to 45 seconds with a 4,096-token safety ceiling. Instructions ask for a short,
-plain-language answer rather than using a tight token cap to force brevity. It never
-changes the main model, effort, routing controls or children. The pane shows capture and
-answer times; Show details reveals the feedback ID, selected task, model and output
+plain-language answer rather than using a tight token cap to force brevity. Follow-ups
+answer the new question without repeating the earlier explanation. It never
+changes the main model, effort, routing controls or children. Details reveals capture and
+answer times, the feedback ID, selected task, model and output
 tokens (also included in native session usage). Closing or stopping cancels the
 diagnosis while preserving feedback. Failed delivery can be retried from the pane;
 reopening it in the same session restores the saved investigation. A new investigation

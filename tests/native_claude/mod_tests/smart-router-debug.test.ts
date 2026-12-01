@@ -101,6 +101,9 @@ test('debug in Auto returns while capture runs, reuses evidence and never change
   expect(host.captures.length).toBe(1);
   expect(host.results.map(r => r.id)).toEqual([host.results[0].id, host.results[0].id]);
   expect(host.results.map(r => r.revision)).toEqual([1, 2]);
+  expect(host.results[1].result).toContain('Why were tests skipped?');
+  expect(host.results[1].result).toContain('What should I check next?');
+  expect(host.results[1].result).toContain('The test requirement was omitted (task.jsonl:7).');
   expect(requests[1].prompt).toContain('Why were tests skipped?');
   expect(host.forbidden).toEqual([]);
   await form.unmount();
