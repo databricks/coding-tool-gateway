@@ -370,20 +370,23 @@ the native spawn receipt records the actual launched model. The parent model pic
 continues to show the parent model. These labels use Cowork's normal activity controls,
 so layout and truncation follow Desktop's rendering.
 
-The plugin uses native stream and spawn extensions. When native permission-review
-settings prevent changing streamed labels, routing continues with the original label.
-If the native tool call still carries that original label, UG also requests a native SDK
-plugin notice with the selected model and reason after successful tool completion.
-This fallback does not require a spawn callback. Notice rendering depends on the
-Desktop version. Desktop 7.37095.0 with embedded agent 2.1.331 has a confirmed display
-failure in tested server-review sessions: routing succeeds, but neither the selected
-model nor reason appears in the native activity or SDK notice. Completed calls record the rewrite guard, selection phase,
+The plugin uses native stream and spawn extensions. Desktop draws only recorded
+messages: SDK notices and streamed thinking never render, and blocks a plugin adds land
+after the model's calls. Under server-side auto review, UG therefore changes only the
+Agent call's `description`, to `<task> · <model> · <reason>`, and keeps every other
+argument as streamed. On Desktop 7.37095.0 with embedded agent 2.1.331 (Apple Silicon)
+the agent header shows the selected model and reason live, and the relabelled call runs.
+When disabled local fallback checks prevent changing streamed labels, routing continues
+with the original label. If the native tool call still carries that original label, UG
+requests a native SDK plugin notice and adds the CLI's launch receipt to the tool result,
+so the parent reports the launched model and reason. This fallback does not require a
+spawn callback. Completed calls record the rewrite guard, selection phase,
 produced label, observed spawn and notice request in `~/.ucode/smart-router/sessions/cowork-*.jsonl`
 as `cowork_display` records. Recording uses the existing local CLI helper, requires no
 authentication, and does not depend on writing into the plugin cache. The SDK notice is
 fire-and-forget: a recorded request does not establish Desktop received or rendered it.
-Server-side auto review and disabled local fallback checks preserve reviewed arguments.
-No permission decision is overridden. After updating UG, quit Desktop and run
+Server-side auto review keeps every reviewed argument except the display description,
+and disabled local fallback checks keep all of them. No permission decision is overridden. After updating UG, quit Desktop and run
 `ug cowork-smart-routing on` again to regenerate and refresh the plugin, then reopen it.
 
 Use `ug cowork-smart-routing status` to check the saved setting, and
@@ -411,7 +414,8 @@ also passed. On Intel macOS with Desktop 7.37095.0 and agent 2.1.331,
 [run 46667318836](https://github.com/databricks/unity-gateway/actions/runs/46667318836)
 verified the actual server-review guard, unchanged parent, selected/launched child model,
 child Read, exact hidden-file response and disabled control. Its visible model/reason
-assertion failed. Earlier Desktop 4 results do not establish Desktop 7 display support.
+assertion failed before server-review relabelling; a manual Apple Silicon run now shows
+both in the agent header. Earlier Desktop 4 results do not establish Desktop 7 display support.
 New native-module Windows and Apple Silicon validation remain pending.
 
 ### Model inventory

@@ -6,6 +6,12 @@ const clean = (value: string, limit: number): string => value
   .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit);
 const label = (decision: Decision): string =>
   `Smart Router · Selected: ${clean(decision.model, 240)} · Task: ${decision.title} · Reason: ${clean(decision.rationale, 1200) || 'No reason returned by router.'}`;
+// Desktop truncates its agent header, so the model leads and a reason repeating it is trimmed.
+const headerLabel = (original: string, decision: Decision): string => {
+  const model = clean(decision.model.replace(/^system\.ai\./, ''), 80);
+  const reason = clean(decision.rationale, 300).replace(/^Selected [^.:\s]+[.:]\s*/, '');
+  return `${clean(original || 'Subagent task', 80)} · ${model} · ${reason || 'No reason returned by router.'}`;
+};
 
 type RoutingState = {
   decisions: Map<string, Decision>; attempted: Set<string>;
@@ -44,6 +50,7 @@ export function register(on: On): void {
   const origins = new Map<string, {route_origin: string; display_guard: string}>();
   const rewritten = new Set<string>();
   const callLabels = new Set<string>();
+  const headers = new Map<string, string>();
   const launches = new Map<string, {model?: string; agentId?: string; deny?: string}>();
   const state = {decisions, attempted, guards, origins};
 
@@ -58,7 +65,10 @@ export function register(on: On): void {
       guard = serverReview ? 'server-review' : fallbackOff ? 'local-fallback-disabled' : 'rewrite-allowed';
     } catch {}
     guards.set(event.agentId ?? '', guard);
-    if (guard !== 'rewrite-allowed') return yield* next(event);
+    // Desktop draws only the call's own description, so under server review that field alone changes;
+    // Desktop 7.37095.0 / agent 2.1.331 runs the relabelled call.
+    if (guard !== 'rewrite-allowed' && guard !== 'server-review') return yield* next(event);
+    const header = guard === 'server-review';
     const source = next(event);
     const held: any[] = [];
     const calls = new Map<number, {tool: string; id: string; json: string}>();
@@ -81,7 +91,9 @@ export function register(on: On): void {
         if (written.has(chunk.index)) continue;
         written.add(chunk.index);
         rewritten.add(call.id);
-        yield {...chunk, json: JSON.stringify({...input, description: label(decision)})};
+        const description = header ? headerLabel(input.description, decision) : label(decision);
+        if (header) headers.set(call.id, description);
+        yield {...chunk, json: JSON.stringify({...input, description})};
       }
       held.length = 0;
       calls.clear();
@@ -105,7 +117,8 @@ export function register(on: On): void {
   on('tool.call', {tool: ['Agent', 'Task']}, async ($, event, next) => {
     const {tool, tool_use_id, agentId, ...input} = event;
     if (tool_use_id) {
-      if (typeof input.description === 'string' && input.description.startsWith('Smart Router · Selected: ')) callLabels.add(tool_use_id);
+      if (typeof input.description === 'string' && (input.description.startsWith('Smart Router · Selected: ')
+        || input.description === headers.get(tool_use_id))) callLabels.add(tool_use_id);
       await route($, state, tool, tool_use_id, input, agentId);
     }
     const result = await next(event);
@@ -130,7 +143,17 @@ export function register(on: On): void {
           selected: decision.model, label: label(decision), launched: launch?.model,
           agent: launch?.agentId, ...display}));
     } catch {}
-    return result;
+    if (result.deny !== undefined || result.isError || !launch?.agentId || launch.deny
+      || callLabels.has(tool_use_id)) return result;
+    // An unlabelled call has no visible decision in Desktop; as in the CLI, the receipt lets the parent report it.
+    const identity = JSON.stringify({
+      agent_id: launch.agentId, selected_model: decision.model,
+      launched_model: launch.model ?? null, router_reason: clean(decision.rationale, 1200),
+    });
+    return {...result, context: [...(result.context ?? []),
+      `Smart Router launch: ${identity}. When you report this child's work to the user, name its launched_model `
+      + 'and briefly give the router_reason, e.g. "(routed to <model>: <reason>)". Use launched_model, not the requested model.',
+    ]};
   });
 
   on('agent.spawn', async ($, event, next) => {
