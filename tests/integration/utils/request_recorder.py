@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
 from typing import Any, Self
@@ -37,6 +40,19 @@ _SECRET_HEADERS = {
 }
 # How long teardown waits for in-flight forwards before leaving their connections to them.
 _DRAIN_SECONDS = 10
+ROUTE_VALIDATION_PATH = "/ai-gateway/routing/v1/routes:validate"
+_TIMED_HTTP_EVENTS = (
+    "connect_tcp.started",
+    "connect_tcp.complete",
+    "connect_tcp.failed",
+    "start_tls.started",
+    "start_tls.complete",
+    "start_tls.failed",
+    "send_request_headers.started",
+    "receive_response_headers.started",
+    "receive_response_headers.complete",
+    "receive_response_headers.failed",
+)
 _CONTENT_BLOCK_TYPES = {"text", "tool_use", "server_tool_use", "thinking", "redacted_thinking"}
 _STOP_REASONS = {
     "end_turn",
@@ -47,6 +63,29 @@ _STOP_REASONS = {
     "refusal",
     "model_context_window_exceeded",
 }
+# The statuses whose evidence is captured through _overload_details.
+_OVERLOAD_STATUSES = {429, 503}
+
+
+def safe_request_id(headers: list[tuple[bytes, bytes]]) -> str | None:
+    values: dict[str, str] = {}
+    for key, value in headers:
+        try:
+            name, request_id = key.decode("ascii").lower(), value.decode("ascii")
+        except UnicodeDecodeError:
+            continue
+        if name in ("x-request-id", "request-id", "x-databricks-request-id") and re.fullmatch(
+            r"[A-Za-z0-9._:-]{1,128}", request_id
+        ):
+            values.setdefault(name, request_id)
+    return next(
+        (
+            values[name]
+            for name in ("x-request-id", "request-id", "x-databricks-request-id")
+            if name in values
+        ),
+        None,
+    )
 
 
 @dataclass(frozen=True)
@@ -56,6 +95,7 @@ class RecordedRequest:
     path: str
     headers: dict[str, str]
     body: bytes
+    timestamp: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     @property
     def payload(self) -> Any:
@@ -90,6 +130,8 @@ class TuiRequestRecorder:
         self._condition = threading.Condition()
         self._requests: list[RecordedRequest] = []
         self._responses: dict[int, RecordedResponse] = {}
+        self._stream_timings: dict[int, dict[str, Any]] = {}
+        self._validation_timings: dict[int, dict[str, Any]] = {}
         self._in_flight = 0
         self._client: httpx.Client | None = None
         self._server: _Server | None = None
@@ -158,10 +200,67 @@ class TuiRequestRecorder:
         with self._condition:
             return len(self._requests)
 
+    def validation_timings(self) -> list[dict]:
+        """Return only validation transport timing, status and safe request IDs."""
+        with self._condition:
+            return json.loads(json.dumps(list(self._validation_timings.values())))
+
     def requests_after(self, checkpoint: int) -> tuple[RecordedRequest, ...]:
         """Return the requests recorded after a session boundary."""
         with self._condition:
             return tuple(request for request in self._requests if request.sequence > checkpoint)
+
+    def stream_timings(self) -> list[dict[str, Any]]:
+        """Snapshot body-chunk timing without recording request or response content."""
+        with self._condition:
+            return [row.copy() for row in self._stream_timings.values()]
+
+    def record_evidence(self, session, failure: BaseException | None) -> None:
+        """Write stream timing and protocol evidence without masking `failure`."""
+        try:
+            session.record("stream-timings.json", self.stream_timings())
+            session.record("claude-response-protocol.json", self._claude_response_protocol())
+            overloads = self._overload_responses()
+            if overloads:
+                session.record("overload-responses.json", overloads)
+        except BaseException:
+            if failure is None:
+                raise
+            failure.add_note("Claude response protocol evidence could not be recorded.")
+
+    def route_select_diagnostics(self) -> list[dict]:
+        """Describe every routing exchange without exposing its prompt or headers."""
+        with self._condition:
+            exchanges = [
+                (request, self._responses.get(request.sequence))
+                for request in self._requests
+                if request.method == "POST" and request.path.endswith("/routes:select")
+            ]
+        result = []
+        for request, response in exchanges:
+            try:
+                payload = request.payload
+            except (ValueError, UnicodeDecodeError):
+                payload = {}
+            task = payload.get("task") if isinstance(payload, dict) else None
+            prompt = task.get("prompt") if isinstance(task, dict) else None
+            headers = (
+                [(key.encode(), value.encode()) for key, value in response.headers.items()]
+                if response
+                else []
+            )
+            result.append(
+                {
+                    "timestamp": request.timestamp,
+                    "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()
+                    if isinstance(prompt, str)
+                    else None,
+                    "prompt_length": len(prompt) if isinstance(prompt, str) else None,
+                    "status": response.status_code if response else None,
+                    "response_request_id": safe_request_id(headers),
+                }
+            )
+        return result
 
     def expect_request(
         self,
@@ -210,6 +309,15 @@ class TuiRequestRecorder:
             for sequence, response in responses
         ]
 
+    def _overload_responses(self) -> list[dict]:
+        with self._condition:
+            responses = list(self._responses.items())
+        return [
+            {"sequence": sequence, **_overload_details(response)}
+            for sequence, response in responses
+            if response.status_code in _OVERLOAD_STATUSES
+        ]
+
     def _forward(self, handler: BaseHTTPRequestHandler) -> None:
         assert self._client
         length = int(handler.headers.get("Content-Length", 0))
@@ -219,6 +327,7 @@ class TuiRequestRecorder:
             name.lower(): "<redacted>" if name.lower() in _SECRET_HEADERS else value
             for name, value in handler.headers.items()
         }
+        validation_started_ns = time.monotonic_ns()
         with self._condition:
             request = RecordedRequest(
                 sequence=len(self._requests) + 1,
@@ -228,20 +337,62 @@ class TuiRequestRecorder:
                 body=body,
             )
             self._requests.append(request)
+            self._stream_timings[request.sequence] = {
+                "sequence": request.sequence,
+                "status_code": None,
+                "is_sse": None,
+                "time_to_first_byte_ms": None,
+                "max_inter_chunk_gap_ms": None,
+                "chunk_count": 0,
+                "complete": False,
+            }
+            if request.path == ROUTE_VALIDATION_PATH:
+                self._validation_timings[request.sequence] = {
+                    "sequence": request.sequence,
+                    "events": [],
+                }
             self._condition.notify_all()
+
+        def trace(event: str, _info: dict[str, Any]) -> None:
+            if event.endswith(_TIMED_HTTP_EVENTS):
+                with self._condition:
+                    self._validation_timings[request.sequence]["events"].append(
+                        {
+                            "name": event,
+                            "elapsed_ms": round(
+                                (time.monotonic_ns() - validation_started_ns) / 1_000_000
+                            ),
+                        }
+                    )
 
         forwarded_headers = {
             name: value
             for name, value in handler.headers.items()
             if name.lower() not in _STRIPPED_HEADERS
         }
+        stream_started = time.monotonic()
+        last_chunk = None
         try:
             with self._client.stream(
                 handler.command,
                 f"{self.upstream}{handler.path}",
                 headers=forwarded_headers,
                 content=body,
+                extensions={"trace": trace} if request.path == ROUTE_VALIDATION_PATH else None,
             ) as response:
+                with self._condition:
+                    timing = self._stream_timings[request.sequence]
+                    timing["status_code"] = response.status_code
+                    timing["is_sse"] = (
+                        response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                        == "text/event-stream"
+                    )
+                if request.path == ROUTE_VALIDATION_PATH:
+                    request_id = safe_request_id(response.headers.raw)
+                    with self._condition:
+                        self._validation_timings[request.sequence].update(
+                            status_code=response.status_code, request_id=request_id
+                        )
                 handler.send_response(response.status_code)
                 for name, value in response.headers.items():
                     if name.lower() not in _STRIPPED_HEADERS:
@@ -250,6 +401,16 @@ class TuiRequestRecorder:
                 response_body = bytearray()
                 connected = True
                 for chunk in response.iter_raw():
+                    now = time.monotonic()
+                    with self._condition:
+                        timing["chunk_count"] += 1
+                        if last_chunk is None:
+                            timing["time_to_first_byte_ms"] = (now - stream_started) * 1000
+                        else:
+                            gap = (now - last_chunk) * 1000
+                            timing["max_inter_chunk_gap_ms"] = max(
+                                timing["max_inter_chunk_gap_ms"] or 0, gap
+                            )
                     response_body.extend(chunk)
                     if connected:
                         try:
@@ -257,7 +418,11 @@ class TuiRequestRecorder:
                             handler.wfile.flush()
                         except (BrokenPipeError, ConnectionResetError):
                             connected = False
+                    # Measure gaps from the end of the forward so a slow client reader is not
+                    # reported as an upstream stall.
+                    last_chunk = time.monotonic()
                 with self._condition:
+                    timing["complete"] = True
                     self._responses[request.sequence] = RecordedResponse(
                         status_code=response.status_code,
                         headers={
@@ -273,6 +438,10 @@ class TuiRequestRecorder:
             # Record the transport failure so a waiter sees the 502 the agent saw
             # instead of timing out for a response that can never arrive.
             with self._condition:
+                if request.path == ROUTE_VALIDATION_PATH:
+                    self._validation_timings[request.sequence]["transport_error"] = type(
+                        error
+                    ).__name__
                 self._responses.setdefault(
                     request.sequence,
                     RecordedResponse(
@@ -283,6 +452,47 @@ class TuiRequestRecorder:
                 )
                 self._condition.notify_all()
             handler.send_error(502, "upstream request failed")
+
+
+def _rate_limit_headers(response: RecordedResponse) -> dict[str, str]:
+    return {
+        name: value
+        for name, value in response.headers.items()
+        if name.lower() in {"retry-after", "x-request-id", "server"}
+        or name.lower().startswith("x-ratelimit-")
+    }
+
+
+def _overload_details(response: RecordedResponse) -> dict:
+    try:
+        body = httpx.Response(
+            response.status_code, headers=response.headers, content=response.body
+        ).text
+    except httpx.DecodingError:
+        return {
+            "status": response.status_code,
+            "headers": _rate_limit_headers(response),
+            "body": "<invalid response omitted>",
+        }
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        payload = None
+    fields = {}
+    if isinstance(payload, dict) and set(payload) & {"error", "error_code"}:
+        nested = payload.get("error")
+        for source in (payload, nested if isinstance(nested, dict) else {}):
+            for name in ("code", "error_code", "type", "param", "status"):
+                value = source.get(name)
+                if (
+                    value is None
+                    or type(value) is int
+                    or (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:/-]{1,160}", value))
+                ):
+                    if name in source:
+                        fields["code" if name == "error_code" else name] = value
+    body = json.dumps(fields) if fields else "<non-error response omitted>"
+    return {"status": response.status_code, "headers": _rate_limit_headers(response), "body": body}
 
 
 def _response_protocol(response: RecordedResponse | None) -> dict:
@@ -422,18 +632,14 @@ def record_claude_response_protocol(session, workspace: str) -> Iterator[TuiRequ
         failure = error
         raise
     finally:
-        try:
-            session.record("claude-response-protocol.json", recorder._claude_response_protocol())
-        except BaseException:
-            if failure is None:
-                raise
-            failure.add_note("Claude response protocol evidence could not be recorded.")
+        recorder.record_evidence(session, failure)
 
 
 def assert_served(recorder, request, model):
     """The request asked for `model` and its paired response was a non-empty HTTP 200."""
     assert request.payload["model"] == model, request.payload
     response = recorder.response_for(request, timeout=240)
+    diagnostic = _overload_details(response) if response.status_code != 200 else None
     assert response.status_code == 200, {
         "status": response.status_code,
         "model": request.payload["model"],
@@ -444,9 +650,10 @@ def assert_served(recorder, request, model):
             {"name": tool.get("name"), "defer_loading": tool.get("defer_loading")}
             for tool in request.payload.get("tools", [])
         ],
-        "response_body": httpx.Response(
-            response.status_code, headers=response.headers, content=response.body
-        ).text[:2000],
+        "response_headers": diagnostic["headers"]
+        if diagnostic and response.status_code in _OVERLOAD_STATUSES
+        else {},
+        "response_body": diagnostic["body"] if diagnostic else "",
     }
     assert response.body, "Inference response was empty"
 

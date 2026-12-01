@@ -3,6 +3,18 @@
 import time
 
 import pytest
+from utils.codex_desktop import (
+    MCP_SERVICE,
+    SKILL_NAME,
+    assert_desktop_skill_mcp_session,
+    configure_databricks_token_profile,
+    finish_windows_readiness_check,
+    wait_for_skill_answer,
+    wait_for_submitted_prompt,
+    wait_for_windows_sandbox,
+    wait_for_windows_setup,
+    write_search_skill,
+)
 from utils.evidence import (
     agent_sessions,
     assert_completed_task_model,
@@ -33,9 +45,13 @@ def test_ug_codex_desktop_windows_completes_a_gateway_turn(live_session, workspa
     the answer, and its own Codex Desktop rollout, using ug's Databricks provider, records exactly
     that answer in a completed turn whose model is the managed system.ai GPT default. Onboarding
     is skipped through its visible controls with UI Automation and the prompt is typed with real
-    keystrokes; nothing is seeded. Each screen gets 60 seconds and the answer four minutes,
-    without retries. GUI rendering of other screens, MCP, tracing and revert while the app runs
-    are not covered.
+    keystrokes followed by Send; nothing is seeded. Windows sandbox setup completes through
+    its visible controls before Send, or the setup wait accepts it already saved as elevated.
+    A failed readiness check is finished through its visible
+    Try again at the setup screen and after setup's app-server restart; prompts are never
+    resubmitted. Each screen gets 60 seconds, sandbox setup gets
+    180 seconds, and the answer four minutes. GUI rendering of other screens, MCP, tracing
+    and revert while the app runs are not covered.
     """
     session = live_session
     marker = fresh_id()
@@ -49,8 +65,17 @@ def test_ug_codex_desktop_windows_completes_a_gateway_turn(live_session, workspa
         app.click("ControlType.Button", "Continue")
         app.click("ControlType.Button", "Skip")
         app.click("ControlType.Button", "Go to ChatGPT")
+        app.mark_setup_phase("banner-wait-start")
+        if wait_for_windows_setup(app):
+            app.mark_setup_phase("setup-click-start")
+            app.click("ControlType.Button", "Continue")
+        deadline = time.monotonic() + 180
+        wait_for_windows_sandbox(app, timeout=max(0, deadline - time.monotonic()))
+        app.mark_setup_phase("sandbox-mode-observed")
+        app.wait_for_setup_restart(deadline)
+        app.mark_setup_phase("first-interaction-start")
         # The picker opens on Enter (an empty line), not on UI Automation's Invoke.
-        app.click("ControlType.Button", MODEL_PICKER)
+        app.click("ControlType.Button", MODEL_PICKER, trace_picker=True)
         app.type_line("")
         app.click("ControlType.MenuItem", "Select model")
         tree = app.wait_for("ControlType.RadioButton", MANAGED_CODEX_MODEL_LABEL)
@@ -59,8 +84,16 @@ def test_ug_codex_desktop_windows_completes_a_gateway_turn(live_session, workspa
         app.click("ControlType.Button", MODEL_PICKER)
         # Focus the composer so the keystrokes cannot land in another control.
         app.click("ControlType.Edit", None)
-        app.type_line(f"Reply with exactly {marker} and nothing else.")
-        app.wait_for("ControlType.Text", marker, ANSWER_TIMEOUT)
+        prompt = f"Reply with exactly {marker} and nothing else."
+        app.type_line(prompt, submit=False)
+        app.wait_for("ControlType.Edit", prompt)
+        finish_windows_readiness_check(app)
+        app.click("ControlType.Button", "Send")
+        try:
+            wait_for_submitted_prompt(session, prompt)
+            app.wait_for("ControlType.Text", marker, ANSWER_TIMEOUT)
+        finally:
+            session.record("agent-sessions.json", agent_sessions(session, "codex"))
         # The answer can render before the rollout records the completed turn; keep the app open.
         deadline = time.monotonic() + 60
         while not completed_task_models(session, "codex", marker):
@@ -78,3 +111,74 @@ def test_ug_codex_desktop_windows_completes_a_gateway_turn(live_session, workspa
     answers = [answer for records in sessions for answer in assistant_answers("codex", records)]
     assert [answer.strip() for answer in answers] == [marker], answers
     assert_completed_task_model(session, "codex", marker, MANAGED_CODEX_MODEL)
+
+
+def test_ug_codex_desktop_windows_skill_calls_mcp(live_session, workspace):
+    """Scenario: use an authenticated profile, add web_search, and invoke a skill in the desktop GUI.
+
+    Expected: the existing CI credential is saved through the CLI and its identity verified before
+    configure/add. The app and MCP use that token profile with no inherited bearer override.
+    Browser OAuth and refresh are not covered. The skill reference supplies the hidden query and token.
+    The app displays that token and its Databricks-backed completed turn records successful
+    native MCP web_search receipts with the exact query on the managed model; every matching
+    call must succeed. User onboarding, Windows sandbox setup and Send use visible controls;
+    the rollout must record the prompt
+    before the answer wait. Setup must save elevated sandbox mode; readiness errors get their
+    visible recheck at the setup screen and after the app-server restart, before Send. Within
+    120 seconds, the app's first-launch runtime install must report installed before the prompt,
+    because it restarts MCP servers when the install finishes. The expected search is
+    approved with Allow once; no approval/config
+    state is seeded. UC skill downloads, connector
+    browser sign-in and built-in web search are outside this journey.
+    """
+    session = live_session
+    profile = configure_databricks_token_profile(session, workspace)
+    marker = fresh_id()
+    query = f"Databricks Unity Catalog documentation {fresh_id()}"
+    write_search_skill(session.home, query, marker)
+    use_managed_config_fixture(session, "managed_workspace_default")
+    session.run(
+        "configure",
+        "--agents",
+        "codex",
+        "--profile",
+        profile,
+        "--use-pat",
+        "--skip-upgrade",
+        timeout=240,
+    )
+    session.run("mcp", "add", "--agents", "codex", "--names", MCP_SERVICE, timeout=240)
+
+    with WindowsApp(session, CHATGPT_PACKAGE, CHATGPT_EXECUTABLE, "chatgpt") as app:
+        app.click("ControlType.RadioButton", "Engineering")
+        app.click("ControlType.Button", "Continue")
+        app.click("ControlType.Button", "Skip")
+        app.click("ControlType.Button", "Go to ChatGPT")
+        try:
+            app.mark_setup_phase("banner-wait-start")
+            if wait_for_windows_setup(app):
+                app.mark_setup_phase("setup-click-start")
+                app.click("ControlType.Button", "Continue")
+            deadline = time.monotonic() + 180
+            wait_for_windows_sandbox(app, timeout=max(0, deadline - time.monotonic()))
+            app.mark_setup_phase("sandbox-mode-observed")
+            app.wait_for_setup_restart(deadline)
+            app.wait_for_runtime_install(time.monotonic() + 120)
+            app.mark_setup_phase("first-interaction-start")
+            app.click("ControlType.Edit", None)
+            prompt = f"Use ${SKILL_NAME}. Follow its instructions and reply with only its completion token."
+            app.type_line(prompt, submit=False)
+            app.wait_for("ControlType.Edit", prompt)
+            finish_windows_readiness_check(app)
+            app.click("ControlType.Button", "Send")
+            wait_for_submitted_prompt(session, prompt)
+            wait_for_skill_answer(
+                app, query, marker, "ControlType.Text", "ControlType.Button", ANSWER_TIMEOUT
+            )
+        finally:
+            session.record("agent-sessions.json", agent_sessions(session, "codex"))
+        deadline = time.monotonic() + 60
+        while not completed_task_models(session, "codex", marker):
+            assert time.monotonic() < deadline, "The app never recorded the completed skill turn"
+            time.sleep(1)
+        assert_desktop_skill_mcp_session(session, query, marker, MANAGED_CODEX_MODEL)
