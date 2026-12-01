@@ -440,6 +440,22 @@ def test_isolated_sessions_share_npm_download_cache_without_inheriting_npm_setti
     assert env["HOME"] == str(tmp_path / "home")
 
 
+@pytest.mark.parametrize("caller", ["launch", "live", "managed"])
+def test_opencode_dependency_caches_save_only_from_trusted_main(caller):
+    source = {
+        "launch": _workflow("ci.yml"),
+        "live": LIVE_STEPS.read_text(),
+        "managed": _workflow("integration-advisory.yml").split("\n  managed-opencode:\n", 1)[1],
+    }[caller]
+    save = source.split("name: Save public OpenCode npm downloads\n", 1)[1]
+    condition = save.split("if: ", 1)[1].splitlines()[0]
+    assert "github.event_name == 'push'" in condition
+    assert "github.ref == 'refs/heads/main'" in condition
+    assert "||" not in condition
+    if caller != "launch":
+        assert "inputs.ref == ''" in condition
+
+
 def test_claude_launch_smoke_does_not_inherit_repo_instructions(tmp_path, monkeypatch):
     from tests import test_e2e
     from ucode.agents import claude

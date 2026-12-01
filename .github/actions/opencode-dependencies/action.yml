@@ -28,7 +28,7 @@ runs:
           exit 1
         }
         echo "NPM_CONFIG_CACHE=$RUNNER_TEMP/opencode-npm-cache" >> "$GITHUB_ENV"
-        echo "key=opencode-plugin-npm-v1-$RUNNER_OS-$RUNNER_ARCH-$OPENCODE_PLUGIN_VERSION" >> "$GITHUB_OUTPUT"
+        echo "key=opencode-plugin-npm-v2-$RUNNER_OS-$RUNNER_ARCH-$OPENCODE_PLUGIN_VERSION" >> "$GITHUB_OUTPUT"
     - name: Restore public OpenCode npm downloads
       id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

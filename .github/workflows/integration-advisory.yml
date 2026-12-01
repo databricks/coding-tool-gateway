@@ -468,7 +468,7 @@ jobs:
             ${{ runner.temp }}/ug-integration/wheels/
 
       - name: Save public OpenCode npm downloads
-        if: ${{ !cancelled() && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && !cancelled() && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/opencode-npm-cache/_cacache
