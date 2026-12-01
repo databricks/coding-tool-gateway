@@ -382,9 +382,9 @@ so layout and truncation follow Desktop's rendering.
 The plugin uses native stream and spawn extensions. Desktop draws only recorded
 messages: SDK notices and streamed thinking never render, and blocks a plugin adds land
 after the model's calls. Under server-side auto review, UG therefore changes only the
-Agent call's `description`, to `<task> · <model> · <reason>`, and keeps every other
+Agent call's `description`, to `<task> · <model>`, and keeps every other
 argument as streamed. On Desktop 7.37095.0 with embedded agent 2.1.331 (Apple Silicon)
-the agent header shows the selected model and reason live, and the relabelled call runs.
+the relabelled call runs. The header now shows the selected model without the routing reason.
 When disabled local fallback checks prevent changing streamed labels, routing continues
 with the original label. If the native tool call still carries that original label, UG
 requests a native SDK plugin notice and adds the CLI's launch receipt to the tool result,

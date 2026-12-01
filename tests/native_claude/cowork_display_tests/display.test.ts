@@ -70,7 +70,7 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
       const rewritten = ['no-streamed-input', 'host-no-spawn', 'notice-unavailable'].includes(mode) ? input : JSON.parse(chunks.filter(c => c.kind === 'input' && c.index === index).map(c => c.json).join(''));
       if (mode === 'server-review') {
         // Only the description changes, so the server-reviewed call otherwise runs as streamed.
-        expect(rewritten).toEqual({...input, description: `Read invoice · ${id === 'one' ? 'claude-haiku-5-5' : 'claude-sonnet-5-5'} · Clear target for ${id}.`});
+        expect(rewritten).toEqual({...input, description: `Read invoice · ${id === 'one' ? 'claude-haiku-5-5' : 'claude-sonnet-5-5'}`});
       } else if (early && mode !== 'unavailable') {
         expect(rewritten).toEqual({...input, description: `Smart Router · Selected: ${id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'} · Task: Read invoice.txt · Reason: Clear target for ${id}.`});
       } else {expect(rewritten).toEqual(input);}

@@ -4,6 +4,7 @@ Cowork native stream display has component coverage for independent child labels
 native SDK notice fallback from completed tool calls even without a spawn callback,
 local display traces despite unwritable plugin caches, unavailable notice hosts,
 permission-review guards, denied calls, failed selections and unchanged assignments.
+The server-review header expectation requires task and model only, with no routing reason.
 The macOS probe requires each recorded model and full reason in a native activity
 label, ignoring trailing punctuation that Desktop removes. This is additional to
 strict child-model, hidden-file and disabled-control assertions. Native display

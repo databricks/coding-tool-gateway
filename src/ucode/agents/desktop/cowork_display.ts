@@ -6,11 +6,9 @@ const clean = (value: string, limit: number): string => value
   .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit);
 const label = (decision: Decision): string =>
   `Smart Router · Selected: ${clean(decision.model, 240)} · Task: ${decision.title} · Reason: ${clean(decision.rationale, 1200) || 'No reason returned by router.'}`;
-// Desktop truncates its agent header, so the model leads and a reason repeating it is trimmed.
 const headerLabel = (original: string, decision: Decision): string => {
   const model = clean(decision.model.replace(/^system\.ai\./, ''), 80);
-  const reason = clean(decision.rationale, 300).replace(/^Selected [^.:\s]+[.:]\s*/, '');
-  return `${clean(original || 'Subagent task', 80)} · ${model} · ${reason || 'No reason returned by router.'}`;
+  return `${clean(original || 'Subagent task', 80)} · ${model}`;
 };
 
 type RoutingState = {
