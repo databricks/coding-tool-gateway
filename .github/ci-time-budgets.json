@@ -12,6 +12,11 @@
         "setup": 25,
         "run": 285,
         "total": 295
+      },
+      "Claude mod · 2.1.325": {
+        "setup": 25,
+        "run": 285,
+        "total": 295
       }
     },
     "e2e": {

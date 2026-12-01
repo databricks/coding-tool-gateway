@@ -3,4 +3,4 @@
 - kind: test bug
 - PR: #1809
 
-On the local namespace configuration, the root bind left `/dev` unusable and Python's router subprocess failed to initialize randomness. The sandbox now creates its own device directory.
+On the local namespace configuration, the root bind left `/dev` unusable and Python's router subprocess failed to initialize randomness. The sandbox now creates its own device directory and the CI prerequisite checks randomness.
