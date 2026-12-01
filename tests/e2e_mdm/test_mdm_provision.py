@@ -31,6 +31,9 @@ from .conftest import (
 PROMPT = "What is 6 times 7? Reply with only the number."
 # The final answer is a line of its own on stdout, allowing markdown around it.
 ANSWER = re.compile(r"(?m)^\W*42\W*$")
+# The managed catalog carries no opus-family entry, so Claude Code's own default is not
+# routable; launch on the entry the managed lanes pin (tests/integration's CLAUDE_TEST_MODEL).
+CLAUDE_MODEL = "system.ai.claude-haiku-4-5"
 # The CI workspace publishes an agent configuration, so root's configure is a managed run: it
 # rebuilds the machine-wide files from that configuration and leaves this marker.
 AGENTS_STATE = POLICY.parent / "agents-state.json"
@@ -47,7 +50,18 @@ USER_FILES = {
 }
 LAUNCH = {
     # JSON output keeps Claude's error text when a turn fails.
-    "claude": ["ug", "claude", "-p", PROMPT, "--max-turns", "1", "--output-format", "json"],
+    "claude": [
+        "ug",
+        "claude",
+        "--model",
+        CLAUDE_MODEL,
+        "-p",
+        PROMPT,
+        "--max-turns",
+        "1",
+        "--output-format",
+        "json",
+    ],
     "codex": ["ug", "codex", "exec", "--skip-git-repo-check", PROMPT],
 }
 # The aliases the macOS script adds to every user's shell startup files.
