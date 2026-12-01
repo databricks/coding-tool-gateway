@@ -73,7 +73,12 @@ export function createSubagentProgramStatus() {
       endedSession = undefined;
       lastSnapshot = '';
       await scan();
-      timer ??= current.every(scan);
+      try {
+        timer ??= current.every(scan);
+      } catch {
+        // Status reporting is optional. A failed timer must leave the caller
+        // free to restore labels, configure routing, and start Claude normally.
+      }
     }
   };
 

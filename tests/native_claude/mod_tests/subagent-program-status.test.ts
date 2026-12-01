@@ -1,5 +1,6 @@
 import type { AgentInfo, On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
+import { createSubagentProgramStatus } from '../hooks/subagent-program-status.ts';
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 const path = '/launch/subagents.json';
@@ -53,6 +54,27 @@ function engine(on: On, agents: AgentInfo[]) {
   on('session.end', ($, e) => ({ sessionId: e.sessionId }));
   return { clock, writes, env, state };
 }
+
+test('a failed status timer returns normally so its caller can finish session setup', async () => {
+  const status = createSubagentProgramStatus();
+  const snapshots: string[] = [];
+  await status.start({
+    path,
+    read: async () => ({ sessionId: 'session-1', agents: [] }),
+    write: async (_path, text) => { snapshots.push(text); },
+    every: () => { throw new Error('timer unavailable'); },
+  });
+  expect(snapshots.map(text => JSON.parse(text))).toEqual([{ sessionId: 'session-1', agents: [] }]);
+});
+
+test('a failed initial status write still forwards native session startup and recovers later', async ($, on) => {
+  const { state, writes, clock } = engine(on, []);
+  state.writeError = true;
+  expect(await $.session.start(start)).toEqual({ cwd: '/work' });
+  state.writeError = false;
+  await clock.advance(1000);
+  expect(writes).toEqual([{ sessionId: 'session-1', agents: [] }]);
+});
 
 test('delegated work remains active after the main turn ends, without drawing a footer', async ($, on) => {
   const agents: AgentInfo[] = [

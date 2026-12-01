@@ -16,6 +16,7 @@ Collection started 2026-11-21.
 
 | date | test | kind | PR | what changed |
 |---|---|---|---|---|
+| 2026-12-01 | Native subagent status timer failure | caught regression | #1924 | A failed status timer skipped label restoration and native session startup; status setup now fails independently. |
 | 2026-11-21 | `tests/test_smart_router_feedback.py::test_native_rejects_unbound_sessions` | test bug | #1823 | parametrize id built from `uuid4()` broke pytest-xdist collection; now a fixed id |
 | 2026-11-21 | `tests/test_tui_request_recorder.py::test_claude_protocol_projects_only_safe_response_metadata` | test bug | #1823 | gzip bytes embedded the current time in the test id; now `mtime=0` |
 | 2026-11-21 | `tests/test_configure_managed_writes.py` revert-output assertions | test bug | #1823 | asserted where an 80-column wrap fell inside a temp path; now whitespace-insensitive |
