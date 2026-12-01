@@ -183,6 +183,22 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
   };
 }
 
+async function feedbackSession($: any, on: On, clock?: Parameters<typeof autoSession>[3]) {
+  const session = autoSession($, on, AUTO_ALIAS, clock);
+  session.env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
+  await $.session.start(START);
+  try {
+    await $.session.append({
+      door:'prompt', origin:{kind:'person'}, uuid:'prior-task',
+      message:{type:'user', content:[{type:'text', text:'A task before changing the model'}]},
+    });
+  } catch (error) {
+    if (!String(error).includes(NO_TRANSCRIPT_SINK)) throw error;
+  }
+  await session.complete();
+  return session;
+}
+
 async function drawn(ui: any): Promise<string> {
   return JSON.stringify(await ui.drawn());
 }
@@ -575,18 +591,7 @@ for (const {name, result} of [{name:'unsupported', result:UNSUPPORTED}, {name:'f
     test(`${name} validation keeps pending manual-selection feedback open until ${action}`, {
       options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
     }, async ($, on) => {
-      const session = autoSession($, on, AUTO_ALIAS);
-      session.env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
-      await $.session.start(START);
-      try {
-        await $.session.append({
-          door:'prompt', origin:{kind:'person'}, uuid:'prior-task',
-          message:{type:'user', content:[{type:'text', text:'A task before changing the model'}]},
-        });
-      } catch (error) {
-        if (!String(error).includes(NO_TRANSCRIPT_SINK)) throw error;
-      }
-      await session.complete();
+      const session = await feedbackSession($, on);
       session.native.confirmModel = model => confirmModel($, model, false, {kind:'plugin', name:'ug-smart-router'});
       session.setSelected(MANUAL);
       await confirmModel($, MANUAL);
@@ -640,18 +645,7 @@ for (const phase of ['before restoration', 'before the form opens']) {
         await flush();
       },
     };
-    const session = autoSession($, on, AUTO_ALIAS, clock);
-    session.env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
-    await $.session.start(START);
-    try {
-      await $.session.append({
-        door:'prompt', origin:{kind:'person'}, uuid:'prior-task',
-        message:{type:'user', content:[{type:'text', text:'A task before changing the model'}]},
-      });
-    } catch (error) {
-      if (!String(error).includes(NO_TRANSCRIPT_SINK)) throw error;
-    }
-    await session.complete();
+    const session = await feedbackSession($, on, clock);
     let accept: () => void = () => {};
     const nativeAcceptance = new Promise<void>(resolve => { accept = resolve; });
     session.native.confirmModel = async model => {
@@ -688,6 +682,37 @@ for (const phase of ['before restoration', 'before the form opens']) {
     await form.unmount();
   });
 }
+
+test('a newer direct Auto chooser supersedes queued manual-selection feedback', {
+  options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
+}, async ($, on) => {
+  const session = await feedbackSession($, on);
+  session.native.confirmModel = model => confirmModel($, model, false, {kind:'plugin', name:'ug-smart-router'});
+  session.setSelected(MANUAL);
+  await confirmModel($, MANUAL);
+  await $.command.run({command:'auto', args:''});
+  await session.clock.advance(0);
+  await flush();
+  await session.clock.advance(0);
+  await flush();
+  expect(session.panes.has('auto-models')).toBe(true);
+  expect(session.panes.has('auto-main')).toBe(false);
+  expect(session.selected()).toBe(MANUAL);
+});
+
+test('restarting a session without turn completion does not defer an idle Auto fallback', {options:OPTIONS}, async ($, on) => {
+  on('session.end', () => ({sessionId:'auto-validation'}));
+  const session = autoSession($, on, AUTO_ALIAS);
+  await $.session.start(START);
+  await session.select(AUTO_ALIAS);
+  await $.session.end({reason:'clear'});
+  await $.session.start(START);
+  await session.publish(UNSUPPORTED);
+  await session.clock.advance(0);
+  await flush();
+  expect(session.selected()).toBe(MAIN);
+  expect(session.routed()).toBe(false);
+});
 
 for (const {name, result, warning} of [
   {name:'unsupported', result:UNSUPPORTED, warning:UNSUPPORTED_MODEL_LIST_WARNING},

@@ -592,6 +592,7 @@ export function register(on: On, options: PluginOptions): void {
   }
 
   on('session.start', async ($, e, next) => {
+    routingSync.turnActive = false;
     routedDisplays.records.clear();
     try {
       const session_id = await $.session.id();
@@ -638,6 +639,7 @@ export function register(on: On, options: PluginOptions): void {
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
     sessionActive = false;
     routingSync.sessionActive = false;
+    routingSync.turnActive = false;
     routingSync.selectionGeneration++;
     routingSync.fallback = undefined;
     routingSync.fallbackCommand = undefined;
@@ -903,6 +905,11 @@ export function register(on: On, options: PluginOptions): void {
       }
       reopenChooser = openChooser;
       if (e.command === 'auto') {
+        if (manualOffRequest) {
+          resetChooser();
+          await $.ui.close({id:'auto-main'}).catch(() => undefined);
+          if (routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
+        }
         if (pendingChooser) return {};
         clearAutoSave();
         await openChooser();
@@ -937,6 +944,7 @@ export function register(on: On, options: PluginOptions): void {
       if (internalCommand) return result;
       if (!e.args.trim() && typeof result.ref === 'number' && routingSync.verdict === 'failed'
         && (options.validateCommand as string[] | undefined)?.length) {
+        // Reserve the narrow-terminal seat for a later retry without showing a disabled chooser.
         await $.ui.open(AUTO_MODELS_PANE);
         await $.ui.close({id:AUTO_MODELS_PANE.id});
       }
