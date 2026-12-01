@@ -31,3 +31,4 @@ sw_vers > "$evidence/os.txt"
 uname -m >> "$evidence/os.txt"
 wait "$swift_pid"
 trap - EXIT
+/usr/bin/swiftc tests/integration/utils/macos_ax.swift -o "$RUNNER_TEMP/desktop-pointer"

@@ -200,7 +200,26 @@ end run"""
 
 def select_folder(desktop, task):
     click_first(desktop, ("Project or folder", "Work in a folder", "Choose a folder", "Add folder"))
-    picker = desktop.wait_for("Add folders to this session")
+    picker = desktop.wait_for(("Add folders to this session", "Add folder"))
+    if not matches_labels(picker, "Add folders to this session"):
+        desktop.save("folder-menu.json", picker)
+        result = process.run(
+            [
+                str(desktop.TEMP / "desktop-pointer"),
+                "click",
+                desktop.ui("pid").strip(),
+                "AXStaticText",
+                "Add folder",
+                "15",
+            ],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+        if result.returncode:
+            raise RuntimeError("Native folder menu click failed: " + result.stderr.strip())
+        picker = desktop.wait_for("Add folders to this session")
     desktop.save("folder-picker.json", picker)
     keyboard(desktop, "go-to-folder")
     desktop.wait_for(("Go to the folder:", "Go to Folder", "Go to folder:"))
