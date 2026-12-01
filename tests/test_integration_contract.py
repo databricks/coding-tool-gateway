@@ -4063,6 +4063,34 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     assert "/usr/sbin/spctl --assess" in desktop
 
 
+def test_macos_cowork_setup_reuses_pinned_tools_and_overlaps_swift_compilation():
+    job = _integration_jobs()["cowork-inference-macos"]
+    assert job.index("Restore pinned Node") < job.index("actions/setup-node@")
+    assert "node-22.19.0" in job
+    assert "pip install --disable-pip-version-check uv==0.13.5" in job
+    assert job.index("Restore verified Claude app") < job.index("Cache the pinned Claude app")
+    assert "steps.cowork-app-cache.outputs.cache-hit != 'true'" in job
+    assert job.index("Install and verify Claude Desktop") < job.index("Save verified Claude app")
+    app_save = job.split("      - name: Save verified Claude app\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "github.event_name == 'push'" in app_save
+    assert "github.ref == 'refs/heads/main'" in app_save
+    assert "inputs.ref == ''" in app_save
+    assert "env.CLAUDE_DESKTOP_MACOS_SHA256" in app_save
+    assert "hashFiles('scripts/cowork-inference/macos/install-desktop.sh')" in app_save
+    desktop = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-desktop.sh"
+    ).read_text()
+    assert desktop.index("/usr/bin/swiftc") < desktop.index("shasum -a 256 --check")
+    assert 'wait "$swift_pid"' in desktop
+    dependencies = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-dependencies.sh"
+    ).read_text()
+    assert "--require-hashes" in dependencies
+    assert "pip install --disable-pip-version-check uv==0.13.5" not in dependencies
+
+
 @pytest.mark.parametrize(
     "name",
     [
