@@ -22,14 +22,12 @@ const AUTO = {
     { model: OTHER, label: 'Haiku 4.5', autoModel: OTHER_ALIAS },
   ],
 };
-const RECIPE = 'task_v3';
 const OPTIONS = {
   ENABLE_SMART_ROUTING_V2: '0',
   ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
   ENABLE_SMART_ROUTER_ORCHESTRATOR: '0',
   ENABLE_SMART_ROUTER_AUTO_MODE: '1',
   autoPicker: JSON.stringify(AUTO),
-  recipe: RECIPE,
   unset: [],
 };
 const START = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
@@ -41,6 +39,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
   const store: Record<string, unknown> = saved ? { [AUTO.storeKey]: saved } : {};
   const commands: { command: string; args: string }[] = [];
   const env: Record<string, string | undefined> = {
+    UCODE_AGENT_LABELS_DIR: '/plugin-data',
     ENABLE_SMART_ROUTING_V2: '0',
     ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
     ENABLE_SMART_ROUTER_ORCHESTRATOR: '0',
@@ -71,6 +70,8 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     value: { modelOverrides: { [DEFAULT_ALIAS]: MAIN, [OTHER_ALIAS]: OTHER } },
   }));
   on('store.get', ($, e) => ({ value: store[e.key] }));
+  on('session.id', () => ({ value: 'auto-static-session' }));
+  on('fs.exists', () => ({ value: false }));
   on('store.set', ($, e) => {
     chooser.beforeStore?.();
     store[e.key] = e.value;
@@ -386,6 +387,19 @@ test('each /model auto main-model save updates the hint without logging', { opti
     expect(sent).toEqual([model, model]);
     expect(session.store[AUTO.storeKey]).toBe(model);
   }
+});
+
+test('saving a main model in /model auto after a failed check reruns it', {
+  options: { ...OPTIONS, startupValidation: '1', validateCommand: ['/bin/ug', 'validate'] },
+}, async ($, on) => {
+  const session = staticCatalogSession($, on, DEFAULT_ALIAS);
+  await $.session.start(START);
+  // The result file never reports, so the startup check times out as failed.
+  await session.clock.advance(11000);
+  expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  await $.command.run({ command: 'model', args: 'auto' });
+  await session.choose(MAIN);
+  expect(session.runs.filter(argv => argv[1] === 'validate')).toHaveLength(1);
 });
 
 test('ending a session dismisses the chooser and keeps the model for the next launch', {options:OPTIONS}, async ($, on) => {

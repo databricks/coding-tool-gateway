@@ -61,6 +61,9 @@ def _machine(monkeypatch, tmp_path):
     monkeypatch.setattr(claude, "managed_settings_path", lambda: tmp_path / "claude" / "ms.json")
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: tmp_path / "claude" / "ms.json")
     monkeypatch.setattr(
+        claude, "claude_header_mod_root", lambda: tmp_path / "claude" / "ucode-plugins"
+    )
+    monkeypatch.setattr(
         managed_files_mod, "CODEX_SYSTEM_REQUIREMENTS_PATH", tmp_path / "codex" / "req.toml"
     )
     monkeypatch.setattr(
@@ -210,6 +213,50 @@ class TestClaudeFile:
         assert doc["availableModels"] == ["a"]
         assert doc["otelHeadersHelper"] == "/opt/mine.sh"
         assert doc["env"]["ANTHROPIC_MODEL"] == "pinned"
+
+    @pytest.mark.parametrize("routing", [False, True], ids=["routing-off", "routing-on"])
+    def test_managed_recipe_mod_install_and_revert_order(self, routing):
+        manifest = _manifest(_raw_config(claude_config={"smart_routing": {"enabled": routing}}))
+        [plan] = machine.plan_agents(manifest, WS, ["claude"], {}, None)
+        root = claude.claude_header_mod_root()
+        settings = claude.managed_settings_path()
+        doc = json.loads(plan.files[settings])
+        assert doc["extraKnownMarketplaces"]["ucode-managed"] == {
+            "source": {"source": "directory", "path": str(root)}
+        }
+        assert doc["enabledPlugins"][claude.CLAUDE_ROUTER_MOD_ID] is True
+        assert doc["prependPlugins"] == [claude.CLAUDE_ROUTER_MOD_ID, "sec-default@builtin"]
+        assert claude.CLAUDE_HEADER_MOD_ID not in doc["enabledPlugins"]
+        mod_files = list(claude.managed_mod_files(root))
+        assert set(mod_files).issubset(plan.files)
+        assert list(plan.files).index(mod_files[0]) < list(plan.files).index(settings)
+        recorded = machine._written_paths(plan)
+        assert recorded.index(settings) < min(recorded.index(path) for path in mod_files)
+
+    def test_an_admin_prepend_list_keeps_its_entries_the_guard_and_no_duplicates(self):
+        """The recipe mod joins an administrator's `prependPlugins` without displacing it, and a
+        set list still names the built-in guard, which an admin's list may omit."""
+        cases = (
+            # The admin's entries stay ahead of ug's, and the guard ug adds is no duplicate.
+            (
+                ["acme-guard@acme"],
+                ["acme-guard@acme", claude.CLAUDE_ROUTER_MOD_ID, "sec-default@builtin"],
+            ),
+            (
+                ["sec-default@builtin", "acme-guard@acme"],
+                ["sec-default@builtin", "acme-guard@acme", claude.CLAUDE_ROUTER_MOD_ID],
+            ),
+        )
+        for admin_list, expected in cases:
+            manifest = _manifest(
+                _raw_config(
+                    claude_config={
+                        "claude_code": {"managed_settings": {"prependPlugins": admin_list}}
+                    }
+                )
+            )
+            doc = machine.build_claude(manifest, WS).doc
+            assert doc["prependPlugins"] == expected
 
     def test_every_option_stays_inside_the_ownership_table(self):
         """Coverage: with every UG feature on, compose accepts all of UG's keys."""
@@ -920,6 +967,71 @@ class TestGlobalCli:
         result = _configure("--agents", "claude", "--profile", "ADMIN")
         assert result.exit_code == 0, result.output
         assert seen == [("ADMIN", "token")]
+
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [(["--mdm"], "Linux"), ([], None), (["--mdm", "--dry-run"], "Mac")],
+        ids=["mdm", "without_mdm_clears", "dry_run_keeps"],
+    )
+    def test_the_managed_run_saves_the_mdm_mark(
+        self, monkeypatch, writes, global_cli, args, expected
+    ):
+        raw = _raw_config(claude_config={})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(managed_config_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        policy = managed_config_mod.MANAGED_CONFIG_PATH
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text(json.dumps({"workspace": WS, "mdm_os": "Mac"}))
+        result = _configure("--agents", "claude", *args)
+        assert result.exit_code == 0, result.output
+        assert json.loads(policy.read_text()).get("mdm_os") == expected
+
+    def test_sign_in_and_fetch_carry_the_mdm_mark(self, monkeypatch, writes, global_cli):
+        import os
+
+        raw = _raw_config(claude_config={})
+        seen: list = []
+
+        def token(host, profile):
+            seen.append(("sign in", os.environ.get("MDM_OS")))
+            return "token"
+
+        def fetch(host, token):
+            seen.append(("fetch", os.environ.get("MDM_OS")))
+            return raw, None
+
+        monkeypatch.setattr(machine, "get_databricks_token", token)
+        monkeypatch.setattr(machine, "get_managed_config", fetch)
+        monkeypatch.setattr(managed_config_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        result = _configure("--agents", "claude", "--mdm")
+        assert result.exit_code == 0, result.output
+        assert seen[:2] == [("sign in", "Linux"), ("fetch", "Linux")]
+
+    def test_per_user_agents_only_still_save_the_mdm_mark(self, monkeypatch, writes, global_cli):
+        raw = _raw_config(claude_config={})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(managed_config_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        result = _configure("--agent", "copilot", "--mdm")
+        assert result.exit_code == 0, result.output
+        policy = managed_config_mod.MANAGED_CONFIG_PATH
+        assert json.loads(policy.read_text()).get("mdm_os") == "Linux"
+
+    def test_launches_export_the_mdm_mark_after_a_managed_run(self, monkeypatch):
+        import os
+
+        monkeypatch.setattr(managed_files_mod, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(managed_config_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        monkeypatch.delenv("MDM_OS", raising=False)
+        assert managed_files_mod.managed_settings_skipped()
+        policy = managed_config_mod.MANAGED_CONFIG_PATH
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text(json.dumps({"workspace": WS, "mdm_os": "Linux"}))
+        restore = managed_config_mod.export_mdm_os()
+        try:
+            assert os.environ["MDM_OS"] == "Linux"
+        finally:
+            restore()
 
     @pytest.mark.parametrize("dry_run", [False, True])
     def test_dropping_claude_removes_desktop_mdm(self, monkeypatch, writes, global_cli, dry_run):

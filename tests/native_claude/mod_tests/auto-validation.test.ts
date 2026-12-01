@@ -1,0 +1,264 @@
+import type { On } from 'claude-code';
+import { expect, mock, test } from 'claude-code/testing';
+import {
+  LOGS_DETAILS_HINT, UNSUPPORTED_MODEL_LIST_WARNING, UNSUPPORTED_ROUTER_STATE, VALIDATION_FAILED_WARNING,
+  VALIDATION_TIMED_OUT_REASON,
+} from '../hooks/constants.ts';
+
+// Auto routes until the route validation rejects or fails, keeps the verdict for later Auto
+// picks, and reruns a failed check when the person chooses Auto again.
+const MAIN = 'system.ai.claude-sonnet-5';
+const MANUAL = 'system.ai.claude-opus-5';
+const AUTO_ALIAS = 'ug-auto-111111111111-claude-sonnet-5';
+const AUTO = {
+  model: AUTO_ALIAS, mainModel: MAIN, storeKey: 'main-model', description: 'Smart routed',
+  models: [{ model: MAIN, label: 'Sonnet 5', autoModel: AUTO_ALIAS }],
+};
+const VALIDATE = ['/bin/ug', 'validate'];
+const FLAGS = {
+  ENABLE_SMART_ROUTING_V2: '0',
+  ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
+  ENABLE_SMART_ROUTER_ORCHESTRATOR: '0',
+  ENABLE_SMART_ROUTER_AUTO_MODE: '1',
+};
+const OPTIONS = {
+  ...FLAGS,
+  autoPicker: JSON.stringify(AUTO),
+  startupValidation: '1',
+  validateCommand: VALIDATE,
+  logsCommand: ['/bin/ug', 'smart-router-logs'],
+  unset: [],
+};
+const ROUTE_LISTS = { eligible_route_options: [], ineligible_route_options: [], available_route_options: [], validation_ms: 300 };
+const SUPPORTED = { routing_disabled: false };
+const UNSUPPORTED = { routing_disabled: true, routing_unsupported_reason: 'insufficient_eligible_options', ...ROUTE_LISTS };
+const FAILED = {
+  routing_disabled: true, validation_failed: true, validation_failure_reason: 'Smart Router returned an error (HTTP 503)', ...ROUTE_LISTS,
+};
+const RESULT_PATH = '/session/env.validation.json';
+const BAND = 'unity gateway smart router';
+const REENABLE = "Reenable with Auto in '/model'";
+const OFF_HINT = 'smart router OFF';
+// Claude 2.1.290 has no transcript sink, but it still runs the hook up to next(e).
+const NO_TRANSCRIPT_SINK = 'no implementation for session.append';
+const START = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
+const ABOVE_PROMPT = { plugin: 'ug-smart-router', component: 'AbovePrompt', surface: 'terminal', props: {} } as const;
+
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+// The engine beneath the mod. Python's result file stays pending until `publish`, and the
+// toggle validator answers `validator.stdout` once `validator.gate` resolves.
+function autoSession($: any, on: On, initial: string) {
+  let selected = initial;
+  const env: Record<string, string | undefined> = {
+    ...FLAGS,
+    UCODE_SMART_ROUTER_PYTHON: '/ug/python',
+    UCODE_SESSION_ENV_FILE: '/session/env.json',
+  };
+  const files: Record<string, string | undefined> = { '/session/env.json': '{}' };
+  const validator: { stdout: string; runs: number; gate?: Promise<void> } = { stdout: JSON.stringify(SUPPORTED), runs: 0 };
+  const recorded: unknown[] = [];
+  const tails: unknown[] = [];
+  on('env.get', ($, e) => ({ value: env[e.name] }));
+  on('env.set', ($, e) => {
+    env[e.name] = e.value;
+    return { value: undefined };
+  });
+  on('session.model', () => ({ value: selected }));
+  on('session.id', () => ({ value: 'auto-validation' }));
+  on('session.usage', () => ({ value: { context: { window: 200000, tokens: 0 } } }));
+  on('settings.read', () => ({ value: { modelOverrides: { [AUTO_ALIAS]: MAIN } } }));
+  on('store.get', () => ({ value: undefined }));
+  on('fs.exists', () => ({ value: false }));
+  on('fs.read', ($, e) => {
+    const value = files[e.path];
+    if (value === undefined) throw new Error('pending');
+    return { value };
+  });
+  on('process.run', async ($, e) => {
+    if (e.argv[1] === VALIDATE[1]) {
+      validator.runs++;
+      await validator.gate;
+      return { value: { exitCode: 0, stderr: '', stdout: validator.stdout } };
+    }
+    if (e.argv[1] === 'smart-router-logs') {
+      const source = e.argv.at(-1);
+      recorded.push(source === '-' ? JSON.parse(e.init?.stdin ?? 'null') : source);
+    }
+    return { value: { exitCode: 0, stderr: '', stdout: '' } };
+  });
+  on('command.register', () => ({ value: undefined }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('ui.close', () => ({ value: undefined }));
+  on('agent.list', () => ({ value: [] }));
+  on('session.start', () => ({ cwd: '/work' }));
+  on('turn.step', async function* ($, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null };
+  });
+  on('ui.render', { component: 'AbovePrompt' }, ($, e) => $.ui.resolve(e).Text({ children: ['host content'] }));
+  on('ui.render', { component: 'PromptHint' }, ($, e) => {
+    tails.push(e.props.tail);
+    return $.ui.resolve(e).Text({ children: ['hint'] });
+  });
+  const clock = mock.clock(on);
+  return {
+    env, files, validator, recorded, clock,
+    routed: () => env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '1',
+    // A native model switch reaches the mod at the next main-agent step.
+    async select(model: string) {
+      selected = model;
+      const stream = $.turn.step({ turnId: 'turn', index: 0, messageCount: 1, model });
+      for (let item = await stream.next(); !item.done; item = await stream.next()) {}
+      await flush();
+    },
+    async publish(result: object) {
+      files[RESULT_PATH] = JSON.stringify(result);
+      await clock.advance(100);
+      await flush();
+    },
+    async hint() {
+      tails.length = 0;
+      await $.ui.mount({ ...ABOVE_PROMPT, component: 'PromptHint', props: { tail: '' } });
+      return tails.at(-1);
+    },
+  };
+}
+
+async function drawn(ui: any): Promise<string> {
+  return JSON.stringify(await ui.drawn());
+}
+
+async function expectState(ui: any, session: ReturnType<typeof autoSession>, warning: string | undefined, routed: boolean) {
+  const shown = await drawn(ui);
+  expect(shown).toContain(BAND);
+  for (const text of [UNSUPPORTED_MODEL_LIST_WARNING, VALIDATION_FAILED_WARNING]) {
+    if (text === warning) expect(shown).toContain(`${warning} ${LOGS_DETAILS_HINT}`);
+    else expect(shown).not.toContain(text);
+  }
+  expect(session.routed()).toBe(routed);
+  return shown;
+}
+
+const TIMED_OUT_ROW = expect.objectContaining({
+  routing_disabled: true, validation_failed: true, validation_failure_reason: VALIDATION_TIMED_OUT_REASON,
+});
+
+for (const { name, result, warning, recorded } of [
+  { name: 'a supported list keeps routing on', result: SUPPORTED, warning: undefined, recorded: [] },
+  { name: 'an unsupported list turns routing off and warns', result: UNSUPPORTED, warning: UNSUPPORTED_MODEL_LIST_WARNING, recorded: [RESULT_PATH] },
+  { name: 'a failed check turns routing off and warns', result: FAILED, warning: VALIDATION_FAILED_WARNING, recorded: [RESULT_PATH] },
+  { name: 'no result after 11 seconds fails closed', result: undefined, warning: VALIDATION_FAILED_WARNING, recorded: [TIMED_OUT_ROW] },
+]) {
+  test(`starting on Auto, ${name}`, { options: OPTIONS }, async ($, on) => {
+    const session = autoSession($, on, AUTO_ALIAS);
+    const ui = await $.ui.mount(ABOVE_PROMPT);
+    await $.session.start(START);
+    // Routing is on and the band stays held until the check settles.
+    expect(session.routed()).toBe(true);
+    expect(await drawn(ui)).not.toContain(BAND);
+
+    if (result) await session.publish(result);
+    else {
+      await session.clock.advance(11000);
+      await flush();
+    }
+    await expectState(ui, session, warning, !warning);
+    expect(await session.hint()).toBe(`Auto (Sonnet 5) · smart router ${warning ? UNSUPPORTED_ROUTER_STATE : 'ON'}`);
+    expect(session.recorded).toEqual(recorded);
+
+    // Each main-agent step resyncs Auto; it must not turn a disabled list back on.
+    await session.select(AUTO_ALIAS);
+    expect(session.routed()).toBe(!warning);
+    expect(session.validator.runs).toBe(0);
+    await ui.unmount();
+  });
+}
+
+// Off Auto, the band never warns; it offers Auto again unless the list is unsupported.
+for (const { name, initial, result, reenable } of [
+  { name: 'starting on a manual model keeps a failed check quiet', initial: MANUAL, result: FAILED, reenable: true },
+  { name: 'switching off Auto after an unsupported list shows a plain OFF', initial: AUTO_ALIAS, result: UNSUPPORTED, reenable: false },
+]) {
+  test(name, { options: OPTIONS }, async ($, on) => {
+    const session = autoSession($, on, initial);
+    const ui = await $.ui.mount(ABOVE_PROMPT);
+    await $.session.start(START);
+    await session.publish(result);
+    if (initial !== MANUAL) await session.select(MANUAL);
+    const shown = await expectState(ui, session, undefined, false);
+    if (reenable) expect(shown).toContain(REENABLE);
+    else expect(shown).not.toContain(REENABLE);
+    expect(await session.hint()).toBe(OFF_HINT);
+    expect(session.recorded).toEqual([RESULT_PATH]);
+    expect(session.validator.runs).toBe(0);
+    await ui.unmount();
+  });
+}
+
+// A later Auto pick reuses the startup verdict, or follows it when it is still pending.
+for (const { name, result, pending, warning } of [
+  { name: 'a supported verdict routes at once', result: SUPPORTED, pending: false, warning: undefined },
+  { name: 'an unsupported verdict warns at once', result: UNSUPPORTED, pending: false, warning: UNSUPPORTED_MODEL_LIST_WARNING },
+  { name: 'a pending check routes until it fails', result: FAILED, pending: true, warning: VALIDATION_FAILED_WARNING },
+]) {
+  test(`choosing Auto later, ${name}`, { options: OPTIONS }, async ($, on) => {
+    const session = autoSession($, on, MANUAL);
+    const ui = await $.ui.mount(ABOVE_PROMPT);
+    await $.session.start(START);
+    if (!pending) await session.publish(result);
+    await session.select(AUTO_ALIAS);
+    if (pending) {
+      expect(session.routed()).toBe(true);
+      await session.publish(result);
+    }
+    await expectState(ui, session, warning, !warning);
+    expect(session.validator.runs).toBe(0);
+    await ui.unmount();
+  });
+}
+
+for (const { name, validateCommand } of [
+  { name: 'routes while the rerun is pending, then warns when it fails', validateCommand: VALIDATE },
+  { name: 'stays off without a validate command', validateCommand: undefined },
+]) {
+  test(`choosing Auto after a failed check ${name}`, { options: { ...OPTIONS, validateCommand } }, async ($, on) => {
+    const session = autoSession($, on, MANUAL);
+    const ui = await $.ui.mount(ABOVE_PROMPT);
+    await $.session.start(START);
+    await session.publish(FAILED);
+    let release = () => {};
+    session.validator.gate = new Promise((resolve) => { release = resolve; });
+    session.validator.stdout = JSON.stringify(FAILED);
+
+    await session.select(AUTO_ALIAS);
+    if (validateCommand) {
+      expect(session.validator.runs).toBe(1);
+      expect(session.routed()).toBe(true);
+      expect(await drawn(ui)).not.toContain(BAND);
+      release();
+      await flush();
+    }
+    await expectState(ui, session, validateCommand ? VALIDATION_FAILED_WARNING : undefined, false);
+    expect(session.recorded).toEqual(validateCommand ? [RESULT_PATH, FAILED] : [RESULT_PATH]);
+    await ui.unmount();
+  });
+}
+
+test('reselecting Auto while it is selected retries a failed check', { options: OPTIONS }, async ($, on) => {
+  const session = autoSession($, on, AUTO_ALIAS);
+  await $.session.start(START);
+  await session.publish(FAILED);
+  try {
+    await $.session.append({
+      door: 'command', origin: { kind: 'engine' }, uuid: 'kept',
+      message: { type: 'system', content: [{ type: 'text', text: `<local-command-stdout>Kept model as \`${AUTO_ALIAS}\`</local-command-stdout>` }] },
+    });
+  } catch (error) {
+    if (!String(error).includes(NO_TRANSCRIPT_SINK)) throw error;
+  }
+  await flush();
+  expect(session.validator.runs).toBe(1);
+  expect(session.routed()).toBe(true);
+});

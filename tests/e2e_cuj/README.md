@@ -141,11 +141,11 @@ echoes that target ID as the display name. Actual and expected profile JSON are 
 Both also require the personal profile's bytes to survive and metadata to retain its entry.
 They do not launch Desktop or execute the credential helper.
 
-CUJ3's existing Claude picker journey also configures beside a personal Desktop profile and checks
-every profile/metadata byte after its existing configure call. Its scoped
-aliases use names such as `ug_e2e.models.claude_haiku`, which Desktop's Claude-family filter does
-not accept, so existing files must remain unchanged and UG must not save selection state.
-Successful Desktop profiles remain covered by CUJ1/CUJ2. No extra CUJ test or configure is added.
+CUJ3's existing Claude picker journey also configures beside a personal Desktop profile and
+compares the complete generated profile and metadata after configure. It checks scoped custom
+service IDs, including `ug_e2e.models.claude_haiku` and gateway aliases, with full entity names
+as labels and the existing MCP registrations. The personal profile is preserved. Desktop
+validates custom service names itself; these checks do not launch its native GUI.
 
 CUJ2's Claude and Codex MPS inference cases ask for a short greeting. Each requires a completed
 native parent turn matching that prompt, a nonempty answer, the expected provider/model and
@@ -165,8 +165,10 @@ A separate CUJ2 Claude TUI case checks default Model Provider Service support wi
 first-prompt/subagent routing preset. It checks the managed MPS header and paired HTTP 200 on
 both route-selection requests, plus completed parent and child turns.
 
-CUJ2's OpenAI MPS, `ug_e2e.providers.openai`, must expose only `gpt-6-luna`, with both
-Responses and Chat Completions native APIs; its workspace's Codex default must match.
+CUJ2's OpenAI MPS, `ug_e2e.providers.openai`, must expose `gpt-6-luna`, with every target on both
+Responses and Chat Completions native APIs; its workspace's Codex default must match. CUJ2 and
+CUJ7 accept extra targets on both shared provider services; CUJ9 accepts them too and expects
+Copilot's `ug_e2e.providers.openai.*` source to list every live OpenAI target.
 CUJ1 and CUJ6 use `system.ai.gpt-6-luna` for the Codex Luna selection. Provision the CUJ1
 and CUJ6 phase A model lists, plus the CUJ6 phase C model list and default, before running
 these cases. Tests only validate the published fixtures; they never update them.
@@ -188,6 +190,11 @@ cannot fail unrelated assertions: one first-prompt-then-explicit-subagent journe
 band/hint row/toggle journey per preset (6 cases, which needs no delegation or background-task
 wait).
 The CUJ derives routing and orchestration assertions from each agent's resolved preset flags.
+Its Codex Auto case uses the shared `subagent_auto_v0` selector, checks Auto above
+the regular models in one native picker, chooses an alternate main model by its display
+name and one of its supported reasoning efforts, and requires a completed file task
+with paired gateway inference on that model and effort and no first-prompt routing request.
+It then switches to a manual model and back to Auto, requiring both choosers to reopen.
 An additional Claude-only selector journey overrides the version with
 `subagent_auto_v0_claude_only`, checks startup Auto with the managed default model,
 selects a regular model and verifies the band and footer show OFF, then returns
@@ -197,7 +204,9 @@ the prompt hint without adding a transcript notice. The managed replacement
 picker contains one Auto row; only regular model rows supply alternate inference targets.
 The journey completes a real main-model file task with paired gateway request/response
 evidence, dismisses a pending choice with Escape, and reopens on the saved model.
-Saving that same model skips the cache warning. After restart, it serves a second file task.
+Saving that same model skips the cache warning. Before the restart, the session has sent exactly
+one routes:validate request (HTTP 200, `is_supported: true`), so returning to Auto reused that
+result. After restart, it serves a second file task.
 Managed settings stay byte-identical across model selections. Launch may retarget only
 the gateway URL and auth helper host to the recording proxy; all other configured settings
 must remain identical. The existing main/subagent journey also includes Auto
@@ -258,7 +267,9 @@ waits for that exact notice to render stably, presses Enter (continue), and obse
 before continuing. Later occurrences are handled the same way; any other dialog still fails.
 After verifying the delegated task, Claude sessions also wait in the native `/tasks` view
 until no background work remains, including a child resumed after its initial answer.
-Only then does the test close the task view and submit `/exit`.
+Each Claude preset then opens `/smart-router logs`, requires a nonzero session routing
+count, closes the pane, and submits `/exit`. This includes presets that hide inline
+subagent model details; the live log-pane checks have not been run locally.
 These Claude launches pass `--disallowedTools ScheduleWakeup,CronCreate`: a reminder the model
 schedules to check on its subagent would outlive the finished child and hold `/exit` open.
 Each preset also runs public `ug revert` in cleanup, including after a failed assertion, so
