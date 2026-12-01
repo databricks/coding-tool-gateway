@@ -27,6 +27,11 @@ rejects native false passes from silent model fallback, missing/failed child rea
 incorrect child/parent answers, parent reads, mismatched assignments and absent decisions.
 File-read and exact child-answer evidence must belong to the same child, matched to a
 routing decision when enabled. Extra planning children cannot supply unrelated proof.
+Explicitly failed or incomplete extra attempts do not invalidate a completed routed
+reader; missing outcomes, invalid decisions and completed-child model mismatches still fail.
+Pending-session checks retain child transcripts and history for timeout capture. macOS
+component checks cover partial/BOM transcripts and preservation of the original task error.
+Windows model-label matching and ambiguity cases run in the existing PowerShell preparation check.
 These component tests do not establish native execution.
 Windows Desktop and the macOS hosted-model file leg run one routing-on then routing-off
 journey with hidden-file tasks requiring actual classifier decisions, completed child Read

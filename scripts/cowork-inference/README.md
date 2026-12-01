@@ -141,14 +141,20 @@ Sonnet 4.6 as the parent through the native model picker and toggle routing thro
 installed `ug cowork-smart-routing` commands. Each phase restarts Desktop and retains
 its own evidence directory; this journey does not test toggling within a running session.
 
-Each task delegates a hidden-file read. Enabled evidence must correlate every
-classifier decision's assignment digest and tool-use ID with a completed native
-receipt and the selected child model. The parent stays unchanged and returns the
+Each task delegates a hidden-file read. Enabled evidence checks every classifier
+decision's assignment digest, tool-use ID and offered model. Decisions for explicitly
+failed or incomplete attempts remain diagnostic evidence; completed decisions must
+match a native receipt and the selected child model. A missing native outcome still fails.
+The parent stays unchanged and returns the
 exact hidden value. A routed child must both successfully Read `input.txt` and return
 its exact contents in its completed final answer. A parent Read of that file fails.
 Disabled evidence requires the same completed file task with no routing decisions or
 UG routing roles in either the call or native receipt. Native recovery can create additional children; no exact call count
 is assumed. Artifacts retain parent/child transcripts and routing history.
+Pending results retain child transcript paths and routing history so timeouts still
+capture useful evidence. macOS activity capture tolerates partial transcript lines
+and preserves the original task error if diagnostic collection fails. Windows checks
+model-label ambiguity using the same matching rule as the picker.
 
 The macOS driver chooses an exact matching recent-folder path through the visible
 UI when available; otherwise it uses the native picker. Both paths retain the
