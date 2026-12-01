@@ -171,8 +171,8 @@ def test_public_picker_exports_preserve_identity_and_parameters():
         == signature(interactive_picker.scrolling_checkbox).parameters
     )
 
-    namespace = {}
-    exec("from ucode.ui import *", namespace)
+    # What `from ucode.ui import *` binds: every `__all__` name, resolved through the lazy module.
+    namespace = {name: getattr(ui, name) for name in ui.__all__}
     assert namespace["StreamingInquirerControl"] is interactive_picker.StreamingInquirerControl
     assert namespace["merge_new_choices"] is interactive_picker.merge_new_choices
     for name in ("Window", "Dimension", "InquirerControl"):
@@ -191,8 +191,8 @@ def test_public_progress_exports_preserve_identity():
     from ucode import ui
     from ucode.ui import BarColumn, MofNCompleteColumn, Progress, TextColumn
 
-    namespace = {}
-    exec("from ucode.ui import *", namespace)
+    # What `from ucode.ui import *` binds: every `__all__` name, resolved through the lazy module.
+    namespace = {name: getattr(ui, name) for name in ui.__all__}
     for exported in (BarColumn, MofNCompleteColumn, Progress, TextColumn):
         assert exported is getattr(progress, exported.__name__)
         assert exported is getattr(ui, exported.__name__)
