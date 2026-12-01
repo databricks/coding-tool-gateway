@@ -553,11 +553,23 @@ jobs:
           test -f "$RUNNER_TEMP/.bin/databricks.exe"
           cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"
       - name: Install the shard's agent CLI
+        id: agent-cli
         if: ${{ matrix.package != '' }}
         run: |
           npm install -g "$AGENT_PACKAGE"
           agent_executable="$(command -v "$AGENT_BINARY")"
-          "$agent_executable" --version
+          version=$("$agent_executable" --version)
+          printf '%s\n' "$version"
+          if [ "$AGENT_BINARY" = opencode ]; then
+            printf 'opencode-version=%s\n' "${version//$'\r'/}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Prepare OpenCode plugin dependencies
+        if: ${{ matrix.group == 'opencode' }}
+        id: opencode-dependencies
+        continue-on-error: true
+        uses: ./.github/actions/opencode-dependencies
+        with:
+          version: ${{ steps.agent-cli.outputs.opencode-version }}
       - name: Install ug and test dependencies
         run: |
           uv lock
@@ -570,7 +582,12 @@ jobs:
       # net for any code path we may have missed.
       # Rerun a case once only for live-service timeouts and transient upstream errors;
       # every other failure fails on the first attempt. `-rfER` lists reruns in the summary.
-      - run: |
+      - env:
+          UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+        run: |
+          if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
+            export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
+          fi
           selection=(tests/test_e2e.py)
           if [ -n "$TEST_TARGET" ]; then selection=($TEST_TARGET); elif [ -n "$TEST_KEYWORD" ]; then selection+=(-k "$TEST_KEYWORD"); fi
           UG_E2E_SHARD_REPORT="$RUNNER_TEMP/e2e-shard-report.json" \
@@ -601,6 +618,12 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/e2e-shard-report.json
+      - name: Save public OpenCode npm downloads
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled() && matrix.group == 'opencode' && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/opencode-npm-cache/_cacache
+          key: ${{ steps.opencode-dependencies.outputs.key }}
       - *budget-check
 
   e2e:

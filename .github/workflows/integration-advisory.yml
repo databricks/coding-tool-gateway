@@ -448,9 +448,18 @@ jobs:
       - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
         with:
           version: 1.17.0
+      - *live-steps-checkout
+      - name: Prepare OpenCode plugin dependencies
+        id: opencode-dependencies
+        continue-on-error: true
+        uses: ./.ug-ci-trusted/.github/actions/opencode-dependencies
+        with:
+          version: ${{ env.OPENCODE_VERSION }}
       - *budget-setup-done
       - name: Run the self-managed OpenCode journey against the managed workspace
         shell: bash
+        env:
+          UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
         run: |
           # Bare `ug configure` applies the admin's Claude/Codex agents, and the journey launches
           # OpenCode, so all three CLIs must be installed.
@@ -476,4 +485,10 @@ jobs:
             ${{ runner.temp }}/ug-integration/artifacts/
             ${{ runner.temp }}/ug-integration/wheels/
 
+      - name: Save public OpenCode npm downloads
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && !cancelled() && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/opencode-npm-cache/_cacache
+          key: ${{ steps.opencode-dependencies.outputs.key }}
       - *budget-check

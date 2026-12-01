@@ -1912,6 +1912,16 @@ inspection; remove that run directory when finished. Agent versions are checked
 before and after the suite so an automatic upgrade cannot silently change the
 combination being tested. Model requests and subprocesses have deadlines, and
 the process group is cleaned up after each command.
+CI passes `UG_INTEGRATION_NPM_CACHE` only to test execution; isolated native sessions map
+it to `NPM_CONFIG_CACHE`. Agent installers keep their ordinary npm cache, and the internal
+hint, npm auth and user-config settings are not forwarded to native agents.
+Cache preparation is optional; native dependency checks and all tests remain mandatory.
+The OpenCode setup action primes `@opencode-ai/plugin` at the exact CLI version and keys
+`_cacache` by version, OS and architecture. PRs restore only; trusted main pushes save it
+after native execution, before budget checks, so a budget failure cannot prevent the first
+trusted main run from populating that version key.
+Native config, auth, project files and all other npm settings remain isolated; no model or
+routing check is replaced by this dependency preparation.
 Selection after `--` accepts `-k`, `-m`, `-x`, and `--maxfail`; configuration and
 report paths cannot be overridden. `--installation-only` always restricts the
 selection to installation checks, including when additional filters are used.
