@@ -222,6 +222,49 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
+    @pytest.mark.parametrize("workspace_id", [WSID, "1b4e28ba-2fa1-11d2-883f-0016d3cca427", None])
+    def test_native_file_download_selects_the_workspace(self, monkeypatch, workspace_id):
+        from types import SimpleNamespace
+
+        from ucode.native_config_files import resolve_native_config_files
+
+        activate(SHARED, workspace_id)
+        clients = []
+        requests = []
+
+        def client(**kwargs):
+            clients.append(kwargs)
+            config = SimpleNamespace(workspace_id="stale-environment-value")
+
+            def download(path, **kwargs):
+                requests.append(config.workspace_id)
+                return io.BytesIO(b'{"language": "French"}')
+
+            return SimpleNamespace(config=config, workspace=SimpleNamespace(download=download))
+
+        # The SDK transport is external; assert the resolver supplies the selected workspace.
+        monkeypatch.setattr("databricks.sdk.WorkspaceClient", client)
+        result = resolve_native_config_files(
+            {
+                "name": "coding-agent-configs/policy",
+                "enabled_agents": {
+                    "claude": {
+                        "claude_code": {
+                            "managed_settings_json": "/Workspace/Coding Agent Configuration/settings.json"
+                        }
+                    }
+                },
+            },
+            SHARED,
+            agents=["claude"],
+            token="test-token",
+        )
+        assert clients[0]["custom_headers"] == workspace_headers(SHARED)
+        assert requests[0] == (workspace_id or "")
+        assert result["enabled_agents"]["claude"]["claude_code"]["managed_settings"] == {
+            "language": "French"
+        }
+
     def test_model_service_metadata_lookup(self, selected):
         url = f"{SHARED}/api/2.1/unity-catalog/model-services/main.team.opaque"
         with patch.object(
