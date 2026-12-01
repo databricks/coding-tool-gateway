@@ -22,7 +22,13 @@ import pyte
 from pyte.screens import wcwidth  # wcwidth is only a pyte dependency
 
 from .agents import antigravity
-from .evidence import agent_sessions, assert_no_terminal_api_error, fresh_id, read_jsonl
+from .evidence import (
+    FileTask,
+    agent_sessions,
+    assert_no_terminal_api_error,
+    fresh_id,
+    read_jsonl,
+)
 
 SELECTED = "[›❯>]"
 
@@ -806,7 +812,12 @@ class AgentTerminal(TerminalProcess):
                 return completion()
             if task.completed(self.session, self.agent):
                 return True
-            wrong = task.wrong_final_answer(self.session, self.agent)
+            # Other task kinds (subagent calculations, MCP fixtures) judge their own answers.
+            wrong = (
+                task.wrong_final_answer(self.session, self.agent)
+                if isinstance(task, FileTask)
+                else None
+            )
             assert wrong is None, (
                 f"The turn finished with {wrong!r}, not the file's value {task.value!r}."
             )
