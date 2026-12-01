@@ -23,3 +23,4 @@ test "$(cat "$evidence/version.txt")" = 4.23118.0
 sw_vers > "$evidence/os.txt"
 uname -m >> "$evidence/os.txt"
 /usr/bin/swiftc scripts/cowork-inference/macos/ui.swift -o "$RUNNER_TEMP/desktop-ui"
+/usr/bin/swiftc tests/integration/utils/macos_ax.swift -o "$RUNNER_TEMP/desktop-pointer"

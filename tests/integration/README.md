@@ -11,7 +11,9 @@ and child transcript models; parent model stays unchanged. The disabled control 
 have no routing decision or UG routing role. Artifacts retain parent/child transcripts,
 decision details, UI snapshots and configuration output. The macOS hosted-model file leg
 runs the same assertions through `macos/terminal.py --capability routing-on` and
-`routing-off`, selecting Sonnet 4.6 in the native picker. Native macOS results are pending.
+`routing-off`, selecting Sonnet 4.6 in the native picker. Folder selection handles the
+recent-folder menu with the existing macOS pointer driver before the native dialog.
+Native macOS routing-on passed; full on/off verification is pending.
 
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,
