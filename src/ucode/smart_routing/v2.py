@@ -430,6 +430,9 @@ def _claude_mod_launch_options(
         ),
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
+        "debugChatEnabled": "1"
+        if (env if env is not None else os.environ).get("ISAAC_DEBUG_CHAT_ENABLED") == "1"
+        else "",
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
     }
 
@@ -478,6 +481,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": "",
                     "title": "Startup route validation",
                     "description": "1 when ug runs the startup routes:validate check",
+                },
+                "debugChatEnabled": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Smart Router diagnostic preview",
+                    "description": "1 to enable the independent diagnostic chat with automatic Isaac feedback",
                 },
                 "validateCommand": {
                     "type": "string",
@@ -540,6 +549,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
         "constants.ts",
         "extra-body.ts",
         "isaac-feedback.ts",
+        "smart-router-debug.ts",
         "routing-state.ts",
         "routing-logs.ts",
         "smart-routing-status.ts",

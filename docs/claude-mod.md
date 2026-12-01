@@ -282,6 +282,25 @@ files remain available through the existing Isaac CLI options.
 
 Claude sessions launched without smart routing use the existing feedback skill.
 
+The opt-in `ISAAC_DEBUG_CHAT_ENABLED=1` preview adds `/smart-router debug <question>`.
+It opens a separate diagnostic pane about the latest task and its captured children.
+The pane discloses automatic Isaac feedback before investigation. Each investigation
+saves one feedback ID and a bounded evidence snapshot, then uploads in the background.
+Answers and follow-up questions append results under that ID without recapturing the task.
+The companion Isaac `feedback --debug-start` and `--debug-result` commands are required.
+
+Diagnostics use the session's selected model, resolving Auto to its real model at the
+start. The request has no tools or inherited conversation, uses medium effort, and is
+limited to 1,600 output tokens and 45 seconds. It never changes the main model, effort,
+routing controls or children. The pane shows capture and answer times, plus diagnostic
+output tokens (also included in native session usage). Closing or stopping cancels the
+diagnosis while preserving feedback. Failed delivery can be retried from the pane;
+reopening it in the same session restores the saved investigation. A new investigation
+is an explicit action and receives a new feedback ID. Model calls are not retried automatically.
+
+The first preview supports Claude's terminal. Codex, choosing an older task from routing
+logs, and matching diagnoses to known issue clusters are follow-ups.
+
 Each submission passes Claude's native session ID and the current routing controls
 to Isaac. Valid session-file overrides are copied into that child process's environment,
 so turning routing off or back on cannot change the report's recorded settings.

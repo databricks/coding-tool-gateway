@@ -1,5 +1,11 @@
 # Test suites and user journeys
 
+`native_claude/mod_tests/smart-router-debug.test.ts` checks the opt-in diagnostic pane:
+nonblocking capture, feedback identity and evidence reuse, cancellation and session resume,
+failed model calls, result retries after storage failures and unchanged main-session controls. The existing
+native plugin validation runner executes these with controlled model and Isaac boundaries;
+these are component checks, not live feedback delivery or inference coverage.
+
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks
 verify subscription credential precedence, user-scope exclusion, MCP forwarding,
