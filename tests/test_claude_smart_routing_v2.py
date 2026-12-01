@@ -8,6 +8,7 @@ import os
 import socket
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -2596,6 +2597,89 @@ capture_path.write_text(json.dumps({
             clear = written[: -len(payload)]
             assert clear and set(clear) == {"\x15"}, f"{key} must start with Ctrl-U presses"
         assert captured["restored_before_replay"] is True
+
+
+@requires_pty
+@pytest.mark.parametrize("first_prompt", [False, True], ids=["popen", "pty"])
+def test_interactive_launch_owns_its_status_path_and_starts_reporting_after_spawn(
+    tmp_path, monkeypatch, first_prompt
+):
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1" if first_prompt else "0")
+    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "0" if first_prompt else "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_AUTO_MODE", "0")
+    monkeypatch.setenv(claude_program_status.SNAPSHOT_ENV, "/parent/subagents.json")
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
+    monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["ug"])
+    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
+    monkeypatch.setattr(
+        v2,
+        "list_anthropic_model_catalog",
+        lambda *_a, **_kw: AnthropicModelCatalog(
+            model_ids=["system.ai.claude-sonnet-5"], model_id_to_display_name={}
+        ),
+    )
+    monkeypatch.setattr(v2.sys, "stdin", Mock(isatty=lambda: True))
+    observed = {"spawned": False, "started": False, "closed": False}
+    paths = []
+    output = TerminalOutput(lambda _data: None) if first_prompt else None
+
+    def start():
+        assert observed["spawned"], "status work started before Claude was spawned"
+        observed["started"] = True
+
+    @contextmanager
+    def publication(path, *, enabled, relay_output):
+        assert enabled
+        assert relay_output is first_prompt
+        assert path.name == "subagents.json"
+        assert path.parent.is_dir()
+        paths.append(path)
+        yield claude_program_status.Publication(path, start, output)
+        observed["closed"] = True
+
+    monkeypatch.setattr(claude_program_status, "publish", publication)
+
+    def spawn(argv):
+        assert not observed["started"]
+        settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+        assert settings["env"][claude_program_status.SNAPSHOT_ENV] == str(paths[0])
+        assert paths[0].parent.is_dir()
+        observed["spawned"] = True
+
+    def pty_launch(argv, *, on_started, terminal_output, **_kwargs):
+        assert first_prompt
+        assert terminal_output is output
+        spawn(argv)
+        on_started()
+        return 0
+
+    class Process:
+        def __init__(self, argv, **_kwargs):
+            assert not first_prompt
+            spawn(argv)
+
+        def wait(self):
+            assert observed["started"]
+            return 0
+
+    monkeypatch.setattr(claude_pty, "run_claude_pty", pty_launch)
+    monkeypatch.setattr(v2.subprocess, "Popen", Process)
+    with pytest.raises(SystemExit) as result:
+        v2.launch_claude(
+            {"workspace": "https://example.com"},
+            [],
+            binary="claude",
+            user_settings_path=tmp_path / "settings.json",
+            launch_model=None,
+            compose_settings=lambda args: ({}, list(args)),
+            launch_model_args=claude._launch_model_args,
+            model_name=claude._maybe_add_1m_suffix,
+        )
+    assert result.value.code == 0
+    assert observed == {"spawned": True, "started": True, "closed": True}
+    assert not paths[0].parent.exists(), "the launch directory leaked"
+    assert os.environ[claude_program_status.SNAPSHOT_ENV] == "/parent/subagents.json"
 
 
 class TestV2HeadlessClaude:

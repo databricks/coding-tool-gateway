@@ -16,8 +16,6 @@ Collection started 2026-11-21.
 
 | date | test | kind | PR | what changed |
 |---|---|---|---|---|
-| 2026-12-01 | Native subagent status timer failure | caught regression | #1924 | A failed status timer skipped label restoration and native session startup; status setup now fails independently. |
-| 2026-12-01 | PTY subagent status output framing | caught regression | #1924 | Reproduced a status record inserted after an incomplete CSI prefix; PTY reports now use the relay's sole writer and wait for complete terminal commands and UTF-8 characters. |
 | 2026-11-21 | `tests/test_smart_router_feedback.py::test_native_rejects_unbound_sessions` | test bug | #1823 | parametrize id built from `uuid4()` broke pytest-xdist collection; now a fixed id |
 | 2026-11-21 | `tests/test_tui_request_recorder.py::test_claude_protocol_projects_only_safe_response_metadata` | test bug | #1823 | gzip bytes embedded the current time in the test id; now `mtime=0` |
 | 2026-11-21 | `tests/test_configure_managed_writes.py` revert-output assertions | test bug | #1823 | asserted where an 80-column wrap fell inside a temp path; now whitespace-insensitive |
@@ -72,3 +70,6 @@ Pending investigations and third-party defects are recorded separately and do no
 | 2026-11-30 | `tests/test_codex_runtime.py::test_rejected_request_does_not_evict_an_activated_parent` | caught regression | #1150 | Thread eviction ran before request validation, so a rejected request could erase a parent activation; eviction now happens only after preparation succeeds. |
 | 2026-11-30 | `tests/test_claude_header_mod.py::test_header_mod_active_rejects_retargeted_marketplace_with_current_files` | change detector | #1809 | Main renamed the managed-mod file helper; the test now uses the existing shared helper and retains the source-retargeting assertions. |
 | 2026-11-30 | `tests/native_claude/test_mod.py::test_managed_cache_boundary_uses_native_fetch_for_parent_and_child` | test bug | #1809 | On the local namespace configuration, the root bind left `/dev` unusable and Python's router subprocess failed to initialize randomness. The sandbox now creates its own device directory. |
+| 2026-12-01 | Native subagent status timer failure | caught regression | #1924 | A failed status timer skipped label restoration and native session startup; status setup now fails independently. |
+| 2026-12-01 | PTY subagent status output framing | caught regression | #1924 | Reproduced a status record inserted after an incomplete CSI prefix; PTY reports now use the relay's sole writer and wait for complete terminal commands and UTF-8 characters. |
+| 2026-12-01 | Interactive status-publication launch fixtures | test bug | #1924 | The new component fixture omitted the catalog's required display-name mapping; provide an empty mapping before checking launch ordering. |
