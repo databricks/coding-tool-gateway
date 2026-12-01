@@ -2069,6 +2069,86 @@ def test_non_string_collaboration_model_is_forwarded_without_ending_the_session(
     asyncio.run(run())
 
 
+# The effort-only update captured live from the TUI on a manual model: model null, the new effort, and the current model in the collaboration settings.
+EFFORT_ONLY_UPDATE = {
+    "method": "thread/settings/update",
+    "params": {
+        "threadId": "THREAD",
+        "model": None,
+        "effort": "medium",
+        "collaborationMode": {
+            "mode": "default",
+            "settings": {
+                "model": "gpt-one",
+                "reasoning_effort": "medium",
+                "developer_instructions": "# Collaboration Mode: Default",
+            },
+        },
+    },
+}
+
+
+def test_effort_change_with_routing_on_keeps_auto_and_is_not_a_pick(running_interposer):
+    startup = Future()
+    startup.set_result(PASSED)
+    validate = Mock(return_value=PASSED)
+
+    async def run():
+        async with running_interposer(
+            auto_picker=True, validate_model_list=validate, startup_verdict=startup
+        ) as (_, upstream, tui, controls):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            update = {
+                "id": "effort",
+                **json.loads(json.dumps(EFFORT_ONLY_UPDATE).replace("THREAD", thread_id)),
+            }
+            tui.incoming.put_nowait(update)
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert forwarded == update
+            upstream.incoming.put_nowait({"id": "effort", "result": {}})
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == {"id": "effort", "result": {}}
+            assert json.loads(controls.read_text()) == {}
+            assert upstream.outgoing.empty()
+            validate.assert_not_called()
+
+    asyncio.run(run())
+
+
+def test_recheck_routing_off_survives_a_tui_disconnect(running_interposer):
+    startup = Future()
+    release, called, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def validate():
+        called.set()
+        release.wait(2)
+        finished.set()
+        return LATE_UNSUPPORTED
+
+    validate_mock = Mock(side_effect=validate)
+
+    async def run():
+        async with running_interposer(
+            auto_picker=True, validate_model_list=validate_mock, startup_verdict=startup
+        ) as (task, upstream, tui, controls):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            finish_startup_check(startup, controls, LATE_FAILED)
+            await asyncio.wait_for(tui.outgoing.get(), 2)
+            await pick_auto(upstream, tui, thread_id)
+            assert await asyncio.to_thread(called.wait, 2)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            release.set()
+            assert await asyncio.to_thread(finished.wait, 2)
+            zeros = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+            for _ in range(40):
+                if json.loads(controls.read_text()) == zeros:
+                    break
+                await asyncio.sleep(0.05)
+            assert json.loads(controls.read_text()) == zeros
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("result", "expected_mode"),
     [

@@ -478,7 +478,7 @@ async def _handle_tui(
                 task.cancel()
             await asyncio.gather(*tool_tasks, return_exceptions=True)
             if picker is not None:
-                upload_tasks = [*picker.upload_tasks, *picker.checks]
+                upload_tasks = list(picker.upload_tasks)
                 for task in upload_tasks:
                     task.cancel()
                 await asyncio.gather(*upload_tasks, return_exceptions=True)

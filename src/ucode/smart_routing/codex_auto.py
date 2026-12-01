@@ -8,6 +8,7 @@ import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
+from contextlib import suppress
 from uuid import uuid4
 
 from websockets.exceptions import ConnectionClosed
@@ -152,7 +153,9 @@ class CodexAutoPicker:
         self.verdict = await asyncio.to_thread(self.router.check_model_list, self.thread_id)
         if self.verdict["routing_disabled"]:
             await self._disable_routing()
-            await self.resync()
+            # The routing write above survives a disconnect; only the TUI resync needs a connection.
+            with suppress(ConnectionClosed, OSError, RuntimeError):
+                await self.resync()
 
     async def ui_enabled(self) -> bool:
         try:
@@ -200,8 +203,9 @@ class CodexAutoPicker:
                 and isinstance(collab_settings, dict)
                 and isinstance(collab_settings.get("model"), str)
                 and collab_settings["model"] in self.models
+                and not await self.ui_enabled()
             ):
-                # Re-picking the current model omits it; the collaboration settings carry it.
+                # Re-picks omit the model. With routing on, this shape is an effort change, not a pick.
                 model = collab_settings["model"]
             if model == AUTO_MODEL and _unsupported(self.verdict):
                 await self._reject(request_id, AUTO_UNAVAILABLE_MESSAGE)
