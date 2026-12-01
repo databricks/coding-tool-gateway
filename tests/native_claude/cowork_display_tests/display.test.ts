@@ -5,12 +5,14 @@ const spawn = (id: string) => ({tool_use_id: id, prompt: input.prompt, descripti
   subagentType: input.subagent_type, parentModel: 'parent-model', provider: {plugin: 'engine', tier: 'core' as const},
   background: false, fork: false, name: 'native-name', permissionMode: 'default' as const, cwd: '/workspace'});
 
-for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'denied']) {
+for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input']) {
   test(`native stream selection and permission preservation: ${mode}`, async ($, on) => {
     const requests: any[] = [];
     const forwarded: any[] = [];
     const spawns: any[] = [];
     const receipts: any[] = [];
+    const notices: string[] = [];
+    on('ui.log', ($, e) => { notices.push(e.text); return {value: undefined}; });
     on('env.get', ($, e) => ({value: (mode === 'server-review' && e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER')
       || (mode === 'fallback-off' && e.name === 'DISABLE_TELEMETRY') ? '1' : undefined}));
     on('fs.read', () => ({value: '{"routeCommand":["/runtime/python","-m","ucode.cli","cowork-router-hook"]}'}));
@@ -30,6 +32,7 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
     on('turn.step', async function* ($, e) {
       yield {kind: 'text', index: 0, text: 'Delegating.'};
       for (const [index, id] of [[1, 'one'], [2, 'two']] as const) {
+        if (mode === 'no-streamed-input') continue;
         yield {kind: 'tool', index, id, name: 'Agent'};
         yield {kind: 'input', index, json: JSON.stringify(input).slice(0, 20)};
         yield {kind: 'input', index, json: JSON.stringify(input).slice(20)};
@@ -42,14 +45,14 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
     let item = await stream.next();
     while (!item.done) {chunks.push(item.value); item = await stream.next();}
     expect(item.value.answer).toBe('Delegating.');
-    const early = mode !== 'server-review' && mode !== 'fallback-off';
+    const early = !['server-review', 'fallback-off', 'no-streamed-input'].includes(mode);
     expect(requests.length).toBe(early ? 2 : 0);
     for (const [index, id] of [[1, 'one'], [2, 'two']] as const) {
-      const rewritten = JSON.parse(chunks.filter(c => c.kind === 'input' && c.index === index).map(c => c.json).join(''));
+      const rewritten = mode === 'no-streamed-input' ? input : JSON.parse(chunks.filter(c => c.kind === 'input' && c.index === index).map(c => c.json).join(''));
       if (early && mode !== 'unavailable') {
         expect(rewritten).toEqual({...input, description: `Smart Router · Selected: ${id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'} · Task: Read invoice.txt · Reason: Clear target for ${id}.`});
       } else {expect(rewritten).toEqual(input);}
-      const event = {tool: 'Agent' as const, tool_use_id: id, ...rewritten};
+      const event = {tool: 'Agent' as const, tool_use_id: id, ...(mode === 'host-records-original' ? input : rewritten)};
       const result = await $.tool.call(event);
       expect(forwarded.at(-1)).toEqual(event);
       if (mode === 'denied') {expect(result.deny).toBe('User denied'); continue;}
@@ -59,6 +62,15 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
     }
     expect(requests.length).toBe(2);
     expect(requests.map(r => r.tool_input)).toEqual([input, input]);
+    const needsNotice = ['server-review', 'fallback-off', 'host-records-original', 'no-streamed-input'].includes(mode);
+    expect(notices.length).toBe(needsNotice ? 2 : 0);
+    if (needsNotice) {
+      expect(notices[0]).toContain('Selected: system.ai.claude-haiku-5-5');
+      expect(notices[0]).toContain('Reason: Clear target for one.');
+      expect(receipts[0].native_call_has_label).toBe(false);
+      expect(receipts[0].native_notice_requested).toBe(true);
+      expect(receipts[0].stream_label_produced).toBe(mode === 'host-records-original');
+    }
     if (mode === 'denied') expect(spawns).toEqual([]);
     else if (mode !== 'unavailable') expect(receipts.map(r => r.launched)).toEqual([
       'system.ai.claude-haiku-5-5', 'system.ai.claude-sonnet-5-5']);
