@@ -11,6 +11,7 @@ from typing import TypedDict, cast
 import tomlkit
 import tomlkit.exceptions
 
+from ucode.os_compatibility.file_io_cross_os import replace_file
 from ucode.ui import console
 
 
@@ -44,7 +45,7 @@ def ensure_parent_dir(path: Path) -> None:
 
 
 def atomic_write_json(path: Path, payload: object) -> None:
-    """Write ``payload`` as indented JSON to ``path`` atomically (temp file + ``os.replace``).
+    """Write ``payload`` as indented JSON to ``path`` with a closed temp file + atomic rename.
 
     The temp file is created in the destination directory and renamed into place, so a crash, a
     full disk, or a concurrent reader never sees a half-written file. This is a raw writer: unlike
@@ -56,7 +57,7 @@ def atomic_write_json(path: Path, payload: object) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(payload, indent=2))
-        os.replace(tmp_name, path)
+        replace_file(tmp_name, path)
     except OSError as exc:
         Path(tmp_name).unlink(missing_ok=True)
         raise RuntimeError(f"Failed to write file: {path}") from exc
