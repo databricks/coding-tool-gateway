@@ -1018,7 +1018,7 @@ class TestV2Launch:
         monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_kw: "db-token")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "db-token")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["ug"])
+        monkeypatch.setattr(v2, "ug_binary", lambda: "ug")
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "ug")
         monkeypatch.setattr(claude, "claude_code_config_path", lambda: tmp_path / "claude.json")
         (tmp_path / "claude.json").write_text(
@@ -1288,6 +1288,8 @@ class TestV2Launch:
         monkeypatch.setattr(v2, "CLAUDE_PTY_LOG", tmp_path / "v2.log")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
+        monkeypatch.setattr(v2, "ug_binary", lambda: "/bin/ug")
+        monkeypatch.setattr("ucode.smart_routing.claude_hooks.ug_binary", lambda: "/bin/ug")
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
@@ -1402,7 +1404,7 @@ class TestV2Launch:
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
+        monkeypatch.setattr(v2, "ug_binary", lambda: "ug")
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
@@ -1439,7 +1441,7 @@ class TestV2Launch:
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
+        monkeypatch.setattr(v2, "ug_binary", lambda: "ug")
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
@@ -1489,6 +1491,8 @@ class TestV2Launch:
         )
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: tmp_path / "absent")
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
+        monkeypatch.setattr(v2, "ug_binary", lambda: "/bin/ug")
+        monkeypatch.setattr("ucode.smart_routing.claude_hooks.ug_binary", lambda: "/bin/ug")
         user_settings = tmp_path / "settings.json"
         user_settings.write_text(json.dumps({"model": "opus"}))
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
@@ -1498,7 +1502,7 @@ class TestV2Launch:
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
+        monkeypatch.setattr(v2, "ug_binary", lambda: "ug")
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
@@ -1663,7 +1667,7 @@ class TestV2Launch:
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["/bin/ug"])
+        monkeypatch.setattr(v2, "ug_binary", lambda: "/bin/ug")
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
         captured = {}
 
@@ -1740,7 +1744,7 @@ class TestV2Launch:
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["/bin/ug"])
+        monkeypatch.setattr(v2, "ug_binary", lambda: "/bin/ug")
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
         captured = {}
 
@@ -1819,7 +1823,7 @@ class TestV2Launch:
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["/bin/ug"])
+        monkeypatch.setattr(v2, "ug_binary", lambda: "/bin/ug")
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
         captured = {}
 
@@ -1886,7 +1890,7 @@ class TestV2Launch:
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["/bin/ug"])
+        monkeypatch.setattr(v2, "ug_binary", lambda: "/bin/ug")
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
         captured = {}
 
@@ -1926,7 +1930,7 @@ class TestV2Launch:
             ),
         )
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
+        monkeypatch.setattr(v2, "ug_binary", lambda: "ug")
         if sys.platform != "win32":
             monkeypatch.setattr(
                 claude_pty,
@@ -1978,7 +1982,7 @@ class TestV2ModelPickerDiscovery:
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(v2, "CLAUDE_PTY_LOG", tmp_path / "v2.log")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
+        monkeypatch.setattr(v2, "ug_binary", lambda: "ug")
         monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: picker_catalog)
 
         discovery_calls = 0
@@ -2572,7 +2576,7 @@ class TestV2HeadlessClaude:
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
+        monkeypatch.setattr(v2, "ug_binary", lambda: "ug")
         monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
         monkeypatch.setattr(
             v2,
