@@ -268,6 +268,9 @@ def main(private, capability="inference"):
             task = tasks.prepare_task(capability, sys.modules[__name__])
             save("task.json", json.dumps(task, indent=2))
             report.update(capability=capability, passed=False, submitted=False)
+        if capability == "mcp":
+            desktop_log = Path.home() / "Library/Logs/Claude-3p/main.log"
+            log_offset, log_prefix = tasks.log_checkpoint(desktop_log)
         with os.fdopen(os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as log:
             app = process.popen(
                 [
@@ -288,6 +291,9 @@ def main(private, capability="inference"):
             print("Gateway onboarding accepted", flush=True)
             snapshot = open_cowork()
         else:
+            if capability == "mcp":
+                deadline = time.monotonic() + 300
+                tasks.wait_for_connector(desktop_log, log_offset, log_prefix, deadline)
             snapshot = tasks.new_task(sys.modules[__name__])
         report["coworkActivated"] = True
         print("Cowork task screen ready", flush=True)
@@ -295,7 +301,9 @@ def main(private, capability="inference"):
         report["initialModel"] = select_model(snapshot, model_label)
         print("Cowork model selected", flush=True)
         if task:
-            tasks.run_task(sys.modules[__name__], task, report)
+            tasks.run_task(
+                sys.modules[__name__], task, report, deadline if capability == "mcp" else None
+            )
         else:
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")
