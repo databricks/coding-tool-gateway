@@ -180,6 +180,36 @@ def append_route_validation(harness: str, session_id: str, result: dict[str, Any
     )
 
 
+def append_cowork_command(payload: dict[str, Any]) -> None:
+    path = session_log_path("cowork", payload.get("session_id"))
+    command = payload.get("command")
+    if path is None or not isinstance(command, dict):
+        return
+    phase, outcome = command.get("phase"), command.get("outcome")
+    if phase not in ("session-start", "turn-step", "command-run") or outcome not in (
+        "returned",
+        "threw",
+        "handled",
+    ):
+        return
+    try:
+        _append(
+            path,
+            {
+                "v": SCHEMA_VERSION,
+                "type": "cowork_command",
+                "at": time.time(),
+                "harness": "cowork",
+                "session_id": payload["session_id"],
+                "command": "smart-router",
+                "phase": phase,
+                "outcome": outcome,
+            },
+        )
+    except (OSError, TypeError, ValueError):
+        pass
+
+
 def append_cowork_display(payload: dict[str, Any]) -> None:
     path = session_log_path("cowork", payload.get("session_id"))
     tool = payload.get("tool_use_id")

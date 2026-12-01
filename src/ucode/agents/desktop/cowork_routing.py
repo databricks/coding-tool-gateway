@@ -205,6 +205,9 @@ def hook_output(payload: object, config: dict) -> dict:
     if not isinstance(payload, dict) or not _enabled(config):
         return {}
     event = payload.get("hook_event_name")
+    if event == "NativeCommand":
+        session_log.append_cowork_command(payload)
+        return {}
     if event == "NativeDisplay":
         session_log.append_cowork_display(payload)
         return {}

@@ -30,8 +30,9 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
     // Only the external router process and native host are controlled; run the real module.
     on('process.run', ($, e) => {
       const payload = JSON.parse(e.init.stdin);
-      if (payload.hook_event_name === 'NativeDisplay') {
-        traces.push(payload); return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
+      if (['NativeDisplay', 'NativeCommand'].includes(payload.hook_event_name)) {
+        if (payload.hook_event_name === 'NativeDisplay') traces.push(payload);
+        return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
       }
       requests.push(payload);
       return {value: {exitCode: 0, stderr: '', stdout: mode === 'unavailable' ? '{}' : JSON.stringify({
@@ -113,6 +114,44 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
         expect(logs.text).toContain('Launched: system.ai.claude-sonnet-5-5');
       }
     }
+  });
+}
+
+for (const mode of ['late-load', 'startup', 'unavailable', 'diagnostics-unavailable']) {
+  test(`native command registration on first parent turn: ${mode}`, async ($, on) => {
+    let registrations = 0;
+    const traces: any[] = [];
+    on('command.register', () => {
+      registrations++;
+      if (mode === 'unavailable') throw new Error('Native command registration unavailable');
+      return {value: undefined};
+    });
+    on('fs.read', () => ({value: '{"routeCommand":["/runtime/ug","cowork-router-hook"]}'}));
+    on('session.id', () => ({value: 'session-one'}));
+    on('process.run', (_context, event) => {
+      if (mode === 'diagnostics-unavailable') throw new Error('Local diagnostics unavailable');
+      traces.push(JSON.parse(event.init.stdin).command);
+      return {value: {exitCode: 0, stdout: '{}', stderr: ''}};
+    });
+    on('env.get', (_context, event) => ({value: event.name === 'CLAUDE_CODE_AUTO_MODE_SERVER' ? '1' : undefined}));
+    on('session.start', (_context, event) => ({cwd: event.cwd}));
+    on('turn.step', async function* (_context, event) {
+      yield {kind: 'text', index: 0, text: 'ready'};
+      return {turnId: event.turnId, index: event.index, answer: 'ready', toolUses: [], stopReason: 'end_turn', usage: null};
+    });
+    if (mode === 'startup') await $.session.start({surface: 'terminal', isInteractive: false, cwd: '/workspace'});
+    for (const index of [0, 1]) {
+      const stream = $.turn.step({turnId: 'parent', index, model: 'parent-model', messageCount: 1});
+      expect((await stream.next()).value.text).toBe('ready');
+      expect((await stream.next()).value.answer).toBe('ready');
+    }
+    expect(registrations).toBe(mode === 'startup' ? 2 : 1);
+    if (mode !== 'diagnostics-unavailable') expect(traces.at(-1))
+      .toEqual({phase: 'turn-step', outcome: mode === 'unavailable' ? 'threw' : 'returned'});
+    expect((await $.command.run({command: 'smart-router', args: 'logs'})).text)
+      .toContain('No routed subagents in this task yet.');
+    if (mode !== 'diagnostics-unavailable') expect(traces.at(-1))
+      .toEqual({phase: 'command-run', outcome: 'handled'});
   });
 }
 

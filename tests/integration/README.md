@@ -7,7 +7,10 @@ native ARM runtime marker selection and frozen-lock wheel hash verification,
 permission-review guards, denied calls, failed selections and unchanged assignments.
 The diagnostic native `/smart-router logs` command has component coverage for
 independent model/reason entries, unconfirmed launches, empty history, invalid
-arguments and unavailable command registration. Agent 2.1.331 emits native command
+arguments, late loading without a startup event, bounded first-turn registration,
+and unavailable registration/diagnostics. Local command traces record only fixed
+lifecycle stages and outcomes; they never authenticate or record prompts. A returned
+registration call does not establish Desktop command support. Agent 2.1.331 emits native command
 output with zero model turns; Desktop rendering of that command remains unverified.
 The macOS probe requires each recorded model and full reason in a native activity
 label, ignoring trailing punctuation that Desktop removes. This is additional to

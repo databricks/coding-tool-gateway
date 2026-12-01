@@ -542,6 +542,76 @@ def test_native_route_uses_shared_validation_and_one_record(configured):
     assert trace["display_guard"] == "server-review"
 
 
+@pytest.mark.parametrize(
+    ("phase", "outcome"),
+    [("session-start", "returned"), ("turn-step", "threw"), ("command-run", "handled")],
+)
+@pytest.mark.parametrize("enabled", [True, False])
+def test_native_command_trace_is_local_and_excludes_sensitive_fields(
+    configured, monkeypatch, phase, outcome, enabled
+):
+    def no_auth(*args):
+        pytest.fail("Command diagnostics must not authenticate or call the router")
+
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", no_auth)
+    saved = state.load_state()
+    saved[cowork_routing.ENABLED_STATE_KEY] = enabled
+    state.save_state(saved)
+    payload = {
+        "hook_event_name": "NativeCommand",
+        "session_id": "session",
+        "command": {
+            "phase": phase,
+            "outcome": outcome,
+            "prompt": "sensitive prompt",
+            "token": "sensitive token",
+        },
+    }
+    assert cowork_routing.hook_output(payload, configured) == {}
+    records = session_log.read_records("cowork", "session", "cowork_command")
+    if not enabled:
+        assert records == []
+        return
+    record = records[0]
+    assert record["command"] == "smart-router"
+    assert record["phase"] == phase
+    assert record["outcome"] == outcome
+    assert "sensitive" not in json.dumps(record)
+    assert session_log.read_decisions("cowork", "session") == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [None, [], "sensitive", {"phase": ["turn-step"], "outcome": "returned"}],
+)
+def test_native_command_trace_rejects_unstructured_values(configured, command):
+    assert (
+        cowork_routing.hook_output(
+            {"hook_event_name": "NativeCommand", "session_id": "session", "command": command},
+            configured,
+        )
+        == {}
+    )
+    assert session_log.read_records("cowork", "session", "cowork_command") == []
+
+
+def test_native_command_trace_write_failure_preserves_delegation(configured, tmp_path, monkeypatch):
+    blocked = tmp_path / "not-a-directory"
+    blocked.write_text("occupied")
+    monkeypatch.setattr(session_log, "LOG_DIR", blocked)
+    assert (
+        cowork_routing.hook_output(
+            {
+                "hook_event_name": "NativeCommand",
+                "session_id": "session",
+                "command": {"phase": "turn-step", "outcome": "returned"},
+            },
+            configured,
+        )
+        == {}
+    )
+
+
 def test_native_display_trace_is_local_and_excludes_sensitive_fields(configured, monkeypatch):
     def no_auth(*args):
         pytest.fail("Display diagnostics must not authenticate or call the router")

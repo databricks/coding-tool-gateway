@@ -17,6 +17,20 @@ async function hook($: any, payload: Record<string, any>, timeoutMs = 60000) {
     stdin: JSON.stringify({...payload, session_id: await $.session.id()}), timeoutMs,
   });
 }
+async function commandTrace($: any, phase: string, outcome: string) {
+  try {
+    await hook($, {hook_event_name: 'NativeCommand', command: {phase, outcome}}, 3000);
+  } catch {}
+}
+async function registerCommand($: any, stages: Set<string>, phase: string) {
+  if (stages.has(phase)) return;
+  stages.add(phase);
+  let outcome = 'returned';
+  try {
+    await $.command.register({name: 'smart-router', description: 'Inspect Cowork routing decisions', immediate: true});
+  } catch { outcome = 'threw'; }
+  await commandTrace($, phase, outcome);
+}
 async function route($: any, state: RoutingState, tool: string, id: string, input: Record<string, any>, agentId?: string, origin = 'tool-call') {
   const {decisions, attempted} = state;
   if (attempted.has(id)) return decisions.get(id);
@@ -46,15 +60,15 @@ export function register(on: On): void {
   const callLabels = new Set<string>();
   const launches = new Map<string, {model?: string; agentId?: string; deny?: string}>();
   const state = {decisions, attempted, guards, origins};
+  const commandRegistrationStages = new Set<string>();
 
   on('session.start', async ($, event, next) => {
-    try {
-      await $.command.register({name: 'smart-router', description: 'Inspect Cowork routing decisions', immediate: true});
-    } catch {}
+    await registerCommand($, commandRegistrationStages, 'session-start');
     return next(event);
   });
 
-  on('command.run', {command: 'smart-router'}, ($, event) => {
+  on('command.run', {command: 'smart-router'}, async ($, event) => {
+    await commandTrace($, 'command-run', 'handled');
     if (event.args.trim() !== 'logs') return {text: 'Usage: /smart-router logs'};
     const entries = [...decisions].map(([id, decision]) => {
       const launch = launches.get(id);
@@ -66,6 +80,7 @@ export function register(on: On): void {
   });
 
   on('turn.step', async function* ($, event, next) {
+    await registerCommand($, commandRegistrationStages, 'turn-step');
     // A changed call needs native local permission review, as in the CLI stream integration.
     let guard = 'guard-read-failed';
     try {
