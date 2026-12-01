@@ -802,9 +802,15 @@ class AgentTerminal(TerminalProcess):
             if self.approve_windows_command(screen):
                 return False
             permission_in_progress = False
-            return (
-                completion() if completion is not None else task.completed(self.session, self.agent)
+            if completion is not None:
+                return completion()
+            if task.completed(self.session, self.agent):
+                return True
+            wrong = task.wrong_final_answer(self.session, self.agent)
+            assert wrong is None, (
+                f"The turn finished with {wrong!r}, not the file's value {task.value!r}."
             )
+            return False
 
         self.wait_for(
             completed,

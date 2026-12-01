@@ -1458,3 +1458,31 @@ def test_native_smart_router_evidence_requires_correlated_completed_result(actio
         codex.completed_smart_router_results(records, action)
     item["tool"] = "unrelated"
     assert codex.completed_smart_router_results(records, action) == []
+
+
+def _codex_turn(task, output, answer):
+    return [
+        {
+            "type": "response_item",
+            "payload": {"type": "function_call_output", "output": f"Output:\n{output}\n"},
+        },
+        {
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "last_agent_message": answer},
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("output", "answer", "wrong"),
+    [("VALUE", "VALUF", True), ("VALUE", "VALUE", None), ("other", "nothing", None)],
+)
+def test_wrong_final_answer_needs_a_finished_turn_that_read_the_value(
+    monkeypatch, output, answer, wrong
+):
+    task = FileTask.__new__(FileTask)
+    task.value = "VALUE"
+    records = _codex_turn(task, output, answer)
+    monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"s.jsonl": records})
+    assert task.wrong_final_answer(None, "codex") == ("VALUF" if wrong else None)
+    assert task.wrong_final_answer(None, "claude") is None

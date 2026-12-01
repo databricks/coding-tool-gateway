@@ -256,6 +256,27 @@ class FileTask:
             return not child and antigravity.answer_contains(session, self.value)
         return assistant_answer_contains(session, agent, self.value, child=child)
 
+    def wrong_final_answer(self, session, agent: str) -> str | None:
+        """The finished Codex turn's answer when it read the file and then answered another value.
+
+        A completed turn cannot change, so waiting on for the right value only burns the timeout."""
+        if agent != "codex":
+            return None
+        for records in agent_sessions(session, agent).values():
+            read = False
+            for record in records:
+                read = read or self.value in "".join(tool_outputs(agent, [record]))
+                payload = record.get("payload", {})
+                if (
+                    read
+                    and record.get("type") == "event_msg"
+                    and payload.get("type") == "task_complete"
+                    and payload.get("last_agent_message")
+                    and self.value not in payload["last_agent_message"]
+                ):
+                    return payload["last_agent_message"]
+        return None
+
     def assert_completed(self, session, agent: str, *, child: bool = False) -> None:
         if agent != "antigravity":
             sessions = agent_sessions(session, agent)
