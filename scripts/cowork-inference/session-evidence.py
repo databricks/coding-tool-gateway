@@ -251,49 +251,79 @@ def evaluate_routing(records, children, decisions, task):
         for block in content_blocks(message.get("content"))
         if block.get("type") == "tool_use" and block.get("name") in {"Agent", "Task"}
     }
+    delegation_results = {
+        block["tool_use_id"]: block
+        for message in messages
+        for block in content_blocks(message.get("content"))
+        if block.get("type") == "tool_result" and block.get("tool_use_id") in calls
+    }
     receipts = {
         block["tool_use_id"]: row["toolUseResult"]
         for row in records
         if isinstance(row.get("toolUseResult"), dict)
         for block in content_blocks(row.get("message", {}).get("content"))
-        if block.get("tool_use_id") in calls and not block.get("is_error")
+        if block.get("tool_use_id") in calls
     }
-    if not receipts:
+    incomplete = {
+        tool_id
+        for tool_id, result in delegation_results.items()
+        if result.get("is_error")
+        or (
+            isinstance(status := receipts.get(tool_id, {}).get("status"), str)
+            and status
+            and status != "completed"
+        )
+    }
+    completed = {
+        tool_id: receipt
+        for tool_id, receipt in receipts.items()
+        if receipt.get("status") == "completed" and tool_id not in incomplete
+    }
+    if not completed:
         return {**failure, "error": "No completed native delegation receipt"}
     if task["routingEnabled"] and not decisions:
         return {**failure, "error": "No real Smart Router decision for the native session"}
     if not task["routingEnabled"] and decisions:
         return {**failure, "error": "Disabled routing produced a classifier decision"}
+    if not task["routingEnabled"]:
+        for tool_id, call in calls.items():
+            agent_types = (
+                receipts.get(tool_id, {}).get("agentType", ""),
+                call.get("input", {}).get("subagent_type", ""),
+            )
+            if any(str(name).startswith("ug:") for name in agent_types):
+                return {**failure, "error": "Disabled routing still selected a UG routing role"}
+    completed_decisions = []
     for decision in decisions:
         tool_id = decision.get("tool_use_id")
-        if tool_id not in receipts or decision.get("selected_model") not in task["candidates"]:
+        if tool_id not in calls or decision.get("selected_model") not in task["candidates"]:
             return {**failure, "error": "Routing decision does not match a completed offered route"}
         call_prompt = calls[tool_id].get("input", {}).get("prompt", "")
         digest = hashlib.sha256(call_prompt.encode()).hexdigest()
         if decision.get("prompt", {}).get("sha256") != digest:
             return {**failure, "error": "Classifier assignment differs from native delegation"}
-        receipt = receipts[tool_id]
+        if tool_id in incomplete:
+            continue
+        if tool_id not in completed:
+            return {
+                **failure,
+                "error": "Routing decision has no completed or failed native outcome",
+            }
+        receipt = completed[tool_id]
         if receipt.get("resolvedModel") != decision["selected_model"]:
             return {**failure, "error": "Native child silently used a different model"}
+        completed_decisions.append(decision)
     read_proof = False
-    routed_tools = {decision["tool_use_id"] for decision in decisions}
+    routed_tools = {decision["tool_use_id"] for decision in completed_decisions}
     child_models = []
-    for tool_id, receipt in receipts.items():
-        if receipt.get("status") != "completed":
-            return {**failure, "error": "Native child did not complete"}
+    for tool_id, receipt in completed.items():
         rows = children.get(receipt.get("agentId"), [])
         if not rows:
             return {**failure, "error": "Missing native child transcript"}
         expected_model = next(
-            (d["selected_model"] for d in decisions if d.get("tool_use_id") == tool_id),
+            (d["selected_model"] for d in completed_decisions if d.get("tool_use_id") == tool_id),
             receipt.get("resolvedModel"),
         )
-        agent_types = (
-            receipt.get("agentType", ""),
-            calls[tool_id].get("input", {}).get("subagent_type", ""),
-        )
-        if not task["routingEnabled"] and any(str(name).startswith("ug:") for name in agent_types):
-            return {**failure, "error": "Disabled routing still selected a UG routing role"}
         assistant = [
             row["message"]
             for row in rows
@@ -336,7 +366,8 @@ def evaluate_routing(records, children, decisions, task):
         "answer": final[-1].strip(),
         "parentModels": sorted(models),
         "childModels": child_models,
-        "routingDecisions": decisions,
+        "routingDecisions": completed_decisions,
+        "incompleteDelegations": sorted(incomplete),
         "childReadVerified": True,
         "childAnswerVerified": True,
     }
@@ -394,7 +425,7 @@ def inspect_sessions(root, task):
         if result["status"] != "pending":
             return {**result, "transcript": str(path)}
         if "transcript" not in pending and matches_task_prompt(records, task):
-            pending["transcript"] = str(path)
+            pending = {**result, "transcript": str(path)}
     return pending
 
 

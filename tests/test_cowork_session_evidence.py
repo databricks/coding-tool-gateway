@@ -121,7 +121,8 @@ def test_native_routing_waits_for_a_nonblank_answer(routed_evidence):
     assert evaluate_routing(parent, children, decisions, task)["status"] == "pending"
 
 
-def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path):
+@pytest.mark.parametrize("finished", [False, True])
+def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path, finished):
     parent, children, decisions, task = routed_evidence
     task.update(
         capability="routing",
@@ -130,6 +131,8 @@ def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path
         routerLogDirectory=str(tmp_path / "logs"),
     )
     parent.insert(0, {"message": {"role": "user", "content": task["prompt"]}})
+    if not finished:
+        parent[-1]["message"]["content"] = []
     root = tmp_path / "projects/session/current.jsonl"
     child = root.parent / "current/subagents/agent-child.jsonl"
     unrelated = root.parent / "previous/subagents/agent-other.jsonl"
@@ -143,8 +146,97 @@ def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(json.dumps(row) for row in records) + "\n")
     result = inspect_sessions(tmp_path, task)
-    assert result["status"] == "passed"
+    assert result["status"] == ("passed" if finished else "pending")
     assert result["childTranscripts"] == [str(child)]
+    assert result["routingHistory"] == [{**row, "type": "decision"} for row in decisions]
+
+
+@pytest.mark.parametrize("outcome", ["denied", "failed", "running", "missing"])
+@pytest.mark.parametrize("routed", [False, True])
+def test_native_routing_accepts_recovery_without_accepting_missing_route_evidence(
+    routed_evidence, outcome, routed
+):
+    parent, children, decisions, task = routed_evidence
+    completed_decisions = copy.deepcopy(decisions)
+    extra_call = copy.deepcopy(parent[0]["message"]["content"][0])
+    extra_call["id"] = "extra"
+    parent[0]["message"]["content"].append(extra_call)
+    if outcome == "denied":
+        parent.insert(
+            1,
+            {
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": "extra", "is_error": True},
+                    ],
+                }
+            },
+        )
+    elif outcome != "missing":
+        extra_receipt = copy.deepcopy(parent[1])
+        extra_receipt["message"]["content"][0]["tool_use_id"] = "extra"
+        extra_receipt["toolUseResult"].update(agentId="incomplete", status=outcome)
+        parent.insert(1, extra_receipt)
+    if routed:
+        decisions.append({**decisions[0], "tool_use_id": "extra"})
+    result = evaluate_routing(parent, children, decisions, task)
+    expected = "failed" if routed and outcome == "missing" else "passed"
+    assert result["status"] == expected
+    if expected == "passed":
+        assert result["routingDecisions"] == completed_decisions
+        assert result["incompleteDelegations"] == ([] if outcome == "missing" else ["extra"])
+
+
+@pytest.mark.parametrize("defect", ["assignment", "unoffered", "unknown_call", "only_failed_route"])
+def test_failed_delegations_cannot_hide_invalid_decisions_or_prove_routing(routed_evidence, defect):
+    parent, children, decisions, task = routed_evidence
+    extra_call = copy.deepcopy(parent[0]["message"]["content"][0])
+    extra_call["id"] = "denied"
+    parent[0]["message"]["content"].append(extra_call)
+    parent.insert(
+        1,
+        {
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "denied", "is_error": True},
+                ],
+            }
+        },
+    )
+    denied_decision = {**decisions[0], "tool_use_id": "denied"}
+    if defect == "assignment":
+        denied_decision["prompt"] = {"sha256": "wrong"}
+    elif defect == "unoffered":
+        denied_decision["selected_model"] = "other-model"
+    elif defect == "unknown_call":
+        denied_decision["tool_use_id"] = "unknown"
+    else:
+        decisions.clear()
+    decisions.append(denied_decision)
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
+
+
+def test_disabled_routing_rejects_ug_roles_even_on_failed_extra_calls(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    task["routingEnabled"] = False
+    parent[1]["toolUseResult"]["agentType"] = "general-purpose"
+    extra = copy.deepcopy(parent[0]["message"]["content"][0])
+    extra.update(id="denied", input={"subagent_type": "ug:explorer"})
+    parent[0]["message"]["content"].append(extra)
+    parent.insert(
+        1,
+        {
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "denied", "is_error": True},
+                ],
+            }
+        },
+    )
+    assert evaluate_routing(parent, children, [], task)["status"] == "failed"
 
 
 def test_native_routing_ignores_synthetic_models_but_requires_real_model_evidence(routed_evidence):

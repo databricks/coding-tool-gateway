@@ -23,8 +23,12 @@ must read a hidden file and return its exact value in a completed child turn; th
 must return the same exact value and must not use Read on the file itself. Enabled evidence correlates each recorded
 classifier decision's assignment digest and tool-use ID with native completion receipts
 and child transcript models; file-read and correct final-answer proof must come from a
-child matched to a routing decision, and the parent model stays unchanged. The disabled
-phase requires the same completed file task with no routing decision or UG routing role
+child matched to a routing decision, and the parent model stays unchanged. Explicitly failed or
+incomplete extra delegations cannot supply proof and do not invalidate a successful reader;
+every decision still requires a valid assignment and offered model, and completed children
+retain all model/result checks. Pending results retain child transcript paths and routing
+history for timeout artifacts. macOS activity capture tolerates partial transcript records.
+The disabled phase requires the same completed file task with no routing decision or UG routing role
 in either the call or native receipt. Artifacts retain parent/child transcripts,
 decision details, UI snapshots and configuration output. The macOS hosted-model file leg
 runs the same on-then-off journey through `macos/terminal.py --capability routing-on`

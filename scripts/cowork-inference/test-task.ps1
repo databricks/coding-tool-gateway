@@ -266,10 +266,7 @@ try {
         $targetModel = $RoutingParentModel
         $targetModelLabel = $models[0].labelOverride
         if (-not $targetModelLabel) { $targetModelLabel = $targetModel }
-        $matchingLabels = @($desktopProfile.inferenceModels | Where-Object {
-            $_.labelOverride -eq $targetModelLabel -or $_.name -eq $targetModelLabel
-        })
-        if ($matchingLabels.Count -ne 1) { throw 'Configured routing parent label is ambiguous' }
+        Assert-CoworkModelLabel -Models $desktopProfile.inferenceModels -Label $targetModelLabel
     }
     $report.initialModel = Select-CoworkModel -Root $script:window -Label $targetModelLabel
     $report.model = $targetModel

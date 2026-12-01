@@ -15,9 +15,8 @@ from controls import matches_labels
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
-inspect_sessions = runpy.run_path(str(Path(__file__).parents[1] / "session-evidence.py"))[
-    "inspect_sessions"
-]
+session_evidence = runpy.run_path(str(Path(__file__).parents[1] / "session-evidence.py"))
+inspect_sessions = session_evidence["inspect_sessions"]
 connector_readiness = runpy.run_path(str(Path(__file__).parents[1] / "connector-readiness.py"))
 wait_for_connector = connector_readiness["wait_for_connector"]
 log_checkpoint = connector_readiness["log_checkpoint"]
@@ -364,14 +363,17 @@ def run_task(desktop, task, report, deadline=None):
             time.sleep(3)
             continue
         report["session"] = result
-        if result["status"] != "passed":
-            if task["capability"] == "routing" and task["routingEnabled"]:
-                capture_routing_activity(desktop, result)
-            raise RuntimeError(result["error"])
         desktop.save(
             "session.jsonl",
             Path(result["transcript"]).read_text(encoding="utf-8", errors="replace"),
         )
+        if result["status"] != "passed":
+            if task["capability"] == "routing" and task["routingEnabled"]:
+                try:
+                    capture_routing_activity(desktop, result)
+                except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+                    desktop.save("agent-activity-error.txt", str(exc))
+            raise RuntimeError(result["error"])
         desktop.save("response-ui.json", desktop.ui("snapshot"))
         if task["capability"] == "routing" and task["routingEnabled"]:
             capture_routing_activity(desktop, result)
@@ -455,8 +457,7 @@ def capture_routing_activity(desktop, result):
         snapshot = desktop.ui("snapshot")
     desktop.save("agent-activity-ui.json", snapshot)
     labels = []
-    for line in Path(result["transcript"]).read_text().splitlines():
-        row = json.loads(line)
+    for row in session_evidence["read_records"](Path(result["transcript"])):
         for block in (row.get("message") or {}).get("content") or []:
             if isinstance(block, dict) and block.get("name") in ("Agent", "Task"):
                 label = (block.get("input") or {}).get("description")

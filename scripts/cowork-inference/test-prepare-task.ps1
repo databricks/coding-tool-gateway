@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/diagnostics.ps1"
 . "$PSScriptRoot/prepare-task.ps1"
+. "$PSScriptRoot/model-picker.ps1"
 
 $logPath = [IO.Path]::GetTempFileName()
 $python = (Get-Command python -ErrorAction Stop).Source
@@ -39,4 +40,28 @@ try {
     }
 } finally {
     Remove-Item -LiteralPath $logPath
+}
+
+foreach ($case in @(
+    @{ Name = 'Claude Sonnet 4.6'; Match = $true },
+    @{ Name = 'Claude Sonnet 4.6 1M'; Match = $true },
+    @{ Name = 'Claude Sonnet 4.60'; Match = $false },
+    @{ Name = 'Claude Haiku 4.5'; Match = $false }
+)) {
+    if ((Test-ModelOptionLabel -Name $case.Name -Label 'Claude Sonnet 4.6') -ne $case.Match) {
+        throw "Incorrect model-option match for $($case.Name)"
+    }
+}
+$sonnet = [pscustomobject]@{ name = 'system.ai.claude-sonnet-4-6'; labelOverride = 'Claude Sonnet 4.6' }
+$haiku = [pscustomobject]@{ name = 'system.ai.claude-haiku-4-5'; labelOverride = 'Claude Haiku 4.5' }
+Assert-CoworkModelLabel -Models @($sonnet, $haiku) -Label 'Claude Sonnet 4.6'
+Assert-CoworkModelLabel -Models @([pscustomobject]@{ name = 'custom-model' }) -Label 'custom-model'
+foreach ($case in @(
+    @{ Models = @($haiku) },
+    @{ Models = @($sonnet, [pscustomobject]@{ name = 'other'; labelOverride = 'Claude Sonnet 4.6 1M' }) }
+)) {
+    $rejected = $false
+    try { Assert-CoworkModelLabel -Models $case.Models -Label 'Claude Sonnet 4.6' }
+    catch { $rejected = $true }
+    if (-not $rejected) { throw 'Missing or ambiguous model label was accepted' }
 }

@@ -804,6 +804,73 @@ def test_routing_task_uses_cli_controls_and_a_hidden_file(
     assert (harness.probe.EVIDENCE / "routing-configure.txt").read_text() == "[REDACTED]"
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_activity_capture_tolerates_incomplete_native_transcripts(
+    harness, tasks, monkeypatch, encoding
+):
+    label = "Read invoice · claude-haiku-5-5"
+    transcript = harness.root / "native.jsonl"
+    row = {"message": {"content": [{"name": "Agent", "input": {"description": label}}]}}
+    transcript.write_text("\n" + json.dumps(row) + '\n{"partial":\n', encoding=encoding)
+    snapshot = json.dumps([["AXButton", label, "", "", "", "1", "0"]])
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        save=harness.probe.save,
+        ui=lambda *args, **kwargs: snapshot,
+    )
+    # Accessibility and screenshots require macOS; transcript parsing and artifact writes run here.
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=lambda *args, **kwargs: None))
+    tasks.capture_routing_activity(desktop, {"transcript": str(transcript)})
+    captured = json.loads((desktop.EVIDENCE / "agent-detail-0-ui.json").read_text())
+    assert captured[0][1] == label
+
+
+def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
+    harness, tasks, monkeypatch
+):
+    prompt = "Delegate the file read"
+    transcript = tasks.session_root() / "org/account/projects/session/current.jsonl"
+    transcript.parent.mkdir(parents=True)
+    text = (
+        "\n".join(
+            json.dumps(row)
+            for row in [
+                {"message": {"role": "user", "content": prompt}},
+                {
+                    "message": {
+                        "role": "assistant",
+                        "model": "parent",
+                        "stop_reason": "end_turn",
+                        "content": "wrong",
+                    }
+                },
+            ]
+        )
+        + "\n"
+    )
+    transcript.write_text(text)
+    task = {
+        "capability": "routing",
+        "routingEnabled": True,
+        "folder": "selected-folder",
+        "prompt": prompt,
+        "expected": "hidden-value",
+        "parentModel": "parent",
+        "startedAfter": "2020-01-01T00:00:00+00:00",
+        "routerLogDirectory": str(harness.root / "routing-logs"),
+    }
+    desktop = SimpleNamespace(ui=lambda *args, **kwargs: "[]", save=harness.probe.save)
+    # Folder interaction is covered separately; run the real evidence and activity parsers.
+    monkeypatch.setattr(tasks, "select_folder", lambda *args: None)
+    with pytest.raises(RuntimeError, match="Parent did not return the hidden file value"):
+        tasks.run_task(desktop, task, {})
+    assert (harness.probe.EVIDENCE / "session.jsonl").read_text() == text
+    assert (
+        "No native agent activity labels"
+        in (harness.probe.EVIDENCE / "agent-activity-error.txt").read_text()
+    )
+
+
 def test_routing_capture_retains_matching_parent_child_and_decision(harness, tasks):
     parent = tasks.session_root() / "org/account/projects/session/current.jsonl"
     child = parent.parent / "current/subagents/agent-child.jsonl"
