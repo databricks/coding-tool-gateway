@@ -30,6 +30,7 @@ import {
 import { createIsaacFeedbackState, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 import {
+  AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
   ROUTING_LOGS_PANE,
   applyRoutingLogsRead,
@@ -167,7 +168,7 @@ async function applyAutoRouting(
       .catch(() => settleAutoValidation($, options, auto, state, 'failed'));
   } catch (error) {
     state.failedModel = model;
-    $.ui.toast(`Could not update Smart Routing: ${String(error)}. Restart ug claude to retry.`);
+    $.ui.toast(`Could not update Smart Routing: ${String(error)}. ${AUTO_RETRY_HINT}`);
   }
 }
 
