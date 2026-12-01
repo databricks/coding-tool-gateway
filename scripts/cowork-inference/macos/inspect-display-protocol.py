@@ -6,6 +6,10 @@ import struct
 from pathlib import Path
 
 terms = (
+    "turn.step",
+    "hooks.modules",
+    "pluginConfigs",
+    "modConfig",
     "hook_system_message",
     "systemMessage",
     "task_started",

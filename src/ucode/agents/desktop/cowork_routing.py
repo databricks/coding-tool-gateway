@@ -97,6 +97,18 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
             f"model: {json.dumps(model)}\n---\n{AGENT_PROMPT}",
             encoding="utf-8",
         )
+    (plugin_root / "hooks").mkdir(exist_ok=True)
+    (plugin_root / "hooks/cowork-display.ts").write_text(
+        "import type { On } from 'claude-code';\n"
+        "export function register(on: On): void {\n"
+        "  on('turn.step', async function* ($, e, next) {\n"
+        "    await $.fs.write(`${$.plugin.root}/cowork-display-capability.json`, "
+        "JSON.stringify({session: await $.session.id(), hook: 'turn.step'}));\n"
+        "    yield* next(e);\n"
+        "  });\n"
+        "}\n",
+        encoding="utf-8",
+    )
     command = subprocess_cross_os.bash_command(hook_argv(config["workspace"]))
     command += f' --config "${{CLAUDE_PLUGIN_ROOT}}/{CONFIG_FILENAME}"'
     groups = (hooks or {}).setdefault("hooks", {})
@@ -107,7 +119,9 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
         if event == "PreToolUse":
             group["matcher"] = "^(Agent|Task)$"
         groups.setdefault(event, []).append(group)
-    config_io.atomic_write_json(plugin_root / "hooks" / "hooks.json", {"hooks": groups})
+    config_io.atomic_write_json(
+        plugin_root / "hooks" / "hooks.json", {"hooks": groups, "modules": ["./cowork-display.ts"]}
+    )
 
 
 def _enabled(config: dict) -> bool:

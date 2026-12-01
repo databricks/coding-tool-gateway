@@ -383,6 +383,18 @@ def capture_sessions(desktop, task):
                     desktop.save(history.name, history.read_text(encoding="utf-8"))
     if task["capability"] == "mcp":
         capture_desktop_logs(desktop, started)
+    if task["capability"] == "routing":
+        roots = [
+            session_root(),
+            Path(tempfile.gettempdir()) / "claude-hostloop-plugins",
+            Path.home() / ".ucode/claude-cowork-marketplace",
+        ]
+        for index, root in enumerate(roots):
+            for number, path in enumerate(root.glob("**/cowork-display*")):
+                if path.is_file():
+                    desktop.save(
+                        f"display-extension-{index}-{number}-{path.name}", path.read_text()
+                    )
 
 
 DESKTOP_LOG_TAIL_BYTES = 200_000
@@ -436,6 +448,8 @@ def capture_routing_activity(desktop, result):
         try:
             desktop.ui("click", label, wait_until_enabled=False)
             desktop.save(f"agent-detail-{index}-ui.json", desktop.ui("snapshot"))
+            desktop.ui("click-last", label, wait_until_enabled=False)
+            desktop.save(f"agent-inner-detail-{index}-ui.json", desktop.ui("snapshot"))
             process.run(["/usr/bin/caffeinate", "-u", "-t", "2"], timeout=5)
             process.run(
                 [
