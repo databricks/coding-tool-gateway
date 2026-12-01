@@ -2037,6 +2037,34 @@ def test_security_gate_supports_anonymous_and_authenticated_requests(monkeypatch
     assert code == 0
 
 
+def test_security_gate_logs_each_scan_observation(monkeypatch, capsys):
+    code, _ = _run_security_gate(monkeypatch, [[{"status": "queued", "conclusion": None}], [{}]])
+    assert code == 0
+    output = capsys.readouterr().out
+    assert "Scan poll: queued" in output and "Scan poll: completed" in output
+
+
+def test_security_gate_waits_through_anonymous_server_error_without_quota_headers(monkeypatch):
+    error = urllib.error.HTTPError("https://api.github.com", 503, "failure", {}, None)
+    observed = {}
+    code, _ = _run_security_gate(
+        monkeypatch, [[{}]], authenticated=False, api_errors={1: error}, observed=observed
+    )
+    assert code == 0 and observed["sleeps"] == [10]
+
+
+def test_security_gate_explains_anonymous_primary_rate_limit(monkeypatch):
+    error = urllib.error.HTTPError(
+        "https://api.github.com",
+        403,
+        "rate limited",
+        {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1794605000"},
+        None,
+    )
+    code, _ = _run_security_gate(monkeypatch, [[{}]], authenticated=False, api_error=error)
+    assert "60 requests/hour per IP" in str(code)
+
+
 @pytest.mark.parametrize(
     "error",
     [

@@ -1996,8 +1996,10 @@ minutes. A rate limit leaves the scan pending: `Retry-After` takes precedence, o
 exhausted primary quota waits for `X-RateLimit-Reset`, and secondary limits without a retry time
 back off from one minute. Waiting never exceeds the original sleep budget, and a limit that
 outlasts the gate still causes a timeout. Extra pages or gates sharing an IP can reach the
-anonymous API rate limit. GitHub API 5xx responses also leave the scan pending within that same
-poll budget; persistent 5xx responses still fail closed.
+anonymous API's 60 requests/hour per IP limit; failures report that limit explicitly. Each scan
+poll logs the observed status, allowing its timestamp to be compared with scan completion.
+GitHub API 5xx responses also leave the scan pending within that same poll budget; persistent 5xx
+responses still fail closed.
 `test_security_gate_waits_for_the_current_scan` covers failure/timeout, pagination and scan
 provenance; separate cases cover authentication and mismatched request/comment identities.
 Rate-limit and server-error cases cover recovery and persistent failures; the API-error cases
