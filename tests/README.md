@@ -522,6 +522,12 @@ the MCP writers' return values and untouched files. The version, token, state an
 patched on each wrapper module, so these are component checks and do not establish live
 OpenCode or Kilo behavior.
 
+`test_opencode_family_overlay.py` covers the overlay both agents render into their config file: the
+whole output for all three providers, the User-Agent and request-tag headers on every model, the
+workspace selector taken from the first base URL, token limits only on OSS models and read through
+the wrapper's own `model_token_limits`. The version, limits and base URL inputs are patched or
+passed in, so these are component checks and do not establish live OpenCode or Kilo behavior.
+
 `ug configure --global` (machine-wide settings only) is covered by unit/component checks:
 `TestConfigureScopeFlags` in `test_cli.py` (the flag lasts one run, per-user-only agents are
 skipped as a no-op, `--mcp`/AI Tools/`UG_SKIP_OS_SETTINGS` are rejected, the picker offers only
