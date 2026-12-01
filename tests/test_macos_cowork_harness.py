@@ -610,6 +610,8 @@ def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, rela
         "UG_COWORK_PROVIDER": "main.relay" if relay else "main.mps",
         "UG_COWORK_MODEL": "claude-haiku-4-5-20251001",
         "UG_COWORK_RELAY": "true" if relay else "false",
+        "CLAUDE_CODE_AUTO_MODE_SERVER": "1",
+        "UG_COWORK_REQUIRE_SERVER_REVIEW": "true",
     }
     if relay:
         source["CLAUDE_CODE_OAUTH_TOKEN"] = "oauth-secret"
@@ -1329,3 +1331,25 @@ def test_native_routing_display_matches_full_decision_despite_trimmed_punctuatio
     else:
         with pytest.raises(RuntimeError, match="child-one"):
             tasks.assert_routing_display(desktop, result)
+
+
+@pytest.mark.parametrize("case", ["matched", "missing", "wrong-tool", "unguarded"])
+def test_server_review_display_check_requires_correlated_runtime_trace(
+    tasks, tmp_path, monkeypatch, case
+):
+    monkeypatch.setenv("UG_COWORK_REQUIRE_SERVER_REVIEW", "true")
+    history = tmp_path / "routing.jsonl"
+    trace = {
+        "type": "cowork_display",
+        "phase": "tool-completed",
+        "tool_use_id": "other-tool" if case == "wrong-tool" else "child-one",
+        "display_guard": "rewrite-allowed" if case == "unguarded" else "server-review",
+    }
+    history.write_text("" if case == "missing" else json.dumps(trace) + "\n")
+    desktop = SimpleNamespace(save=lambda name, text: (tmp_path / name).write_text(text))
+    result = {"routingHistory": str(history), "routingDecisions": [{"tool_use_id": "child-one"}]}
+    if case == "matched":
+        tasks.assert_routing_review_mode(desktop, result)
+    else:
+        with pytest.raises(RuntimeError, match="Server review was not verified for child-one"):
+            tasks.assert_routing_review_mode(desktop, result)

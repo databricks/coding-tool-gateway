@@ -38,15 +38,21 @@ jobs:
           retention-days: 3
 
   native-routing:
-    name: Native macOS Cowork routing and off control
+    name: Native macOS Cowork routing · ${{ matrix.display_mode }}
     needs: package
     runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        display_mode: [default, server-review]
     timeout-minutes: 50
     env:
       CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/Claude-8175c354eda704cea00fdeddfa69cea329dd321a.zip
       CLAUDE_DESKTOP_MACOS_SHA256: 5b8feee3da048e26bbb29a5d601e97034f674ac3b76f7d0237751c46d6034b23
       UG_COWORK_MODEL: system.ai.claude-sonnet-4-6
       UG_COWORK_MCP: 'true'
+      CLAUDE_CODE_AUTO_MODE_SERVER: ${{ matrix.display_mode == 'server-review' && '1' || '' }}
+      UG_COWORK_REQUIRE_SERVER_REVIEW: ${{ matrix.display_mode == 'server-review' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -132,7 +138,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cowork-smart-routing-macos-native
+          name: cowork-smart-routing-macos-native-${{ matrix.display_mode }}
           path: ${{ runner.temp }}/macos-cowork-evidence/
           retention-days: 3
           if-no-files-found: warn

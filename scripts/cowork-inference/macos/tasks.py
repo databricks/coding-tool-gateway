@@ -361,7 +361,6 @@ def run_task(desktop, task, report):
             if task["capability"] == "routing" and task["routingEnabled"]:
                 capture_routing_activity(desktop, result)
             raise RuntimeError(result["error"])
-        report.update(passed=True, responseAsserted=True)
         desktop.save(
             "session.jsonl",
             Path(result["transcript"]).read_text(encoding="utf-8", errors="replace"),
@@ -369,8 +368,10 @@ def run_task(desktop, task, report):
         desktop.save("response-ui.json", desktop.ui("snapshot"))
         if task["capability"] == "routing" and task["routingEnabled"]:
             capture_routing_activity(desktop, result)
+            assert_routing_review_mode(desktop, result)
             assert_routing_display(desktop, result)
             report["routingDisplayVerified"] = True
+        report.update(passed=True, responseAsserted=True)
         return
     raise RuntimeError("No completed native task with successful tool evidence within 300 seconds")
 
@@ -486,6 +487,22 @@ def capture_routing_activity(desktop, result):
             )
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             desktop.save(f"agent-detail-{index}-error.txt", str(exc))
+
+
+def assert_routing_review_mode(desktop, result):
+    if os.environ.get("UG_COWORK_REQUIRE_SERVER_REVIEW") != "true":
+        return
+    records = [json.loads(line) for line in Path(result["routingHistory"]).read_text().splitlines()]
+    traces = {
+        row["tool_use_id"]: row
+        for row in records
+        if row.get("type") == "cowork_display" and row.get("phase") == "tool-completed"
+    }
+    desktop.save("routing-display-traces.json", json.dumps(list(traces.values()), indent=2))
+    for decision in result["routingDecisions"]:
+        trace = traces.get(decision["tool_use_id"], {})
+        if trace.get("display_guard") != "server-review":
+            raise RuntimeError(f"Server review was not verified for {decision['tool_use_id']}")
 
 
 def assert_routing_display(desktop, result):

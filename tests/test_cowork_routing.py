@@ -520,6 +520,11 @@ def test_hook_cli_preserves_utf8_assignment_on_windows(configured, tmp_path, mon
 
 def test_native_route_uses_shared_validation_and_one_record(configured):
     payload = spawn(hook_event_name="NativeRoute")
+    payload["display"] = {
+        "phase": "selected",
+        "route_origin": "tool-call",
+        "display_guard": "server-review",
+    }
     opener, requests = transport(
         body={
             "route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}],
@@ -531,3 +536,79 @@ def test_native_route_uses_shared_validation_and_one_record(configured):
     assert output == {"model": SONNET, "rationale": "Clear task target."}
     assert len(requests) == 1
     assert session_log.read_decisions("cowork", "session")[0]["rationale"] == output["rationale"]
+    trace = session_log.read_records("cowork", "session", "cowork_display")[0]
+    assert trace["phase"] == "selected"
+    assert trace["route_origin"] == "tool-call"
+    assert trace["display_guard"] == "server-review"
+
+
+def test_native_display_trace_is_local_and_excludes_sensitive_fields(configured, monkeypatch):
+    def no_auth(*args):
+        pytest.fail("Display diagnostics must not authenticate or call the router")
+
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", no_auth)
+    payload = {
+        "hook_event_name": "NativeDisplay",
+        "session_id": "session",
+        "tool_use_id": "spawn-1",
+        "display": {
+            "phase": "tool-completed",
+            "route_origin": "tool-call",
+            "display_guard": "server-review",
+            "spawn_observed": False,
+            "native_notice_requested": True,
+            "prompt": "sensitive prompt",
+            "token": "sensitive token",
+        },
+    }
+    assert cowork_routing.hook_output(payload, configured) == {}
+    record = session_log.read_records("cowork", "session", "cowork_display")[0]
+    assert record["tool_use_id"] == "spawn-1"
+    assert record["phase"] == "tool-completed"
+    assert record["display_guard"] == "server-review"
+    assert record["spawn_observed"] is False
+    assert record["native_notice_requested"] is True
+    assert "sensitive" not in json.dumps(record)
+    assert session_log.read_decisions("cowork", "session") == []
+
+
+@pytest.mark.parametrize(
+    "display", [None, [], "sensitive", {"native_notice_requested": "sensitive"}]
+)
+def test_native_display_trace_rejects_unstructured_values(configured, display):
+    assert (
+        cowork_routing.hook_output(
+            {
+                "hook_event_name": "NativeDisplay",
+                "session_id": "session",
+                "tool_use_id": "spawn-1",
+                "display": display,
+            },
+            configured,
+        )
+        == {}
+    )
+    assert "sensitive" not in json.dumps(
+        session_log.read_records("cowork", "session", "cowork_display")
+    )
+
+
+def test_native_display_trace_write_failure_preserves_delegation(configured, tmp_path, monkeypatch):
+    blocked = tmp_path / "not-a-directory"
+    blocked.write_text("occupied")
+    monkeypatch.setattr(session_log, "LOG_DIR", blocked)
+    config_path = tmp_path / "cowork-routing.json"
+    config_path.write_text(json.dumps(configured))
+    assert (
+        cowork_routing.run_hook(
+            {
+                "hook_event_name": "NativeDisplay",
+                "session_id": "session",
+                "tool_use_id": "spawn-1",
+                "display": {},
+            },
+            config_path,
+            WORKSPACE,
+        )
+        == {}
+    )

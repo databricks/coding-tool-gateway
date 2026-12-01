@@ -18,6 +18,10 @@ terms = (
     "subagent_type",
     "displayContent",
     "agent_progress",
+    "ui_log",
+    "ui_toast",
+    "informational",
+    "pluginAppended",
 )
 archive = Path("/Applications/Claude.app/Contents/Resources/app.asar")
 output = Path(os.environ["RUNNER_TEMP"]) / "macos-cowork-evidence/display-protocol.json"

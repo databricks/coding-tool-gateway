@@ -364,6 +364,27 @@ model. Candidates use Claude-named entries from the configured Desktop profile, 
 source and allowlist. GPT/OSS candidates are excluded while native Desktop execution
 remains unsupported. Specialized and resumed agents keep their existing behavior.
 
+On compatible Desktop versions the native Cowork activity label shows the selected model, task and router reason.
+Expand the agent activity to inspect its label. Selection is labeled explicitly;
+the native spawn receipt records the actual launched model. The parent model picker
+continues to show the parent model. These labels use Cowork's normal activity controls,
+so layout and truncation follow Desktop's rendering.
+
+The plugin uses native stream and spawn extensions. When native permission-review
+settings prevent changing streamed labels, routing continues with the original label.
+If the native tool call still carries that original label, UG also requests a native SDK
+plugin notice with the selected model and reason after successful tool completion.
+This fallback does not require a spawn callback. Notice rendering depends on the
+Desktop version; SDK 2.1.331 emission is verified, while Desktop 7.37095.0 rendering
+remains under investigation. Completed calls record the rewrite guard, selection phase,
+produced label, observed spawn and notice request in `~/.ucode/smart-router/sessions/cowork-*.jsonl`
+as `cowork_display` records. Recording uses the existing local CLI helper, requires no
+authentication, and does not depend on writing into the plugin cache. The SDK notice is
+fire-and-forget: a recorded request does not establish Desktop received or rendered it.
+Server-side auto review and disabled local fallback checks preserve reviewed arguments.
+No permission decision is overridden. After updating UG, quit Desktop and run
+`ug cowork-smart-routing on` again to regenerate and refresh the plugin, then reopen it.
+
 Use `ug cowork-smart-routing status` to check the saved setting, and
 `ug cowork-smart-routing off` to stop routing. Existing hooks check that saved setting,
 so turning it off stops new routing decisions immediately. Restart Desktop afterward
@@ -379,8 +400,13 @@ without tokens or backend response bodies. Startup validates the configured
 candidate list; an unsupported list or failed validation disables routing for that
 session. Decision logs live in `~/.ucode/smart-router/sessions/cowork-<session>.jsonl`.
 This initial integration uses the user marketplace plugin; organization-plugin/MDM
-delivery is not supported by this command. Native Windows and Intel macOS runs verify
-routing and a disabled control through the real app. Apple Silicon remains unverified.
+delivery is not supported by this command. The earlier command-hook integration passed
+Windows and Intel macOS routing controls. The native stream/spawn label integration
+passed on Intel macOS 15.7.9 with Desktop 4.23118.0 and embedded agent 2.1.317:
+[run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
+Native activity labels contained the selected model and full reason; matching child
+execution, exact hidden-file completion, unchanged parent, and the disabled control
+also passed. New native-module Windows and Apple Silicon validation remain pending.
 
 ### Model inventory
 

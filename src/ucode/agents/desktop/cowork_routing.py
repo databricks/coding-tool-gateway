@@ -112,8 +112,6 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
         group: dict[str, Any] = {
             "hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECONDS}]
         }
-        if event == "PreToolUse":
-            group["matcher"] = "^(Agent|Task)$"
         groups.setdefault(event, []).append(group)
     config_io.atomic_write_json(
         plugin_root / "hooks" / "hooks.json", {"hooks": groups, "modules": ["./cowork-display.ts"]}
@@ -207,6 +205,9 @@ def hook_output(payload: object, config: dict) -> dict:
     if not isinstance(payload, dict) or not _enabled(config):
         return {}
     event = payload.get("hook_event_name")
+    if event == "NativeDisplay":
+        session_log.append_cowork_display(payload)
+        return {}
     if event not in {"SessionStart", "PreToolUse", "NativeRoute"}:
         return {}
     if event != "SessionStart" and not _eligible_spawn(payload, config):
@@ -276,6 +277,7 @@ def hook_output(payload: object, config: dict) -> dict:
         routing_ms=round((time.monotonic() - started) * 1000),
     )
     if event == "NativeRoute":
+        session_log.append_cowork_display(payload)
         return {"model": route.routed_model, "rationale": route.decision.rationale}
     updated = {key: value for key, value in route.tool_input.items() if key != "model"}
     updated["subagent_type"] = (
