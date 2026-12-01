@@ -198,15 +198,17 @@ end run"""
 def select_folder(desktop, task):
     click_first(desktop, ("Project or folder", "Work in a folder", "Choose a folder", "Add folder"))
     picker = desktop.wait_for(("Add folders to this session", "Add folder"))
+    selected_recent_folder = False
     if not matches_labels(picker, "Add folders to this session"):
         desktop.save("folder-menu.json", picker)
+        selected_recent_folder = matches_labels(picker, task["folder"], enabled=True)
         result = process.run(
             [
                 str(desktop.TEMP / "desktop-pointer"),
                 "click",
                 desktop.ui("pid").strip(),
                 "AXStaticText",
-                "Add folder",
+                task["folder"] if selected_recent_folder else "Add folder",
                 "15",
             ],
             capture_output=True,
@@ -216,14 +218,15 @@ def select_folder(desktop, task):
         )
         if result.returncode:
             raise RuntimeError("Native folder menu click failed: " + result.stderr.strip())
+    if not selected_recent_folder:
         picker = desktop.wait_for("Add folders to this session")
-    desktop.save("folder-picker.json", picker)
-    keyboard(desktop, "go-to-folder")
-    desktop.wait_for(("Go to the folder:", "Go to Folder", "Go to folder:"))
-    keyboard(desktop, "path", task["folder"])
-    desktop.wait_for((task["folder"], "Go to:"), require_all=True)
-    keyboard(desktop, "return")
-    click_first(desktop, ("Select Folder", "Choose", "Open"))
+        desktop.save("folder-picker.json", picker)
+        keyboard(desktop, "go-to-folder")
+        desktop.wait_for(("Go to the folder:", "Go to Folder", "Go to folder:"))
+        keyboard(desktop, "path", task["folder"])
+        desktop.wait_for((task["folder"], "Go to:"), require_all=True)
+        keyboard(desktop, "return")
+        click_first(desktop, ("Select Folder", "Choose", "Open"))
     desktop.save("folder-permission.json", desktop.ui("snapshot"))
     desktop.wait_for(
         (

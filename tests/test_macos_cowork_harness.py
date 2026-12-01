@@ -832,7 +832,10 @@ def test_routing_capture_retains_matching_parent_child_and_decision(harness, tas
     }
 
 
-@pytest.mark.parametrize("recent, click_error", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    "recent, click_error",
+    [(None, False), ("other", False), ("matching", False), ("matching", True)],
+)
 def test_folder_selection_handles_recent_menu_before_native_picker(
     harness, tasks, monkeypatch, recent, click_error
 ):
@@ -852,8 +855,9 @@ def test_folder_selection_handles_recent_menu_before_native_picker(
         if operation == "pid":
             return "123"
         assert operation == "click" and label in labels
+        menu = ["Add folder", folder if recent == "matching" else "/Users/runner/Other"]
         labels[:] = {
-            "Project or folder": ["Add folder" if recent else "Add folders to this session"],
+            "Project or folder": menu if recent else ["Add folders to this session"],
             "Select Folder": ["Allow Claude to access “CoworkProbe”?", "Allow"],
             "Allow": ["CoworkProbe selected"],
         }[label]
@@ -861,10 +865,15 @@ def test_folder_selection_handles_recent_menu_before_native_picker(
     # Native pointer/keyboard input is external; folder-selection control flow stays real.
     def native_input(args, **kwargs):
         if Path(args[0]).name == "desktop-pointer":
-            assert args[1:] == ["click", "123", "AXStaticText", "Add folder", "15"]
+            target = folder if recent == "matching" else "Add folder"
+            assert args[1:] == ["click", "123", "AXStaticText", target, "15"]
             if click_error:
                 return subprocess.CompletedProcess(args, 1, stdout="", stderr="Click failed")
-            labels[:] = ["Add folders to this session"]
+            labels[:] = (
+                ["Allow Claude to access “CoworkProbe”?", "Allow"]
+                if recent == "matching"
+                else ["Add folders to this session"]
+            )
         else:
             assert args[0] == "/usr/bin/osascript"
             action, value = args[-2:]
