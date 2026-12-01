@@ -29,6 +29,23 @@ Expect-Error { Assert-MdmSnapshot @{} @{ a = 'new' } } 'machine files'
 Write-Output 'PASS: snapshot comparisons reject changed, deleted and added paths'
 Stop-MdmWorker ([int]::MaxValue)
 Write-Output 'PASS: worker cleanup tolerates an already-exited process'
+if ($env:OS -eq 'Windows_NT') {
+  $start = New-Object Diagnostics.ProcessStartInfo
+  $start.FileName = "$env:SystemRoot\System32\ping.exe"
+  $start.Arguments = '-t 127.0.0.1'
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $worker = [Diagnostics.Process]::Start($start)
+  try {
+    Stop-MdmWorker $worker.Id
+    if (-not $worker.HasExited) { throw 'Worker cleanup returned before process exit.' }
+    Stop-MdmWorker $worker.Id
+  } finally {
+    if (-not $worker.HasExited) { $worker.Kill(); $worker.WaitForExit() }
+    $worker.Dispose()
+  }
+  Write-Output 'PASS: worker cleanup terminates and reaps a real process'
+}
 
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('ug-e2e-helpers-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $dir | Out-Null

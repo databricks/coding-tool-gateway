@@ -3911,6 +3911,7 @@ def test_integration_suites_hold_exactly_their_own_lanes():
         "antigravity",
         "managed",
         "managed-smart",
+        "mdm-provision-windows",
         "codex-desktop-macos",
         "codex-desktop-windows",
         "dedicated-cuj-plan",

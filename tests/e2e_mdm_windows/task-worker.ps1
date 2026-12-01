@@ -88,6 +88,14 @@ try {
   $process.StandardInput.Close()
   $stdout = $process.StandardOutput.ReadToEndAsync()
   $stderr = $process.StandardError.ReadToEndAsync()
+  if ($request.readyFile) {
+    $startupDeadline = [DateTime]::UtcNow.AddSeconds($request.startupTimeout)
+    while (-not (Test-Path -LiteralPath $request.readyFile -PathType Leaf)) {
+      if ($process.HasExited) { throw 'Child process exited before the timeout fixture was ready.' }
+      if ([DateTime]::UtcNow -ge $startupDeadline) { throw 'Timeout fixture did not become ready.' }
+      Start-Sleep -Milliseconds 100
+    }
+  }
   $deadline = [DateTime]::UtcNow.AddSeconds($request.timeout)
   while (-not ($process.HasExited -and $stdout.IsCompleted -and $stderr.IsCompleted)) {
     if ([DateTime]::UtcNow -ge $deadline) { throw 'Child process timed out; terminating task job.' }

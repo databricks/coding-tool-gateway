@@ -70,9 +70,9 @@ $child = Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershe
 Set-Content -LiteralPath (Join-Path $env:USERPROFILE 'mdm-timeout-child.txt') -Value $child.Id
 Start-Sleep -Seconds 120
 '@
-  $timed = Invoke-MdmTask $machine 'USER' $timeoutCommand -Timeout 5
-  Assert-Mdm ($timed.code -eq -1 -and $timed.stderr -match 'timed out') 'worker timeouts fail rather than passing'
   $receipt = Join-Path $userHome 'mdm-timeout-child.txt'
+  $timed = Invoke-MdmTask $machine 'USER' $timeoutCommand -Timeout 5 -ReadyFile $receipt
+  Assert-Mdm ($timed.code -eq -1 -and $timed.stderr -match 'timed out') 'worker timeouts fail rather than passing'
   $descendant = Get-Process -Id ([int](Get-Content -LiteralPath $receipt)) -ErrorAction SilentlyContinue
   if ($descendant) { $null = $descendant.WaitForExit(5000) }
   Assert-Mdm (-not $descendant -or $descendant.HasExited) 'timed-out worker leaves no running descendant'
@@ -220,6 +220,7 @@ exit `$code
     }
     if ($machine.UserSid) {
       try {
+        Stop-MdmUserProcesses $machine.UserSid
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
         do {
           $profile = Get-CimInstance Win32_UserProfile | Where-Object SID -eq $machine.UserSid

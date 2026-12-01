@@ -15,7 +15,8 @@ function Read-PipeLine($Reader, [int]$Seconds) {
   $pending.Result | ConvertFrom-Json
 }
 function Stop-MdmWorker([int]$ProcessId) {
-  if (-not (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) { return }
+  $worker = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+  if (-not $worker) { return }
   $start = New-Object Diagnostics.ProcessStartInfo
   $start.FileName = "$env:SystemRoot\System32\taskkill.exe"
   $start.Arguments = "/PID $ProcessId /T /F"
@@ -34,10 +35,20 @@ function Stop-MdmWorker([int]$ProcessId) {
     if ($killer.ExitCode -ne 0 -and (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) {
       throw "Could not terminate worker $ProcessId."
     }
-  } finally { $killer.Dispose() }
+    if (-not $worker.WaitForExit(10000)) { throw "Worker $ProcessId did not exit after taskkill." }
+  } finally { $killer.Dispose(); $worker.Dispose() }
+}
+function Stop-MdmUserProcesses([string]$Sid) {
+  foreach ($process in Get-CimInstance Win32_Process) {
+    $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+    if ($owner.ReturnValue -eq 0 -and $owner.Sid -eq $Sid) {
+      Write-Output "Stopping test-user process: $($process.Name) ($($process.ProcessId))"
+      Stop-MdmWorker $process.ProcessId
+    }
+  }
 }
 function Invoke-MdmTask($Machine, [string]$Identity, [string]$Command,
-    [hashtable]$Environment = @{}, [int]$Timeout = 120, [switch]$LoadProfile) {
+    [hashtable]$Environment = @{}, [int]$Timeout = 120, [switch]$LoadProfile, [string]$ReadyFile) {
   $name = 'ug-mdm-' + [guid]::NewGuid().ToString('N')
   $security = New-Object IO.Pipes.PipeSecurity
   $allowed = @('S-1-5-18', 'S-1-5-32-544')
@@ -51,11 +62,12 @@ function Invoke-MdmTask($Machine, [string]$Identity, [string]$Command,
   $reader = $null
   $writer = $null
   $workerPid = $null
+  $startupTimeout = if ($ReadyFile) { 60 } else { 0 }
   try {
     $exe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $action = New-ScheduledTaskAction -Execute $exe -Argument (
       '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $Machine.Worker + '" -PipeName ' + $name)
-    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds ($Timeout + 90))
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds ($Timeout + $startupTimeout + 90))
     if ($Identity -eq 'SYSTEM') {
       $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
       Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null
@@ -88,15 +100,15 @@ function Invoke-MdmTask($Machine, [string]$Identity, [string]$Command,
     }
     $writer.WriteLine((@{
       arguments = $arguments; environment = $Environment; directory = $Machine.Directory
-      timeout = $Timeout; secrets = $taskSecrets
+      timeout = $Timeout; secrets = $taskSecrets; readyFile = $ReadyFile; startupTimeout = $startupTimeout
     } | ConvertTo-Json -Depth 5 -Compress))
-    $result = Read-PipeLine $reader ($Timeout + 30)
+    $result = Read-PipeLine $reader ($Timeout + $startupTimeout + 30)
     $result | Add-Member -NotePropertyName home -NotePropertyValue $hello.home
     return $result
   } finally {
-    Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
     try { if ($workerPid) { Stop-MdmWorker $workerPid } }
     finally {
+      Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
       Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
       if ($writer) { $writer.Dispose() }
       if ($reader) { $reader.Dispose() }

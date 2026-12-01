@@ -74,12 +74,16 @@ script's named parameters, so raw SP credentials cannot select Databricks unifie
 children. The user task receives only its inference bearer.
 
 The worker clears the inherited process environment, supplies the selected OS/network settings,
-closes stdin, captures stdout/stderr separately and bounds execution. It assigns itself to a
+closes stdin, captures stdout/stderr separately and bounds execution. The timeout self-test first
+allows up to 60 seconds for its grandchild PID receipt, then starts the unchanged five-second
+execution deadline. Missing readiness fails separately. The worker assigns itself to a
 kill-on-close Windows Job Object before spawning children. Ending or timing out a task kills its
 remaining descendants, including processes whose immediate parent has exited. Output is scrubbed
 for known credentials and JWT-shaped tokens; raw output, environments, user homes and secret-bearing
 request data are not uploaded as artifacts. The controller logs installed tool versions and removes
-its tasks, test user/profile, batch-logon right and staged code. Provisioned machine files are left
+its tasks, test user/profile, batch-logon right and staged code. It terminates the worker tree
+before stopping its scheduled task, waits for process exit, and reaps any remaining processes
+owned by the disposable user's SID before requiring the profile to unload. Provisioned machine files are left
 on the disposable host for the runner teardown; this is not a cleanup script for a developer laptop.
 
 PowerShell transcription or script-block logging configured outside this harness can record runtime
