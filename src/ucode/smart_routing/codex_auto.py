@@ -35,9 +35,7 @@ PASSED_VERDICT = {"routing_disabled": False}
 
 def _unsupported(verdict: dict | None) -> bool:
     return (
-        verdict is not None
-        and verdict["routing_disabled"]
-        and not verdict.get("validation_failed")
+        verdict is not None and verdict["routing_disabled"] and not verdict.get("validation_failed")
     )
 
 
@@ -106,12 +104,14 @@ class CodexAutoPicker:
         if self.checking:
             return PASSED_VERDICT, False
         if self.verdict is None:
+            assert self.thread_id is not None
             self.verdict = await asyncio.to_thread(self.router.check_model_list, self.thread_id)
         if self.verdict.get("validation_failed"):
             return PASSED_VERDICT, True
         return self.verdict, False
 
     async def _recheck(self) -> None:
+        assert self.thread_id is not None
         self.verdict = await asyncio.to_thread(self.router.check_model_list, self.thread_id)
         if self.verdict["routing_disabled"]:
             await asyncio.to_thread(
