@@ -374,7 +374,9 @@ def test_plugin_keeps_connector_hooks(configured, tmp_path):
     root = tmp_path / "plugins/ug"
     generated = json.loads((root / "hooks/hooks.json").read_text())
     assert generated["hooks"]["SessionStart"][0] == hooks["hooks"]["SessionStart"][0]
-    assert generated["hooks"]["PreToolUse"][0]["matcher"] == "^(Agent|Task)$"
+    assert generated["modules"] == ["./cowork-display.ts"]
+    native = json.loads((root / "hooks/cowork-display.json").read_text())
+    assert native["routeCommand"] == cowork_routing.hook_argv(WORKSPACE)
     assert json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())["models"] == [
         HAIKU,
         SONNET,
@@ -389,7 +391,7 @@ def test_windows_hooks_use_bash_quoting(configured, tmp_path, monkeypatch):
     monkeypatch.setattr(cowork_routing.sys, "executable", r"C:\a\_temp\runtime\python.exe")
     cowork_routing.write_plugin(tmp_path, configured, None)
     generated = json.loads((tmp_path / "hooks/hooks.json").read_text())
-    argv = shlex.split(generated["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+    argv = shlex.split(generated["hooks"]["SessionStart"][0]["hooks"][0]["command"])
     assert argv[:3] == ["C:/a/_temp/runtime/python.exe", "-m", "ucode.cli"]
     assert argv[argv.index("--config") + 1] == "${CLAUDE_PLUGIN_ROOT}/cowork-routing.json"
     connector = cowork._connector_hooks(
@@ -514,3 +516,18 @@ def test_hook_cli_preserves_utf8_assignment_on_windows(configured, tmp_path, mon
     assert json.loads(requests[0][0].data)["task"]["prompt"] == assignment
     decision = session_log.read_decisions("cowork", "session")[0]
     assert decision["prompt"]["sha256"] == hashlib.sha256(assignment.encode("utf-8")).hexdigest()
+
+
+def test_native_route_uses_shared_validation_and_one_record(configured):
+    payload = spawn(hook_event_name="NativeRoute")
+    opener, requests = transport(
+        body={
+            "route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}],
+            "rationale": "Clear task target.",
+        }
+    )
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        output = cowork_routing.hook_output(payload, configured)
+    assert output == {"model": SONNET, "rationale": "Clear task target."}
+    assert len(requests) == 1
+    assert session_log.read_decisions("cowork", "session")[0]["rationale"] == output["rationale"]

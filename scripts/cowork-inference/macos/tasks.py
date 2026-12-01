@@ -56,6 +56,8 @@ def prepare_task(capability, desktop):
         "startedAfter": datetime.now(UTC).isoformat(),
         "expected": f"{capability}-proof-{uuid.uuid4().hex[:12]}",
     }
+    if capability.startswith("routing-"):
+        task["expected"] = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
     if capability in {"file", "routing-on", "routing-off"}:
         folder = Path.home() / "Documents/CoworkProbe"
         folder.mkdir(parents=True, exist_ok=True)
@@ -342,6 +344,7 @@ def run_task(desktop, task, report, deadline=None):
     report["submitted"] = True
     if deadline is None:
         deadline = time.monotonic() + 300
+    captured_decisions = set()
     while time.monotonic() < deadline:
         if task["capability"] == "mcp":
             approve_tool_permission(desktop, report)
@@ -349,18 +352,31 @@ def run_task(desktop, task, report, deadline=None):
         if task["capability"] == "skill":
             report["runtimeSkillCopyFound"] = runtime is not None
         result = inspect_sessions(session_root(), runtime) if runtime else {"status": "pending"}
+        if task["capability"] == "routing" and task["routingEnabled"]:
+            for path in Path(task["routerLogDirectory"]).glob("cowork-*.jsonl"):
+                if path.name not in captured_decisions:
+                    captured_decisions.add(path.name)
+                    desktop.save(
+                        f"routing-live-{len(captured_decisions)}-ui.json", desktop.ui("snapshot")
+                    )
         if result["status"] == "pending":
             time.sleep(3)
             continue
         report["session"] = result
         if result["status"] != "passed":
+            if task["capability"] == "routing" and task["routingEnabled"]:
+                capture_routing_activity(desktop, result)
             raise RuntimeError(result["error"])
-        report.update(passed=True, responseAsserted=True)
         desktop.save(
             "session.jsonl",
             Path(result["transcript"]).read_text(encoding="utf-8", errors="replace"),
         )
         desktop.save("response-ui.json", desktop.ui("snapshot"))
+        if task["capability"] == "routing" and task["routingEnabled"]:
+            capture_routing_activity(desktop, result)
+            assert_routing_display(desktop, result)
+            report["routingDisplayVerified"] = True
+        report.update(passed=True, responseAsserted=True)
         return
     raise RuntimeError("No completed native task with successful tool evidence within 300 seconds")
 
@@ -387,6 +403,18 @@ def capture_sessions(desktop, task):
                     desktop.save(history.name, history.read_text(encoding="utf-8"))
     if task["capability"] == "mcp":
         capture_desktop_logs(desktop, started)
+    if task["capability"] == "routing":
+        roots = [
+            session_root(),
+            Path(tempfile.gettempdir()) / "claude-hostloop-plugins",
+            Path.home() / ".ucode/claude-cowork-marketplace",
+        ]
+        for index, root in enumerate(roots):
+            for number, path in enumerate(root.glob("**/cowork-display*")):
+                if path.is_file():
+                    desktop.save(
+                        f"display-extension-{index}-{number}-{path.name}", path.read_text()
+                    )
 
 
 DESKTOP_LOG_TAIL_BYTES = 200_000
@@ -412,3 +440,84 @@ def capture_desktop_logs(desktop, started):
             continue
         name = "-".join(path.relative_to(Path.home()).parts)
         desktop.save(f"desktop-log-{name}", data.decode("utf-8", errors="replace"))
+
+
+def capture_routing_activity(desktop, result):
+    snapshot = desktop.ui("snapshot")
+    groups = [
+        row[1]
+        for row in json.loads(snapshot)
+        if row[0] == "AXButton" and row[1].startswith("Ran ") and "agent" in row[1]
+    ]
+    if groups:
+        desktop.ui("click", groups[0])
+        snapshot = desktop.ui("snapshot")
+    desktop.save("agent-activity-ui.json", snapshot)
+    labels = []
+    for line in Path(result["transcript"]).read_text().splitlines():
+        row = json.loads(line)
+        for block in (row.get("message") or {}).get("content") or []:
+            if isinstance(block, dict) and block.get("name") in ("Agent", "Task"):
+                label = (block.get("input") or {}).get("description")
+                if isinstance(label, str):
+                    labels.append(label)
+    labels = list(dict.fromkeys(labels))
+    if not labels:
+        raise RuntimeError("No native agent activity labels in completed transcript")
+    for index, label in enumerate(labels):
+        try:
+            snapshot = desktop.ui("snapshot")
+            label = next(
+                (
+                    field
+                    for row in json.loads(snapshot)
+                    if row[0] == "AXButton"
+                    for field in row[1:5]
+                    if field.rstrip(" .!?") == label.rstrip(" .!?")
+                ),
+                label,
+            )
+            desktop.ui("click", label, wait_until_enabled=False)
+            desktop.save(f"agent-detail-{index}-ui.json", desktop.ui("snapshot"))
+            desktop.ui("click-last", label, wait_until_enabled=False)
+            desktop.save(f"agent-inner-detail-{index}-ui.json", desktop.ui("snapshot"))
+            process.run(["/usr/bin/caffeinate", "-u", "-t", "2"], timeout=5)
+            process.run(
+                [
+                    "/usr/sbin/screencapture",
+                    "-x",
+                    str(desktop.EVIDENCE / f"agent-detail-{index}.png"),
+                ],
+                timeout=15,
+            )
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            desktop.save(f"agent-detail-{index}-error.txt", str(exc))
+
+
+def assert_routing_display(desktop, result):
+    snapshots = [
+        desktop.EVIDENCE / "response-ui.json",
+        desktop.EVIDENCE / "agent-activity-ui.json",
+        *desktop.EVIDENCE.glob("agent*-ui.json"),
+    ]
+    fields = [
+        field
+        for path in snapshots
+        if path.exists()
+        for row in json.loads(path.read_text())
+        for field in row[1:5]
+    ]
+    for decision in result["routingDecisions"]:
+        model = decision["selected_model"]
+        reason = " ".join((decision.get("rationale") or "No reason returned by router.").split())[
+            :1200
+        ]
+        if not any(
+            "Smart Router" in field
+            and model in field
+            and reason.rstrip(" .!?") in field.rstrip(" .!?")
+            for field in fields
+        ):
+            raise RuntimeError(
+                f"Native activity did not display selected model and routing reason for {decision['tool_use_id']}"
+            )

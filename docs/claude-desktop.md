@@ -364,6 +364,18 @@ model. Candidates use Claude-named entries from the configured Desktop profile, 
 source and allowlist. GPT/OSS candidates are excluded while native Desktop execution
 remains unsupported. Specialized and resumed agents keep their existing behavior.
 
+The native Cowork activity label shows the selected model, task and router reason.
+Expand the agent activity to inspect its label. Selection is labeled explicitly;
+the native spawn receipt records the actual launched model. The parent model picker
+continues to show the parent model. These labels use Cowork's normal activity controls,
+so layout and truncation follow Desktop's rendering.
+
+The plugin uses native stream and spawn extensions. When native permission-review
+settings prevent changing streamed labels, routing continues with the original label.
+Server-side auto review and disabled local fallback checks preserve reviewed arguments.
+No permission decision is overridden. After updating UG, quit Desktop and run
+`ug cowork-smart-routing on` again to regenerate and refresh the plugin, then reopen it.
+
 Use `ug cowork-smart-routing status` to check the saved setting, and
 `ug cowork-smart-routing off` to stop routing. Existing hooks check that saved setting,
 so turning it off stops new routing decisions immediately. Restart Desktop afterward
@@ -379,8 +391,13 @@ without tokens or backend response bodies. Startup validates the configured
 candidate list; an unsupported list or failed validation disables routing for that
 session. Decision logs live in `~/.ucode/smart-router/sessions/cowork-<session>.jsonl`.
 This initial integration uses the user marketplace plugin; organization-plugin/MDM
-delivery is not supported by this command. Native Windows and Intel macOS runs verify
-routing and a disabled control through the real app. Apple Silicon remains unverified.
+delivery is not supported by this command. The earlier command-hook integration passed
+Windows and Intel macOS routing controls. The native stream/spawn label integration
+passed on Intel macOS 15.7.9 with Desktop 4.23118.0 and embedded agent 2.1.317:
+[run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
+Native activity labels contained the selected model and full reason; matching child
+execution, exact hidden-file completion, unchanged parent, and the disabled control
+also passed. New native-module Windows and Apple Silicon validation remain pending.
 
 ### Model inventory
 

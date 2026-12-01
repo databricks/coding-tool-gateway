@@ -1561,3 +1561,31 @@ def test_connector_readiness_accepts_replaced_log_longer_than_old_offset(tmp_pat
     )
     assert result.returncode == 0, result.stderr
     assert "[custom3p-mcp] connected" in result.stdout
+
+
+@pytest.mark.parametrize("change", [None, "model", "reason", "missing"])
+def test_native_routing_display_matches_full_decision_despite_trimmed_punctuation(
+    tasks, tmp_path, change
+):
+    decision = {
+        "tool_use_id": "child-one",
+        "selected_model": "system.ai.claude-haiku-5-5",
+        "rationale": "This task has a clear target and limited scope.",
+    }
+    label = (
+        "Smart Router · Selected: system.ai.claude-haiku-5-5 · "
+        "Reason: This task has a clear target and limited scope"
+    )
+    if change == "model":
+        label = label.replace("claude-haiku-5-5", "claude-sonnet-5-5")
+    if change == "reason":
+        label = label.replace("clear target and limited scope", "different scope")
+    rows = [] if change == "missing" else [["AXButton", label, "", "", "", "1", "0"]]
+    (tmp_path / "response-ui.json").write_text(json.dumps(rows))
+    desktop = SimpleNamespace(EVIDENCE=tmp_path)
+    result = {"routingDecisions": [decision]}
+    if change is None:
+        tasks.assert_routing_display(desktop, result)
+    else:
+        with pytest.raises(RuntimeError, match="child-one"):
+            tasks.assert_routing_display(desktop, result)
