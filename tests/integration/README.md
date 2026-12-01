@@ -52,8 +52,8 @@ journey on older clients declines the upgrade and requires the same launch to wa
 and complete native child work without routing or an extra flag. The app-server protocol
 journey retains its known-old-client fallback without an interactive prompt.
 
-Desktop-safe v2 alias component coverage is described in `../README.md`. It retains a fixed
-Desktop inventory with live discovery disabled, locally encoding canonical or legacy IDs
+Desktop-safe numeric alias component coverage is described in `../README.md`. It retains
+a fixed Desktop inventory with live discovery disabled, locally encoding canonical or legacy IDs
 without an alias-version header. Native GPT/OSS inference and parent/child
 model correlation require the real Desktop runner checks; component passes do not establish them.
 Native file/skill evidence accepts dotted provider versions while rejecting other model identities.
@@ -1316,8 +1316,8 @@ user-authored skills. These checks substitute skill APIs and the native plugin C
 the integration suite does not validate native Cowork skill discovery or invocation.
 
 CUJ1 requires the complete static Desktop inventory, including its configured GPT routes,
-encoded as v2 IDs. CUJ2 verifies provider target encoding and CUJ3 verifies custom entity
-labels alongside the existing metadata/reader MCP registrations. The custom-service lifecycle
+encoded as dotted numeric IDs. CUJ2 verifies provider target encoding and CUJ3 verifies
+custom entity labels alongside the existing metadata/reader MCP registrations. The custom-service lifecycle
 exercises interactive location selection and reconfiguration.
 
 Model-source tests locally encode canonical and legacy IDs for GPT, OSS, Claude and custom

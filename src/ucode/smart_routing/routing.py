@@ -43,7 +43,7 @@ SUBAGENT_ROUTING_DISCLAIMER = (
 )
 ROUTING_BOX_WIDTH = 73
 _ANTHROPIC_AIGW_MODEL_RE = re.compile(r"^anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)$")
-_ANTHROPIC_AIGW_V2_MODEL_RE = re.compile(r"anthropic-aigw-v2-([0-9]{12})-([0-9]+)(\[[^\]]*\])?")
+_ANTHROPIC_AIGW_DESKTOP_MODEL_RE = re.compile(r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[[^\]]*\])?")
 _FERNET_TOKEN_RE = re.compile(r"^gAAAAA[A-Za-z0-9_-]+={0,2}$")
 _EXPLANATION_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,159}")
 
@@ -210,25 +210,28 @@ def claude_discovery_model_id(model_id: str) -> str:
 
 def claude_desktop_model_id(model_id: str) -> str:
     """Hide vendor names throughout Desktop routing IDs, including UC namespaces."""
-    raw = unwrap_anthropic_gateway_model(model_id).encode("utf-8")
-    checksum = "".join(f"{byte:03d}" for byte in hashlib.sha256(raw).digest()[:4])
-    payload = "".join(f"{byte:03d}" for byte in raw)
-    return f"anthropic-aigw-v2-{checksum}-{payload}"
+    parts = unwrap_anthropic_gateway_model(model_id).split(".")
+    encoded_parts = ("".join(f"{byte:03d}" for byte in part.encode("utf-8")) for part in parts)
+    return "anthropic-aigw-" + ".".join(encoded_parts)
 
 
 def unwrap_anthropic_gateway_model(model: str) -> str:
     """Strip Claude's synthetic Anthropic gateway prefix from a model id."""
-    if match := _ANTHROPIC_AIGW_V2_MODEL_RE.fullmatch(model):
-        checksum, payload, suffix = match.groups()
-        if len(payload) % 3:
+    if match := _ANTHROPIC_AIGW_DESKTOP_MODEL_RE.fullmatch(model):
+        payload, suffix = match.groups()
+        parts = payload.split(".")
+        if any(len(part) % 3 for part in parts):
             return model
         try:
-            raw = bytes(int(payload[index : index + 3]) for index in range(0, len(payload), 3))
-            original = raw.decode("utf-8")
+            original = ".".join(
+                bytes(int(part[index : index + 3]) for index in range(0, len(part), 3)).decode(
+                    "utf-8"
+                )
+                for part in parts
+            )
         except ValueError:
             return model
-        expected = "".join(f"{byte:03d}" for byte in hashlib.sha256(raw).digest()[:4])
-        return original + (suffix or "") if checksum == expected else model
+        return original + (suffix or "")
     if match := _ANTHROPIC_AIGW_MODEL_RE.fullmatch(model):
         return match.group(1)
     return model

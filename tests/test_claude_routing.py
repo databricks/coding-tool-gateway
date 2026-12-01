@@ -28,14 +28,30 @@ def test_claude_discovery_model_id(model, expected):
     assert routing.claude_discovery_model_id(model) == expected
 
 
-def test_desktop_model_id_matches_backend_wire_format():
-    assert routing.claude_desktop_model_id("system.ai.gpt-5") == (
-        "anthropic-aigw-v2-058130164236-115121115116101109046097105046103112116045053"
-    )
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("system.ai.gpt-5", "anthropic-aigw-115121115116101109.097105.103112116045053"),
+        (
+            "main.models.custom_39887",
+            "anthropic-aigw-109097105110.109111100101108115.099117115116111109095051057056056055",
+        ),
+    ],
+)
+def test_desktop_model_id_matches_backend_wire_format(model, expected):
+    assert routing.claude_desktop_model_id(model) == expected
 
 
-@pytest.mark.parametrize("model", ["system.ai.gpt-5", "gpt_catalog.模型.claude[1m]"])
-def test_desktop_model_id_encodes_canonical_legacy_and_v2_ids_once(model):
+@pytest.mark.parametrize(
+    "model",
+    [
+        "system.ai.gpt-5",
+        "gpt-5",
+        "us.anthropic.claude-sonnet-4-5-v1:0",
+        "gpt_catalog.模型.claude[1m]",
+    ],
+)
+def test_desktop_model_id_encodes_canonical_legacy_and_numeric_ids_once(model):
     alias = routing.claude_desktop_model_id(model)
     assert routing.claude_desktop_model_id(routing.claude_discovery_model_id(model)) == alias
     assert routing.claude_desktop_model_id(alias) == alias
@@ -65,23 +81,26 @@ def test_gateway_model_unwrap_leaves_other_ids_unchanged(model):
 
 @pytest.mark.parametrize("suffix", ["", "[1m]"])
 def test_gateway_desktop_alias_matches_backend_wire_format(suffix):
-    alias = "anthropic-aigw-v2-058130164236-115121115116101109046097105046103112116045053"
+    alias = "anthropic-aigw-115121115116101109.097105.103112116045053"
     assert routing.unwrap_anthropic_gateway_model(alias + suffix) == "system.ai.gpt-5" + suffix
 
 
 @pytest.mark.parametrize(
     "alias",
     [
-        "anthropic-aigw-v2-058130164236-",
-        "anthropic-aigw-v2-058130164236-1",
-        "anthropic-aigw-v2-058130164236-999",
-        "anthropic-aigw-v2-058130164236-255",
-        "anthropic-aigw-v2-058130164236-103112116",
-        "anthropic-aigw-v2-058130164236-abc",
-        "anthropic-aigw-v3-058130164236-103112116",
+        "anthropic-aigw-",
+        "anthropic-aigw-1",
+        "anthropic-aigw-999",
+        "anthropic-aigw-255",
+        "anthropic-aigw-195040",
+        "anthropic-aigw-115.0971.103",
+        "anthropic-aigw-115..103",
+        "anthropic-aigw-115.097.103.",
+        "anthropic-aigw-.115.097.103",
+        "anthropic-aigw-115.abc.103",
     ],
 )
-def test_gateway_desktop_alias_preserves_malformed_or_unverified_ids(alias):
+def test_gateway_desktop_alias_preserves_malformed_ids(alias):
     assert routing.unwrap_anthropic_gateway_model(alias) == alias
 
 

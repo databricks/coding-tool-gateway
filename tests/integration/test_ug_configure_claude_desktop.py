@@ -377,7 +377,7 @@ def test_ug_configure_claude_desktop_profile_lifecycle(live_session, workspace):
 
     models = profile["inferenceModels"]
     assert models
-    assert all(model["name"].startswith("anthropic-aigw-v2-") for model in models), models
+    assert all(model["name"].startswith("anthropic-aigw-") for model in models), models
     assert {model["name"] for model in models} == {
         claude_desktop_model_id(model) for model in catalog.model_ids
     }
