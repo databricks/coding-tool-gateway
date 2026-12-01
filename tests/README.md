@@ -23,8 +23,11 @@ authentication failures and unchanged state/profile/plugin on failure. Supported
 the CLI's HTTP 404 compatibility path enable routing; off and status need no validation.
 A real loopback HTTP response delayed by 11 seconds verifies routing beyond the old ten-second deadline. Failure
 notices preserve delegation, omit backend contents, and remain silent after off. `test_cowork_session_evidence.py`
-rejects native false passes from silent model fallback, missing child reads, mismatched
-assignments and absent decisions. These component tests do not establish native execution.
+rejects native false passes from silent model fallback, missing/failed child reads,
+incorrect child/parent answers, parent reads, mismatched assignments and absent decisions.
+File-read and exact child-answer evidence must belong to the same child, matched to a
+routing decision when enabled. Extra planning children cannot supply unrelated proof.
+These component tests do not establish native execution.
 Windows Desktop and the macOS hosted-model file leg run one routing-on then routing-off
 journey with hidden-file tasks requiring actual classifier decisions, completed child Read
 calls and model identity. Desktop restarts between phases; each keeps its own evidence.
