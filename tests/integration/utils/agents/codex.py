@@ -111,6 +111,7 @@ def completed_file_read_turns(records: list[dict], filename: str, value: str) ->
         for row in records
         if row.get("type") == "event_msg"
         and row.get("payload", {}).get("type") == "task_complete"
+        and row["payload"].get("turn_id")
         and row["payload"].get("last_agent_message")
     }
     return {

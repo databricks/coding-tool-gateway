@@ -1292,6 +1292,9 @@ def test_codex_completed_models_without_echo_and_file_read_share_turn():
     records[1]["payload"]["item"]["aggregated_output"] = "99127e\n"
     records[-1]["payload"]["turn_id"] = "other"
     assert not codex.completed_file_read_turns(records, "input.txt", "99127e")
+    del records[1]["payload"]["turn_id"]
+    del records[-1]["payload"]["turn_id"]
+    assert not codex.completed_file_read_turns(records, "input.txt", "99127e")
 
 
 def test_codex_completed_task_models_requires_context_in_same_session(tmp_path):
