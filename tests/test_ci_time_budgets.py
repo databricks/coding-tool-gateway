@@ -104,7 +104,7 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
         "Mark live-shard checkout complete",
         "pattern: integration-full-*-windows-latest-shard*",
         "Mark full-shard download complete",
-        "pattern: integration-full-claude-ubuntu-22.04-shard*",
+        "pattern: integration-full-*-ubuntu-22.04*shard*",
         "Mark Linux-claude-shard download complete",
         "pattern: integration-anthropic-mps-claude-windows-latest-shard*",
         "Mark MPS-shard download complete",
