@@ -51,6 +51,8 @@ snapshot writes run outside native request forwarding and make no model calls.
 Prices expire after 24 hours. Missing prices, incomplete responses, unknown child routing,
 conflicting models, in-flight turns, and ambiguous compaction usage hide the estimate.
 Positive cache-write counts also hide it because Codex does not retain their billing TTL.
+Children whose native turn and response events are unavailable, including the legacy
+v1 collaboration path, keep the estimate hidden instead of leaving their cost out.
 
 Usage is saved separately from Claude's under `~/.ucode/codex-savings/`, scoped to the
 fully selected workspace and native root thread. Snapshots with no writes for 30 days

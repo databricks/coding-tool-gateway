@@ -289,6 +289,7 @@ class Accounting:
         elif method == "turn/started":
             turn = _text(_object(params.get("turn")).get("id"))
             if turn:
+                self.threads[thread]["observed"] = True
                 self.turns.setdefault(
                     (thread, turn),
                     _Turn(self.threads[thread].get("model"), self._baseline(document), enabled),
@@ -442,6 +443,9 @@ class Accounting:
                 continue
             document["pending_steps"] = sum(
                 self.threads.get(tid, {}).get("root") == root for tid, _ in self.turns
+            ) + sum(
+                details.get("root") == root and tid != root and not details.get("observed")
+                for tid, details in self.threads.items()
             )
             document["codex"]["threads"] = {
                 tid: details for tid, details in self.threads.items() if details.get("root") == root

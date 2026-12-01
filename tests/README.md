@@ -2433,7 +2433,7 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 `test_codex_savings.py` covers native response usage, cached input, reasoning output,
 deduplication, routed/unrouted child attribution, disabled turns, first-prompt baselines,
-model changes, extra cost, workspace/session isolation, cold-resume suppression, malformed
+model changes, extra cost, workspace/session isolation, absent child events, cold-resume suppression, malformed
 snapshots and missing/expired rates. `test_codex_metadata.py` checks
 opt-in raw events and continued forwarding while accounting stalls. `test_codex_statusline.py`
 checks savings/extra-cost colors, amounts and percentages, warning priority, toggles,

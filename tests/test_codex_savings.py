@@ -359,6 +359,19 @@ def test_missed_child_start_cannot_leave_partial_totals_visible(events):
     assert events.display()["savings"] is None
 
 
+@pytest.mark.parametrize("routed", [True, False])
+def test_spawn_without_child_events_hides_partial_totals(events, routed):
+    events.spawn()
+    events.child_turn()
+    assert events.display()["savings"]
+    # Legacy collaboration can deliver a spawn receipt without forwarding the
+    # child's turn or response events. Its cost must not silently disappear.
+    events.receipt("unobserved", call="second", routed=routed)
+    assert events.display()["savings"] is None
+    events.child_turn("unobserved", "observed-later")
+    assert events.display()["savings"]
+
+
 @pytest.mark.parametrize("method", ["model/rerouted", "item/started"])
 def test_unknown_compaction_or_reroute_model_hides_estimate(events, method):
     events.spawn()
