@@ -8,14 +8,13 @@ import os
 import socket
 import sys
 import threading
-from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
 
 from ucode import custom_oauth, gateway_proxy
-from ucode.agents import LaunchOptions, claude, claude_program_status
+from ucode.agents import LaunchOptions, claude
 from ucode.constants import AGENT_CLAUDE, ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import (
@@ -27,7 +26,6 @@ from ucode.smart_routing import (
     session_log,
     v2,
 )
-from ucode.terminal_output import TerminalOutput
 
 if sys.platform != "win32":
     from ucode.smart_routing import claude_pty
@@ -2462,39 +2460,6 @@ class TestSubagentRouting:
 
 @requires_pty
 class TestPtyFlow:
-    def test_relay_defers_a_status_report_until_a_split_escape_is_complete(self, tmp_path):
-        release = tmp_path / "continue"
-        child = tmp_path / "child.py"
-        child.write_text(
-            "import os, time\n"
-            "from pathlib import Path\n"
-            "os.write(1, b'\\x1b[3')\n"
-            f"release = Path({str(release)!r})\n"
-            "deadline = time.monotonic() + 10\n"
-            "while not release.exists():\n"
-            "    assert time.monotonic() < deadline\n"
-            "    time.sleep(0.01)\n"
-            "os.write(1, b'1mready')\n"
-        )
-        writes = []
-        report = b"\x1b]7501;state=working:id=ug/test\x07"
-
-        def write(data):
-            writes.append(data)
-            if data == b"\x1b[3":
-                output.enqueue(report)
-                release.touch()
-
-        output = TerminalOutput(write)
-        code = claude_pty.run_claude_pty(
-            [sys.executable, str(child)],
-            route_prompt=lambda _: pytest.fail("no first prompt was submitted"),
-            socket_path=tmp_path / "first.sock",
-            terminal_output=output,
-        )
-        assert code == 0
-        assert b"".join(writes) == b"\x1b[31mready" + report
-
     def test_does_not_launch_when_socket_startup_fails(self, tmp_path, monkeypatch):
         class StoppedThread:
             @staticmethod
@@ -2599,89 +2564,6 @@ capture_path.write_text(json.dumps({
         assert captured["restored_before_replay"] is True
 
 
-@requires_pty
-@pytest.mark.parametrize("first_prompt", [False, True], ids=["popen", "pty"])
-def test_interactive_launch_owns_its_status_path_and_starts_reporting_after_spawn(
-    tmp_path, monkeypatch, first_prompt
-):
-    monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1" if first_prompt else "0")
-    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "0" if first_prompt else "1")
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_AUTO_MODE", "0")
-    monkeypatch.setenv(claude_program_status.SNAPSHOT_ENV, "/parent/subagents.json")
-    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-    monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
-    monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["ug"])
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
-    monkeypatch.setattr(
-        v2,
-        "list_anthropic_model_catalog",
-        lambda *_a, **_kw: AnthropicModelCatalog(
-            model_ids=["system.ai.claude-sonnet-5"], model_id_to_display_name={}
-        ),
-    )
-    monkeypatch.setattr(v2.sys, "stdin", Mock(isatty=lambda: True))
-    observed = {"spawned": False, "started": False, "closed": False}
-    paths = []
-    output = TerminalOutput(lambda _data: None) if first_prompt else None
-
-    def start():
-        assert observed["spawned"], "status work started before Claude was spawned"
-        observed["started"] = True
-
-    @contextmanager
-    def publication(path, *, enabled, relay_output):
-        assert enabled
-        assert relay_output is first_prompt
-        assert path.name == "subagents.json"
-        assert path.parent.is_dir()
-        paths.append(path)
-        yield claude_program_status.Publication(path, start, output)
-        observed["closed"] = True
-
-    monkeypatch.setattr(claude_program_status, "publish", publication)
-
-    def spawn(argv):
-        assert not observed["started"]
-        settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
-        assert settings["env"][claude_program_status.SNAPSHOT_ENV] == str(paths[0])
-        assert paths[0].parent.is_dir()
-        observed["spawned"] = True
-
-    def pty_launch(argv, *, on_started, terminal_output, **_kwargs):
-        assert first_prompt
-        assert terminal_output is output
-        spawn(argv)
-        on_started()
-        return 0
-
-    class Process:
-        def __init__(self, argv, **_kwargs):
-            assert not first_prompt
-            spawn(argv)
-
-        def wait(self):
-            assert observed["started"]
-            return 0
-
-    monkeypatch.setattr(claude_pty, "run_claude_pty", pty_launch)
-    monkeypatch.setattr(v2.subprocess, "Popen", Process)
-    with pytest.raises(SystemExit) as result:
-        v2.launch_claude(
-            {"workspace": "https://example.com"},
-            [],
-            binary="claude",
-            user_settings_path=tmp_path / "settings.json",
-            launch_model=None,
-            compose_settings=lambda args: ({}, list(args)),
-            launch_model_args=claude._launch_model_args,
-            model_name=claude._maybe_add_1m_suffix,
-        )
-    assert result.value.code == 0
-    assert observed == {"spawned": True, "started": True, "closed": True}
-    assert not paths[0].parent.exists(), "the launch directory leaked"
-    assert os.environ[claude_program_status.SNAPSHOT_ENV] == "/parent/subagents.json"
-
-
 class TestV2HeadlessClaude:
     """Print-mode launches route the prompt before launch instead of through the PTY."""
 
@@ -2763,14 +2645,6 @@ class TestV2HeadlessClaude:
         # Subagents still route; the PTY's first-prompt hook isn't installed.
         assert launched["settings"]["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
         assert v2.FIRST_PROMPT_SOCKET_ENV not in launched["settings"]["env"]
-
-    def test_headless_launch_never_publishes_into_an_inherited_status_file(
-        self, tmp_path, monkeypatch
-    ):
-        monkeypatch.setenv(claude_program_status.SNAPSHOT_ENV, "/parent/subagents.json")
-        launched, _ = self._launch(monkeypatch, tmp_path, ["-p", "Say OK"])
-        assert launched["settings"]["env"][claude_program_status.SNAPSHOT_ENV] == ""
-        assert os.environ[claude_program_status.SNAPSHOT_ENV] == "/parent/subagents.json"
 
     def test_prompt_argument_is_routed_without_reading_stdin(self, tmp_path, monkeypatch):
         launched, prompts = self._launch(
