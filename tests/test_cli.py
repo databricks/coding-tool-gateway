@@ -5275,6 +5275,57 @@ class TestOtelProxyCommand:
         token.assert_called_once_with(workspace, "saved-profile", force_refresh=True)
         server.serve_forever.assert_called_once()
 
+    def test_model_service_relay_exports_only_the_bound_workspace_credential(self):
+        workspace = "https://configured.example"
+        real_save_state({"workspace": workspace, "profile": "saved-profile"})
+        cmd = [
+            "otel-proxy",
+            "--host",
+            workspace,
+            "--port",
+            "43199",
+            "--model-service-relay-port",
+            "43198",
+        ]
+        export = ["codex-desktop-relay-token", "--host", workspace, "--port", "43198"]
+        path = cli_mod.codex_agent.desktop_relay_token_path()
+        with (
+            patch(
+                "ucode.gateway_proxy.start_otel_proxy",
+                return_value=(MagicMock(), MagicMock(), MagicMock()),
+            ),
+            patch(
+                "ucode.gateway_proxy.start_codex_model_service_proxy",
+                side_effect=OSError("occupied"),
+            ) as start,
+        ):
+            assert runner.invoke(app, cmd).exit_code != 0
+            assert not path.exists()
+            start.side_effect = None
+            start.return_value = (MagicMock(), MagicMock(), MagicMock())
+            assert runner.invoke(app, cmd).exit_code == 0
+            token = runner.invoke(app, export)
+            assert token.exit_code == 0
+            assert start.call_args.kwargs == {
+                "port": 43198,
+                "session_secret": "Bearer " + token.stdout.strip(),
+                "default_provider": None,
+            }
+            assert runner.invoke(app, cmd).exit_code == 0
+            assert runner.invoke(app, export).stdout == token.stdout
+            assert runner.invoke(app, [*export, "--workspace-id", "222"]).exit_code == 1
+            assert runner.invoke(app, [*export[:-1], "43200"]).exit_code == 1
+            assert runner.invoke(app, [*cmd, "--relay-port", "43197"]).exit_code == 1
+            if os.name == "posix":
+                assert path.stat().st_mode & 0o777 == 0o600
+                path.chmod(0o644)
+                assert runner.invoke(app, export).exit_code == 1
+                path.chmod(0o600)
+                other = path.with_suffix(".link-target")
+                path.rename(other)
+                path.symlink_to(other)
+                assert runner.invoke(app, export).exit_code == 1
+
     def test_relay_port_also_starts_the_codex_relay_proxy(self):
         workspace = "https://configured.example"
         real_save_state({"workspace": workspace, "profile": "saved-profile"})

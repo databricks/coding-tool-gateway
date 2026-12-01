@@ -46,7 +46,7 @@ from urllib.parse import unquote
 import httpx
 
 from ucode import metrics
-from ucode.constants import AGENT_CLAUDE, AGENT_CODEX
+from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, CODEX_SESSION_HEADER
 from ucode.env import env_bool
 from ucode.workspace import workspace_headers
 
@@ -247,7 +247,9 @@ def forwarded_request_headers(
     token_header: str = AI_GATEWAY_TOKEN_HEADER,
     extra_strip: frozenset[str] = frozenset(),
 ) -> dict[str, str]:
-    strip_on_forward = HOP_BY_HOP_HEADERS | {token_header.lower()} | extra_strip
+    strip_on_forward = (
+        HOP_BY_HOP_HEADERS | {token_header.lower(), CODEX_SESSION_HEADER.lower()} | extra_strip
+    )
     headers = {
         key: value for key, value in handler.headers.items() if key.lower() not in strip_on_forward
     }

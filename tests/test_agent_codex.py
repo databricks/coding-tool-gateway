@@ -3412,9 +3412,77 @@ class TestCodexManagedConfig:
         assert "otel" not in read_toml_safe(app_path)
         assert not unit_path.exists()
 
-    def test_providerless_relay_configure_keeps_desktop_on_workspace_auth(
-        self, tmp_path, monkeypatch
-    ):
+    @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
+    @pytest.mark.parametrize("schema", [None, "main.andy"])
+    def test_desktop_model_service_relay_lifecycle(self, tmp_path, monkeypatch, schema):
+        managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.169.0")
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug")
+        monkeypatch.setattr(codex, "_run_systemctl", Mock())
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+        ports = iter(range(43198, 43210))
+        monkeypatch.setattr(codex, "_allocate_otel_port", lambda: next(ports))
+        catalog = {"models": [{"slug": "main.andy.mixed"}, {"slug": "main.andy.stored"}]}
+        discover = Mock(return_value=catalog)
+        monkeypatch.setattr(codex, "_fetch_codex_model_catalog", discover)
+        monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+        lookup = Mock(return_value=["main.andy.mixed"])
+        monkeypatch.setattr(codex, "relay_model_services", lookup)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", Mock(return_value=catalog))
+        monkeypatch.setattr(codex, "validate_codex_catalog", Mock())
+        state = {"workspace": WS}
+        if not schema:
+            state["codex_static_models"] = codex.catalog_slugs(catalog)
+
+        def configure():
+            return codex.write_tool_config(dict(state), parent_schema=schema, relayed=not schema)
+
+        assert configure()["codex_relayed"]
+        app_path = codex._legacy_config_path()
+        doc = read_toml_safe(app_path)
+        block = doc["model_providers"][doc["model_provider"]]
+        assert block["base_url"] == "http://127.0.0.1:43198/v1"
+        assert block["requires_openai_auth"] and "auth" not in block
+        assert codex.MODEL_PROVIDER_SERVICE_HEADER not in block["http_headers"]
+        assert block["gateway_oauth"] == {
+            "credential_export": {
+                "command": "/opt/ug",
+                "args": ["codex-desktop-relay-token", "--host", WS, "--port", "43198"],
+            },
+            "delivery": {"kind": "header", "name": "X-UG-Codex-Session"},
+        }
+        if schema:
+            assert block["http_headers"][codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER] == schema
+            discover.assert_called_once()
+            assert lookup.call_args.args[1] == codex.catalog_slugs(catalog)
+        else:
+            discover.assert_not_called()
+        path = Path(doc["model_catalog_json"])
+        assert json.loads(path.read_text()) == catalog
+        assert not managed.exists()
+        assert (
+            "--model-service-relay-port 43198 --port 43199"
+            in codex._otel_service_path().read_text()
+        )
+        configure()
+        assert read_toml_safe(app_path) == doc
+
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        unit = codex._otel_service_path().read_text()
+        monkeypatch.setattr(codex, "workspace_id_args", lambda _ws: ["--workspace-id", "222"])
+        assert not codex._sync_desktop_tracing(WS)
+        assert codex._otel_service_path().read_text() == unit
+        codex.sync_app_model_catalog({"models": [{"slug": "another-workspace"}]})
+        codex.detach_app_model_catalog()
+        assert read_toml_safe(app_path)["model_catalog_json"] == str(path)
+        assert json.loads(path.read_text()) == catalog
+        assert codex.revert_legacy_shared_config()
+        assert not codex._otel_service_path().exists()
+        assert not path.exists()
+        assert "model_catalog_json" not in read_toml_safe(app_path)
+
+    def test_older_codex_keeps_desktop_on_workspace_auth(self, tmp_path, monkeypatch):
         self._sudo_counting_env(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
@@ -3437,11 +3505,27 @@ class TestCodexManagedConfig:
         cleanup = Mock(side_effect=[OSError("busy"), None])
         monkeypatch.setattr(codex, "_remove_otel_service", cleanup)
         state = {"workspace": WS}
-        codex._sync_desktop_relay(state, WS, None, tracing=False, model_service_relay=True)
+        codex._sync_desktop_relay(
+            state,
+            WS,
+            None,
+            parent_schema=None,
+            catalog=None,
+            tracing=False,
+            model_service_relay=True,
+        )
         assert read_toml_safe(codex._legacy_config_path())["model_provider"] == "DatabricksRelay"
         write = Mock()
         monkeypatch.setattr(codex, "write_toml_file", write)
-        codex._sync_desktop_relay(state, WS, None, tracing=False, model_service_relay=True)
+        codex._sync_desktop_relay(
+            state,
+            WS,
+            None,
+            parent_schema=None,
+            catalog=None,
+            tracing=False,
+            model_service_relay=True,
+        )
         assert cleanup.call_count == 2
         write.assert_not_called()
 
@@ -3516,7 +3600,15 @@ class TestCodexManagedConfig:
         # Removal writes the config first, so a failed write keeps the relay served.
         monkeypatch.setattr(codex, "write_toml_file", Mock(side_effect=OSError("denied")))
         assert (
-            codex._sync_desktop_relay({}, WS, None, tracing=False, model_service_relay=False)
+            codex._sync_desktop_relay(
+                {},
+                WS,
+                None,
+                parent_schema=None,
+                catalog=None,
+                tracing=False,
+                model_service_relay=False,
+            )
             is False
         )
         assert f"--relay-port {port} " in unit_path.read_text()
@@ -3549,12 +3641,21 @@ class TestCodexManagedConfig:
         app_path.write_text("")
         monkeypatch.setattr(codex, "is_dry_run", lambda: True)
         assert (
-            codex._sync_desktop_relay({}, WS, "cat.s.mps", tracing=False, model_service_relay=False)
+            codex._sync_desktop_relay(
+                {},
+                WS,
+                "cat.s.mps",
+                parent_schema=None,
+                catalog=None,
+                tracing=False,
+                model_service_relay=False,
+            )
             is False
         )
         assert app_path.read_text() == ""
 
-    def test_desktop_relay_service_argv_includes_relay_port(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("flag", ["--relay-port", "--model-service-relay-port"])
+    def test_desktop_relay_service_argv_includes_relay_port(self, tmp_path, monkeypatch, flag):
         self._sudo_counting_env(tmp_path, monkeypatch)
         ensure = Mock()
         monkeypatch.setattr(codex, "_ensure_launch_agent", ensure)
@@ -3562,9 +3663,9 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(codex, "ug_binary", lambda: str(tmp_path / "ug"))
         for target in (managed_files.OS.MACOS, managed_files.OS.WINDOWS):
             monkeypatch.setattr(codex, "current_os", lambda target=target: target)
-            codex._ensure_otel_service(WS, 43199, 43198)
+            codex._ensure_otel_service(WS, 43199, [flag, "43198"])
             argv = ensure.call_args.args[1]
-            assert argv[argv.index("--host") + 2 :] == ["--relay-port", "43198", "--port", "43199"]
+            assert argv[argv.index("--host") + 2 :] == [flag, "43198", "--port", "43199"]
 
     def test_desktop_tracing_launch_agent_lifecycle(self, tmp_path, monkeypatch):
         self._sudo_counting_env(tmp_path, monkeypatch)

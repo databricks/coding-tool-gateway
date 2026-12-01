@@ -238,6 +238,19 @@ class TestHelperArgv:
         assert argv[argv.index("--host") + 1] == SHARED
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
+    def test_codex_desktop_relay_exporter_uses_selected_workspace(self, selected):
+        from ucode.agents import codex
+
+        assert codex._desktop_token_args(SHARED, 43198) == [
+            "codex-desktop-relay-token",
+            "--host",
+            SHARED,
+            "--workspace-id",
+            WSID,
+            "--port",
+            "43198",
+        ]
+
     def test_model_service_metadata_lookup(self, selected):
         url = f"{SHARED}/api/2.1/unity-catalog/model-services/main.team.opaque"
         with patch.object(

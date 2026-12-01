@@ -3580,18 +3580,41 @@ def auth_token_cmd(
     sys.stdout.write(token + "\n")
 
 
+@app.command("codex-desktop-relay-token", hidden=True)
+def codex_desktop_relay_token_cmd(
+    host: Annotated[str, typer.Option("--host")],
+    port: Annotated[int, typer.Option("--port", min=1, max=65535)],
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+) -> None:
+    """Export the local listener credential to Codex's native gateway auth command."""
+    token = codex_agent.desktop_relay_token(workspace_key(host, workspace_id), port)
+    if not token:
+        print_err("Codex Desktop model-service relay is unavailable. Run ug configure again.")
+        raise typer.Exit(1)
+    sys.stdout.write(token + "\n")
+
+
 @app.command("otel-proxy", hidden=True)
 def otel_proxy_cmd(
     host: Annotated[str, typer.Option("--host")],
     port: Annotated[int, typer.Option("--port", min=1, max=65535)],
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
     relay_port: Annotated[int | None, typer.Option("--relay-port", min=1, max=65535)] = None,
+    model_service_relay_port: Annotated[
+        int | None, typer.Option("--model-service-relay-port", min=1, max=65535)
+    ] = None,
 ) -> None:
-    """Run the same OTLP proxy (and, with --relay-port, ChatGPT relay) as Codex CLI, for desktop."""
+    """Run the Codex Desktop trace exporter and optional ChatGPT relay."""
+    import secrets
+
     from ucode import gateway_proxy
+    from ucode.config_io import atomic_write_json
 
     try:
-        state = load_full_state().get("workspaces", {}).get(workspace_key(host, workspace_id))
+        if relay_port and model_service_relay_port:
+            raise RuntimeError("Select one Codex Desktop relay mode.")
+        key = workspace_key(host, workspace_id)
+        state = load_full_state().get("workspaces", {}).get(key)
         if workspace_id:
             pin(host, workspace_id)
         if not state:
@@ -3599,11 +3622,31 @@ def otel_proxy_cmd(
         apply_pat_environment(state)
         token_provider = codex_agent._otel_token_provider(state, host)
         server, _cache, _client = gateway_proxy.start_otel_proxy(host, token_provider, port=port)
-        if relay_port:
-            # The Codex app is pinned to this port, so fail (and restart) rather than move.
+        if model_service_relay_port:
+            token = codex_agent.desktop_relay_token(
+                key, model_service_relay_port
+            ) or secrets.token_urlsafe(32)
+            relay, _cache, _client = gateway_proxy.start_codex_model_service_proxy(
+                host,
+                token_provider,
+                port=model_service_relay_port,
+                session_secret=f"Bearer {token}",
+                default_provider=None,
+            )
+            # Publish only after binding. The native exporter reads this user-private record on demand.
+            atomic_write_json(
+                codex_agent.desktop_relay_token_path(),
+                {
+                    "workspace": key,
+                    "port": model_service_relay_port,
+                    "token": token,
+                },
+            )
+        elif relay_port:
             relay, _cache, _client = gateway_proxy.start_relay_proxy(
                 host, token_provider, relay_port, agent=AGENT_CODEX, fallback_on_bind_error=False
             )
+        if relay_port or model_service_relay_port:
             threading.Thread(target=relay.serve_forever, daemon=True).start()
         # systemd stops this with SIGTERM, which exits without cleanup, and nothing needs it.
         server.serve_forever()

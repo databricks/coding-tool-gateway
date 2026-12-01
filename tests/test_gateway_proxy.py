@@ -981,6 +981,22 @@ class TestClaudeRelayProxyWiring:
 
 
 class TestCodexRelayProxy:
+    def test_desktop_model_service_relay_requires_its_configured_port(self, monkeypatch):
+        import socket
+
+        monkeypatch.setattr(gateway_proxy, "TokenCache", Mock())
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen()
+            with pytest.raises(OSError):
+                gateway_proxy.start_codex_model_service_proxy(
+                    "https://w",
+                    lambda _: "token",
+                    port=occupied.getsockname()[1],
+                    session_secret="desktop-session",
+                    default_provider=None,
+                )
+
     @pytest.mark.parametrize("source", ["model-service", "saved-provider", "pinned-provider"])
     def test_codex_proxy_credentials(self, monkeypatch, source):
         pinned = source == "pinned-provider"
