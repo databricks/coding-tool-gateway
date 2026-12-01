@@ -166,7 +166,10 @@ async function applyAutoRouting(
     const current = isRoutingEnabled(await readSessionEnvironment($));
     // Fresh Auto controls start OFF. Initialize the process too, even when
     // the control file already agrees with a native manual-model selection.
-    if (state.model === undefined || current !== enabled || (change === 'validated' && !enabled)) await setRouting($, options, enabled, 'automatic');
+    if (state.model === undefined || current !== enabled || (change === 'validated' && !enabled)) {
+      const syncMode = !enabled && (state.verdict === 'unsupported' || state.verdict === 'failed') ? 'automatic' : 'manual';
+      await setRouting($, options, enabled, syncMode);
+    }
     if (!enabled && (state.verdict === 'unsupported' || state.verdict === 'failed')) {
       state.dismissChooser();
       await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
