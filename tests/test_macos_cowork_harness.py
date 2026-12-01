@@ -832,6 +832,66 @@ def test_routing_capture_retains_matching_parent_child_and_decision(harness, tas
     }
 
 
+@pytest.mark.parametrize("recent, click_error", [(False, False), (True, False), (True, True)])
+def test_folder_selection_handles_recent_menu_before_native_picker(
+    harness, tasks, monkeypatch, recent, click_error
+):
+    labels = ["Project or folder"]
+    folder = str(harness.root / "Documents/CoworkProbe")
+
+    def snapshot():
+        return json.dumps([["AXStaticText", label, "", "", "", "1", "0"] for label in labels])
+
+    def wait_for(expected, **kwargs):
+        assert matches_labels(snapshot(), expected, **kwargs)
+        return snapshot()
+
+    def ui(operation, label=None):
+        if operation == "snapshot":
+            return snapshot()
+        if operation == "pid":
+            return "123"
+        assert operation == "click" and label in labels
+        labels[:] = {
+            "Project or folder": ["Add folder" if recent else "Add folders to this session"],
+            "Select Folder": ["Allow Claude to access “CoworkProbe”?", "Allow"],
+            "Allow": ["CoworkProbe selected"],
+        }[label]
+
+    # Native pointer/keyboard input is external; folder-selection control flow stays real.
+    def native_input(args, **kwargs):
+        if Path(args[0]).name == "desktop-pointer":
+            assert args[1:] == ["click", "123", "AXStaticText", "Add folder", "15"]
+            if click_error:
+                return subprocess.CompletedProcess(args, 1, stdout="", stderr="Click failed")
+            labels[:] = ["Add folders to this session"]
+        else:
+            assert args[0] == "/usr/bin/osascript"
+            action, value = args[-2:]
+            if action == "go-to-folder":
+                labels[:] = ["Go to the folder:"]
+            elif action == "path":
+                assert value == folder
+                labels[:] = [folder, "Go to:"]
+            elif action == "return":
+                labels[:] = ["Select Folder"]
+            else:
+                pytest.fail(f"Unexpected native keyboard action: {action}")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
+    desktop = SimpleNamespace(TEMP=harness.root, ui=ui, wait_for=wait_for, save=harness.probe.save)
+    if click_error:
+        with pytest.raises(RuntimeError, match="Native folder menu click failed"):
+            tasks.select_folder(desktop, {"folder": folder})
+        assert not (harness.probe.EVIDENCE / "folder-selected.json").exists()
+        return
+    tasks.select_folder(desktop, {"folder": folder})
+    assert matches_labels(
+        (harness.probe.EVIDENCE / "folder-selected.json").read_text(), "CoworkProbe selected"
+    )
+
+
 def test_mcp_task_restricts_native_search_only_while_desktop_runs(harness, tasks, monkeypatch):
     private = harness.root / "private"
     private.mkdir(mode=0o700)
