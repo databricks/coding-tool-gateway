@@ -201,6 +201,7 @@ from ucode.mcp import (
 from ucode.mcp import managed_mcp_servers as load_managed_mcp_servers
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.browser_cross_os import open_in_browser
+from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.skills_download import (
     configure_location_skills_download_command,
     configure_selected_skills_download_command,
@@ -3603,12 +3604,11 @@ def smart_router_logs_cmd(
         raise fail(f"unknown format {output_format!r}; expected json or table")
     if record_route_validation is not None:
         try:
-            text = (
-                sys.stdin.read()
-                if str(record_route_validation) == "-"
-                else record_route_validation.read_text(encoding="utf-8")
-            )
-            result = json.loads(text)
+            if str(record_route_validation) == "-":
+                result = json.load(sys.stdin)
+            else:
+                with open_text_read_shared(record_route_validation) as handle:
+                    result = json.load(handle)
             if not isinstance(result, dict):
                 raise ValueError("expected a JSON object")
             session_log.append_route_validation(harness, session, result)

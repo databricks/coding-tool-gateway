@@ -607,8 +607,9 @@ SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug configure --agent claude
 SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug claude
 ```
 
-Auto requires the shared version for both configure and launch; the previous
-`subagent_auto_v0_claude_only` version continues to work for Claude. The version derives
+Use an Auto version for both configure and launch. `subagent_auto_v0_claude_only`
+also supports Claude, and `subagent_auto_savings_v0_claude_only` adds its savings estimate.
+The version derives
 `ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
 Managed smart routing alone does not opt into Auto.
 
@@ -806,21 +807,23 @@ Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configurat
 Each version defines separate Claude Code and Codex flag mappings. The Claude-only
 versions disable routing for Codex:
 
-| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Codex runtime | Subagent model details |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Off | Shown |
-| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Off | Shown |
-| `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Off | Shown |
-| `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Off | Shown |
-| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Off | Shown |
-| `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Off | Shown |
-| `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Codex only | Shown |
-| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Off | Hidden |
-| `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Off | Shown |
-| `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Off | Hidden |
-| `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Off | Hidden |
-| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Off | Hidden |
-| `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Off | Shown |
+| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Codex runtime | Subagent model details | Claude savings |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Off | Shown | Off |
+| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Off | Shown | Off |
+| `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Off | Shown | Off |
+| `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Off | Shown | Off |
+| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Off | Shown | Off |
+| `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Off | Shown | Off |
+| `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Codex only | Shown | Off |
+| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Off | Hidden | Off |
+| `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Off | Shown | Off |
+| `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Off | Hidden | Off |
+| `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Off | Hidden | Off |
+| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Off | Hidden | Off |
+| `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Off | Shown | Off |
+| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Off | Hidden | On |
+| `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Off | Hidden | On |
 
 For Codex Auto, launch with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug codex`.
 The native `/model` menu shows Auto first. Selecting it opens a main-model choice followed
@@ -868,6 +871,27 @@ Codex's routed-subagent model notice and verification message. Claude's in-progr
 selected subagent models are unchanged. `subagent_orch_v0_blind_subagent_model_claude_only` combines
 that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 
+`subagent_orch_savings_v0_blind_subagent_model` preserves blinded subagent routing
+and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Claude Auto, use
+`subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
+in Auto, including a saved static-catalog choice. It leaves Codex routing off.
+Savings tracking, endpoint-price refresh, pricing, and the above-prompt row are
+implemented for Claude. All other presets set savings to `"0"`, overriding an
+inherited `"1"`. Without a selector, `ENABLE_SMART_ROUTING_SAVINGS=1` works with
+legacy routing flags (`ENABLE_SMART_ROUTING_V2=1` or
+`ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`). `--enable-smart-routing` and managed routing
+select a preset, so choose one of the savings presets to include the estimate.
+
+Each Claude launch has its own controls and price files, removed on normal exit.
+Usage totals persist per workspace and native session for `ug claude --resume`.
+Saving totals removes other snapshots and interrupted-write files in that workspace
+that have not been written for 30 days; resuming an expired snapshot starts fresh accounting.
+
+```bash
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug claude
+SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0_claude_only ug claude
+```
+
 Managed smart routing offers an upgrade when Codex is too old. If the upgrade is declined,
 fails, or leaves Codex too old, the same launch warns and continues without smart routing.
 An unknown version or a ChatGPT subscription relay also falls back, without an upgrade
@@ -876,8 +900,10 @@ prompt. Explicit routing requests still require a supported version and direct p
 `SMART_ROUTER_NAME` still selects the router independently of the preset.
 
 Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_orch_v0`,
-`subagent_orch_v1`, and `subagent_orch_v2` versions also install and activate the bundled
-`smart-router-orchestrator` skill. `--enable-smart-routing` and workspace smart routing
+`subagent_orch_v1`, `subagent_orch_v2`, and
+`subagent_orch_savings_v0_blind_subagent_model` versions also activate
+the bundled `smart-router-orchestrator` skill.
+`--enable-smart-routing` and workspace smart routing
 select `subagent_orch_v0`, which installs both skills for Claude and Codex. An explicit
 Claude-only version still leaves Codex unrouted. For example:
 
@@ -888,15 +914,16 @@ SMART_ROUTER_CONFIG_VERSION=subagent_orch_v2 ug codex
 The version takes precedence over conflicting legacy flags. Once the agent is selected,
 UG expands its mapping into
 `ENABLE_SMART_ROUTING_V2`, `ENABLE_SMART_ROUTING_SUBAGENT_ONLY`,
-`ENABLE_SMART_ROUTER_ORCHESTRATOR`, `ENABLE_SMART_ROUTER_AUTO_MODE`,
-`ENABLE_CODEX_ORCHESTRATOR_RUNTIME` and `ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI` for the launched session. The display flag is `0`
+`ENABLE_SMART_ROUTER_ORCHESTRATOR`, `ENABLE_SMART_ROUTING_SAVINGS`,
+`ENABLE_SMART_ROUTER_AUTO_MODE`, `ENABLE_CODEX_ORCHESTRATOR_RUNTIME`, and
+`ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI` for the launched session. The display flag is `0`
 for Claude Auto, the blind orch v0 versions (both agents for the shared one), and `1`
 for every other version/agent mapping. Without a known version,
 setting it to `0` hides Claude's routed-subagent selections, reasons, timers and cards, and
 Codex's routed-subagent notice and verification message; the in-progress "Selecting a
 model…" indicator still shows, since it names no model. Unset or `1` preserves the visible
 behavior. It does not change routing or the model a subagent uses. When the version is
-unset or empty, the routing environment flags retain their existing behavior,
+unset or empty, the routing, orchestrator, and savings flags retain their legacy behavior,
 including first-prompt routing through `ENABLE_SMART_ROUTING_V2=1`. The Auto flag is
 derived only from its config version and cannot enable Auto independently. Unknown versions are ignored:
 no preset is applied, the inherited environment is unchanged, and commands continue normally.

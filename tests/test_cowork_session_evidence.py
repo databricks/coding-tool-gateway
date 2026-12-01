@@ -444,3 +444,62 @@ def test_mcp_search_rejects_unproven_or_unrelated_answers(mcp_evidence, invalid)
         case "answer_url_not_searched":
             answer["text"] = "https://databricks.com/product"
     assert evaluate(records, task)["status"] == "failed"
+
+
+def _deferred_tools(*names):
+    return {"attachment": {"type": "deferred_tools_delta", "addedNames": list(names)}}
+
+
+def _without_search(records):
+    # The model looked for the connector, found nothing, and ended the turn without a URL.
+    unavailable = "I don't have access to the mcp__web_search__web_search tool."
+    return [
+        records[0],
+        {"message": {"role": "assistant", "content": [{"type": "text", "text": "Searching"}]}},
+        {
+            "message": {
+                "role": "assistant",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": unavailable}],
+            }
+        },
+    ]
+
+
+def test_mcp_session_without_the_connector_tool_reports_the_desktop_race(mcp_evidence):
+    records, task = mcp_evidence
+    records = [
+        _deferred_tools("TaskCreate", "mcp__cowork__create_artifact"),
+        *_without_search(records),
+    ]
+    result = evaluate(records, task)
+    assert result["status"] == "failed"
+    assert result["connectorAttached"] is False
+    assert result["error"] == "web_search connector not attached to session (Desktop race)"
+
+
+@pytest.mark.parametrize(
+    "shape", ["offered_without_search", "offered_with_failed_search", "no_tool_listing"]
+)
+def test_mcp_connector_race_requires_proof_that_the_tool_was_never_offered(mcp_evidence, shape):
+    records, task = mcp_evidence
+    match shape:
+        case "offered_without_search":
+            records = [_deferred_tools("mcp__web_search__web_search"), *_without_search(records)]
+        case "offered_with_failed_search":
+            _search_result(records)["is_error"] = True
+            records = [_deferred_tools("TaskCreate"), *records]
+        case "no_tool_listing":
+            records = _without_search(records)
+    result = evaluate(records, task)
+    assert result["status"] == "failed"
+    assert "connectorAttached" not in result
+    assert result["error"] == "No successful MCP web search returned an official Databricks URL"
+
+
+def test_offered_connector_still_requires_a_shared_official_url(mcp_evidence):
+    records, task = mcp_evidence
+    records = [_deferred_tools("mcp__web_search__web_search"), *records]
+    assert evaluate(records, task)["status"] == "passed"
+    records[-1]["message"]["content"][0]["text"] = "https://databricks.com/product"
+    assert evaluate(records, task)["status"] == "failed"
