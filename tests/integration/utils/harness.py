@@ -87,6 +87,8 @@ def clean_environment(home: Path) -> dict[str, str]:
             "PYTHONNOUSERSITE": "1",
         }
     )
+    if npm_cache := os.environ.get("UG_INTEGRATION_NPM_CACHE", ""):
+        env["NPM_CONFIG_CACHE"] = npm_cache
     return env
 
 

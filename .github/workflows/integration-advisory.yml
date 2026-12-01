@@ -436,12 +436,15 @@ jobs:
       - *live-steps-checkout
       - name: Prepare OpenCode plugin dependencies
         id: opencode-dependencies
+        continue-on-error: true
         uses: ./.ug-ci-trusted/.github/actions/opencode-dependencies
         with:
           version: ${{ env.OPENCODE_VERSION }}
       - *budget-setup-done
       - name: Run the self-managed OpenCode journey against the managed workspace
         shell: bash
+        env:
+          UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
         run: |
           # Bare `ug configure` applies the admin's Claude/Codex agents, and the journey launches
           # OpenCode, so all three CLIs must be installed.

@@ -508,6 +508,7 @@ jobs:
       - name: Prepare OpenCode plugin dependencies
         if: ${{ matrix.group == 'opencode' }}
         id: opencode-dependencies
+        continue-on-error: true
         uses: ./.github/actions/opencode-dependencies
         with:
           version: ${{ steps.agent-cli.outputs.opencode-version }}
@@ -523,7 +524,12 @@ jobs:
       # net for any code path we may have missed.
       # Rerun a case once only for live-service timeouts and transient upstream errors;
       # every other failure fails on the first attempt. `-rfER` lists reruns in the summary.
-      - run: |
+      - env:
+          UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+        run: |
+          if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
+            export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
+          fi
           selection=(tests/test_e2e.py)
           if [ -n "$TEST_TARGET" ]; then selection=($TEST_TARGET); elif [ -n "$TEST_KEYWORD" ]; then selection+=(-k "$TEST_KEYWORD"); fi
           UG_E2E_SHARD_REPORT="$RUNNER_TEMP/e2e-shard-report.json" \

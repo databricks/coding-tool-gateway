@@ -428,13 +428,15 @@ def test_isolated_sessions_share_npm_download_cache_without_inheriting_npm_setti
     tmp_path, monkeypatch
 ):
     cache = str(tmp_path / "public-npm-cache")
-    monkeypatch.setenv("NPM_CONFIG_CACHE", cache)
+    monkeypatch.setenv("NPM_CONFIG_CACHE", "agent-installer-cache")
+    monkeypatch.setenv("UG_INTEGRATION_NPM_CACHE", cache)
     monkeypatch.setenv("NPM_CONFIG_USERCONFIG", str(tmp_path / "private.npmrc"))
     monkeypatch.setenv("NPM_TOKEN", "do-not-forward")
 
     env = clean_environment(tmp_path / "home")
 
     assert env["NPM_CONFIG_CACHE"] == cache
+    assert "UG_INTEGRATION_NPM_CACHE" not in env
     assert "NPM_CONFIG_USERCONFIG" not in env
     assert "NPM_TOKEN" not in env
     assert env["HOME"] == str(tmp_path / "home")

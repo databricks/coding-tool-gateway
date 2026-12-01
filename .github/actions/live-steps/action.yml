@@ -67,6 +67,7 @@ runs:
     - name: Prepare OpenCode plugin dependencies
       if: ${{ env.AGENT == 'opencode' }}
       id: opencode-dependencies
+      continue-on-error: true
       uses: ./.ug-ci-trusted/.github/actions/opencode-dependencies
       with:
         version: ${{ env.OPENCODE_VERSION }}
@@ -94,6 +95,8 @@ runs:
       run: echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV" # zizmor: ignore[github-env] numeric runner clock, not PR input
     - name: Run the selected live cases against the e2e workspace
       shell: bash
+      env:
+        UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
       run: |
         case "$AGENT" in
           claude) args=(--claude-version "$CLAUDE_VERSION") ;;
