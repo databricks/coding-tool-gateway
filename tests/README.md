@@ -15,16 +15,18 @@ but failed the visible model/reason assertion. Windows and Apple Silicon validat
 of this native-module path remain pending.
 
 `test_cowork_routing.py` covers the real Cowork hook/generator with controlled external
-auth and HTTP transport: offered-model selection, preserved assignments, immediate off,
+auth and HTTP transport: Agent/Task × Haiku/Sonnet selection, preserved assignments, immediate off,
 specialized/resumed/encrypted-task exclusions, UTF-8 assignments through Windows stdin,
 validation failures, source/workspace headers, plugin installation and cleanup.
-CLI control checks cover on/off/status without routing authentication or validation,
-including a single candidate whose eligibility is left to Desktop. Session checks cover
+One CLI journey covers on/repeated-on/status/off without downloaded skills, connectors,
+routing authentication or validation, for single and multiple candidates whose eligibility
+is left to Desktop. Session checks cover
 unsupported models and validation timeouts disabling both routing and subsequent prompt/
 compaction orchestration, while another valid session stays active. Shared validator tests
 retain HTTP errors, malformed responses and the CLI-compatible HTTP 404 behavior.
-A real loopback HTTP response delayed by 11 seconds verifies routing beyond the old ten-second deadline. Failure
-notices preserve delegation, omit backend contents, and remain silent after off. `test_cowork_session_evidence.py`
+A real loopback HTTP response delayed by 11 seconds verifies routing beyond the old ten-second deadline.
+Failure diagnostics omit backend contents; Desktop preserves delegation silently when no model
+is selected. Routing hooks remain silent after off. `test_cowork_session_evidence.py`
 rejects native false passes from silent model fallback, missing/failed child reads,
 incorrect child/parent answers, parent reads, mismatched assignments and absent decisions.
 File-read and exact child-answer evidence must belong to the same child, matched to a

@@ -41,11 +41,14 @@ on macOS 15.7.9 Intel with Desktop 4.23118.0 and embedded agent 2.1.317:
 [run 46544975523](https://github.com/databricks/unity-gateway/actions/runs/46544975523).
 Both modes returned exact hidden file values; enabled children matched the classifier
 selection, the parent stayed on Sonnet 4.6, and disabled routing produced no decisions.
-The later 30-second deadline and safe fallback notices have component coverage in
+The later 30-second deadline and safe fallback diagnostics have component coverage in
 `../test_cowork_routing.py`, including an actual HTTP response after 11 seconds; the
 native run above predates that follow-up. Apple Silicon retesting remains pending.
 CLI controls leave model eligibility validation to Desktop sessions. Component checks cover
-on/off/status without routing authentication or validation and a single configured candidate.
+on/repeated-on/status/off in one journey without downloaded skills, connectors, routing
+authentication or validation, for single and multiple candidates. Agent/Task × Haiku/Sonnet
+component checks also preserve assignments and verify recorded selections. Desktop silently
+keeps normal delegation when no model is selected.
 Session checks require rejected lists and timeouts to suppress prompt/compaction orchestration
 using the cached verdict while another valid session stays active. These checks do not
 establish a new live Desktop run.
