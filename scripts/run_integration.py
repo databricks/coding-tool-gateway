@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -845,6 +846,7 @@ def isolated_base_environment(environment: Mapping[str, str]) -> dict[str, str]:
         "UG_UIA_PROBE_ASSEMBLY",
         "UG_MODEL_LEDGER",
         "UG_INTEGRATION_OLD_CODEX_BIN_DIR",
+        "UG_INTEGRATION_NPM_CACHE",
     )
     return {key: environment[key] for key in keep if key in environment}
 
@@ -1014,9 +1016,11 @@ def main() -> int:
         "platform": platform.platform(),
         "installation_only": args.installation_only,
         "headless_only": args.headless_only,
+        "post_test_seconds": 0.0,
     }
     manifest = output / "versions.json"
     exitcode = 1
+    post_test_started = None
     try:
         print(f"Installing selected versions. Results: {output}", flush=True)
         uv = binaries["uv"]
@@ -1407,6 +1411,7 @@ def main() -> int:
         ) as result:
             result.wait(timeout=3600)
         exitcode = result.returncode
+        post_test_started = time.monotonic()
         junit = output / "junit.xml"
         if junit.is_file():
             suites = ET.parse(junit).getroot().iter("testsuite")
@@ -1448,6 +1453,8 @@ def main() -> int:
         print(report["error"], file=sys.stderr)
         exitcode = 1
     finally:
+        if post_test_started is not None:
+            report["post_test_seconds"] = time.monotonic() - post_test_started
         report["exitcode"] = exitcode
         manifest.write_text(redact(json.dumps(report, indent=2)) + "\n")
         print(f"Integration results: {output}", flush=True)
