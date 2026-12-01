@@ -13,7 +13,7 @@ Tests live in `tests/`.
 - Run the full test suite with `uv run pytest`.
 - Run focused tests with `uv run pytest tests/<file>.py`.
 - Run e2e tests with `UCODE_TEST_WORKSPACE=<db_workspace_url> uv run pytest tests/test_e2e.py -v`.
-- When you fix a failing test, add a line to `tests/FAILURE_LOG.md` classifying it as a caught regression (the fix was in `src/`), a change detector (a correct change broke an implementation-coupled test and the fix was in the test) or a test bug (it failed with no product change). Do not write tests that only detect change or depend on their run: exact log or UI wording beyond what users rely on, call order of internal helpers, private data layout, collection-time randomness (`uuid4()`, timestamps) in test ids, or terminal-width-dependent output assertions.
+- When you fix a failing test, add a new file to `tests/failure_log/` (format in its `README.md`; never add entries to a shared file or index) classifying it as a caught regression (the fix was in `src/`), a change detector (a correct change broke an implementation-coupled test and the fix was in the test) or a test bug (it failed with no product change). Do not write tests that only detect change or depend on their run: exact log or UI wording beyond what users rely on, call order of internal helpers, private data layout, collection-time randomness (`uuid4()`, timestamps) in test ids, or terminal-width-dependent output assertions.
 - Run the lint gate (ruff check + ruff format check + ty) with `just lint`; `just fix` autofixes. These are the same checks CI's `Checks` job runs. Without `just` installed, use `uvx --from rust-just just lint`, or run the underlying `uv run ruff ...` / `uv run ty ...` commands directly.
 - Run the CLI from the current checkout with `uv run ug ...`.
 - Reinstall the local checkout as the Unity Gateway tool with `uv tool install --reinstall .`.
@@ -188,8 +188,9 @@ opens a main-model selector through the session interposer. Keep the row and mod
 launch-only; never send the synthetic row ID to inference or save it as a default.
 Manual model selection turns session routing off through the existing feedback control.
 
-Claude Auto is enabled by `subagent_auto_v0` or the legacy
-`subagent_auto_v0_claude_only` config version.
+Claude Auto is enabled by `subagent_auto_v0`, the legacy
+`subagent_auto_v0_claude_only`, or `subagent_auto_savings_v0_claude_only`. The last
+adds the Claude savings estimate and leaves Codex routing off.
 `ENABLE_SMART_ROUTER_AUTO_MODE` is an internal derived flag: that version sets it to
 `"1"` for Claude, and the shared Auto version also sets it for Codex. Other versions set
 it to `"0"`. Setting the flag directly,
@@ -219,8 +220,8 @@ Configure provisions Auto aliases only with the exact Auto version and effective
 enabled. For a UG-owned picker
 without managed smart routing, it sets `modelPicker.replaceBuiltInOptions=false`.
 When managed Claude `smart_routing_enabled` is true AND the configure-time selector
-is `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0` or the legacy
-`subagent_auto_v0_claude_only`,
+is `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0`, the legacy
+`subagent_auto_v0_claude_only`, or `subagent_auto_savings_v0_claude_only`,
 configure keeps `replaceBuiltInOptions=true` on the UG-owned static catalog and serves
 Auto from one row inside it, first among UG's rows (below Claude's native Default row): the default variant's alias with label `Auto`, its
 `modelOverrides` mapping, and both aliases and targets in `availableModels`. That mode
@@ -460,7 +461,17 @@ continues other cleanup, and retains UG state for retry. Revert has no scope fla
 builds require manual migration; remove prior UG marketplace registrations to avoid duplicate
 skills/hooks. Restart Desktop after updates. Native organization-plugin delivery remains a
 validation gap. See the deployment guide before migration or rollout.
-Windows MDM and shared-runtime installation remain unsupported. See docs/claude-desktop-mdm.md.
+Windows explicit global setup publishes native-view HKLM Desktop policy, a required
+organization plugin with connector guidance/hooks, and isolated shared Python helpers under
+Program Files. Workspace-managed configuration is optional: without it, UG discovers
+Claude models without managed connectors/tracing. Workspace-skill delivery is deferred.
+Desktop setup never changes Claude Code settings, which match macOS. Desktop helpers use
+the consuming user's deterministic OAuth profile, with provisioning credentials/config
+overrides removed. Protected ownership tracks registry values across
+configure/revert; unrelated policy and local profiles are preserved. Desktop and managed MCP
+failures are handled as on macOS: they warn rather than failing configure. Shared
+runtime installation is still external. Native global auth/MCP/UI validation remains required;
+see docs/claude-desktop-mdm.md.
 Cowork uses short service-first aliases for generated UC MCP names, with collision qualifiers;
 custom registration names and full proxy URLs are preserved. Its name and display name
 are `ug`, with plugin ID `ug@unity-gateway-cowork`. Reconfigure removes the old

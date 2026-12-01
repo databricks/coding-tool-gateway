@@ -22,6 +22,8 @@ def test_isolated_runner_forwards_only_explicit_uia_diagnostic_settings():
         "UG_UIA_PROBE_ASSEMBLY": "C:/probe.dll",
         "UG_MODEL_LEDGER": "smart",
         "UG_INTEGRATION_OLD_CODEX_BIN_DIR": "/old/bin",
+        "UG_INTEGRATION_NPM_CACHE": "/public-npm-cache",
+        "NPM_CONFIG_CACHE": "/agent-installer-cache",
         "DATABRICKS_BEARER": "secret",
         "UNRELATED_SETTING": "private",
     }
@@ -31,6 +33,7 @@ def test_isolated_runner_forwards_only_explicit_uia_diagnostic_settings():
         "UG_UIA_PROBE_ASSEMBLY": "C:/probe.dll",
         "UG_MODEL_LEDGER": "smart",
         "UG_INTEGRATION_OLD_CODEX_BIN_DIR": "/old/bin",
+        "UG_INTEGRATION_NPM_CACHE": "/public-npm-cache",
     }
 
 
