@@ -1795,6 +1795,8 @@ See the named coverage and gaps matrix in
 
 The native v2 assignment journey requires Codex 0.171.0 or newer. It uses a bundled
 v2 catalog and a user-owned observer hook, without test-supplied native feature flags.
+Its native and managed catalogs include GPT 6 Luna and GPT 6.1 Sol for M8 route validation,
+and retain GPT 5.6 Terra as the saved start model.
 It checks the exact multiline assignment at PreToolUse and the actual native recipient,
 and matches the router decision's SHA-256 digest and character count to that assignment.
 The observer retains the caller's task name; the child path includes `__sr_on` for attribution.
