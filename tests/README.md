@@ -432,7 +432,10 @@ startup check is pending and stops on an unsupported, failed or missing result (
 after 11 seconds records a timeout row). Rejection switches to Auto's underlying model at main
 turn completion, or immediately while idle, with one reason-specific transcript warning before
 the native model change. Session-control writes keep routing OFF after native model selection
-reapplies launch environment settings. Subagent completion does not trigger fallback, and a
+reapplies launch environment settings. The command fixture enforces manual-disable feedback;
+a failed explicit Auto retry turns routing back OFF and falls back without a feedback form or
+upload, while preserving the session's feedback requirement. Manual submit/cancel cases remain
+covered. Subagent completion does not trigger fallback, and a
 newer manual pick wins. A saved unsupported verdict refuses Auto without changing the model or
 checking again. Manual-model launches stay selected without a fallback warning. Their failed checks
 stay quiet and offer Auto again, while an unsupported list shows a plain OFF band.

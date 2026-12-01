@@ -78,6 +78,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
   const toasts: string[] = [];
   const panes = new Set<string>();
   const opened: string[] = [];
+  const feedbackCommands: string[][] = [];
   const native: {
     confirmModel?: (model: string) => Promise<void>;
     placePane?: (id: string) => boolean;
@@ -99,10 +100,21 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
     return { value };
   });
   on('process.run', async ($, e) => {
-    if (e.argv.includes('--disable-smart-routing')) files['/session/env.json'] = JSON.stringify({
-      ENABLE_SMART_ROUTING_V2:'0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY:'0', ENABLE_SMART_ROUTER_ORCHESTRATOR:'0',
-    });
+    if (e.argv.includes('--disable-smart-routing')) {
+      const feedbackRequired = (e.init?.env?.ISAAC_SMART_ROUTER_FEEDBACK ?? env.ISAAC_SMART_ROUTER_FEEDBACK) === '1';
+      const reasonIndex = e.argv.indexOf('--smart-router-feedback');
+      const reason = reasonIndex < 0 ? '' : e.argv[reasonIndex + 1] ?? '';
+      const controls = JSON.parse(files['/session/env.json'] ?? '{}');
+      const routed = !['ENABLE_SMART_ROUTING_V2', 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY'].every(key => controls[key] === '0');
+      if (routed && feedbackRequired && reason.trim().length < 16) {
+        return {value:{exitCode:2, stderr:'Turning Smart Router off requires a reason of at least 16 characters.', stdout:''}};
+      }
+      files['/session/env.json'] = JSON.stringify({
+        ENABLE_SMART_ROUTING_V2:'0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY:'0', ENABLE_SMART_ROUTER_ORCHESTRATOR:'0',
+      });
+    }
     if (e.argv.includes('--enable-smart-routing')) files['/session/env.json'] = '{}';
+    if (e.argv[1] === 'feedback') feedbackCommands.push([...e.argv]);
     if (e.argv[1] === VALIDATE[1]) {
       validator.runs++;
       await validator.gate;
@@ -148,7 +160,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
   });
   const clock = clockOverride ?? mock.clock(on);
   return {
-    env, files, validator, recorded, clock, transcript, commands, panes, opened, native, toasts,
+    env, files, validator, recorded, clock, transcript, commands, panes, opened, native, toasts, feedbackCommands,
     selected: () => selected,
     setSelected: (model: string) => { selected = model; },
     routed: () => (JSON.parse(files['/session/env.json'] ?? '{}').ENABLE_SMART_ROUTING_SUBAGENT_ONLY ?? env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY) === '1',
@@ -216,6 +228,32 @@ async function expectState(ui: any, session: ReturnType<typeof autoSession>, war
 
 const TIMED_OUT_ROW = expect.objectContaining({
   routing_disabled: true, validation_failed: true, validation_failure_reason: VALIDATION_TIMED_OUT_REASON,
+});
+
+test('a failed explicit Auto retry bypasses feedback enforcement only for automatic shutdown', {
+  options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
+}, async ($, on) => {
+  const session = await feedbackSession($, on);
+  await session.publish(FAILED);
+  expect(session.routed()).toBe(false);
+  await session.complete();
+  expect(session.selected()).toBe(MAIN);
+
+  session.validator.stdout = JSON.stringify(FAILED);
+  let finishValidation: () => void = () => {};
+  session.validator.gate = new Promise<void>(resolve => { finishValidation = resolve; });
+  await session.select(AUTO_ALIAS);
+  expect(session.validator.runs).toBe(1);
+  expect(session.routed()).toBe(true);
+  finishValidation();
+  await flush();
+  expect(session.routed()).toBe(false);
+  await session.complete();
+  expect(session.selected()).toBe(MAIN);
+  expect(session.opened).not.toContain('auto-main');
+  expect(session.opened).not.toContain('smart-router-feedback');
+  expect(session.feedbackCommands).toEqual([]);
+  expect(session.env.ISAAC_SMART_ROUTER_FEEDBACK).toBe('1');
 });
 
 for (const { name, result, warning, recorded } of [

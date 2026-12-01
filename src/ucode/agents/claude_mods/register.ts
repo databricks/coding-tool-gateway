@@ -166,7 +166,7 @@ async function applyAutoRouting(
     const current = isRoutingEnabled(await readSessionEnvironment($));
     // Fresh Auto controls start OFF. Initialize the process too, even when
     // the control file already agrees with a native manual-model selection.
-    if (state.model === undefined || current !== enabled || (change === 'validated' && !enabled)) await setRouting($, options, enabled, true);
+    if (state.model === undefined || current !== enabled || (change === 'validated' && !enabled)) await setRouting($, options, enabled, 'automatic');
     if (!enabled && (state.verdict === 'unsupported' || state.verdict === 'failed')) {
       state.dismissChooser();
       await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
@@ -292,6 +292,7 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
 async function writeSessionControls(
   $: EngineInterface,
   enabled: boolean,
+  syncSessionControls: 'automatic' | 'manual',
   sessionControlArgs: readonly string[],
 ): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
@@ -302,7 +303,8 @@ async function writeSessionControls(
   }
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
   const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
-  const result = await $.process.run(args);
+  const result = await $.process.run(args, syncSessionControls === 'automatic'
+    ? {env:{ISAAC_SMART_ROUTER_FEEDBACK:'0'}} : undefined);
   if (result.exitCode !== 0) {
     throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
   }
@@ -312,7 +314,7 @@ async function setRouting(
   $: EngineInterface,
   options: PluginOptions,
   enabled: boolean,
-  syncSessionControls: boolean,
+  syncSessionControls: 'automatic' | 'manual' | false,
   sessionControlArgs: readonly string[] = [],
 ): Promise<void> {
   const original = (key: string): string | undefined =>
@@ -331,7 +333,7 @@ async function setRouting(
     // An explicit toggle must also replace the CLI/skill's saved session overrides,
     // which the routing hooks apply on top of the environment and would otherwise win.
     if (syncSessionControls) {
-      await writeSessionControls($, enabled, sessionControlArgs);
+      await writeSessionControls($, enabled, syncSessionControls, sessionControlArgs);
     }
     $.ui.invalidate('tool.describe');
   } catch (error) {
@@ -1107,7 +1109,7 @@ export function register(on: On, options: PluginOptions): void {
               switchingAuto = true;
               let disabled = false;
               try {
-                await setRouting($, options, false, true, sessionControlArgs);
+                await setRouting($, options, false, 'manual', sessionControlArgs);
                 disabled = true;
                 if (manualOffRequest !== request) throw new Error('The model selection changed while updating routing.');
                 await runInternalModel($, internalModels, request.manualModel);
@@ -1131,7 +1133,7 @@ export function register(on: On, options: PluginOptions): void {
                 }
                 if (disabled && manualOffRequest === request && !autoUnavailable()) {
                   try {
-                    await setRouting($, options, true, true);
+                    await setRouting($, options, true, 'manual');
                   } catch (restoreError) {
                     $.ui.toast(`Could not reenable Smart Routing: ${String(restoreError)}. Restart ug claude to retry.`);
                   }
@@ -1208,7 +1210,7 @@ export function register(on: On, options: PluginOptions): void {
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
       feedback.disableRouting = async (sessionControlArgs) => {
-        await setRouting($, options, false, true, sessionControlArgs);
+        await setRouting($, options, false, 'manual', sessionControlArgs);
         showStatusBand();
         $.ui.invalidate('ui.render');
       };
@@ -1224,7 +1226,7 @@ export function register(on: On, options: PluginOptions): void {
     try {
       const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
       enabled &&= !verdict?.disabled;
-      await setRouting($, options, enabled, true);
+      await setRouting($, options, enabled, 'manual');
       showStatusBand();
       if (verdict?.disabled) {
         if (verdict.failed) warnValidationFailed();
