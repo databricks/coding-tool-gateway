@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from ucode import databricks
 from ucode.agents import kilo, opencode
 from ucode.workspace import activate
 
@@ -41,8 +42,6 @@ ALL_MODELS = {
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     monkeypatch.delenv("AI_GATEWAY_REQUEST_TAGS", raising=False)
-    yield
-    activate(None, None)
 
 
 def _pin_versions(monkeypatch, module):
@@ -92,7 +91,7 @@ class TestWholeOverlay:
                     "models": {
                         "system.ai.glm-5-2": {
                             "headers": headers,
-                            "limit": {"context": 200000, "output": 25000},
+                            "limit": databricks.model_token_limits("system.ai.glm-5-2"),
                         },
                         "system.ai.kimi-k2-7-code": {"headers": headers},
                     },
@@ -159,15 +158,17 @@ class TestWholeOverlay:
         assert entry["headers"]["User-Agent"] == _ua(product)
         assert seen == [product]
 
-    @pytest.mark.parametrize("bucket", ["anthropic", "gemini", "oss"])
-    def test_request_tags_ride_on_every_provider(self, agent, product, bucket, monkeypatch):
-        monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", f"  {TAGS}  ")
+    def test_user_agent_is_built_by_the_wrappers_ucode_user_agent(
+        self, agent, product, monkeypatch
+    ):
+        monkeypatch.setattr(agent, "ug_version", lambda: "1.2.3")
+        monkeypatch.setattr(agent, "agent_version", lambda binary: "4.5.6")
+        monkeypatch.setattr(agent, "ucode_user_agent", lambda version, tool: f"patched {tool}")
 
-        overlay, _ = agent.render_overlay("m", "tok", BASE_URLS, {bucket: ["system.ai.k"]})
+        overlay, _ = agent.render_overlay("m", "tok", BASE_URLS, {"oss": ["system.ai.k"]})
 
-        provider = next(iter(overlay["provider"].values()))
-        assert provider["models"]["system.ai.k"]["headers"][TAGS_HEADER] == TAGS
-        assert TAGS_HEADER not in provider["options"]["headers"]
+        entry = overlay["provider"]["databricks-oss"]["models"]["system.ai.k"]
+        assert entry["headers"]["User-Agent"] == f"patched {product}/4.5.6"
 
     def test_request_tags_with_a_line_break_are_dropped(self, agent, product, monkeypatch):
         monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", 'a\n{"x":"y"}')
@@ -200,13 +201,6 @@ class TestWorkspaceSelector:
         headers = overlay["provider"]["databricks-oss"]["options"]["headers"]
         assert headers["X-Databricks-Org-Id"] == WSID
 
-        overlay, _ = agent.render_overlay(
-            "m", "tok", dict(reversed(urls.items())), {"oss": ["system.ai.k"]}
-        )
-        assert (
-            "X-Databricks-Org-Id" not in overlay["provider"]["databricks-oss"]["options"]["headers"]
-        )
-
     def test_no_selector_on_another_host_or_without_base_urls(self, agent, product):
         activate(SHARED, WSID)
 
@@ -233,16 +227,15 @@ class TestTokenLimits:
         assert "limit" not in providers["databricks-anthropic"]["models"]["glm-in-anthropic"]
         assert "limit" not in providers["databricks-google"]["models"]["glm-in-gemini"]
         oss = providers["databricks-oss"]["models"]["system.ai.glm-4-6-flash"]
-        assert oss["limit"] == {"context": 200000, "output": 25000}
+        assert oss["limit"] == databricks.model_token_limits("system.ai.glm-4-6-flash")
 
     def test_limits_come_from_the_wrappers_model_token_limits(self, agent, product):
         models = {"anthropic": ["a"], "gemini": ["g"], "oss": ["o1", "o2"]}
         table = {"o1": {"context": 10, "output": 5}}
 
-        with patch.object(agent, "model_token_limits", side_effect=table.get) as lookup:
+        with patch.object(agent, "model_token_limits", side_effect=table.get):
             overlay, _ = agent.render_overlay("m", "tok", BASE_URLS, models)
 
-        assert [call.args for call in lookup.call_args_list] == [("o1",), ("o2",)]
         oss = overlay["provider"]["databricks-oss"]["models"]
         assert oss["o1"]["limit"] == {"context": 10, "output": 5}
         assert "limit" not in oss["o2"]

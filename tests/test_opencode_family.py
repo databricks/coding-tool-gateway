@@ -152,25 +152,21 @@ class TestSharedRenderOverlay:
         )[0]["provider"]
 
     def test_each_bucket_reads_only_its_own_lookup(self):
-        calls: dict[str, list[str]] = {"anthropic": [], "gemini": [], "oss": []}
-
-        def lookup(bucket):
-            def fn(model):
-                calls[bucket].append(model)
-                return {"context": 1, "output": 2}
-
-            return fn
-
-        providers = self._render({bucket: lookup(bucket) for bucket in calls})
-
-        assert calls == {
-            "anthropic": ["claude-a", "claude-b"],
-            "gemini": ["gemini-a"],
-            "oss": ["oss-a", "oss-b"],
+        limits = {
+            "anthropic": {"context": 1, "output": 2},
+            "gemini": {"context": 3, "output": 4},
+            "oss": {"context": 5, "output": 6},
         }
-        for provider in providers.values():
-            for entry in provider["models"].values():
-                assert entry["limit"] == {"context": 1, "output": 2}
+
+        providers = self._render({b: (lambda model, b=b: limits[b]) for b in limits})
+
+        for bucket, name in [
+            ("anthropic", "databricks-anthropic"),
+            ("gemini", "databricks-google"),
+            ("oss", "databricks-oss"),
+        ]:
+            for entry in providers[name]["models"].values():
+                assert entry["limit"] == limits[bucket]
         # The anthropic models keep their per-model option next to the limit.
         for entry in providers["databricks-anthropic"]["models"].values():
             assert entry["options"] == {"toolStreaming": False}
