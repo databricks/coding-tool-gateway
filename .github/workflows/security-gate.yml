@@ -93,7 +93,10 @@ jobs:
                           or error_headers.get("Retry-After")
                       ):
                           try:
-                              secondary_limit = b"secondary rate limit" in error.read(4096).lower()
+                              body = error.read(4096).lower()
+                              if b"ip allow list" in body or b"ip allowlist" in body:
+                                  sys.exit("::error::GitHub rejected this runner under the organization IP allow list; tests remain blocked.")
+                              secondary_limit = b"secondary rate limit" in body
                           except (OSError, http.client.IncompleteRead):
                               sys.exit("::error::Could not read GitHub's error response; tests remain blocked.")
                       if error.code == 429 or (error.code == 403 and (

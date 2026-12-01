@@ -2031,6 +2031,19 @@ def test_security_gate_api_errors_block_ci(monkeypatch, error):
     assert "tests remain blocked" in code and "re-run failed CI jobs" in code
 
 
+def test_security_gate_reports_ip_allowlist_rejection_without_echoing_body(monkeypatch):
+    error = urllib.error.HTTPError(
+        "https://api.github.com",
+        403,
+        "forbidden",
+        {},
+        io.BytesIO(b'{"message":"Resource protected by organization IP allow list. body-secret"}'),
+    )
+    code, _ = _run_security_gate(monkeypatch, [[{}]], api_error=error)
+    assert "organization IP allow list" in code
+    assert "body-secret" not in code
+
+
 @pytest.mark.parametrize(
     "failure",
     [ConnectionResetError("body-secret"), http.client.IncompleteRead(b"body-secret", 1)],
