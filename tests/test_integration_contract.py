@@ -861,8 +861,7 @@ def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
         full |= routing
         relay = _collect_integration_cases(_ci_marker_expression(jobs["codex-relay"], agent))
         assert relay == {
-            "test_ug_codex_relayed.py::test_ug_codex_relayed_completes_inference_through_the_relay",
-            "test_ug_codex_relayed.py::test_ug_codex_relayed_smart_routing_routes_a_delegated_task",
+            "test_ug_codex_relayed.py::test_ug_codex_relayed_completes_inference_through_the_relay"
         }
         assert not (smoke | full) & relay
         full |= relay

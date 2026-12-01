@@ -1925,14 +1925,25 @@ class TestCodexLaunch:
         codex._ensure_chatgpt_login("codex")
         assert run.call_args.args[0][1:] == ["login"]
 
-    @staticmethod
-    def _relay_patch(tmp_path, monkeypatch):
-        """The relayed-launch boundary stubs: a ready ChatGPT login, an owned relay
-        proxy, and checks for its startup and release."""
-        TestCodexLaunch._patch(tmp_path, monkeypatch)
+    def test_relayed_smart_routing_runs_inside_the_relay_proxy_lifetime(
+        self, tmp_path, monkeypatch
+    ):
+        self._patch(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.171.0")
         monkeypatch.setattr(codex, "_has_chatgpt_login", Mock(return_value=True))
         monkeypatch.setattr(codex, "_smart_routing_config_model", lambda state: None)
+        monkeypatch.setattr(
+            codex,
+            "resolve_provider_service",
+            lambda tool, name, workspace, token: (
+                {
+                    "name": name,
+                    "targets": ["gpt-6-luna"],
+                    "target_api_types": {"gpt-6-luna": ["openai/v1/responses"]},
+                },
+                None,
+            ),
+        )
         server = Mock(server_address=("127.0.0.1", 54321))
         cache, client = Mock(), Mock()
         started = {}
@@ -1942,112 +1953,39 @@ class TestCodexLaunch:
             return server, cache, client
 
         monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start_relay_proxy)
-
-        class RelayProxy:
-            def assert_started(self):
-                assert started == {"workspace": WS, "token": "tok", "agent": "codex"}
-
-            def assert_started_and_released(self):
-                self.assert_started()
-                for teardown in (cache.stop, server.shutdown, server.server_close, client.close):
-                    teardown.assert_called_once_with()
-
-        return RelayProxy()
-
-    def test_relayed_smart_routing_launches_inside_the_relay_proxy_lifetime(
-        self, tmp_path, monkeypatch
-    ):
-        relay = self._relay_patch(tmp_path, monkeypatch)
-        monkeypatch.setattr(
-            codex,
-            "resolve_provider_service",
-            lambda tool, name, workspace, token: (
-                {
-                    "name": name,
-                    "provider_type": "openai",
-                    "targets": ["gpt-6-luna"],
-                    "target_api_types": {"gpt-6-luna": ["openai/v1/responses"]},
-                },
-                None,
-            ),
-        )
         routed = Mock(side_effect=SystemExit(0))
         monkeypatch.setattr(codex.smart_routing_v2, "launch_codex", routed)
-        spawn = Mock()
-        monkeypatch.setattr(codex.subprocess_cross_os, "popen", spawn)
-        monkeypatch.setattr(codex, "exec_or_spawn", Mock(side_effect=AssertionError("exec")))
-        state = {
-            "workspace": WS,
-            "codex_relayed": True,
-            "_codex_launch_provider": "cat.s.mps",
-            "codex_models": ["system.ai.gpt-6-luna"],
-        }
-
-        with pytest.raises(SystemExit) as exc:
-            codex.launch(state, [], options=LaunchOptions(launch_smart_routing=True))
-
-        assert exc.value.code == 0
-        routed.assert_called_once()
-        routing_state = routed.call_args.args[0]
-        assert routing_state["_codex_launch_provider"] == "cat.s.mps"
-        assert routed.call_args.kwargs["keep_host_process"] is True
-        launch_config = routed.call_args.kwargs["launch_config"]
-        provider_block = launch_config["model_providers"]["Databricks"]
-        assert provider_block["base_url"] == "http://127.0.0.1:54321/v1"
-        assert launch_config["model"] == "gpt-6-luna"
-        assert routed.call_args.kwargs["available_models"] == [
-            "gpt-6-luna",
-            "system.ai.gpt-6-luna",
-        ]
-        spawn.assert_not_called()
-        relay.assert_started_and_released()
-
-    def test_relayed_smart_routing_setup_failure_falls_back_to_the_relayed_launch(
-        self, tmp_path, monkeypatch, capsys
-    ):
-        relay = self._relay_patch(tmp_path, monkeypatch)
         monkeypatch.setattr(
-            codex.smart_routing_v2,
-            "launch_codex",
-            Mock(side_effect=codex.smart_routing_v2.CodexRoutingSetupError("setup failed")),
+            codex.subprocess_cross_os, "popen", Mock(side_effect=AssertionError("spawned"))
         )
-        spawn = Mock(return_value=Mock(wait=Mock(return_value=0)))
-        monkeypatch.setattr(codex.subprocess_cross_os, "popen", spawn)
-        state = {"workspace": WS, "codex_relayed": True, "_codex_launch_provider": "cat.s.mps"}
-
-        with pytest.raises(SystemExit) as exc:
-            codex.launch(state, ["exec", "hi"], options=LaunchOptions(launch_smart_routing=True))
-
-        assert exc.value.code == 0
-        warning = " ".join(capsys.readouterr().out.split())
-        assert "setup failed; starting Codex without Smart Routing." in warning
-        spawn.assert_called_once()
-        argv = spawn.call_args.args[0]
-        assert any("http://127.0.0.1:54321/v1" in arg for arg in argv)
-        assert argv[-2:] == ["exec", "hi"]
-        relay.assert_started_and_released()
-
-    def test_relayed_smart_routing_without_a_provider_still_wires_the_relay(
-        self, tmp_path, monkeypatch
-    ):
-        relay = self._relay_patch(tmp_path, monkeypatch)
-        routed = Mock(side_effect=SystemExit(0))
-        monkeypatch.setattr(codex.smart_routing_v2, "launch_codex", routed)
 
         with pytest.raises(SystemExit) as exc:
             codex.launch(
-                {"workspace": WS, "codex_relayed": True},
+                {
+                    "workspace": WS,
+                    "codex_relayed": True,
+                    "_codex_launch_provider": "cat.s.mps",
+                    "codex_models": ["system.ai.gpt-6-luna"],
+                },
                 [],
                 options=LaunchOptions(launch_smart_routing=True),
             )
 
         assert exc.value.code == 0
+        assert started == {"workspace": WS, "token": "tok", "agent": "codex"}
         launch_config = routed.call_args.kwargs["launch_config"]
         assert (
             launch_config["model_providers"]["Databricks"]["base_url"]
             == "http://127.0.0.1:54321/v1"
         )
-        relay.assert_started_and_released()
+        assert routed.call_args.kwargs["available_models"] == [
+            "gpt-6-luna",
+            "system.ai.gpt-6-luna",
+        ]
+        assert routed.call_args.kwargs["keep_host_process"] is True
+        cache.stop.assert_called_once_with()
+        server.shutdown.assert_called_once_with()
+        client.close.assert_called_once_with()
 
     def test_no_otel_config_when_tracing_disabled(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)

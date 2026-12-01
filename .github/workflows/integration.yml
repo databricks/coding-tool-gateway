@@ -1165,8 +1165,6 @@ jobs:
       CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_OAUTH_TOKEN }}
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: codex
-      # The relay lane's smart-routing journey needs native routing support (0.171+).
-      CODEX_VERSION: 0.171.0
       TEST_MARKER: live and codex and codex_relay
       ARTIFACT_NAME: integration-codex-relay
     steps:

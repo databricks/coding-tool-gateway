@@ -138,10 +138,6 @@ class ClaudeRoutingSetupError(RuntimeError):
     """Routing setup failed before Claude started; the caller can launch Claude normally."""
 
 
-class CodexRoutingSetupError(RuntimeError):
-    """Routing setup failed before Codex started; the caller can launch Codex normally."""
-
-
 def _prepare_smart_router_session(agent: str) -> Path:
     skills = [SMART_ROUTER_SKILL]
     if orchestrator.feature_enabled(agent=agent):
@@ -1340,7 +1336,7 @@ def launch_codex(
             "Smart routing needs a configured workspace; run `ucode configure codex` first."
         )
     if not start_model:
-        raise CodexRoutingSetupError(
+        raise RuntimeError(
             "Smart routing could not determine a starting Codex model for this workspace."
         )
 
@@ -1435,8 +1431,7 @@ def launch_codex(
         config_args = codex_config_args(overlay)
         if app_server_launch:
             # The caller owns this app-server's address, model and clients, so run its
-            # command as is; a proxy held by this process stays alive only by waiting on
-            # the child rather than exec-replacing it.
+            # command as is. A proxy held by this process stays alive by waiting on the child.
             if runtime_active or keep_host_process:
                 _wait_codex_process([binary, *config_args, *tool_args])
             exec_or_spawn([binary, *config_args, *tool_args])
@@ -1460,7 +1455,7 @@ def launch_codex(
         stop_interposer = None
         try:
             if not _wait_for_app_server(app_port, timeout=APP_SERVER_READY_TIMEOUT_SECONDS):
-                raise CodexRoutingSetupError(
+                raise RuntimeError(
                     "Codex app-server did not become ready for smart routing; check workspace auth."
                 )
             tui_port, stop_interposer = codex_interposer.start_interposer_thread(

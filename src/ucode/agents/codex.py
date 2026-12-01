@@ -14,9 +14,7 @@ import socket
 import sys
 import tempfile
 import threading
-import traceback
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired, list2cmdline
@@ -67,7 +65,6 @@ from ucode.custom_oauth import (
 from ucode.databricks import (
     CodexCatalogSource,
     CodexMpsModelCatalogUnavailable,
-    _debug,
     _fetch_codex_model_catalog,
     build_auth_token_argv,
     build_mcp_proxy_argv,
@@ -114,7 +111,7 @@ from ucode.smart_routing.routing import configured_router_name
 from ucode.state import get_provider_service, is_tool_managed, mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import published_agent_config_headers_warning, ug_headers
-from ucode.ui import print_note, print_success, print_warning, print_warning_err
+from ucode.ui import print_note, print_success, print_warning_err
 from ucode.workspace import workspace_headers, workspace_id_args
 
 from .args import LaunchOptions
@@ -1828,16 +1825,6 @@ def _tool_args_select_model(tool_args: list[str]) -> bool:
     return any(arg in ("-m", "--model") or arg.startswith(("--model=", "-m=")) for arg in tool_args)
 
 
-def _pin_start_model(
-    profile_doc: dict, tool_args: list[str], slugs: list[str], *, prefer_gpt: bool
-):
-    """Pin the catalog's primary model when nothing else chose one; a provider's allowlist
-    doesn't route Codex's bundled default, so an unpinned session 403s on its first request."""
-    if profile_doc.get("model") or _tool_args_select_model(tool_args) or not slugs:
-        return
-    profile_doc["model"] = prioritize_gpt_models(slugs)[0] if prefer_gpt else slugs[0]
-
-
 def _reject_managed_model_catalog() -> None:
     path = codex_managed_config_path()
     if path is None:
@@ -1884,15 +1871,16 @@ def _launch_codex_with_otel_proxy(
     workspace: str,
     *,
     otel_tracing: bool = True,
+    relay: tuple | None = None,
 ) -> None:
-    """Run the session's OTLP refresh proxy, with Codex as a child.
+    """Run the loopback proxies for the session (OTLP refresh and/or the started ChatGPT
+    ``relay``), with Codex as a child.
 
-    A proxy must outlive the launch, so Codex runs as a child rather than
-    exec-replacing this process. Proxies started here are torn down when Codex exits
-    (or fails to spawn); a caller holding its own in-process proxy keeps that one alive
-    by the same child shape, outside this function.
+    The proxies must outlive the launch, so Codex runs as a child rather than
+    exec-replacing this process; mirrors Claude's relayed launch. Each binds an
+    OS-assigned port and everything is torn down when Codex exits (or fails to spawn).
     """
-    proxies: list[tuple] = []
+    proxies = [relay] if relay else []
     otel_args: list[str] = []
     try:
         if otel_tracing:
@@ -1912,11 +1900,10 @@ def _launch_codex_with_otel_proxy(
             proc.send_signal(signal.SIGINT)
             returncode = proc.wait()
     finally:
-        if proxies:
-            from ucode import gateway_proxy
-
-            for server, cache, client in proxies:
-                gateway_proxy.stop_proxy(server, cache, client)
+        for server, cache, client in proxies:
+            cache.stop()
+            server.shutdown()
+            client.close()
     raise SystemExit(returncode)
 
 
@@ -1953,33 +1940,6 @@ def _ensure_chatgpt_login(binary: str) -> None:
     print_success("ChatGPT subscription authenticated")
 
 
-@contextmanager
-def _relayed_codex_proxy(state: dict, binary: str, profile_doc: dict) -> Iterator[None]:
-    """Keep the ChatGPT relay proxy alive for the whole Codex session.
-
-    Also points the provider block at the proxy's bound loopback port.
-    """
-    _ensure_chatgpt_login(binary)
-    workspace = state["workspace"]
-    # Only relayed launches need the proxy (and its `httpx` import).
-    from ucode import gateway_proxy
-
-    server, cache, client = gateway_proxy.start_relay_proxy(
-        workspace,
-        lambda force_refresh: _launch_token(state, workspace, force_refresh=force_refresh),
-        0,
-        agent=AGENT_CODEX,
-    )
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    profile_doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]["base_url"] = (
-        f"http://{LOOPBACK_HOST}:{server.server_address[1]}/v1"
-    )
-    try:
-        yield
-    finally:
-        gateway_proxy.stop_proxy(server, cache, client)
-
-
 def _run_codex(
     state: dict,
     base_argv: list[str],
@@ -1987,16 +1947,15 @@ def _run_codex(
     *,
     otel_tracing: bool,
     workspace: str | None,
-    keep_host_process: bool = False,
+    relay: tuple | None = None,
 ) -> None:
-    """Launch Codex — as a child behind loopback proxies when OTLP tracing is on or the
-    launcher must stay alive, else exec-replace."""
+    """Launch Codex — via loopback proxies when OTLP tracing or a relay is on, else exec-replace."""
     if tool_args[:1] == ["update"]:
         # exec replaces ug, so reattach only on a later validated refresh.
         detach_app_model_catalog()
-    if (otel_tracing or keep_host_process) and workspace:
+    if (otel_tracing or relay) and workspace:
         _launch_codex_with_otel_proxy(
-            state, base_argv, tool_args, workspace, otel_tracing=otel_tracing
+            state, base_argv, tool_args, workspace, otel_tracing=otel_tracing, relay=relay
         )
     else:
         exec_or_spawn([*base_argv, *tool_args])
@@ -2051,9 +2010,7 @@ def launch(
     provider = transient_provider or (
         None if parent_schema else get_provider_service(state, "codex")
     )
-    # A relayed launch needs the proxy wiring below even without a provider, so it never
-    # takes the provider-less routing shortcut.
-    if options.launch_smart_routing and not relayed and not (provider or parent_schema):
+    if options.launch_smart_routing and not (provider or parent_schema):
         _launch_smart_routing(state, tool_args)
         return
     if workspace and (provider or parent_schema):
@@ -2099,7 +2056,6 @@ def launch(
     if updating and _is_ucode_catalog_reference(profile_doc.get("model_catalog_json")):
         profile_doc.pop("model_catalog_json")
     source_models = None
-    provider_session = bool(workspace and token and provider and not updating)
     if workspace and token and (provider or parent_schema) and not updating and not relayed:
         try:
             if provider is not None:
@@ -2136,54 +2092,66 @@ def launch(
             sync_app_model_catalog(catalog)
             profile_doc["model_catalog_json"] = str(catalog_path)
             source_models = catalog_slugs(catalog)
-            _pin_start_model(
-                profile_doc,
-                tool_args,
-                catalog_slugs(catalog),
-                prefer_gpt=options.launch_smart_routing,
-            )
-    if provider_session and relayed and options.launch_smart_routing:
+            # Codex otherwise boots on its bundled default model (e.g. gpt-5.6-sol),
+            # which an MPS's allowlist doesn't route, so the first request 403s. Pin
+            # the MPS's primary (first) target unless the user chose a model or a
+            # managed default already applies.
+            if not profile_doc.get("model") and not _tool_args_select_model(tool_args):
+                slugs = catalog_slugs(catalog)
+                if options.launch_smart_routing:
+                    slugs = prioritize_gpt_models(slugs)
+                if slugs:
+                    profile_doc["model"] = slugs[0]
+    if (
+        relayed
+        and options.launch_smart_routing
+        and workspace
+        and token
+        and provider
+        and not updating
+    ):
         # The relay's declared targets plus the gateway GPT models the proxy re-authenticates.
-        service, reason = resolve_provider_service(AGENT_CODEX, provider, workspace, token)
-        if service is None:
-            _debug("relay model resolution", f"{provider}: {reason}")
-        targets = provider_targets_for_tool(AGENT_CODEX, service or {})
-        source_models = list(dict.fromkeys([*targets, *routing_models(state)]))
-        _pin_start_model(profile_doc, tool_args, source_models, prefer_gpt=True)
-    routing_state = {**state, "_codex_launch_provider": provider}
-    if relayed and workspace and not updating:
-        # The proxy lives in this process, so the routed attempt and the fallback run as children.
-        with _relayed_codex_proxy(state, binary, profile_doc):
-            if options.launch_smart_routing:
-                try:
-                    _launch_smart_routing(
-                        routing_state,
-                        tool_args,
-                        launch_config=profile_doc,
-                        available_models=source_models,
-                        keep_host_process=True,
-                    )
-                except smart_routing_v2.CodexRoutingSetupError as exc:
-                    _debug(
-                        "Codex smart-routing setup failed; launching normally",
-                        traceback.format_exc(),
-                    )
-                    print_warning(f"{exc}; starting Codex without Smart Routing.")
-                else:
-                    return
-            _run_codex(
-                state,
-                [binary, *codex_config_args(profile_doc)],
-                tool_args,
-                otel_tracing=otel_tracing,
-                workspace=workspace,
-                keep_host_process=True,
+        service, _reason = resolve_provider_service(AGENT_CODEX, provider, workspace, token)
+        source_models = list(
+            dict.fromkeys(
+                [*provider_targets_for_tool(AGENT_CODEX, service or {}), *routing_models(state)]
             )
-        return
-    if options.launch_smart_routing:
-        _launch_smart_routing(
-            routing_state, tool_args, launch_config=profile_doc, available_models=source_models
         )
+    relay = None
+    if relayed and workspace and not updating:
+        _ensure_chatgpt_login(binary)
+        # Only relayed launches need the proxy (and its `httpx` import).
+        from ucode import gateway_proxy
+
+        relay = gateway_proxy.start_relay_proxy(
+            workspace,
+            lambda force: _launch_token(state, workspace, force_refresh=force),
+            0,
+            agent=AGENT_CODEX,
+        )
+        threading.Thread(target=relay[0].serve_forever, daemon=True).start()
+        port = relay[0].server_address[1]
+        profile_doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]["base_url"] = (
+            f"http://{LOOPBACK_HOST}:{port}/v1"
+        )
+    if options.launch_smart_routing:
+        routing_state = {**state, "_codex_launch_provider": provider}
+        # The routed session runs inside the relay proxy's lifetime, so the launcher's
+        # children must keep this process — and the proxy — alive.
+        try:
+            _launch_smart_routing(
+                routing_state,
+                tool_args,
+                launch_config=profile_doc,
+                available_models=source_models,
+                keep_host_process=relay is not None,
+            )
+        finally:
+            if relay is not None:
+                server, cache, client = relay
+                cache.stop()
+                server.shutdown()
+                client.close()
         return
     _run_codex(
         state,
@@ -2191,6 +2159,7 @@ def launch(
         tool_args,
         otel_tracing=otel_tracing,
         workspace=workspace,
+        relay=relay,
     )
 
 
