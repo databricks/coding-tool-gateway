@@ -73,8 +73,10 @@ command-resolution checks too.
 
 ## 6. Expand and maintain the deployment
 
-Expand the assignment only after the pilot succeeds. Rotate the provisioning secret after the
-rollout window; developers continue to authenticate with their own OAuth.
+Expand the assignment only after the pilot succeeds. To rotate the provisioning secret, update the
+deployment settings and verify a pilot provisioning run with the new secret before deleting the old
+one. See the [Windows guide](windows-setup.md#8-restart-and-verify-as-a-developer) for Intune;
+developers continue to authenticate with their own OAuth.
 
 Review the platform guide before software updates or removal. Windows marker-existence detection
 does not schedule recurring configuration refreshes. `ug revert` alone does not uninstall shared

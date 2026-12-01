@@ -171,10 +171,15 @@ Run `claude`, sign in to Databricks as the developer if prompted, and complete a
 test `codex` separately. The aliases apply to Windows PowerShell and PowerShell 7 when installed
 during provisioning, not cmd.exe or Git Bash.
 
-Verify the configured models, MCP servers and skills before expanding the device group. Revoke or
-rotate the provisioning secret after the installation window; the developer's sessions use their
-own OAuth. Keep a separate recovery administrator; do not demote your only administrator to test
-ordinary-user launches.
+Verify the configured models, MCP servers and skills before expanding the device group. Keep a
+separate recovery administrator; do not demote your only administrator to test ordinary-user launches.
+
+To rotate the provisioning secret, generate a new secret and replace the `-ClientSecret` argument in
+the app's **Properties > Program > Edit > Install command**. If you use a runtime credential source
+instead, update the secret there. Complete a provisioning run on a pilot device with the new secret
+before deleting the old secret. Changing the install command does not rerun provisioning on devices
+already detected as installed; to test rotation on an installed device, use a deployment revision
+with version-aware detection. Developer sessions use their own OAuth.
 
 ## Troubleshooting
 
