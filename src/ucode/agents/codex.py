@@ -23,7 +23,7 @@ from xml.sax.saxutils import escape
 import tomlkit
 from tomlkit.exceptions import ParseError
 
-from ucode import agents, metrics
+from ucode import agents, gateway_proxy, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
     catalog_slugs,
@@ -106,7 +106,11 @@ from ucode.smart_routing.codex_hooks import (
     routing_models,
     sync_smart_routing_hooks,
 )
-from ucode.smart_routing.codex_routing import codex_model_id, prioritize_gpt_models
+from ucode.smart_routing.codex_routing import (
+    clear_routing_artifacts,
+    codex_model_id,
+    prioritize_gpt_models,
+)
 from ucode.smart_routing.routing import configured_router_name
 from ucode.state import get_provider_service, is_tool_managed, mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
@@ -1385,6 +1389,7 @@ def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
     ``remove`` names that were actually present (so callers can report only real removals).
 
     If the file exists but can't be parsed, defer entries to the per-server ``codex`` CLI."""
+    # Imported here: ucode.mcp imports this module, so a top-level import would be circular.
     from ucode.mcp import add_codex_mcp_server, remove_codex_mcp_server
 
     path = user_mcp_config_path()
@@ -1880,8 +1885,6 @@ def _launch_codex_with_otel_proxy(
     exec-replacing this process; mirrors Claude's relayed launch. Each binds an
     OS-assigned port and everything is torn down when Codex exits (or fails to spawn).
     """
-    from ucode import gateway_proxy
-
     proxies = [relay] if relay else []
     otel_args: list[str] = []
     try:
@@ -2116,9 +2119,6 @@ def launch(
     relay = None
     if relayed and workspace and not updating:
         _ensure_chatgpt_login(binary)
-        # Only relayed launches need the proxy (and its `httpx` import).
-        from ucode import gateway_proxy
-
         relay = gateway_proxy.start_relay_proxy(
             workspace,
             lambda force: _launch_token(state, workspace, force_refresh=force),
@@ -2210,8 +2210,6 @@ def disable_smart_routing(state: dict) -> bool:
         if remove_smart_routing_hooks(doc):
             write_toml_file(path, doc)
             changed = True
-    from ucode.smart_routing.codex_routing import clear_routing_artifacts
-
     clear_routing_artifacts()
     return changed
 
