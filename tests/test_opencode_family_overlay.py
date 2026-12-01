@@ -1,6 +1,6 @@
 """Tests for the overlay OpenCode and Kilo render into their config file.
 
-They pin render_overlay and _oss_model_overlay on both agents: the headers each provider and
+They pin render_overlay on both agents: the headers each provider and
 model carries, which models get token limits, and the names the wrappers look up when called."""
 
 from __future__ import annotations
@@ -246,12 +246,3 @@ class TestTokenLimits:
         oss = overlay["provider"]["databricks-oss"]["models"]
         assert oss["o1"]["limit"] == {"context": 10, "output": 5}
         assert "limit" not in oss["o2"]
-
-    def test_oss_model_overlay_adds_limit_only_when_known(self, agent, product):
-        ua = {"User-Agent": "u"}
-
-        assert agent._oss_model_overlay("system.ai.glm-5-2", ua) == {
-            "headers": ua,
-            "limit": {"context": 200000, "output": 25000},
-        }
-        assert agent._oss_model_overlay("system.ai.kimi-k2-7-code", ua) == {"headers": ua}

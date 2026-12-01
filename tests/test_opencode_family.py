@@ -1,4 +1,4 @@
-"""Tests for the code OpenCode and Kilo share (the auth plugin and the provider ids)."""
+"""Tests for the code OpenCode and Kilo share: the auth plugin, the provider ids and the overlay."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from ucode.agents import kilo, opencode
+from ucode.agents import kilo, opencode, opencode_family
 
 WS = "https://example.databricks.com"
 
@@ -111,3 +111,98 @@ class TestSharedAuthPlugin:
         assert written == kilo.render_auth_plugin(state)
         assert "export const UcodeDatabricksAuth" in written
         assert "export default" not in written
+
+
+URLS = {
+    "anthropic": f"{WS}/ai-gateway/anthropic/v1",
+    "gemini": f"{WS}/ai-gateway/gemini/v1beta",
+    "oss": f"{WS}/ai-gateway/mlflow/v1",
+}
+MODELS = {"anthropic": ["claude-a", "claude-b"], "gemini": ["gemini-a"], "oss": ["oss-a", "oss-b"]}
+UA = "ucode/1 tool/2 test"
+
+
+class TestSharedModelOverlay:
+    def test_without_a_lookup_there_is_no_limit(self):
+        assert opencode_family.model_overlay("m", {"h": "1"}, None) == {"headers": {"h": "1"}}
+
+    def test_a_lookup_that_returns_none_adds_no_limit(self):
+        assert opencode_family.model_overlay("m", {"h": "1"}, lambda model: None) == {
+            "headers": {"h": "1"}
+        }
+
+    def test_the_limit_the_lookup_returns_is_added_as_is(self):
+        seen = []
+
+        def lookup(model):
+            seen.append(model)
+            return {"context": 10, "output": 5}
+
+        overlay = opencode_family.model_overlay("m", {"h": "1"}, lookup)
+
+        assert overlay == {"headers": {"h": "1"}, "limit": {"context": 10, "output": 5}}
+        assert seen == ["m"]
+
+
+class TestSharedRenderOverlay:
+    @staticmethod
+    def _render(limits, models=MODELS):
+        return opencode_family.render_overlay(
+            "claude-a", "tok", URLS, models, user_agent=UA, limits=limits
+        )[0]["provider"]
+
+    def test_each_bucket_reads_only_its_own_lookup(self):
+        calls: dict[str, list[str]] = {"anthropic": [], "gemini": [], "oss": []}
+
+        def lookup(bucket):
+            def fn(model):
+                calls[bucket].append(model)
+                return {"context": 1, "output": 2}
+
+            return fn
+
+        providers = self._render({bucket: lookup(bucket) for bucket in calls})
+
+        assert calls == {
+            "anthropic": ["claude-a", "claude-b"],
+            "gemini": ["gemini-a"],
+            "oss": ["oss-a", "oss-b"],
+        }
+        for provider in providers.values():
+            for entry in provider["models"].values():
+                assert entry["limit"] == {"context": 1, "output": 2}
+        # The anthropic models keep their per-model option next to the limit.
+        for entry in providers["databricks-anthropic"]["models"].values():
+            assert entry["options"] == {"toolStreaming": False}
+
+    @pytest.mark.parametrize("bucket", ["anthropic", "gemini", "oss"])
+    def test_a_lookup_for_one_bucket_leaves_the_others_without_limits(self, bucket):
+        providers = self._render({bucket: lambda model: {"context": 1, "output": 2}})
+
+        with_limit = {
+            name
+            for name, provider in providers.items()
+            for entry in provider["models"].values()
+            if "limit" in entry
+        }
+        expected = {
+            "anthropic": "databricks-anthropic",
+            "gemini": "databricks-google",
+            "oss": "databricks-oss",
+        }
+        assert with_limit == {expected[bucket]}
+
+    def test_no_lookups_means_no_limits(self):
+        providers = self._render({})
+
+        assert all(
+            "limit" not in entry for p in providers.values() for entry in p["models"].values()
+        )
+
+    def test_the_user_agent_is_used_as_given_on_every_model(self):
+        providers = self._render({})
+
+        for provider in providers.values():
+            assert "User-Agent" not in provider["options"]["headers"]
+            for entry in provider["models"].values():
+                assert entry["headers"]["User-Agent"] == UA

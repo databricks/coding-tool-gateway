@@ -506,7 +506,9 @@ the command fails or times out.
 Kilo's rendered auth plugin must equal OpenCode's V1 plugin for the same state, and OpenCode's V2
 plugin must share the V1 prelude. The plugin must list the same provider ids as `PROVIDER_KEYS`,
 and Kilo must write the V1 plugin whatever Kilo version is installed. The token command in the
-plugin must carry the host, the profile, `--use-pat` and `--force-refresh`. These are component checks.
+plugin must carry the host, the profile, `--use-pat` and `--force-refresh`. The shared `render_overlay`
+and `model_overlay` are called directly: each provider bucket reads only its own limits lookup, and
+the User-Agent is used as given. These are component checks.
 Version, path and token lookups are patched on the wrapper modules, so they do not establish live
 OpenCode or Kilo behavior.
 
