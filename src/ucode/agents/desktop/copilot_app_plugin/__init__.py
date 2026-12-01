@@ -159,7 +159,9 @@ def _token_command(config: PluginConfig) -> list[str]:
         command = build_custom_auth_token_argv(config.workspace, config.custom_oauth)
     else:
         command = build_auth_token_argv(config.workspace, config.profile, use_pat=config.use_pat)
-    return [config.ug_path, *command[1:]]
+    # Keep the configuring Python installation the builders pin; `ug_path` serves the restart
+    # helper and the missing-install check only.
+    return command
 
 
 def _login_hint(config: PluginConfig) -> str:

@@ -179,7 +179,7 @@ class TestExtensionConfig:
     def test_a_pat_token_command_and_hint(self):
         config = plugin.extension_config(_config(use_pat=True))
         assert config["tokenCommand"][-1] == "--use-pat"
-        assert config["tokenCommand"][0] == "/opt/ug/bin/ug"
+        assert config["tokenCommand"][0] == sys.executable
         assert config["ugPath"] == "/opt/ug/bin/ug"
         assert "`token = <PAT>` entry under [dev]" in config["loginHint"]
 
@@ -191,7 +191,10 @@ class TestExtensionConfig:
         }
         config = plugin.extension_config(_config(profile=None, custom_oauth=oauth))
         assert config["tokenCommand"] == [
-            "/opt/ug/bin/ug",
+            sys.executable,
+            "-P",
+            "-m",
+            "ucode.cli",
             "auth-token",
             "--host",
             "https://example.cloud.databricks.com",
@@ -214,7 +217,10 @@ class TestExtensionConfig:
     def test_token_command_and_hint_name_the_workspace_and_profile(self):
         config = plugin.extension_config(_config())
         assert config["tokenCommand"] == [
-            "/opt/ug/bin/ug",
+            sys.executable,
+            "-P",
+            "-m",
+            "ucode.cli",
             "auth-token",
             "--host",
             "https://example.cloud.databricks.com",

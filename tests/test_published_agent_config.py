@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -18,6 +19,7 @@ import ucode.managed_files as managed_files_mod
 import ucode.published_agent_config as machine
 from ucode import ownership
 from ucode.agents import claude, codex
+from ucode.os_compatibility import subprocess_cross_os
 
 WS = "https://example.cloud.databricks.com"
 UG = "/usr/local/bin/ug"
@@ -142,7 +144,9 @@ class TestClaudeFile:
         )
         composed = machine.build_claude(manifest, WS, {"slack": claude.managed_mcp_entry("u")})
         doc = composed.doc
-        assert doc["apiKeyHelper"] == f"{UG} auth-token --host {WS}"
+        assert doc["apiKeyHelper"] == subprocess_cross_os.shell_command(
+            [sys.executable, "-P", "-m", "ucode.cli", "auth-token", "--host", WS]
+        )
         env = doc["env"]
         assert env["ANTHROPIC_BASE_URL"] == f"{WS}/ai-gateway/anthropic"
         assert "X-Team: eng" in env["ANTHROPIC_CUSTOM_HEADERS"]
@@ -324,8 +328,16 @@ class TestCodexFiles:
         assert req["model_provider"] == "Databricks"
         provider = req["model_providers"]["Databricks"]
         assert provider["base_url"] == f"{WS}/ai-gateway/codex/v1"
-        assert provider["auth"]["command"] == UG
-        assert provider["auth"]["args"] == ["auth-token", "--host", WS, "--browser-login"]
+        assert provider["auth"]["command"] == sys.executable
+        assert provider["auth"]["args"] == [
+            "-P",
+            "-m",
+            "ucode.cli",
+            "auth-token",
+            "--host",
+            WS,
+            "--browser-login",
+        ]
         assert provider["http_headers"]["X-Team"] == "eng"
         assert provider["env_http_headers"] == codex._LAUNCH_ROUTING_HEADER_ENV_VARS
         for header in codex._LAUNCH_ROUTING_HEADER_ENV_VARS:

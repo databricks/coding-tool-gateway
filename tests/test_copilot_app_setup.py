@@ -92,8 +92,9 @@ class TestConfigure:
         ]
         assert config["app"]["ownedProviderIds"] == list(copilot_app.OWNED_PROVIDER_IDS)
         assert config["databricksPath"] == "/opt/databricks/bin/databricks"
-        assert Path(config["tokenCommand"][0]).parent.as_posix().endswith("/opt/ug/bin")
-        assert config["tokenCommand"][1] == "auth-token"
+        assert config["tokenCommand"][:4] == [sys.executable, "-P", "-m", "ucode.cli"]
+        assert config["tokenCommand"][4] == "auth-token"
+        assert Path(config["ugPath"]).parent.as_posix().endswith("/opt/ug/bin")
         assert "/opt/databricks/bin" in config["pathDirs"]
         out = _out(capsys)
         assert (
@@ -444,7 +445,8 @@ class TestWindowsUgExe:
 
         config = _extension_config()
         assert config["ugPath"] == self.EXE
-        assert config["tokenCommand"][0] == self.EXE
+        # Node can start the pinned python.exe, so the token command no longer needs the exe launcher.
+        assert config["tokenCommand"][0] == sys.executable
 
     def test_an_exe_on_the_path_is_kept(self, monkeypatch):
         self._windows(monkeypatch, r"C:\tools\UG.EXE", None)

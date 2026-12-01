@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 
 import pytest
 
@@ -53,7 +54,10 @@ class TestSharedAuthPlugin:
 
         command = re.search(r"const AUTH_COMMAND = (\[.*?\])\n", plugin).group(1)
         assert json.loads(command) == [
-            "/opt/ug",
+            sys.executable,
+            "-P",
+            "-m",
+            "ucode.cli",
             "auth-token",
             "--host",
             WS,
