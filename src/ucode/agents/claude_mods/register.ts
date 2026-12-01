@@ -597,7 +597,7 @@ export function register(on: On, options: PluginOptions): void {
     }
   });
 
-  on('ui.render', { component: 'AskUserQuestion', plugin: '*' }, ($, e, next) => {
+  on('ui.render', { component: 'AskUserQuestion' }, ($, e, next) => {
     // Claude's render API names a dialog's tool_use_id "requestId". This lets
     // us identify the agent that asked without guessing from the question text.
     programStatus.questionShown(e.requestId);

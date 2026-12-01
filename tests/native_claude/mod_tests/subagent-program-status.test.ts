@@ -49,6 +49,9 @@ function engine(on: On, agents: AgentInfo[]) {
     return { value: [...agents] };
   });
   on('ui.invalidate', () => ({ value: undefined }));
+  // Older native test runners need an explicit stand-in for Claude's dialog.
+  // The status observer forwards it unchanged and never supplies its own UI.
+  on('ui.render', { component: 'AskUserQuestion' }, () => ({ type: 'engine', ref: 1 }));
   on('session.start', () => ({ cwd: '/work' }));
   on('turn.complete', () => ({ text: '' }));
   on('session.end', ($, e) => ({ sessionId: e.sessionId }));
@@ -113,7 +116,7 @@ test('a displayed subagent question reports its reason until that exact call res
   await $.session.start(start);
   const call = $.tool.call({ tool: 'AskUserQuestion', tool_use_id: 'question-1', agentId: 'a', questions: [] });
   await started;
-  await $.ui.render({ surface: 'terminal', component: 'AskUserQuestion', requestId: 'question-1', props: { tool: 'AskUserQuestion', questions: [] } });
+  const dialog = await $.ui.render({ surface: 'terminal', component: 'AskUserQuestion', requestId: 'question-1', props: { tool: 'AskUserQuestion', questions: [] } });
   await clock.advance(1000);
   const asking = writes.at(-1)?.agents;
   release();
@@ -122,6 +125,7 @@ test('a displayed subagent question reports its reason until that exact call res
   expect(asking).toEqual([{ id: 'a', status: 'waiting', title: 'Research', kind: 'question' }]);
   expect(writes.at(-1)?.agents).toEqual([{ id: 'a', status: 'running', title: 'Research' }]);
   expect(result.result).toEqual({ answers: {} });
+  expect(dialog).toEqual({ type: 'engine', ref: 1 });
 });
 
 test('only the dialog for the engine-assigned tool call marks its subagent as asking', async ($, on) => {
