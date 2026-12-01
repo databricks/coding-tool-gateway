@@ -64,6 +64,13 @@ runs:
       if: ${{ env.AGENT == 'vscode' && runner.os == 'Linux' }}
       shell: bash
       run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb
+    - name: Prepare OpenCode plugin dependencies
+      if: ${{ env.AGENT == 'opencode' }}
+      id: opencode-dependencies
+      continue-on-error: true
+      uses: ./.ug-ci-trusted/.github/actions/opencode-dependencies
+      with:
+        version: ${{ env.OPENCODE_VERSION }}
     - name: Mark setup done
       if: ${{ github.event_name == 'pull_request' }}
       shell: bash
@@ -88,6 +95,8 @@ runs:
       run: echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV" # zizmor: ignore[github-env] numeric runner clock, not PR input
     - name: Run the selected live cases against the e2e workspace
       shell: bash
+      env:
+        UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
       run: |
         case "$AGENT" in
           claude) args=(--claude-version "$CLAUDE_VERSION") ;;
@@ -129,3 +138,9 @@ runs:
           ${{ runner.temp }}/ug-integration/*.log
           ${{ runner.temp }}/ug-integration/artifacts/
           ${{ runner.temp }}/ug-integration/wheels/
+    - name: Save public OpenCode npm downloads
+      if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && !cancelled() && env.AGENT == 'opencode' && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ runner.temp }}/opencode-npm-cache/_cacache
+        key: ${{ steps.opencode-dependencies.outputs.key }}

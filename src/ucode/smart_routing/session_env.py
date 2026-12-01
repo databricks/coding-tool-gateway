@@ -21,6 +21,7 @@ from ucode.constants import (
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
+from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.smart_routing.config import resolve_environment
 
 AUTO_MODEL = "ug-auto-codex"
@@ -85,7 +86,8 @@ def _validate(values: object) -> dict[str, str]:
 
 
 def _read(path: Path) -> dict[str, str]:
-    return _validate(json.loads(path.read_text(encoding="utf-8")))
+    with open_text_read_shared(path) as handle:
+        return _validate(json.load(handle))
 
 
 def _read_with_retry(path: Path) -> dict[str, str]:
@@ -118,7 +120,8 @@ def validation_dismissed_path(session_controls: Path) -> Path:
 
 def read_validation_result(session_controls: Path) -> dict[str, Any] | None:
     try:
-        result = json.loads(validation_result_path(session_controls).read_text(encoding="utf-8"))
+        with open_text_read_shared(validation_result_path(session_controls)) as handle:
+            result = json.load(handle)
     except (OSError, UnicodeError, ValueError):
         return None
     return result if isinstance(result, dict) else None

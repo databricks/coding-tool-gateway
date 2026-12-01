@@ -49,14 +49,21 @@ unchanged fork and merge-group conditions, security-gate dependencies, and the r
 `e2e` rollup's response to passing, failed, skipped, and cancelled results. These are
 workflow-contract tests; they do not verify GitHub event delivery or live suites.
 
-`test_ci_time_budgets.py` checks that PR CI jobs have setup, run and total budgets,
-that each phase can fail a blocking job, and that dependency changes produce a notice.
-The budgets are in `.github/ci-time-budgets.json`; contracts validate measured phase
-percentiles and margins. The Security Gate's budget is inline because the gate never checks
-out PR code; its calibration uses successful PR gates and records already-failed exclusions.
-Live shard coverage reports checkout and each
-artifact-download interval in the job summary without excluding them from the budget.
-Budget checks do not run in the merge queue.
+`test_ci_time_budgets.py` checks that PR CI jobs retain their setup, run and total limits,
+that test-work overruns fail blocking jobs, and that dependency changes produce a notice.
+Setup overruns are reported separately as notices. Pytest jobs use existing JUnit suite
+durations, excluding package installation and interpreter/plugin bootstrap. Other test
+and assertion steps sum monotonic shell-step durations. Integration post-suite version
+assertions are timed separately in `versions.json` and added to pytest work. Checkout, setup, artifact uploads
+and between-step runner stalls are outside the work budget; shell failures still propagate. The budgets remain
+in `.github/ci-time-budgets.json`; contracts validate their recorded calibration.
+The Security Gate's budget is inline because the gate never checks out PR code.
+Live shard coverage reports checkout and each artifact-download interval in the job summary,
+separately from budgeted test work.
+Budget checks do not run in the merge queue. Jobs without JUnit or a completed native clock
+fail with an explicit missing-evidence error. The shell-clock regressions require Bash and
+PowerShell 7 on `PATH`, as do the existing Windows UIA helper contracts; missing prerequisites
+fail rather than silently dropping cross-platform coverage.
 
 `test_integration_contract.py::test_claude_launch_smoke_does_not_inherit_repo_instructions`
 checks the smoke probe's working-directory isolation with a real child process. It does not
@@ -1701,7 +1708,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_smart_routing_claude_route_subagent_hook`, `test_smart_routing_codex_route_subagent_hook` | Pipe a native spawn payload to the installed Claude mod command or Codex PreToolUse hook with legacy subagent routing or each supported routing preset | Claude returns model/rationale/updatedInput JSON naming the routed agent the mod labels; Codex returns an allow-hook decision; requested model replaced by a routed agent definition (Claude) or bundled catalog slug (Codex) from the offered models; one audited decision matching the session and task |
 | `test_smart_router_routes_claude_subagent_at_launch`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_off`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_back_on` | Configure, launch a real subagent-only TUI with legacy routing-only/orchestration flags or the three subagent-only presets, each in its own fresh session: spawn a tagged child at launch (Claude also with `subagent_only_v0` and a GLM-only menu; Codex launch coverage is the first phase of its back-on journey); invoke the installed Smart Router skill to turn routing off then spawn a child; or spawn a routed child, turn routing off and spawn an unrouted child, then turn routing back on and spawn a routed child | Routing-only cases install `smart-router`; orchestration cases also install `smart-router-orchestrator`; each tagged native child completes; routed children (launch, before off and after back on) show a native model/rationale row (Claude) or subagent banner (Codex) and produce a live routing decision correlated with the child, while each child after off shows neither and has no decision; Claude's recorded task inference payloads carry `smart_router_recipe_name` as the launch recipe (`at_launch`, `back_on`, where the second child must match the launch child) or DISABLED (after off), omit the recipe header, and receive successful gateway responses; opted-in Codex banners include `[orchestrator on]`; no first-prompt routing wrapper; the customer full-mode preset is intentionally outside this journey; normal exit |
 | `test_smart_router_managed_default_leaves_codex_unrouted_at_launch` | Configure with only the managed config's `smart_routing.enabled` (selects `subagent_orch_v0_claude_only`), launch the real Codex TUI, and spawn one tagged child without touching the Smart Router skill | ug warns that smart routing is enabled for Codex in this workspace but currently only supported for Claude Code; neither `smart-router` nor the orchestrator skill is installed; the tagged child completes natively with no subagent-routing banner and no live routing decision; no first-prompt interposer; normal exit |
-| `test_ug_codex_native_v2_plain_assignment_routing` | Configure and launch subagent-only routing with a native v2 catalog and a user-owned observer hook; delegate a multiline Unicode file task | Exact plaintext at the hook, router, and native child; observer retains the original task name while the child has its enabled attribution suffix; completed child uses the routed model; parent model, Databricks provider, and user settings are preserved |
+| `test_ug_codex_native_v2_plain_assignment_routing` | Configure and launch subagent-only routing with a native v2 catalog and a user-owned observer hook; delegate a multiline Unicode file task | Exact plaintext at the hook, router, and native child; observer retains the original task name while the child has its enabled attribution suffix; a successful file read and child completion use the routed model; parent completes on its selected model; Databricks provider and user settings are preserved |
 | `test_ug_configure_claude_repeat_and_revert`, `test_ug_configure_codex_repeat_and_revert` | Configure twice over user settings; complete a task; revert twice | Settings preserved; no bearer in ug state; generated config removed; status unconfigured |
 | `test_ug_configure_claude_cleans_stale_skills_mcp_on_workspace_switch` | Configure the first workspace, register its skills MCP, switch to a second real workspace, and use Claude | One cross-workspace removal reported; old registration removed from Claude and the new workspace state; old workspace bucket preserved; repeat configure stays clean; real file task completes on the second workspace |
 | `test_ug_configure_claude_rejects_invalid_credentials`, `test_ug_configure_codex_rejects_invalid_credentials` | Configure with a rejected bearer against the real workspace | Authentication failure; no successful saved setup |
@@ -1921,7 +1928,11 @@ Check names describe the coverage: `Unit tests`, `Gateway API tests`,
 Unit tests run as 24 Linux and 64 Windows shards (`Unit tests · <OS> · <n>/<total>`). `tests/shard.py` assigns each test slower than 2 s on its own, plus every file's remaining tests in interleaved 4-second chunks, slowest first to the least-loaded shard using `tests/unit_test_times.json` (measured per OS on hosted runners); each shard receives only its files, so it imports and collects only what it runs. `Unit test times` runs wherever the shards do, pull requests included, and fails unless, for each OS, every unit ran exactly once, every test ran exactly once and both OSes' shards are present; `test` requires it, so every run proves shard coverage before merge. Main's run also records fresh per-file timings as an artifact to commit when shards drift. `Checks` runs ruff check, ruff format and ty and lists every failing one. All of them restore one Python environment keyed on `uv.lock` and `pyproject.toml`, saved by main, and run its tools directly; uv is installed only when that cache misses. `E2E CUJs · CUJ <N> · <topic>` runs one runner per
 `tests/e2e_cuj/test_cuj<N>_*.py` file, because CUJs share machine-wide `/etc` agent
 settings — except a file recorded with several shards in `tests/live_test_times.json`
-(`CUJ 4` runs three), which runs that many runners, each keeping only its cases.
+(`CUJ 4` runs four), which runs that many runners, each keeping only its cases.
+CUJ 4's weights come from all 37 cases in run 46561132535 rather than equal estimates.
+Ordinary Full Codex Linux runs two shards using the same coverage contract and that run's JUnit times.
+Codex desktop macOS and Windows run independently: their app state, managed fixture inputs,
+profiles and task files are runner-local; only inference capacity is shared.
 The slowest blocking live lanes shard the same way, balanced by `tests/live_shard.py`
 from per-case times in `tests/live_test_times.json` (measured on hosted runners, like
 the unit shards): `Full journeys · Claude · Windows` runs four shards,
@@ -1984,8 +1995,10 @@ minutes. A rate limit leaves the scan pending: `Retry-After` takes precedence, o
 exhausted primary quota waits for `X-RateLimit-Reset`, and secondary limits without a retry time
 back off from one minute. Waiting never exceeds the original sleep budget, and a limit that
 outlasts the gate still causes a timeout. Extra pages or gates sharing an IP can reach the
-anonymous API rate limit. GitHub API 5xx responses also leave the scan pending within that same
-poll budget; persistent 5xx responses still fail closed.
+anonymous API's 60 requests/hour per IP limit; failures report that limit explicitly. Each scan
+poll logs the observed status, allowing its timestamp to be compared with scan completion.
+GitHub API 5xx responses also leave the scan pending within that same poll budget; persistent 5xx
+responses still fail closed.
 `test_security_gate_waits_for_the_current_scan` covers failure/timeout, pagination and scan
 provenance; separate cases cover authentication and mismatched request/comment identities.
 Rate-limit and server-error cases cover recovery and persistent failures; the API-error cases
@@ -2437,3 +2450,8 @@ usage and prevents attribution from leaking into another session. Launch compone
 tests inject optional price-worker construction/start failures and verify preserved
 cache bytes and fallback telemetry. Snapshot checks distinguish durable pending work
 from malformed pending counts and incomplete pricing.
+
+CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable task
+request before following a successful retry. Session-title traffic repeating the
+marker cannot satisfy model/provider checks. The shared matcher has component
+coverage in `test_cuj_evidence.py`; a live CUJ run is still required.
