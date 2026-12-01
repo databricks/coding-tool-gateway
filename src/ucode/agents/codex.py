@@ -1880,13 +1880,12 @@ def _launch_codex_with_otel_proxy(
     exec-replacing this process; mirrors Claude's relayed launch. Each binds an
     OS-assigned port and everything is torn down when Codex exits (or fails to spawn).
     """
+    from ucode import gateway_proxy
+
     proxies = [relay] if relay else []
     otel_args: list[str] = []
     try:
         if otel_tracing:
-            # Only tracing launches need the proxy (and its `httpx` import).
-            from ucode import gateway_proxy
-
             otel = gateway_proxy.start_otel_proxy(workspace, _otel_token_provider(state, workspace))
             proxies.append(otel)
             threading.Thread(target=otel[0].serve_forever, daemon=True).start()
@@ -1900,10 +1899,8 @@ def _launch_codex_with_otel_proxy(
             proc.send_signal(signal.SIGINT)
             returncode = proc.wait()
     finally:
-        for server, cache, client in proxies:
-            cache.stop()
-            server.shutdown()
-            client.close()
+        for proxy in proxies:
+            gateway_proxy.stop_proxy(*proxy)
     raise SystemExit(returncode)
 
 
@@ -2110,13 +2107,12 @@ def launch(
         and provider
         and not updating
     ):
-        # The relay's declared targets plus the gateway GPT models the proxy re-authenticates.
-        service, _reason = resolve_provider_service(AGENT_CODEX, provider, workspace, token)
-        source_models = list(
-            dict.fromkeys(
-                [*provider_targets_for_tool(AGENT_CODEX, service or {}), *routing_models(state)]
-            )
-        )
+        # The relay forwards every request to the subscription provider, so only its
+        # declared targets are servable; gateway models would be sent there unauthenticated.
+        service, reason = resolve_provider_service(AGENT_CODEX, provider, workspace, token)
+        if service is None:
+            print_warning_err(f"Could not resolve the relay provider's models: {reason}")
+        source_models = provider_targets_for_tool(AGENT_CODEX, service or {})
     relay = None
     if relayed and workspace and not updating:
         _ensure_chatgpt_login(binary)
@@ -2148,10 +2144,7 @@ def launch(
             )
         finally:
             if relay is not None:
-                server, cache, client = relay
-                cache.stop()
-                server.shutdown()
-                client.close()
+                gateway_proxy.stop_proxy(*relay)
         return
     _run_codex(
         state,

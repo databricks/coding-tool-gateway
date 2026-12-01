@@ -1230,6 +1230,15 @@ def _codex_runtime_proxy(state: dict, overlay: dict) -> Iterator[bool]:
         return
 
     provider = overlay["model_providers"][overlay["model_provider"]]
+    if provider.get("requires_openai_auth"):
+        # The runtime proxy replaces the client credential with a gateway token, which a
+        # ChatGPT subscription relay's inference must not lose; run without the runtime.
+        print_warning_err(
+            "Codex orchestration runtime is disabled for a ChatGPT subscription relay: its "
+            "proxy would replace the subscription credential."
+        )
+        yield False
+        return
     upstream_url = provider["base_url"]
     skill = skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)
     launch_env = os.environ.copy()
@@ -1403,9 +1412,10 @@ def launch_codex(
             f"Could not enable plaintext Codex task routing: {exc} "
             "Encrypted subagent assignments will keep their requested model."
         )
-    # On POSIX an app-server launch execs Codex in place of ug, which ends the background check.
+    # On POSIX an app-server launch execs Codex in place of ug, which ends the background
+    # check; a kept host process waits on the child instead, so the check can run.
     if route_validation.is_route_validation_enabled(os.environ) and not (
-        app_server_launch and os.name != "nt"
+        app_server_launch and os.name != "nt" and not keep_host_process
     ):
         # The footer shows a pending state until the check publishes its result.
         with suppress(OSError):

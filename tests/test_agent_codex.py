@@ -1978,10 +1978,9 @@ class TestCodexLaunch:
             launch_config["model_providers"]["Databricks"]["base_url"]
             == "http://127.0.0.1:54321/v1"
         )
-        assert routed.call_args.kwargs["available_models"] == [
-            "gpt-6-luna",
-            "system.ai.gpt-6-luna",
-        ]
+        # Only the relay's targets are offered: the plain codex relay forwards every
+        # request to the subscription provider, so gateway models are not servable.
+        assert routed.call_args.kwargs["available_models"] == ["gpt-6-luna"]
         assert routed.call_args.kwargs["keep_host_process"] is True
         cache.stop.assert_called_once_with()
         server.shutdown.assert_called_once_with()
