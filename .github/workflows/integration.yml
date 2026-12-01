@@ -70,8 +70,11 @@ jobs:
             'Databricks-Anthropic-Model-Alias-Version' = '2'
             'x-databricks-use-coding-agent-mode' = 'true'
           }
-          $catalog = Invoke-RestMethod -Uri "$env:UCODE_TEST_WORKSPACE/ai-gateway/anthropic/v1/models?limit=1000" -Headers $headers -TimeoutSec 30
+          $catalog = Invoke-RestMethod -Uri "$env:UCODE_TEST_WORKSPACE/ai-gateway/anthropic/v1/models?limit=1000" -Headers $headers -TimeoutSec 30 -ResponseHeadersVariable responseHeaders
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/cowork-inference" | Out-Null
+          $catalog | ConvertTo-Json -Depth 12 | Set-Content "$env:RUNNER_TEMP/cowork-inference/preflight-catalog.json"
           $v2 = @($catalog.data | Where-Object { $_.id -clike 'anthropic-aigw-v2-*' })
+          Write-Host "Candidate request ID: $($responseHeaders['x-request-id'])"
           Write-Host "Candidate inventory: $($catalog.data.Count) entries, $($v2.Count) Desktop aliases"
           if ($v2.Count -eq 0) { throw 'CI workspace is not reaching the candidate decoder' }
       - name: Restore pinned Node toolcache
