@@ -2672,3 +2672,17 @@ hosts, pages, meaningful queries and fragments. They do not establish a live MCP
 Configure loading indicators: skill download component coverage verifies the shared spinner
 starts before bundle requests and reports completed/total downloads. MCP and skill
 reconciliation behavior retains existing component coverage; terminal appearance is not an E2E claim.
+
+## Cloud Sandbox launcher
+
+`tests/test_cloud.py` covers transport, quoting, auth repair, quota errors, cleanup, new-Sandbox default launches, and explicit `--resume` using component fixtures. Resume coverage includes scoped metadata, missing/deleted environments, incomplete onboarding, and conflicting/headless flags; it replaces the removed automatic picker contract. Live validation results and limits are summarized in [PR #1689](https://github.com/databricks/unity-gateway/pull/1689).
+
+Cloud startup component tests also cover compact status output, warning deduplication,
+visible errors/prompts, and scoped resume hints printed only on exit. Live terminal
+coverage must separately verify the remote image adapter and native agent output.
+
+Codex cloud component coverage checks global options before `exec`, `e`, `review`,
+`resume` and `fork`, preserves the original arguments, and verifies non-PTY transport
+and cleanup only for newly created headless Sandboxes. Option values and prompt text
+are not treated as commands. Resume handles both `[]` and `null` empty CLI listings.
+These are component assertions; current live results are recorded separately in the PR.
