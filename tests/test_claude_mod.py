@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import config, routing, v2
+from ucode.smart_routing import config, route_validation, routing, v2
 
 
 def test_plugin_contains_mod_entry_point(tmp_path):
@@ -56,6 +56,15 @@ def test_the_mods_default_recipe_matches_the_launch_default():
     ).read_text(encoding="utf-8")
     match = re.search(r"export const DEFAULT_RECIPE = '([^']+)'", constants)
     assert match and match.group(1) == routing.ROUTER_NAME
+
+
+def test_the_mods_timeout_reason_matches_route_validation():
+    """The mod records a startup check with no result like the Python timeout."""
+    constants = (
+        Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "constants.ts"
+    ).read_text(encoding="utf-8")
+    match = re.search(r'export const VALIDATION_TIMED_OUT_REASON = "([^"]+)"', constants)
+    assert match and match.group(1) == route_validation.TIMED_OUT_FAILURE_REASON
 
 
 def test_native_subagent_statusline_command(tmp_path):
@@ -155,13 +164,18 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         "SMART_ROUTER_NAME": " custom_recipe ",
     }
     before = env.copy()
-    expected = config._VERSIONS.get(version, {}).get(
-        AGENT_CLAUDE, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
-    )
+    preset = config._VERSIONS.get(version, {}).get(AGENT_CLAUDE)
+    if preset is None:
+        # Unknown selectors leave inherited values in place and preserve absent flags.
+        expected = {key: env.get(key, "") for key in SMART_ROUTING_ENV_KEYS}
+        unset = [key for key in SMART_ROUTING_ENV_KEYS if key not in env]
+    else:
+        expected = preset
+        unset = []
     isaac = shutil.which("isaac")
     assert v2._claude_mod_launch_options(env) == {
         **expected,
-        "unset": [],
+        "unset": unset,
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": "",
@@ -181,6 +195,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": "",
         "ENABLE_SMART_ROUTING_SAVINGS": "",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
+        "ENABLE_CODEX_ORCHESTRATOR_RUNTIME": "",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
         "unset": [
             key

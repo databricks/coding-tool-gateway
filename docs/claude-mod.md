@@ -371,7 +371,8 @@ The row above the prompt shows the estimated amount and percentage saved, or the
 extra cost, using cached endpoint rates. It replaces the ordinary routing status band.
 A toggle confirmation or validation warning takes priority until the next turn ends;
 the prompt hint still shows routing state. An active orchestrator also shows its
-skill version. Rate refresh runs in the background. Each launch has separate
+skill version. Rate refresh runs in the background; failure to start its optional
+worker preserves the launch and cached prices. Each launch has separate
 controls and workspace-scoped prices in its temporary directory, removed on normal exit.
 Late refresh and validation results cannot recreate that directory.
 
@@ -382,7 +383,10 @@ Unrouted children contribute their actual cost to both totals, without a routing
 First-prompt routing keeps the pre-routing baseline for main and routed-child work
 until the user changes the main model. Each request keeps its baseline across model and
 preset changes. Totals and baselines are saved by workspace and native session. They survive mod reloads
-and exiting and reopening with `ug claude --resume`. After a successful save,
+and exiting and reopening with `ug claude --resume`. Routing attribution is saved
+separately from token totals, even when a child's first response finishes while routing
+is off. Restoring that attribution does not change the model native Claude resumes.
+After a successful save,
 other snapshots and interrupted-write files in that workspace with no writes for
 30 days are removed. A workspace
 lock coordinates saves and cleanup; it contains no session totals. An expired session

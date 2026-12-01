@@ -58,7 +58,7 @@ test('a denied savings read preserves orchestration, startup and model requests'
   expect((await $.turn.complete({ answer: 'done' })).text).toBe('done');
 });
 
-type SavedUsageFile = 'missing' | 'unreadable' | 'unreadable_metadata' | 'unknown_mtime' | 'malformed' | 'unsupported' | 'invalid_entry' | 'mismatched_session';
+type SavedUsageFile = 'missing' | 'unreadable' | 'unreadable_metadata' | 'unknown_mtime' | 'malformed' | 'unsupported' | 'invalid_entry' | 'mismatched_session' | 'invalid_routed_agents';
 type SavingsFixture = {
   incompleteUsage?: boolean;
   pendingSteps?: number;
@@ -138,6 +138,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     return { value: JSON.stringify({
     version: usageFile === 'unsupported' ? 99 : fixture.savedVersion ?? (legacyBaseline ? 1 : 2),
     session_id: legacySession ? undefined : usageFile === 'mismatched_session' ? 'wrong-session' : 'session',
+    routed_agents: usageFile === 'invalid_routed_agents' ? [''] : undefined,
     start_model: 'claude-opus-4-8',
     first_main_model: 'claude-opus-4-8',
     main_model: 'claude-opus-4-8',
@@ -728,7 +729,7 @@ for (const reason of ['clear', 'resume'] as const) {
     expect(state.usage).toEqual({
       version: 2, session_id: 'new-session', start_model: state.selectedModel,
       main_model: null, first_main_model: null, first_prompt_seen: true,
-      user_switched: false, incomplete_usage: false, pending_steps: 0, entries: [],
+      user_switched: false, incomplete_usage: false, pending_steps: 0, routed_agents: [], entries: [],
     });
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
     await $.turn.step({ turnId: 'new', index: 0, messageCount: 1, model: state.selectedModel }).next();
@@ -925,7 +926,7 @@ test('renders without an estimate do not read savings controls', { options }, as
 });
 
 
-for (const usageFile of ['unreadable', 'unreadable_metadata', 'unknown_mtime', 'malformed', 'unsupported', 'invalid_entry', 'mismatched_session'] as const) {
+for (const usageFile of ['unreadable', 'unreadable_metadata', 'unknown_mtime', 'malformed', 'unsupported', 'invalid_entry', 'mismatched_session', 'invalid_routed_agents'] as const) {
   test('an ' + usageFile + ' usage snapshot is retained while ordinary requests complete', { options }, async ($, on) => {
     const { state, clock, row } = await savingsRow($, on, { usageFile });
     await $.prompt.submit({ text: 'Continue this session.' });
@@ -1001,6 +1002,69 @@ test('a missing usage file starts fresh accounting' , { options }, async ($, on)
   expect(state.usage.incomplete_usage).toBe(false);
   expect(state.usage.entries.length).toBe(1);
   expect(state.usage.entries[0].usage.input_tokens).toBe(1);
+});
+
+test('a routed child retains attribution after its first response is excluded and it resumes', {
+  options: { ...options, ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
+}, async ($, on) => {
+  const { state, clock } = await savingsRow($, on, { usageFile: 'missing' });
+  state.routeModel = 'claude-sonnet-4-6';
+  const child = await spawnChild($, 'off-first-child', state.selectedModel);
+  expect(child.model).toBe(state.routeModel);
+  let release!: () => void;
+  state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
+  const request = $.turn.step({
+    turnId: 'first', index: 0, messageCount: 1, model: child.model, agentId: child.agentId,
+  }).next();
+  await started;
+  await $.command.run({ command: 'smart-router', args: 'off' });
+  release();
+  await request;
+  state.stepBarrier = null;
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.entries).toEqual([]);
+  expect(state.usage.pending_steps).toBe(0);
+
+  // Drain the old session so startup must restore the persisted snapshot.
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: state.sessionId });
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  await $.prompt.submit({ text: 'Resume the routed child.' });
+  const nativeModel = 'claude-haiku-4-5';
+  const resumed = await $.agent.spawn({
+    tool_use_id: child.agentId, resume: child.agentId, prompt: 'Continue the parser task.',
+    description: 'Inspect parser', subagentType: 'general-purpose',
+    parentModel: state.selectedModel, model: nativeModel,
+    provider: { plugin: 'engine', tier: 'core' }, background: true, fork: false,
+    name: child.agentId, permissionMode: 'default', parentAgentId: 'main', cwd: '/session',
+  });
+  expect(resumed.model).toBe(nativeModel);
+  await $.turn.step({
+    turnId: 'resumed', index: 0, messageCount: 1, model: resumed.model, agentId: resumed.agentId,
+  }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.requestModel).toBe(nativeModel);
+  expect(state.usage.entries.length).toBe(1);
+  expect(state.usage.entries[0]).toEqual({
+    agent: child.agentId, baseline: state.selectedModel, served: nativeModel,
+    before_user_switch: true, routed: true,
+    usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+  });
+
+  await $.session.end({ reason: 'clear', sessionId: state.sessionId });
+  state.sessionId = 'another-session';
+  await $.prompt.submit({ text: 'Start an unrelated task.' });
+  await $.turn.step({
+    turnId: 'unrelated', index: 0, messageCount: 1, model: nativeModel, agentId: child.agentId,
+  }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.entries.length).toBe(1);
+  expect(state.usage.entries[0].routed).toBe(false);
+  expect(state.usage.entries[0].baseline).toBe(nativeModel);
 });
 
 for (const model of ['claude-sonnet-4-6', 'claude-haiku-4-5']) {

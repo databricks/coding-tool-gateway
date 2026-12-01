@@ -2915,6 +2915,35 @@ def test_savings_refresh_failure_preserves_cache_and_reports_fallback(
     assert "test-token" not in json.dumps(list(metrics_recorder.pending))
 
 
+@pytest.mark.parametrize("failure_at", ["construction", "start"])
+def test_optional_savings_worker_failure_preserves_launch(
+    tmp_path, monkeypatch, metrics_recorder, failure_at
+):
+    path = tmp_path / "prices.json"
+    pricing.write_price_cache(path, {"opus": pricing.ModelPrice(input=Decimal("5"))})
+    before = path.read_bytes()
+
+    # Fail the OS thread boundary without starting a worker or contacting the rates API.
+    class UnavailableThread:
+        def __init__(self, **_kwargs):
+            if failure_at == "construction":
+                raise RuntimeError("thread construction unavailable")
+
+        def start(self):
+            raise RuntimeError("thread start unavailable")
+
+    monkeypatch.setattr(v2.threading, "Thread", UnavailableThread)
+
+    v2._start_savings_price_refresh("workspace.example", "test-token", ["system.ai.opus"], path)
+
+    assert path.read_bytes() == before
+    [(count, labels)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+    assert count == 1
+    assert labels["operation"] == "savings_price_refresh"
+    assert labels["continued_with_fallback"] is True
+    assert "test-token" not in json.dumps(list(metrics_recorder.pending))
+
+
 def test_savings_refresh_success_is_not_an_error(tmp_path, monkeypatch, metrics_recorder):
     path = tmp_path / "prices.json"
     monkeypatch.setattr(

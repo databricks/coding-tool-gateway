@@ -20,7 +20,6 @@ from ucode.smart_routing import orchestrator, session_env, v2
 runner = CliRunner()
 
 
-@pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize(
     ("frontmatter", "expected"),
     [
@@ -33,12 +32,20 @@ runner = CliRunner()
     ],
 )
 def test_orchestrator_skill_version_reads_direct_metadata_child(
-    tmp_path, monkeypatch, agent, frontmatter, expected
+    tmp_path, monkeypatch, frontmatter, expected
 ):
-    (tmp_path / f"SKILL.{agent}.md").write_text(frontmatter)
+    (tmp_path / "SKILL.claude.md").write_text(frontmatter)
     monkeypatch.setattr(orchestrator, "skill_directory", lambda: tmp_path)
 
-    assert orchestrator.skill_version(agent=agent) == expected
+    assert orchestrator.skill_version(agent="claude") == expected
+
+
+def test_orchestrator_skill_version_selects_the_codex_entrypoint(tmp_path, monkeypatch):
+    (tmp_path / "SKILL.claude.md").write_text('---\nmetadata:\n  version: "1.0"\n---\n')
+    (tmp_path / "SKILL.codex.md").write_text('---\nmetadata:\n  version: "2.0"\n---\n')
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: tmp_path)
+
+    assert orchestrator.skill_version(agent="codex") == "2.0"
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])

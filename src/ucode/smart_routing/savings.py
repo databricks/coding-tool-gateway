@@ -149,6 +149,18 @@ def _response_costs(
     return actual, baseline
 
 
+def _snapshot_fields(document: object) -> tuple[list, int | None]:
+    if (
+        not isinstance(document, dict)
+        or type(document.get("version")) is not int
+        or document["version"] not in (1, _USAGE_VERSION)
+        or not isinstance(document.get("entries"), list)
+    ):
+        raise ValueError("unsupported savings usage snapshot")
+    pending = document.get("pending_steps", 0)
+    return document["entries"], pending if type(pending) is int and pending >= 0 else None
+
+
 def usage_savings(
     usage_path: Path, *, price_cache: Path, baseline_session_start: bool
 ) -> tuple[Decimal, Decimal, float] | None:
@@ -161,17 +173,8 @@ def usage_savings(
     mod's format at all is an error, not an empty estimate.
     """
     document = json.loads(usage_path.read_text(encoding="utf-8"))
-    if (
-        not isinstance(document, dict)
-        or type(document.get("version")) is not int
-        or document["version"] not in (1, _USAGE_VERSION)
-    ):
-        raise ValueError(f"unsupported savings usage file: {usage_path}")
-    entries = document.get("entries")
-    if not isinstance(entries, list):
-        raise ValueError(f"unsupported savings usage file: {usage_path}")
-    pending = document.get("pending_steps", 0)
-    if document.get("incomplete_usage") is True or type(pending) is not int or pending != 0:
+    entries, pending = _snapshot_fields(document)
+    if document.get("incomplete_usage") is True or pending != 0:
         return None
     # The launch flag still tells the mod which baseline to capture for new requests.
     # It cannot reinterpret a saved request after a preset change.
@@ -277,17 +280,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.write_usage:
         try:
             document = json.loads(sys.stdin.buffer.read())
-            if (
-                not isinstance(document, dict)
-                or type(document.get("version")) is not int
-                or document["version"] not in (1, _USAGE_VERSION)
-                or not isinstance(document.get("entries"), list)
-                or type(document.get("pending_steps", 0)) is not int
-                or document.get("pending_steps", 0) < 0
-                or any(
-                    not isinstance(entry, dict) or not _valid_token_usage(entry.get("usage"))
-                    for entry in document["entries"]
-                )
+            entries, pending = _snapshot_fields(document)
+            if pending is None or any(
+                not isinstance(entry, dict) or not _valid_token_usage(entry.get("usage"))
+                for entry in entries
             ):
                 raise ValueError("unsupported savings usage snapshot")
             _write_usage(args.usage, document)

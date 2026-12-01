@@ -110,6 +110,8 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
         "Mark MPS-shard download complete",
         "pattern: e2e-cujs-*shard*",
         "Mark CUJ-shard download complete",
+        "pattern: integration-managed-codex-smart-routing-shard*",
+        "Mark managed-smart-shard download complete",
         "*budget-setup-done",
         "Summarize live-shard setup",
         "*budget-check",
@@ -128,7 +130,8 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
         "BUDGET_COVERAGE_LINUX_CLAUDE_DONE": "235",
         "BUDGET_COVERAGE_MPS_DONE": "236",
         "BUDGET_COVERAGE_CUJ_DONE": "237",
-        "BUDGET_RUN_STARTED": "238",
+        "BUDGET_COVERAGE_MANAGED_SMART_DONE": "238",
+        "BUDGET_RUN_STARTED": "239",
     }
     bash = shutil.which("bash")
     assert bash is not None
@@ -140,6 +143,7 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
         "| Linux-claude-shard artifacts | 1 |",
         "| MPS-shard artifacts | 1 |",
         "| CUJ-shard artifacts | 1 |",
+        "| Managed-smart-shard artifacts | 1 |",
         "| Other setup | 1 |",
     ):
         assert row in text
@@ -164,16 +168,16 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
             "--started",
             "100",
             "--run-started",
-            "237",
+            "239",
             "--ended",
-            "238",
+            "240",
         ],
         text=True,
         capture_output=True,
         check=False,
     )
     assert result.returncode != 0
-    assert "setup 137s > 20s" in result.stdout
+    assert "setup 139s > 20s" in result.stdout
 
 
 def test_job_within_budget_passes(tmp_path):

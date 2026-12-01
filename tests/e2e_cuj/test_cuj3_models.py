@@ -34,8 +34,15 @@ from .catalog_discovery_expectations import (
     MODEL_SCHEMA,
     OTHER_MODEL_SCHEMA,
 )
-from .helpers.constants import CLAUDE, CODEX, COPILOT, INFERENCE_PATHS
-from .helpers.desktop import assert_claude_desktop_unchanged, enable_claude_desktop
+from .helpers.constants import (
+    CLAUDE,
+    CODEX,
+    COPILOT,
+    FIXTURE_METADATA_MCP_SERVICE_NAME,
+    FIXTURE_READER_MCP_SERVICE_NAME,
+    INFERENCE_PATHS,
+)
+from .helpers.desktop import assert_claude_desktop_profile, enable_claude_desktop
 from .helpers.evidence import (
     SessionEvidence,
     assert_claude_headless_model,
@@ -101,15 +108,16 @@ class TestCatalogDiscovery(BaseCujTest):
     def test_catalog_discovery_claude_picker_preserves_default(self, cuj):
         """Scenario: configure, launch ug claude, inspect its picker, then submit a task.
 
-        Expected: only Sonnet/Haiku/Kimi/GPT Luna appear; Gemini and decoys are absent.
+        Expected: Claude Code lists Sonnet/Haiku/Kimi/GPT Luna; Gemini and decoys are absent.
         Dismissing the picker without a selection preserves Sonnet for the completed task.
-        Existing Desktop files remain unchanged: scoped aliases such as claude_haiku do not
-        match Desktop's Claude-family filter. CUJ1/CUJ2 check complete compatible profiles.
+        Desktop receives the same scoped Claude service IDs, including claude_haiku without
+        a hyphen and Kimi/GPT gateway aliases, with full entity names as labels.
+        Desktop decides which names it accepts;
+        unrelated profile data is preserved.
         """
         session, workspace, recorder = cuj
         config_library = enable_claude_desktop(session, workspace.url)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        assert_claude_desktop_unchanged(session, config_library)
 
         parent_catalog = _catalog_display_names(workspace, CLAUDE, MODEL_SCHEMA)
         decoy_catalog = _catalog_display_names(workspace, CLAUDE, OTHER_MODEL_SCHEMA)
@@ -121,6 +129,20 @@ class TestCatalogDiscovery(BaseCujTest):
             claude.discovery_model_id(CODEX_DECOY),
         }, decoy_catalog
         default_display_name = parent_catalog[claude.discovery_model_id(CLAUDE_DEFAULT)]
+        desktop_labels = {claude.discovery_model_id(model): model for model in CLAUDE_MODELS}
+        assert_claude_desktop_profile(
+            session,
+            config_library,
+            workspace.url,
+            models=[
+                {"name": model, "labelOverride": desktop_labels[model]} for model in parent_catalog
+            ],
+            custom_headers={
+                "x-databricks-use-coding-agent-mode": "true",
+                MODEL_SERVICE_PARENT_SCHEMA_HEADER.lower(): MODEL_SCHEMA,
+            },
+            mcp_services=(FIXTURE_METADATA_MCP_SERVICE_NAME, FIXTURE_READER_MCP_SERVICE_NAME),
+        )
 
         task = claude_file_task(session)
         evidence = SessionEvidence(session.home, CLAUDE)

@@ -152,7 +152,7 @@ Proxy instrumentation uses these constants (all in `metrics`):
 | `PROXY_REQUEST_OPERATION` | `failure()` once for a terminal proxy failure with `phase="agent_session"`; a recovered auth rejection or ordinary client disconnect does not emit an error. |
 
 Proxy observations use `workspace=metrics_workspace` and labels `proxy_mode`
-(`gateway_auth`, `relay`, or `otel`), `api_operation`, and `http_method`, plus
+(`gateway_auth`, `relay`, `codex_runtime`, or `otel`), `api_operation`, and `http_method`, plus
 `http_status_code` once upstream headers arrive. Reuse the proxy's existing token
 with `metrics.bind()`; never fetch credentials solely for metrics. Duration names
 are registered in `DURATION_METRICS`, the retry counter in `COUNTER_METRICS`, and
@@ -393,8 +393,15 @@ in `~/.ucode/claude-desktop.json`; profile contents are not restored on revert.
 Old random-ID and workspace-derived profiles are left untouched.
 Desktop setup is configure-only and best-effort. Writes retain atomic replacement,
 failure rollback, and the Desktop-only five-second lock timeout.
-Desktop filters both static and discovered model IDs with case-insensitive `\bclaude-`;
-shared discovery and Claude Code lists are unchanged. If no IDs match, setup warns without writes.
+Desktop omits non-Claude Databricks-hosted models in `system.ai`, including gateway aliases
+for those models, to avoid Desktop's rejected-model configuration warnings. Other gateway
+discovery IDs pass through unchanged. Static IDs use
+Claude Code's `anthropic-aigw-<hash>-<id>` format when scoped gateway discovery advertises
+that alias; otherwise the original ID is retained. Custom service names are left to
+Desktop's own acceptance rules.
+Shared discovery and Claude Code lists are unchanged.
+Custom UC services outside `system.ai` display their full entity names in `labelOverride`,
+with any gateway alias removed. Routing IDs in `name` remain unchanged.
 When `claude_otel_tracing` is enabled, Desktop's reserved profile also owns
 `otlpEndpoint`, `otlpProtocol`, `otlpHeadersHelper`, and `otlpTracesEnabled`. A generated
 `.sh`/`.cmd` wrapper pins the configuring Python installation, workspace, and profile
@@ -454,7 +461,17 @@ continues other cleanup, and retains UG state for retry. Revert has no scope fla
 builds require manual migration; remove prior UG marketplace registrations to avoid duplicate
 skills/hooks. Restart Desktop after updates. Native organization-plugin delivery remains a
 validation gap. See the deployment guide before migration or rollout.
-Windows MDM and shared-runtime installation remain unsupported. See docs/claude-desktop-mdm.md.
+Windows explicit global setup publishes native-view HKLM Desktop policy, a required
+organization plugin with connector guidance/hooks, and isolated shared Python helpers under
+Program Files. Workspace-managed configuration is optional: without it, UG discovers
+Claude models without managed connectors/tracing. Workspace-skill delivery is deferred.
+Desktop setup never changes Claude Code settings, which match macOS. Desktop helpers use
+the consuming user's deterministic OAuth profile, with provisioning credentials/config
+overrides removed. Protected ownership tracks registry values across
+configure/revert; unrelated policy and local profiles are preserved. Desktop and managed MCP
+failures are handled as on macOS: they warn rather than failing configure. Shared
+runtime installation is still external. Native global auth/MCP/UI validation remains required;
+see docs/claude-desktop-mdm.md.
 Cowork uses short service-first aliases for generated UC MCP names, with collision qualifiers;
 custom registration names and full proxy URLs are preserved. Its name and display name
 are `ug`, with plugin ID `ug@unity-gateway-cowork`. Reconfigure removes the old

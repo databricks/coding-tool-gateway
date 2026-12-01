@@ -30,6 +30,8 @@ without the unsupported warning (Claude's band and hint row, Codex's footer). Th
 back-on TUI journeys in `test_ug_smart_routing_hooks.py` also check the validate request that
 turning routing on sends:
 exactly one, answered with HTTP 200 and `is_supported: true`.
+CUJ 4's Claude Auto preset journey checks the same startup request and response, and that
+switching to a manual model and choosing Auto again sends no second validate request.
 No live unsupported or classifier journey is claimed.
 
 The Codex footer has offline protocol, process-isolation, and launcher coverage in
@@ -173,6 +175,12 @@ successful off result; it still rejects an initial denial or any other failed ca
 File-read tasks use six-character hidden values. Offline Copilot evidence checks
 reject truncated final answers and tool-result echoes; they do not measure live copying reliability.
 
+Windows global Desktop publication has component coverage in
+`../test_desktop_mdm_windows.py`. Registry/ACL boundaries are simulated there; those tests
+do not establish native global OAuth, connector deduplication, or UI lifecycle coverage.
+The native Windows accessibility experiments remain on a separate test branch. Workspace
+skill delivery is deferred from the Windows global implementation.
+
 Smart Router preserves the parent's native streamed response, including its synthesis
 of subagent results. It does not inject an animal-labeled answer or replace parent prose.
 Native component checks cover original text/thinking chunks, tool calls, errors,
@@ -203,13 +211,18 @@ and failure when any required task control is missing.
 Those component tests control native boundaries and use an isolated subprocess for
 termination checks; they do not replace the native desktop inference jobs.
 
-Both native Windows and macOS Cowork jobs run
-inference, a selected-folder file read, and local plugin skill execution sequentially.
+The native Windows Cowork job runs inference, a selected-folder file read, and local
+plugin skill execution sequentially. After successful inference, its skill case runs
+even if the file case fails. The native macOS job runs three parallel legs per model
+source: inference followed by exactly one of file, skill, or MCP web search. Inference
+completes first-launch onboarding on each runner and creates the account directory
+needed by the skill task. Each leg keeps signed Desktop verification, isolated evidence,
+PAT revocation, and the existing blocking source budget. Workflow contracts are local
+checks, not live macOS validation.
 The file/skill assertions require real native tool results and completed answers;
-UC skill downloads and external MCP execution are not covered by this job.
-After successful inference, the skill case runs even if the file case fails. Both remain
-blocking. The job budget includes both task timeouts and artifact collection; CLI stderr
-is logged separately from JSON, and transcript rotation does not abort evidence polling.
+UC skill downloads remain uncovered. All capability checks remain blocking. The job
+budget includes task timeouts and artifact collection; CLI stderr is logged separately
+from JSON, and transcript rotation does not abort evidence polling.
 
 Provider target component tests filter Claude targets by Messages API metadata across
 Anthropic, Bedrock, Mantle, Foundry, and custom providers, and Codex targets by Responses API
@@ -228,6 +241,10 @@ Native mod component tests in `../native_claude/test_mod.py` cover 100 distinct 
 before numbered reuse, stable names during routing and in parallel cards, and unchanged
 execution inputs and row controls. They cover a lone call's decision under its Agent row,
 and parallel calls as cards above the parent's next reply in call order.
+The same suite exercises GPT cache-boundary rewriting through the real Claude engine
+against a controlled HTTP endpoint. Naturally generated parent, ordinary-child and routed-child
+requests exercise automatic activation for GPT models beyond Terra/Sol. Separate explicit Messages
+fixtures retain cache-marker and pass-through controls without starting a gateway proxy. This is component coverage; live cache reuse and benchmark savings are not measured.
 `../test_gateway_proxy.py` covers concurrent 401/403 refresh sharing and retry
 behavior with controlled authentication and transport boundaries. The local-socket
 proxy suite also covers refresh/retry wiring; these checks do not establish live
@@ -357,6 +374,20 @@ CUJ6 compares parsed Claude user settings across repeated configure calls. Its
 preservation check requires the exact UG Code plugin and marketplace entries
 alongside every seeded user setting; unexpected additions or changes still fail.
 
+`test_ug_configure_claude_desktop_custom_model` configures a custom model service whose ID
+has no `claude-` marker, requires its exact gateway-discovered ID and full entity-name
+label in Desktop's profile,
+and uses the generated credential helper and profile headers for ordinary and streamed
+Messages inference. Request artifacts retain the actual payload, endpoint, header names,
+and an allowlisted set of routing/protocol header values; credential values are omitted.
+An empty stream fails with an explicit diagnostic. Initial setup selects Custom Model Location
+through the real interactive picker. Reconfigure without a source flag must preserve the profile and complete another
+Messages request. It also checks unrelated-profile preservation and revert.
+Pass `--parent-schema` and `--claude-parent-model` for an existing service in an explicitly
+selected workspace without a managed CodingAgentConfig. The test fails its prerequisite
+check when a policy controls model sources; it never bypasses that policy. This checks
+installed CLI behavior and live inference; no Desktop GUI is launched.
+
 Claude Desktop has installed-CLI lifecycle and subscription-relay coverage on Linux and
 Windows. The lifecycle journey configures twice and reverts against an isolated native profile
 path, preserves an unrelated profile and metadata, then runs the exact generated credential
@@ -467,6 +498,9 @@ visible Try again per sandbox-readiness error screen, within that screen's deadl
 already saved as elevated is accepted without its banner. It saves
 a screenshot of the app window as evidence. It also requires the app's model picker to list only
 the managed model, under its readable name (`5.6 Sol`) rather than the raw id.
+The picker's Enter is sent only once the picker holds keyboard focus; the helper focuses it
+again, within 45 seconds, if the app took focus back while reloading models, and fails before the
+60-second response timeout so its own error and focus metrics are reported.
 The Windows inference-only journey explicitly completes sandbox setup and the same
 post-restart readiness check as the skill journey before sending its first prompt.
 Both inference cases wait for the rendered draft, click Send, and require the user prompt in
@@ -490,6 +524,10 @@ and completion token. Windows completes sandbox setup through the visible Contin
 It waits through a missing or partially written config within the same setup deadline, then
 reads the elevated mode saved by the app after success, without writing native settings or
 depending on the transient success banner, and retains early MCP/setup diagnostics in evidence.
+The wait for setup's app-server restart counts the app's events from launch, because the app
+can start setup itself before the first onboarding click.
+The Windows app runs in a job object, so teardown ends every process it started, including
+ones whose parent already exited, before requiring the app's log capture to finish.
 After setup's app-server restart, a visible readiness error gets one Try again recheck before
 Send. A persistent error fails; this does not resubmit a task or change sandbox permissions.
 Before sending its prompt, the Windows skill journey waits up to 120 seconds for the app's
@@ -548,6 +586,8 @@ both Claude and Codex. Two parameterized tests run all six
 context in inference input, and a completed explicitly requested native subagent, and a
 Claude-only one checking the status band and hint row at launch and across off/on toggles.
 This is not automatic orchestrator-delegation coverage. No workspace configuration is modified.
+The new `subagent_orch_v2` Codex runtime path is not in this live CUJ; its preset and registry
+checks are offline-only, and it has no live run.
 CUJ4 matches both Codex 0.154.0's top-level tools and 0.162.1's Responses Lite
 `additional_tools` input items. Encrypted child messages match the routed task name
 to the recipient. Codex 0.165.0 plaintext child messages match the exact `NEW_TASK`
@@ -564,7 +604,7 @@ header and omit the payload field; disabled Codex presets omit routing metadata 
 
 Agent-specific smart-routing preset component checks cover shared base presets, explicit agent mappings,
 complete per-agent validation, session precedence, and preserving the preset selector
-until managed-default agent selection.
+until managed-default agent selection. They also cover the runtime opt-in's Codex-only value.
 These checks do not establish live agent coverage.
 
 The shared request recorder and native compatibility-retry checks live in
@@ -754,6 +794,21 @@ does not yet assert live `recommendModel` request counts for configs with and wi
 four budget cases in the shared `E2E CUJs` job against the fixed 1% tier. The above-tier
 cases use `UG_CUJ_SP_CLIENT_ID` / `UG_CUJ_SP_CLIENT_SECRET`; the below-tier case uses
 `UG_BUDGET_CUJ_SP_CLIENT_ID` / `UG_BUDGET_CUJ_SP_CLIENT_SECRET`.
+
+### If the above-tier CUJ5 cases fail
+
+- **Symptom:** the three above-tier cases fail on `recommended_agent == CODING_AGENT_CODEX` with
+  `current_spend: '0'` and `recommended_agent: 'CODING_AGENT_CLAUDE_CODE'`, usually on the 1st–2nd
+  of a month. The below-tier case still passes.
+- **Cause:** budgets reset monthly. These cases need `UG_CUJ_SP_CLIENT_ID`'s monthly spend at or
+  above the tier on budget `25c4ce5c-fcd6-4d00-8266-69030cc1a236` in
+  `https://dbc-497adeef-62c0.cloud.databricks.com`, and nothing else spends as that principal there.
+  The daily [`cuj5-spend-seed`](../../.github/workflows/cuj5-spend-seed.yml) workflow restores it.
+- **Fix:** run `gh workflow run cuj5-spend-seed.yml --repo databricks/unity-gateway`, wait until
+  `recommendModel` returns Codex/Luna (usually within minutes), then re-run CUJ 5. Don't change the assertions or
+  treat it as a code regression.
+- If `current_spend` is at or above the tier and the backend still recommends Claude, it is a real
+  backend or recommendation regression: investigate it normally.
 
 Run from a clean POSIX runner with both credential pairs set:
 
@@ -1286,14 +1341,27 @@ commands. It preserves managed skills and excludes project-local, other-workspac
 user-authored skills. These checks substitute skill APIs and the native plugin CLI;
 the integration suite does not validate native Cowork skill discovery or invocation.
 
-Model-source tests require Desktop-only, case-insensitive `\bclaude-` filtering
-instead of copying every catalog entry. Mixed static/discovered lists exclude GPT/OSS
-aliases and lookalikes while preserving Claude IDs, order, duplicates, and source lists.
-Empty filtered lists warn and preserve all existing profile, metadata, and selection-state
-files, or leave fresh installs untouched. Tests cover modern, Bedrock, Vertex, and custom
-Claude-named routes; they do not verify the model behind a name.
+CUJ1 requires only Claude hosted models in its complete static Desktop profile while
+Claude Code retains the configured GPT routes. The hosted lifecycle also requires every
+Desktop model to be a Claude route. CUJ3's
+complete profile assertion includes its existing metadata/reader MCP registrations.
+The custom-service lifecycle exercises interactive custom-location selection followed by
+selected-agent reconfigure using the saved location. Component checks cover that selection,
+single-agent and selected-agent reconfigure, and the explicit `--model-location` flag.
 
-Model-label component tests cover catalog display names in `labelOverride`, unchanged
+Model-source tests exclude non-Claude hosted `system.ai` entries, both raw and aliased,
+from Desktop discovery and static lists. An all-ineligible hosted list warns without
+changing existing Desktop files. Custom service IDs, including names Desktop may reject,
+are preserved. Static lists use Claude Code's alias format
+only when the gateway advertises that exact alias; unavailable aliases retain the original
+ID. Other advertised services are not added to the admin's list. Tests preserve ordering,
+duplicates, labels, and input lists. Component checks do not verify which model backs a
+service or establish live inference; the native Desktop app owns model-name validation.
+
+Model-label component tests require custom UC services outside `system.ai` to use their
+full entity names without gateway alias prefixes, including static lists and services
+with the same backing-model display name. Provider and system models retain catalog
+display names in `labelOverride`. Tests preserve
 routing IDs and order/duplicates, and readable fallback labels for missing/empty names
 or display names that echo the routing ID.
 Cases include Anthropic release IDs, Bedrock regional/global IDs, Mantle-style IDs,
@@ -1501,7 +1569,7 @@ that model at spawn without rewriting the reviewed tool input. Native task-heade
 rendering is outside that CLI-contract check.
 
 The unit/component `../test_smart_routing_config.py` checks unset, disabled, enabled, and
-conflicting routing, orchestration, and savings flags against the supported presets. It independently
+conflicting routing, orchestration, runtime, display, and savings flags against the supported presets for both agents. It independently
 hardcodes preset values and asserts exact
 `resolve_environment` and `apply_config` settings, true-unset omission, unrelated-key and
 input preservation, valid-selector consumption, and environment restoration.
@@ -1881,7 +1949,9 @@ still supports explicitly selecting it once the requested package is available.
 The required **Codex desktop inference · macOS** job installs the ChatGPT desktop app from
 OpenAI's versioned appcast zip, pinned by version and SHA256 in `integration.yml`, and runs the
 `macos_desktop` marker against the managed e2e workspace. GitHub's macOS image pre-grants
-Accessibility to the runner's shell, so no permission prompt is needed. It uploads
+Accessibility to the runner's shell, so no permission prompt is needed. Isolated sessions set
+`CODEX_SPARKLE_ENABLED=false` so the app's native updater cannot replace the pinned build
+between cases. This does not seed onboarding or change the UI interactions. The job uploads
 `integration-codex-desktop-macos` evidence. To update the app, take a newer `<enclosure>` from
 `https://persistent.oaistatic.com/codex-app-prod/appcast.xml` and its SHA256. The
 harness-latest workflow runs the same journeys against the newest appcast build, so it shows
@@ -1976,6 +2046,10 @@ Managed Codex uses the same marker split on its managed workspace, retaining bot
 installation in each row. The catalog-fallback routing-off parameter, direct router-hook
 contracts, and command/protocol paths that bypass routing retain 0.156.0 coverage.
 The existing Windows exclusions for native skill-toggle journeys still apply.
+The managed smart-routing lane splits into two balanced shards from recorded case times
+(`tests/live_shard.py` and `tests/live_test_times.json`) that run at once, which requires
+managed-workspace GPT-6 Sol/Luna ITPM of at least 1M; each shard still validates its own
+observed model ledger, and the lane's model set stays disjoint from the basic managed lanes.
 
 A non-blocking **OpenCode** job (`live and opencode`, one case) runs alongside them with
 `continue-on-error` and is not part of the required `cujs` gate until it is stable.
@@ -1997,11 +2071,12 @@ commands, lifecycle, and applicable app-server journeys. Cases remain serial
 inside each fresh VM because configure/revert can touch machine-level settings;
 separate runners isolate those writes as well as the PTYs. Full matrix rows run in parallel,
 except ordinary Codex Windows: its own job balances all cases across three runners using
-`tests/live_shard.py` and `tests/live_test_times.json`, with `max-parallel: 2` queueing the
-third shard without cancelling another run. Each shard has about 185 s of recorded tests;
-the two waves take about 370 s of tests plus setup, so this quota-limited plan does not claim
-a five-minute end-to-end result. The Full Claude legs split the same way from recorded
-case times (Windows four shards, Linux two) and stay fully parallel. The native-usage replay and its partial-coverage caveat
+`tests/live_shard.py` and `tests/live_test_times.json`, with all three shards running at
+once. That requires managed-workspace GPT-6 Sol/Luna ITPM of at least 1M: the replayed
+3-shard Luna peak is 492,113 tokens per 60 s. Each shard has about 185 s of recorded tests,
+so one wave replaces the two; the replay estimated the lane's case time going from 368.75 s
+to 185.34 s. The Full Claude legs remain fully parallel (Windows four shards, Linux two).
+The native-usage replay and its partial-coverage caveat
 are documented in the [test guide](../README.md).
 Cases share no workspace state, only inference capacity.
 They share that capacity with each other, the concurrently running agent e2e shards,
@@ -2620,6 +2695,18 @@ Configure loading indicators: skill download component coverage verifies the sha
 starts before bundle requests and reports completed/total downloads. MCP and skill
 reconciliation behavior retains existing component coverage; terminal appearance is not an E2E claim.
 
+Native Windows global deployment validation (separate test branch):
+[run 42948740241](https://github.com/databricks/unity-gateway/actions/runs/42948740241)
+passed public configure/reconfigure, standard-user read/execute and write denial,
+provisioning-credential rejection, connector/tracing withdrawal, locked-file failure/retry,
+and revert with unrelated policy/profile preservation. Live consuming-user OAuth, global
+UI inference, and MCP calls/deduplication are not covered by this deployment test.
+
+Windows Desktop MDM component tests also cover fresh setup and managed-to-unmanaged
+refresh without workspace configuration, including the feature-disabled response. They
+assert discovered Claude models, removal of obsolete managed connectors/tracing/hooks,
+retained connectors for unrestricted managed configs, and preserved policy on fetch errors
+or explicit Claude exclusion. This additional coverage is not a native Windows UI run.
 
 Savings feedback coverage: config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
@@ -2641,3 +2728,9 @@ and starts new accounting after expiry. Unreadable timestamps leave the snapshot
 and hide savings. Real native exit/resume fixtures cover recent and expired files, including
 expiry after routing OFF. Pytest schedules every native mod test file as a separate case;
 each native invocation retains its 30-second deadline and full timeout diagnostics.
+The savings fixture also covers a routed child's first response finishing OFF, followed
+by snapshot restoration and native resume on a different model. It excludes the OFF
+usage and prevents attribution from leaking into another session. Launch component
+tests inject optional price-worker construction/start failures and verify preserved
+cache bytes and fallback telemetry. Snapshot checks distinguish durable pending work
+from malformed pending counts and incomplete pricing.

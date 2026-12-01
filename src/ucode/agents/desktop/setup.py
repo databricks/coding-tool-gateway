@@ -34,12 +34,21 @@ from ucode.constants import (
 )
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
-from ucode.state import desktop_uses_claude_subscription_relay, get_provider_service
-from ucode.string_utils import model_picker_label
+from ucode.smart_routing.routing import (
+    claude_discovery_model_id,
+    unwrap_anthropic_gateway_model,
+)
+from ucode.state import (
+    desktop_uses_claude_subscription_relay,
+    get_model_location,
+    get_provider_service,
+)
+from ucode.string_utils import (
+    is_valid_catalog_schema_name,
+    model_picker_label,
+)
 from ucode.ui import print_kv, print_note, print_success, print_warning
 from ucode.workspace import workspace_headers, workspace_id_args
-
-_CLAUDE_MODEL_PATTERN = re.compile(r"\bclaude-", re.IGNORECASE)
 
 
 def configure_claude_desktop(state: dict, *, parent_schema: str | None = None) -> None:
@@ -47,9 +56,9 @@ def configure_claude_desktop(state: dict, *, parent_schema: str | None = None) -
         return
     try:
         if machine_wide_only():
-            if sys.platform != "darwin":
+            if sys.platform not in ("darwin", "win32"):
                 print_note(
-                    "Skipped Claude Desktop: --global MDM provisioning currently supports macOS only."
+                    "Skipped Claude Desktop: --global MDM provisioning supports macOS and Windows."
                 )
                 return
             from ucode.agents.desktop import mdm
@@ -61,7 +70,7 @@ def configure_claude_desktop(state: dict, *, parent_schema: str | None = None) -
             mdm.configure(state["workspace"], state.get("profile"))
             if not is_dry_run():
                 print_success(
-                    "Claude Desktop MDM deployment configured. Users authenticate when they open Desktop."
+                    "Claude Desktop MDM deployment configured. Restart Desktop and open new sessions; users authenticate with their own credentials."
                 )
             return
         if is_dry_run():
@@ -195,6 +204,8 @@ def resolve_gateway_profile(
     static_models = (
         state.get("claude_static_models") if not provider and not parent_schema else None
     )
+    if not parent_schema and not provider and not static_models:
+        parent_schema = get_model_location(state, "claude")
     token = token if token is not None else get_databricks_token(workspace, profile)
     catalog = list_anthropic_model_catalog(
         workspace, token, provider=provider, parent_schema=parent_schema
@@ -206,22 +217,57 @@ def resolve_gateway_profile(
             raise RuntimeError(catalog.error_msg or "Gateway model discovery returned no models.")
         model_ids = catalog.model_ids
 
-    model_ids = [model_id for model_id in model_ids if _CLAUDE_MODEL_PATTERN.search(model_id)]
-    if not model_ids:
-        raise RuntimeError(
-            "No Claude-family models found for Desktop. "
-            "Add a Claude model to your model source and run ug configure again."
-        )
+    advertised_ids = set(catalog.model_ids)
+    catalog_display_names = dict(catalog.model_id_to_display_name)
+    queried_schemas: set[str] = set()
+    desktop_ids = []
+    for model_id in model_ids:
+        entity_name = unwrap_anthropic_gateway_model(model_id)
+        if (
+            not provider
+            and entity_name.startswith("system.ai.")
+            and not entity_name.startswith("system.ai.claude-")
+        ):
+            continue
+        candidate = claude_discovery_model_id(model_id) if static_models else model_id
+        if candidate != model_id:
+            if candidate not in advertised_ids and is_valid_catalog_schema_name(model_id):
+                schema = model_id.rsplit(".", 1)[0]
+                if schema not in queried_schemas:
+                    queried_schemas.add(schema)
+                    scoped_catalog = list_anthropic_model_catalog(
+                        workspace, token, parent_schema=schema
+                    )
+                    advertised_ids.update(scoped_catalog.model_ids)
+                    catalog_display_names.update(scoped_catalog.model_id_to_display_name)
+            if candidate not in advertised_ids:
+                candidate = model_id
+        desktop_ids.append(candidate)
+    if not desktop_ids:
+        raise RuntimeError("No Claude models are available for Claude Desktop")
+    model_ids = desktop_ids
 
     display_names = {}
+    custom_service_ids = set()
     for model_id in model_ids:
-        label = catalog.model_id_to_display_name.get(model_id)
+        entity_name = unwrap_anthropic_gateway_model(model_id)
+        if (
+            not provider
+            and is_valid_catalog_schema_name(entity_name)
+            and not entity_name.startswith("system.ai.")
+        ):
+            display_names[model_id] = entity_name
+            custom_service_ids.add(model_id)
+            continue
+        label = catalog_display_names.get(model_id)
         if not label or label == model_id:
             label = model_picker_label(claude_model_name(model_id))
         display_names[model_id] = label
     label_counts = Counter(display_names.values())
     display_names = {
-        model_id: model_id if label_counts[label] > 1 else label
+        model_id: model_id
+        if label_counts[label] > 1 and model_id not in custom_service_ids
+        else label
         for model_id, label in display_names.items()
     }
 
@@ -251,7 +297,7 @@ def resolve_gateway_profile(
 
 
 def revert_claude_desktop_mdm() -> str:
-    if sys.platform != "darwin":
+    if sys.platform not in ("darwin", "win32"):
         return "unchanged"
     from ucode.agents.desktop import mdm
 

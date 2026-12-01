@@ -345,5 +345,47 @@
     "tests/test_e2e.py::TestOpencodeLaunch::test_recovers_from_rejected_initial_token": 52.3
    }
   }
+ },
+ "managed-smart": {
+  "Linux": {
+   "files": {
+    "test_ug_codex_routing_metadata.py": [
+     68.91,
+     2
+    ],
+    "test_ug_codex_v2_routing.py": [
+     17.14,
+     1
+    ],
+    "test_ug_configure_managed_models.py": [
+     22.56,
+     2
+    ],
+    "test_ug_smart_routing_hooks.py": [
+     351.97,
+     12
+    ]
+   },
+   "shards": 2,
+   "slow": {
+    "test_ug_codex_routing_metadata.py::test_codex_routing_toggle_preserves_busy_child_and_nested_registry": 48.24,
+    "test_ug_codex_routing_metadata.py::test_codex_routing_toggle_without_children_and_repeated_state": 20.67,
+    "test_ug_codex_v2_routing.py::test_ug_codex_native_v2_plain_assignment_routing[managed-equals]": 17.14,
+    "test_ug_configure_managed_models.py::test_managed_fixture_codex_smart_routing_banner": 13.34,
+    "test_ug_configure_managed_models.py::test_ug_configure_managed_codex_catalog_fallback[routing-on]": 9.22,
+    "test_ug_smart_routing_hooks.py::test_smart_router_managed_default_matches_codex_version_at_launch": 14.16,
+    "test_ug_smart_routing_hooks.py::test_smart_router_managed_default_routes_supported_codex_at_launch": 20.05,
+    "test_ug_smart_routing_hooks.py::test_smart_router_skill_turns_codex_subagent_routing_back_on[orchestration]": 49.07,
+    "test_ug_smart_routing_hooks.py::test_smart_router_skill_turns_codex_subagent_routing_back_on[routing-only]": 39.2,
+    "test_ug_smart_routing_hooks.py::test_smart_router_skill_turns_codex_subagent_routing_back_on[subagent_only_v0]": 41.71,
+    "test_ug_smart_routing_hooks.py::test_smart_router_skill_turns_codex_subagent_routing_back_on[subagent_only_v1]": 41.52,
+    "test_ug_smart_routing_hooks.py::test_smart_router_skill_turns_codex_subagent_routing_back_on[subagent_orch_v0]": 48.75,
+    "test_ug_smart_routing_hooks.py::test_smart_router_skill_turns_codex_subagent_routing_off[orchestration]": 20.27,
+    "test_ug_smart_routing_hooks.py::test_smart_router_skill_turns_codex_subagent_routing_off[routing-only]": 19.52,
+    "test_ug_smart_routing_hooks.py::test_smart_router_skill_turns_codex_subagent_routing_off[subagent_only_v0]": 18.41,
+    "test_ug_smart_routing_hooks.py::test_smart_router_skill_turns_codex_subagent_routing_off[subagent_only_v1]": 19.62,
+    "test_ug_smart_routing_hooks.py::test_smart_router_skill_turns_codex_subagent_routing_off[subagent_orch_v0]": 19.7
+   }
+  }
  }
 }
