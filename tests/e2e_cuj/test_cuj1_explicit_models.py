@@ -36,7 +36,6 @@ from .helpers.tui_request_recorder import TuiRequestRecorder
 
 CUJ_NAME = "CUJ 1 · Explicit models, tracing, headers"
 
-# Claude-family models: Desktop keeps only `claude-*` ids and the TUI checks look for these.
 CLAUDE_FAMILY_MODELS = [CLAUDE_OPUS_MODEL, CLAUDE_SONNET_MODEL, CLAUDE_HAIKU_MODEL]
 # The published Claude Code list also offers two GPT models after the Claude family.
 CLAUDE_MODELS = [*CLAUDE_FAMILY_MODELS, CLAUDE_GPT_LUNA_MODEL, CLAUDE_GPT_SOL_MODEL]
@@ -395,8 +394,8 @@ class TestCujManagedConfiguration(BaseCujTest):
         """Scenario: configure a fresh session against the published two-agent policy.
 
         Expected: configure selects both agents without a picker and writes their managed settings
-        and the complete Desktop profile/metadata for its Databricks-hosted Claude models,
-        including the expected OTLP fields.
+        and the complete Desktop profile/metadata for its Databricks-hosted models,
+        including GPT discovery aliases and the expected OTLP fields.
         """
         session, workspace, _ = cuj
         config_library = enable_claude_desktop(session, workspace.url)

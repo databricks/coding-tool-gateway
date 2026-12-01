@@ -1,4 +1,4 @@
-"""Loopback refresh proxy for Claude gateway requests.
+"""Loopback refresh proxies for Claude and opt-in Codex gateway requests.
 
 A relayed Model Provider Service authenticates the caller's own Anthropic
 subscription OAuth (which Claude Code owns in the `Authorization` header) and
@@ -6,6 +6,8 @@ carries a Databricks credential in the `X-Databricks-AI-Gateway-Token` swap
 header. Native gateway discovery instead carries the Databricks credential in
 `Authorization`. The proxy refreshes the applicable header and streams responses
 back verbatim.
+
+The launch-owned Codex relay also applies the enabled Codex orchestration policies.
 
 With relayed OSS-routing on, the proxy picks per request by the requested model:
 Databricks-hosted ids (system.ai / OSS) take the gateway-auth path while relayed
@@ -39,14 +41,18 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import unquote
 
 import httpx
 
+from ucode import metrics
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX
 from ucode.env import env_bool
 from ucode.workspace import workspace_headers
+
+if TYPE_CHECKING:
+    from ucode.smart_routing.codex_runtime import CodexRuntime, PreparedRequest
 
 # Header we overwrite with the freshly-minted Databricks credential. Any
 # client-supplied value is replaced, so a stale settings.json value can't leak.
@@ -298,6 +304,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     token_header = AI_GATEWAY_TOKEN_HEADER
     # Applied last so neither the agent nor an admin header can select another workspace.
     workspace_selector: Mapping[str, str] = {}
+    metrics_workspace = ""
+    metrics_proxy_mode = "gateway_auth"
 
     def log_message(self, format: str, *args: object) -> None:
         return
@@ -326,11 +334,111 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         log_token_refresh_failure(exc)
         return False
 
+    def _prepare_request(self, body: bytes | None) -> tuple[bytes | None, bool]:
+        return body, False
+
+    def _reject(self, status: int, message: str) -> None:
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        if length:
+            self.rfile.read(length)
+        self._send_json_error(status, message)
+
+    def _send_json_error(self, status: int, message: str) -> None:
+        # Shaped like the upstream dialect so the agent shows the message instead of
+        # a generic transport failure.
+        if self.path.startswith(_ANTHROPIC_PATH_PREFIX):
+            error_type = "authentication_error" if status == 401 else "not_found_error"
+            payload = {"type": "error", "error": {"type": error_type, "message": message}}
+        else:
+            payload = {"error": {"message": message, "type": "invalid_request_error"}}
+        body = json.dumps(payload).encode()
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:
+            pass
+
     def _handle(self) -> None:
+        self._metric_started = time.monotonic()
+        self._metric_labels: dict[str, object] = {
+            "proxy_mode": self.metrics_proxy_mode,
+            "api_operation": metrics.api_operation(self.path),
+            "http_method": self.command,
+        }
+        self._metric_bytes = 0
+        self._metric_disconnected = False
+        self._metric_error = None
+        try:
+            self._forward()
+        except Exception as exc:
+            self._metric_error = exc
+            raise
+        finally:
+            metrics.record(
+                metrics.PROXY_REQUEST_DURATION_MS,
+                (time.monotonic() - self._metric_started) * 1000,
+                workspace=self.metrics_workspace,
+                **self._metric_labels,
+                client_disconnected=self._metric_disconnected,
+            )
+            metrics.record(
+                metrics.PROXY_RESPONSE_BYTES,
+                self._metric_bytes,
+                workspace=self.metrics_workspace,
+                **self._metric_labels,
+            )
+            if self._metric_error is not None:
+                metrics.failure(
+                    metrics.PROXY_REQUEST_OPERATION,
+                    self._metric_error,
+                    workspace=self.metrics_workspace,
+                    phase="agent_session",
+                    continued_with_fallback=False,
+                    **self._metric_labels,
+                )
+
+    def _auth_rejection_is_final(self, resp: httpx.Response) -> bool:
+        """Whether a 401/403 (body already read) is a denial a fresh Databricks token can't fix, so
+        it is relayed without the refresh and retry. Subclasses decide from the body."""
+        return False
+
+    def _metric_headers(self, status: int, attempt: int, started: float) -> None:
+        self._metric_labels["http_status_code"] = status
+        metrics.record(
+            metrics.PROXY_UPSTREAM_HEADERS_DURATION_MS,
+            (time.monotonic() - started) * 1000,
+            workspace=self.metrics_workspace,
+            **self._metric_labels,
+            attempt=attempt,
+        )
+
+    def _metric_first_byte(self, started: float) -> int:
+        elapsed_ms = round((time.monotonic() - started) * 1000)
+        metrics.record(
+            metrics.PROXY_FIRST_BYTE_DURATION_MS,
+            elapsed_ms,
+            workspace=self.metrics_workspace,
+            **self._metric_labels,
+        )
+        return elapsed_ms
+
+    def _forward(self) -> None:
         diagnostic_id = uuid.uuid4().hex[:12]
         started = time.monotonic()
         length = int(self.headers.get("Content-Length", 0) or 0)
         body = self._request_body(self.rfile.read(length) if length else None)
+        try:
+            body, handled = self._prepare_request(body)
+        except ValueError as exc:
+            self._safe_send_error(400, str(exc))
+            return
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        if handled:
+            return
         url = self.path.lstrip("/")
         token_header, extra_strip, route_label = self._forward_target(body)
         added = self._added_headers(body)
@@ -374,6 +482,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         try:
             # First attempt with the current token.
             token, generation = self.cache.token_snapshot()
+            metrics.bind(self.metrics_workspace, token)
             headers = request_headers(token)
             log_proxy_diagnostic(
                 "upstream_request_start",
@@ -384,6 +493,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             with self.client.stream(
                 self.command, url, headers=headers, content=body, extensions=extensions
             ) as resp:
+                self._metric_headers(resp.status_code, 1, started)
                 log_proxy_diagnostic(
                     "upstream_headers",
                     request_id=diagnostic_id,
@@ -397,6 +507,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 # Auth rejected. Drain the (small) error body so the pooled
                 # connection can be reused, then fall through to one retry.
                 resp.read()
+                if self._auth_rejection_is_final(resp):
+                    self._relay_response(resp, diagnostic_id=diagnostic_id, started=started)
+                    return
             # A relayed 401/403 may be a stale Databricks swap token rather than a
             # bad Anthropic OAuth — the two are indistinguishable from the status
             # alone. Force-refresh the Databricks token and retry once. If it was the
@@ -412,8 +525,12 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 # which otherwise reads as an Anthropic `/login` prompt and sends the
                 # user to the wrong re-auth. Still retry + relay with the existing token.
                 if self._on_refresh_failure(exc):
+                    self._metric_error = exc
+                    self._metric_labels["http_status_code"] = 401
                     return
-            headers = request_headers(self.cache.token)
+            token = self.cache.token
+            metrics.bind(self.metrics_workspace, token)
+            headers = request_headers(token)
             attempt = 2
             log_proxy_diagnostic(
                 "upstream_request_start",
@@ -421,9 +538,16 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 attempt=attempt,
                 elapsed_ms=round((time.monotonic() - started) * 1000),
             )
+            metrics.record(
+                metrics.PROXY_AUTH_RETRY_COUNT,
+                1,
+                workspace=self.metrics_workspace,
+                **{k: v for k, v in self._metric_labels.items() if k != "http_status_code"},
+            )
             with self.client.stream(
                 self.command, url, headers=headers, content=body, extensions=extensions
             ) as resp:
+                self._metric_headers(resp.status_code, 2, started)
                 log_proxy_diagnostic(
                     "upstream_headers",
                     request_id=diagnostic_id,
@@ -433,6 +557,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 )
                 self._relay_response(resp, diagnostic_id=diagnostic_id, started=started)
         except (BrokenPipeError, ConnectionResetError):
+            self._metric_disconnected = True
             # Client closed before/while we relayed headers — routine on cancel.
             log_proxy_diagnostic(
                 "client_disconnect",
@@ -442,6 +567,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             )
             return
         except httpx.HTTPError as exc:
+            self._metric_error = exc
             # Upstream failed before any bytes reached the client; a 502 is still
             # sendable. (An HTTP *status* like 429 is not an error here — httpx
             # only raises for transport failures — so real gateway errors are
@@ -452,6 +578,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 error_type=type(exc).__name__,
                 elapsed_ms=round((time.monotonic() - started) * 1000),
             )
+            self._metric_labels["http_status_code"] = 502
             self._safe_send_error(502, "gateway proxy upstream error")
 
     # Streaming passthrough: forward chunks as they arrive so SSE token streaming
@@ -466,6 +593,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         started: float | None = None,
     ) -> None:
         started = started if started is not None else time.monotonic()
+        if resp.status_code >= 400:
+            self._metric_error = f"HTTP {resp.status_code}"
         chunks = 0
         bytes_relayed = 0
         first_byte_ms: int | None = None
@@ -484,11 +613,12 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             for chunk in resp.iter_raw():
                 if chunk:
                     if first_byte_ms is None:
-                        first_byte_ms = round((time.monotonic() - started) * 1000)
+                        first_byte_ms = self._metric_first_byte(started)
                     self.wfile.write(chunk)
                     self.wfile.flush()
                     chunks += 1
                     bytes_relayed += len(chunk)
+                    self._metric_bytes = bytes_relayed
             log_proxy_diagnostic(
                 "response_complete",
                 request_id=diagnostic_id,
@@ -499,6 +629,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 elapsed_ms=round((time.monotonic() - started) * 1000),
             )
         except (BrokenPipeError, ConnectionResetError):
+            self._metric_disconnected = True
             # Client (Claude Code) closed the connection mid-response — routine on
             # cancelled turns / SSE teardown. Nothing left to relay to, so stop
             # quietly rather than crashing the handler thread.
@@ -512,6 +643,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             )
             return
         except httpx.HTTPError as exc:
+            self._metric_error = exc
             # Upstream dropped mid-stream. Headers (and status) may already be
             # sent, so we can't reliably signal a fresh error — stop and let the
             # client see a truncated stream rather than corrupt the framing.
@@ -610,8 +742,11 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
             or encoding not in ("identity", "gzip", "deflate")
         ):
             return super()._relay_response(resp, **kwargs)
+        started = kwargs.get("started")
+        started = started if started is not None else time.monotonic()
         body = resp.read()
         body = self.bad_request_rewriter(body) or body
+        self._metric_error = "HTTP 400"
         try:
             self.send_response(400)
             for key, value in resp.headers.items():
@@ -619,9 +754,14 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
                     self.send_header(key, value)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
+            if body:
+                self._metric_first_byte(started)
             self.wfile.write(body)
-        except OSError:
-            pass
+            self.wfile.flush()
+            self._metric_bytes = len(body)
+        except OSError as exc:
+            if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+                self._metric_disconnected = True
 
     def _request_body(self, body: bytes | None) -> bytes | None:
         if body and self.body_rewriter is not None:
@@ -651,30 +791,6 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
             if presented and hmac.compare_digest(presented.encode(), expected):
                 return True
         return False
-
-    def _reject(self, status: int, message: str) -> None:
-        length = int(self.headers.get("Content-Length", 0) or 0)
-        if length:
-            self.rfile.read(length)
-        self._send_json_error(status, message)
-
-    def _send_json_error(self, status: int, message: str) -> None:
-        # Shaped like the upstream dialect so the agent shows the message instead of
-        # a generic transport failure.
-        if self.path.startswith(_ANTHROPIC_PATH_PREFIX):
-            error_type = "authentication_error" if status == 401 else "not_found_error"
-            payload = {"type": "error", "error": {"type": error_type, "message": message}}
-        else:
-            payload = {"error": {"message": message, "type": "invalid_request_error"}}
-        body = json.dumps(payload).encode()
-        try:
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-        except OSError:
-            pass
 
     def _handle(self) -> None:
         if not _is_allowed_gateway_path(self.path, self.allowed_path_prefixes):
@@ -738,6 +854,189 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
         return True
 
 
+_BROWSER_REQUEST_HEADERS = frozenset({"origin", "cookie"})
+_BROWSER_REQUEST_HEADER_PREFIX = "sec-fetch-"
+
+
+class _OtelProxyHandler(_ProxyHandler):
+    """Forwards only OTLP POSTs under ``/v1/`` from a local, non-browser client."""
+
+    def _is_local_non_browser_client(self) -> bool:
+        port = cast(ThreadingHTTPServer, self.server).server_port
+        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return False
+        return not any(
+            name.lower() in _BROWSER_REQUEST_HEADERS
+            or name.lower().startswith(_BROWSER_REQUEST_HEADER_PREFIX)
+            for name in self.headers.keys()
+        )
+
+    def _reject(self, status: int, message: str) -> None:
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        if length:
+            self.rfile.read(length)
+        self._safe_send_error(status, message)
+
+    def _handle(self) -> None:
+        if not _is_allowed_gateway_path(self.path, ("/v1/",)):
+            self._reject(404, "Not found")
+        elif self.command != "POST":
+            self._reject(405, "Method not allowed")
+        elif not self._is_local_non_browser_client():
+            self._reject(403, "Forbidden")
+        else:
+            super()._handle()
+
+
+# The launch-owned Codex relay serves only these Responses endpoints and accepts only
+# its launch's own session secret, so the workspace credential cannot be reached by
+# another local process, host, or workspace API.
+_CODEX_RELAY_PATHS = ("/responses", "/responses/compact")
+UG_SESSION_SECRET_HEADER = "X-UG-Session-Secret"
+# The secret travels to Codex through this environment variable, never on the command line.
+UG_SESSION_SECRET_ENV_VAR = "UG_SESSION_SECRET"
+
+
+def _is_exact_codex_relay_path(path: str) -> bool:
+    # The relay serves exactly the two Responses endpoints: decoded until stable so
+    # double-encoded dot segments cannot reach another API, no prefix matching.
+    decoded = path.split("?", 1)[0]
+    while (next_decoded := unquote(decoded)) != decoded:
+        decoded = next_decoded
+    if any(segment in (".", "..") for segment in decoded.split("/")):
+        return False
+    return decoded in _CODEX_RELAY_PATHS
+
+
+class _CodexProxyHandler(_ProxyHandler):
+    runtime: CodexRuntime
+    session_secret: str
+    prepared: PreparedRequest | None = None
+
+    def _forward_target(self, body: bytes | None) -> tuple[str, frozenset[str], str]:
+        # The session secret authenticates this relay only; the gateway never sees it.
+        return self.token_header, frozenset({UG_SESSION_SECRET_HEADER.lower()}), "codex_runtime"
+
+    def _handle(self) -> None:
+        # Same boundary as the gateway-auth proxy: only the launch's own client holding
+        # the per-launch session secret may reach the relay, and only the two Responses
+        # endpoints are served, so the workspace credential never leaves for another
+        # local process, host, or workspace API.
+        presented = self.headers.get(UG_SESSION_SECRET_HEADER, "")
+        if not hmac.compare_digest(presented.encode("utf-8"), self.session_secret.encode("utf-8")):
+            self._reject(401, "Missing or invalid Unity Gateway session credential.")
+            return
+        if self.command != "POST" or not _is_exact_codex_relay_path(self.path):
+            self._reject(404, "This path is not served by the Unity Gateway proxy.")
+            return
+        super()._handle()
+
+    def _prepare_request(self, body: bytes | None) -> tuple[bytes | None, bool]:
+        self.prepared = None
+        try:
+            path = self.path.split("?", 1)[0]
+            while (decoded := unquote(path)) != path:
+                path = decoded
+            self.prepared = self.runtime.prepare_request(
+                body or b"", dict(self.headers.items()), compaction=path == "/responses/compact"
+            )
+        except ValueError as exc:
+            self._metric_error = exc
+            self._metric_labels["http_status_code"] = 400
+            self._send_json_error(400, str(exc))
+            return body, True
+        local = self.prepared.synthetic_response
+        if local is None:
+            return self.prepared.body, False
+        content_type = self.prepared.synthetic_content_type
+        if not isinstance(content_type, str):
+            raise ValueError("Codex synthetic response requires a content type")
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(local)))
+        self.end_headers()
+        try:
+            self.wfile.write(local)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            self._metric_disconnected = True
+            return self.prepared.body, True
+        self._metric_first_byte(self._metric_started)
+        self._metric_bytes = len(local)
+        self._metric_labels["http_status_code"] = 200
+        return self.prepared.body, True
+
+    def _relay_response(
+        self,
+        resp: httpx.Response,
+        *,
+        diagnostic_id: str | None = None,
+        started: float | None = None,
+    ) -> None:
+        prepared = self.prepared
+        if prepared is None or not prepared.adapt_response or not resp.is_success:
+            super()._relay_response(resp, diagnostic_id=diagnostic_id, started=started)
+            return
+        started = started if started is not None else time.monotonic()
+        content_type = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type != "text/event-stream":
+            try:
+                received = bytearray()
+                for chunk in resp.iter_bytes(chunk_size=64 * 1024):
+                    if len(received) + len(chunk) > self.runtime.max_response_bytes:
+                        raise ValueError("Codex JSON response exceeds the bounded limit")
+                    received.extend(chunk)
+                body = self.runtime.transform_json_response(bytes(received), prepared)
+            except ValueError:
+                self._metric_labels["http_status_code"] = 502
+                self._metric_error = "Codex runtime received an invalid Responses result"
+                self._safe_send_error(502, self._metric_error)
+                return
+            self.send_response(resp.status_code)
+            self._response_headers(resp)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if body:
+                self._metric_first_byte(started)
+            self.wfile.write(body)
+            self.wfile.flush()
+            self._metric_bytes = len(body)
+            return
+        transformer = self.runtime.response_transformer(prepared)
+        self.send_response(resp.status_code)
+        self._response_headers(resp)
+        self.end_headers()
+        try:
+            # iter_bytes decodes Content-Encoding; transformed lengths and encodings are dropped.
+            for chunk in resp.iter_bytes():
+                for frame in transformer.feed(chunk):
+                    if not self._metric_bytes:
+                        self._metric_first_byte(started)
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                    self._metric_bytes += len(frame)
+            for frame in transformer.finish():
+                if not self._metric_bytes:
+                    self._metric_first_byte(started)
+                self.wfile.write(frame)
+                self.wfile.flush()
+                self._metric_bytes += len(frame)
+        except (ValueError, httpx.HTTPError) as exc:
+            self._metric_error = f"Codex runtime could not adapt the Responses stream: {exc}"
+            frame = (
+                b'event: error\ndata: {"type":"error","code":"codex_runtime_protocol_error",'
+                b'"message":"Codex runtime could not adapt the Responses stream"}\n\n'
+            )
+            self.wfile.write(frame)
+            self.wfile.flush()
+            self._metric_bytes += len(frame)
+
+    def _response_headers(self, resp: httpx.Response) -> None:
+        for key, value in resp.headers.items():
+            if key.lower() not in HOP_BY_HOP_HEADERS | {"content-encoding"}:
+                self.send_header(key, value)
+
+
 class _LoopbackHTTPServer(ThreadingHTTPServer):
     # Windows permits sharing an active listener when SO_REUSEADDR is enabled.
     allow_reuse_address = ThreadingHTTPServer.allow_reuse_address and os.name != "nt"
@@ -754,7 +1053,9 @@ def _start_proxy(
     force_refresh_near_expiry: bool,
     fallback_on_bind_error: bool = True,
     handler_attrs: Mapping[str, object] | None = None,
+    metrics_proxy_mode: str = "gateway_auth",
     on_refresh_failure: Callable[[BaseException], None] = log_token_refresh_failure,
+    upstream_base: str | None = None,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start the loopback refresh proxy + its background token refresher.
 
@@ -768,7 +1069,11 @@ def _start_proxy(
     Returns (server, cache, client); the caller runs the server (e.g. in a
     thread) and calls shutdown()/cache.stop()/client.close() on exit.
     """
-    upstream_base = f"{workspace.rstrip('/')}/{upstream_path.lstrip('/')}"
+    upstream = (
+        upstream_base
+        if upstream_base is not None
+        else f"{workspace.rstrip('/')}/{upstream_path.lstrip('/')}"
+    )
     cache = TokenCache(
         token_provider,
         force_refresh_near_expiry=force_refresh_near_expiry,
@@ -777,7 +1082,7 @@ def _start_proxy(
     # One pooled, keep-alive client shared across handler threads: reuses TCP+TLS
     # to the gateway instead of a fresh handshake per request. Don't follow
     # redirects — a proxy relays 3xx verbatim.
-    client = httpx.Client(base_url=upstream_base, timeout=UPSTREAM_TIMEOUT, follow_redirects=False)
+    client = httpx.Client(base_url=upstream, timeout=UPSTREAM_TIMEOUT, follow_redirects=False)
 
     handler = cast(
         type[_ProxyHandler],
@@ -789,6 +1094,8 @@ def _start_proxy(
                 "client": client,
                 "token_header": token_header,
                 "workspace_selector": workspace_headers(workspace),
+                "metrics_workspace": workspace,
+                "metrics_proxy_mode": metrics_proxy_mode,
                 **(handler_attrs or {}),
             },
         ),
@@ -804,6 +1111,7 @@ def _start_proxy(
         # the OS pick any free port; the caller reconciles the base URL to it.
         server = _LoopbackHTTPServer(("127.0.0.1", 0), handler)
 
+    metrics.start_periodic()
     refresher = threading.Thread(target=cache.run_refresher, daemon=True)
     refresher.start()
     return server, cache, client
@@ -847,6 +1155,7 @@ def start_relay_proxy(
         force_refresh_near_expiry=False,
         fallback_on_bind_error=fallback_on_bind_error,
         handler_attrs=handler_attrs,
+        metrics_proxy_mode="relay",
     )
 
 
@@ -862,8 +1171,9 @@ def start_otel_proxy(
         token_provider,
         port,
         upstream_path="ai-gateway/otel/",
+        metrics_proxy_mode="otel",
         token_header=AUTHORIZATION_HEADER,
-        handler_type=_ProxyHandler,
+        handler_type=_OtelProxyHandler,
         force_refresh_near_expiry=True,
         fallback_on_bind_error=False,
     )
@@ -924,4 +1234,34 @@ def start_gateway_auth_proxy(
             "discarded_paths": frozenset(discarded_paths),
         },
         on_refresh_failure=on_refresh_failure,
+    )
+
+
+def start_codex_proxy(
+    upstream_url: str,
+    token_provider: Callable[[bool], str],
+    runtime: CodexRuntime,
+    *,
+    workspace: str,
+    session_secret: str,
+) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
+    """Start a launch-owned Codex Responses relay without changing saved provider settings."""
+    handler = cast(
+        type[_ProxyHandler],
+        type(
+            "BoundCodexRuntimeHandler",
+            (_CodexProxyHandler,),
+            {"runtime": runtime, "session_secret": session_secret},
+        ),
+    )
+    return _start_proxy(
+        workspace,
+        token_provider,
+        0,
+        upstream_path="",
+        token_header=AUTHORIZATION_HEADER,
+        handler_type=handler,
+        force_refresh_near_expiry=True,
+        metrics_proxy_mode="codex_runtime",
+        upstream_base=upstream_url,
     )

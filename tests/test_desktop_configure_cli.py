@@ -13,6 +13,7 @@ from ucode.agents.desktop import cowork
 from ucode.agents.desktop import setup as desktop_setup
 from ucode.agents.desktop.setup import configure_claude_cowork
 from ucode.cli import _configure_managed_mcp_servers, _configure_managed_skills
+from ucode.constants import MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.databricks import AnthropicModelCatalog
 from ucode.mcp import McpServiceListingRateLimited
 
@@ -151,15 +152,69 @@ def test_successful_claude_setup_configures_desktop_once(configuration, monkeypa
         == 0
     )
     configure.assert_called_once_with(
-        configuration,
-        **(
-            {"parent_schema": "main.models"}
-            if flow == "managed"
-            else {"parent_schema": None}
-            if flow == "single"
-            else {}
-        ),
+        configuration, parent_schema="main.models" if flow == "managed" else None
     )
+
+
+@pytest.mark.parametrize("selection", [{"tool": "claude"}, {"selected_tools": ["claude"]}])
+def test_custom_model_location_is_forwarded_to_desktop(configuration, monkeypatch, selection):
+    configure = Mock()
+    monkeypatch.setattr(desktop_setup, "configure_claude_desktop", configure)
+
+    assert (
+        cli._configure_workspace_command(
+            **selection,
+            workspaces=[("https://workspace.example", "chosen-profile")],
+            model_location="main.models",
+        )
+        == 0
+    )
+
+    assert configure.call_count == 1
+    assert configure.call_args.kwargs == {"parent_schema": "main.models"}
+    assert configure.call_args.args[0]["workspace"] == configuration["workspace"]
+
+
+@pytest.mark.parametrize("flow", ["interactive", "single", "selected"])
+def test_custom_model_location_replaces_default_desktop_inventory(
+    configuration, monkeypatch, tmp_path, flow
+):
+    directory = tmp_path / "Desktop" / "configLibrary"
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
+    monkeypatch.setattr(desktop_setup, "claude_desktop_directory", lambda: directory)
+    monkeypatch.setattr(desktop_setup, "get_databricks_token", lambda *a: "component-token")
+    model = "anthropic-aigw-67165bde-main.default.leelly"
+
+    def catalog(workspace, token, *, provider=None, parent_schema=None):
+        if parent_schema == "main.default":
+            return AnthropicModelCatalog([model], {model: "Leelly"})
+        return AnthropicModelCatalog(["system.ai.claude-haiku-4-5"], {})
+
+    monkeypatch.setattr(desktop_setup, "list_anthropic_model_catalog", catalog)
+    desktop_setup.configure_claude_desktop(configuration)
+    args = {}
+    if flow == "interactive":
+        monkeypatch.setattr(cli, "prompt_for_tools", lambda *a: ["claude"])
+        monkeypatch.setattr(cli, "get_databricks_token", lambda *a: "component-token")
+        monkeypatch.setattr(cli, "tool_provider_service_choices", lambda *a: ([], None))
+        monkeypatch.setattr(cli, "prompt_for_selection", lambda *a: "location")
+        monkeypatch.setattr(cli, "prompt_for_text", lambda *a, **k: "main.default")
+    else:
+        configuration["model_locations"] = {"claude": "main.default"}
+        args = {"tool": "claude"} if flow == "single" else {"selected_tools": ["claude"]}
+
+    assert (
+        cli._configure_workspace_command(
+            workspaces=[("https://workspace.example", "chosen-profile")], **args
+        )
+        == 0
+    )
+
+    profile = json.loads((directory / f"{desktop.PROFILE_ID}.json").read_text())
+    assert profile["inferenceModels"] == [{"name": model, "labelOverride": "main.default.leelly"}]
+    assert profile["inferenceCustomHeaders"][MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.default"
+    assert configuration["model_locations"]["claude"] == "main.default"
 
 
 def test_failed_claude_is_not_setup_from_prior_available_tools(configuration, monkeypatch):
