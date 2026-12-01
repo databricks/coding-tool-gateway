@@ -1236,6 +1236,23 @@ test('cache-write totals survive a split-only response and reload', { options },
   expect(state.usage.entries[0].usage.cache_creation).toEqual({ ephemeral_1h_input_tokens: 7, ephemeral_5m_input_tokens: 3 });
 });
 
+// Both paths share the token validator; these cases protect saved-file handling.
+for (const [label, usage] of [
+  ['fraction', { input_tokens: 0.5, output_tokens: 10 }],
+  ['split exceeds total', { cache_creation_input_tokens: 1, cache_creation: { ephemeral_1h_input_tokens: 1000 } }],
+] as const) {
+  test('a saved ' + label + ' token count hides the estimate without replacing the snapshot', { options }, async ($, on) => {
+    const { state, clock, row, files } = await savingsRow($, on, { invalidSavedUsage: usage });
+    const result = await $.turn.step({ turnId: 'ordinary', index: 0, messageCount: 1, model: state.selectedModel }).next();
+    expect(result.value.answer).toBe('done');
+    await $.turn.complete({ answer: 'done', isAborted: false });
+    await clock.advance(1);
+    expect(state.writes).toBe(0);
+    expect(files.size).toBe(0);
+    expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+  });
+}
+
 for (const [label, usage] of [
   ['empty', {}],
   ['empty cache', { cache_creation: {} }],
@@ -1250,17 +1267,6 @@ for (const [label, usage] of [
   ['split sum exceeds total', { cache_creation_input_tokens: 2, cache_creation: { ephemeral_1h_input_tokens: 2, ephemeral_5m_input_tokens: 1 } }],
   ['split conflicts with zero', { cache_creation_input_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: 1 } }],
 ] as const) {
-  test('a saved ' + label + ' token count hides the estimate without replacing the snapshot', { options }, async ($, on) => {
-    const { state, clock, row, files } = await savingsRow($, on, { invalidSavedUsage: usage });
-    const result = await $.turn.step({ turnId: 'ordinary', index: 0, messageCount: 1, model: state.selectedModel }).next();
-    expect(result.value.answer).toBe('done');
-    await $.turn.complete({ answer: 'done', isAborted: false });
-    await clock.advance(1);
-    expect(state.writes).toBe(0);
-    expect(files.size).toBe(0);
-    expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
-  });
-
   test('a returned ' + label + ' token count preserves earlier usage and marks it incomplete', { options }, async ($, on) => {
     const { state, clock, row } = await savingsRow($, on);
     const entries = JSON.stringify(state.usage.entries);

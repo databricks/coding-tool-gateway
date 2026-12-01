@@ -2728,32 +2728,11 @@ assert discovered Claude models, removal of obsolete managed connectors/tracing/
 retained connectors for unrestricted managed configs, and preserved policy on fetch errors
 or explicit Claude exclusion. This additional coverage is not a native Windows UI run.
 
-Savings feedback coverage: config tests preserve model blinding and legacy defaults,
-and cover the Claude-only Auto savings preset and explicit-version precedence.
-Launch tests check the reused token/model list, workspace-scoped per-launch prices,
-exit cleanup and durable per-session totals. Late price/validation results cannot
-recreate removed launch files. Snapshot tests cover 30-day inactivity retention,
-workspace isolation and write/cleanup failures. Windows read-denial cases preserve
-the validation result reader's three-second deadline and persistent-failure signal.
-These are component checks; they do not establish new live gateway or video evidence.
+## Smart Routing savings
 
-Native savings fixtures cover per-model Auto aliases, saved static-catalog baselines,
-and changing the static main model away and back between requests. They also preserve
-OFF after an optional savings-flag write is denied, version-aware baseline flags on resume,
-and visible toggle confirmations and warnings over cached estimates. The malformed-count
-component matrix runs the real pricer entry point in-process; separate subprocess cases
-retain CLI and snapshot-preservation coverage. Native plugin checks use controlled responses,
-not live model calls. Snapshot loading preserves totals within the 30-day inactivity window
-and starts new accounting after expiry. Unreadable timestamps leave the snapshot untouched
-and hide savings. Real native exit/resume fixtures cover recent and expired files, including
-expiry after routing OFF. Pytest schedules every native mod test file as a separate case;
-each native invocation retains its 30-second deadline and full timeout diagnostics.
-The savings fixture also covers a routed child's first response finishing OFF, followed
-by snapshot restoration and native resume on a different model. It excludes the OFF
-usage and prevents attribution from leaking into another session. Launch component
-tests inject optional price-worker construction/start failures and verify preserved
-cache bytes and fallback telemetry. Snapshot checks distinguish durable pending work
-from malformed pending counts and incomplete pricing.
+See the [component and native coverage](../README.md#smart-routing-savings).
+
+## CUJ2 request matching
 
 CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable task
 request before following a successful retry. Session-title traffic repeating the

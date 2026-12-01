@@ -2424,7 +2424,9 @@ assert discovered Claude models, removal of obsolete managed connectors/tracing/
 retained connectors for unrestricted managed configs, and preserved policy on fetch errors
 or explicit Claude exclusion. This additional coverage is not a native Windows UI run.
 
-Savings feedback coverage: config tests preserve model blinding and legacy defaults,
+## Smart Routing savings
+
+Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
 Launch tests check the reused token/model list, workspace-scoped per-launch prices,
 exit cleanup and durable per-session totals. Late price/validation results cannot
@@ -2450,6 +2452,11 @@ usage and prevents attribution from leaking into another session. Launch compone
 tests inject optional price-worker construction/start failures and verify preserved
 cache bytes and fallback telemetry. Snapshot checks distinguish durable pending work
 from malformed pending counts and incomplete pricing.
+The returned-usage matrix exercises the shared token validator; stored-snapshot
+cases cover rejection without overwriting saved totals. Clear, same-session resume,
+and cross-session resume each retain pending-save and pending-price coverage.
+
+## CUJ2 request matching
 
 CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable task
 request before following a successful retry. Session-title traffic repeating the
