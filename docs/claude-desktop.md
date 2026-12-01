@@ -413,9 +413,9 @@ no longer supported.
 
 Routing failures preserve normal delegation. Classifier requests use the shared
 30-second router deadline; the native hook allows 60 seconds for authentication,
-validation, and selection. Selection failures report a safe timeout, HTTP status,
-or connectivity notice while preserving the original delegation. Hook stderr also
-records selection failures and the exception type of unexpected hook failures,
+validation, and selection. Selection failures silently preserve the original
+delegation. Hook stderr records safe timeout, HTTP status and connectivity diagnostics,
+and the exception type of unexpected hook failures,
 without tokens or backend response bodies. Startup validates the configured
 candidate list; an unsupported list or failed validation disables routing for that
 session. Decision logs live in `~/.ucode/smart-router/sessions/cowork-<session>.jsonl`.

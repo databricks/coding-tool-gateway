@@ -95,14 +95,16 @@ class _Response:
         return False
 
 
-def test_hook_routes_preserves_assignment_and_records_model(configured):
-    payload = spawn()
+@pytest.mark.parametrize("tool", ["Agent", "Task"])
+@pytest.mark.parametrize("selected", [HAIKU, SONNET])
+def test_hook_routes_preserves_assignment_and_records_model(configured, selected, tool):
+    payload = spawn(tool_name=tool)
     original = copy.deepcopy(payload)
-    opener, requests = transport()
+    opener, requests = transport(selected)
     with patch.object(routing.urllib.request, "urlopen", opener):
         output = cowork_routing.hook_output(payload, configured)
 
-    assert output["model"] == SONNET
+    assert output["model"] == selected
     assert payload == original
     request, options = requests[0]
     body = json.loads(request.data)
@@ -113,17 +115,8 @@ def test_hook_routes_preserves_assignment_and_records_model(configured):
     assert options["timeout"] == cowork_routing.ROUTE_TIMEOUT_SECONDS
     assert request.get_header("X-claude-code-session-id") == "session"
     records = session_log.read_decisions("cowork", "session")
-    assert records[0]["selected_model"] == SONNET
+    assert records[0]["selected_model"] == selected
     assert records[0]["tool_use_id"] == "spawn-1"
-
-
-@pytest.mark.parametrize("tool", ["Agent", "Task"])
-@pytest.mark.parametrize("selected", [HAIKU, SONNET])
-def test_selects_native_model_for_each_candidate(configured, selected, tool):
-    opener, _ = transport(selected)
-    with patch.object(routing.urllib.request, "urlopen", opener):
-        output = cowork_routing.hook_output(spawn(tool_name=tool), configured)
-    assert output["model"] == selected
 
 
 def test_routes_when_classifier_takes_longer_than_ten_seconds(configured):
@@ -470,26 +463,10 @@ def cowork_cli(configured, tmp_path, monkeypatch):
     return CliRunner(), root, next(directory.glob("*.json"))
 
 
-def test_cli_controls_without_workspace_skills_or_connectors(cowork_cli):
-    runner, root, _ = cowork_cli
-    result = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
-    assert result.exit_code == 0, result.output
-    agents = {path.stem for path in (root / "agents").glob("*.md")}
-    assert agents == set(orchestrator.role_names())
-    assert "UserPromptSubmit" in json.loads((root / "hooks/hooks.json").read_text())["hooks"]
-    result = runner.invoke(cli.app, ["cowork-smart-routing", "status"])
-    assert "Smart Router Orchestrator on" in result.output
-    result = runner.invoke(cli.app, ["cowork-smart-routing", "off"])
-    assert result.exit_code == 0, result.output
-    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
-    assert not (root / "agents").exists()
-
-
 @pytest.mark.parametrize(
     "models", [[SONNET], [HAIKU, SONNET]], ids=["single-model", "multiple-models"]
 )
-@pytest.mark.parametrize("action", ["on", "off", "status"])
-def test_cli_controls_defer_router_validation_to_desktop(cowork_cli, monkeypatch, models, action):
+def test_cli_controls_without_workspace_skills_or_connectors(cowork_cli, monkeypatch, models):
     runner, root, profile = cowork_cli
     data = json.loads(profile.read_text())
     data["inferenceModels"] = [{"name": model} for model in models]
@@ -500,20 +477,25 @@ def test_cli_controls_defer_router_validation_to_desktop(cowork_cli, monkeypatch
 
     monkeypatch.setattr(cowork_routing, "get_databricks_token", unavailable)
     monkeypatch.setattr(route_validation, "_http_post_json", unavailable)
-    enabled = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
-    assert enabled.exit_code == 0, enabled.output
-    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
-    assert json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())["models"] == models
-    result = runner.invoke(cli.app, ["cowork-smart-routing", action])
-    assert result.exit_code == 0, result.output
-    if action == "off":
-        assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
-        assert not (root / cowork_routing.CONFIG_FILENAME).exists()
-    else:
+    for _ in range(2):
+        enabled = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
+        assert enabled.exit_code == 0, enabled.output
         assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
-        assert (root / cowork_routing.CONFIG_FILENAME).is_file()
-        if action == "status":
-            assert "Smart Routing is on" in result.output
+        assert json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())["models"] == models
+        agents = {path.stem for path in (root / "agents").glob("*.md")}
+        assert agents == set(orchestrator.role_names())
+        assert "UserPromptSubmit" in json.loads((root / "hooks/hooks.json").read_text())["hooks"]
+    result = runner.invoke(cli.app, ["cowork-smart-routing", "status"])
+    assert result.exit_code == 0, result.output
+    assert "Smart Routing is on" in result.output
+    assert "Smart Router Orchestrator on" in result.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    assert (root / cowork_routing.CONFIG_FILENAME).is_file()
+    result = runner.invoke(cli.app, ["cowork-smart-routing", "off"])
+    assert result.exit_code == 0, result.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+    assert not (root / "agents").exists()
 
 
 def test_unsupported_routing_inventory_keeps_workspace_skill_sync(
