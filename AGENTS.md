@@ -394,15 +394,16 @@ in `~/.ucode/claude-desktop.json`; profile contents are not restored on revert.
 Old random-ID and workspace-derived profiles are left untouched.
 Desktop setup is configure-only and best-effort. Writes retain atomic replacement,
 failure rollback, and the Desktop-only five-second lock timeout.
-Desktop requests version-2 aliases when resolving its fixed inventory. Verified
-`anthropic-aigw-v2-<numeric checksum>-<numeric UTF-8 payload>` IDs allow GPT/OSS models and
-hide rejected vendor substrings in custom catalog/schema names. Static allowlists map only
-their own models to aliases the gateway advertises; configuration never invents v2 IDs.
-Older backends retain the existing omission of non-Claude `system.ai` models. Shared
-discovery and Claude Code lists keep their existing IDs. `modelDiscoveryEnabled` remains
-false; live model discovery is separate follow-up work.
-Custom UC services outside `system.ai` display their full entity names in `labelOverride`,
-with any gateway alias removed. Routing IDs in `name` remain unchanged.
+Desktop encodes its fixed inventory locally as
+`anthropic-aigw-v2-<numeric checksum>-<numeric UTF-8 payload>`, including GPT/OSS models
+and custom catalog/schema names. Canonical and legacy catalog IDs produce the same v2 IDs.
+Static allowlists preserve their model selection, order, and duplicates; configuration does
+not add catalog models to an allowlist. Deploy the backend's dual-format decoder before
+upgrading the client; no alias-version header or advertisement flag is used. Shared discovery
+and Claude Code lists keep their existing IDs. `modelDiscoveryEnabled` remains false;
+live model discovery is separate follow-up work.
+Custom UC services outside `system.ai` display their full decoded entity names in
+`labelOverride`; provider and system models retain readable catalog or fallback labels.
 Databricks-hosted `system.ai` Claude IDs and External Models targets that name a Claude
 model also write `behavesAs` with that Claude model ID, taken from the ID rather than the
 label, so Desktop resolves effort levels; custom model services and targets that don't

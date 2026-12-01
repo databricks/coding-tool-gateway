@@ -41,6 +41,7 @@ from ucode.constants import (
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
 from ucode.smart_routing.routing import (
+    claude_desktop_model_id,
     unwrap_anthropic_gateway_model,
 )
 from ucode.state import (
@@ -213,7 +214,7 @@ def resolve_gateway_profile(
         parent_schema = get_model_location(state, "claude")
     token = token if token is not None else get_databricks_token(workspace, profile)
     catalog = list_anthropic_model_catalog(
-        workspace, token, provider=provider, parent_schema=parent_schema, alias_version="2"
+        workspace, token, provider=provider, parent_schema=parent_schema
     )
     if static_models:
         model_ids = static_models
@@ -222,43 +223,11 @@ def resolve_gateway_profile(
             raise RuntimeError(catalog.error_msg or "Gateway model discovery returned no models.")
         model_ids = catalog.model_ids
 
-    advertised_ids = {unwrap_anthropic_gateway_model(model): model for model in catalog.model_ids}
-    catalog_display_names = dict(catalog.model_id_to_display_name)
-    queried_schemas: set[str] = set()
-    desktop_ids = []
-    for model_id in model_ids:
-        entity_name = unwrap_anthropic_gateway_model(model_id)
-        if (
-            static_models
-            and entity_name not in advertised_ids
-            and is_valid_catalog_schema_name(entity_name)
-        ):
-            schema = entity_name.rsplit(".", 1)[0]
-            if schema not in queried_schemas:
-                queried_schemas.add(schema)
-                scoped_catalog = list_anthropic_model_catalog(
-                    workspace, token, parent_schema=schema, alias_version="2"
-                )
-                advertised_ids.update(
-                    (unwrap_anthropic_gateway_model(model), model)
-                    for model in scoped_catalog.model_ids
-                )
-                catalog_display_names.update(scoped_catalog.model_id_to_display_name)
-        candidate = advertised_ids.get(entity_name, model_id) if static_models else model_id
-        desktop_safe = candidate.startswith("anthropic-aigw-v2-") and (
-            unwrap_anthropic_gateway_model(candidate) != candidate
-        )
-        if (
-            not provider
-            and not desktop_safe
-            and entity_name.startswith(SYSTEM_AI_PREFIX)
-            and not entity_name.startswith(f"{SYSTEM_AI_PREFIX}claude-")
-        ):
-            continue
-        desktop_ids.append(candidate)
-    if not desktop_ids:
-        raise RuntimeError("No Claude models are available for Claude Desktop")
-    model_ids = desktop_ids
+    catalog_display_names = {
+        unwrap_anthropic_gateway_model(model): label
+        for model, label in catalog.model_id_to_display_name.items()
+    }
+    model_ids = [claude_desktop_model_id(model) for model in model_ids]
     # Desktop resolves effort levels from its own catalog, keyed by Anthropic model IDs, and
     # doesn't recognize gateway routing IDs. Taken from the ID, not the label, which can fall
     # back to the full ID when labels collide. A provider lists only its External Models
@@ -282,13 +251,13 @@ def resolve_gateway_profile(
             display_names[model_id] = entity_name
             custom_service_ids.add(model_id)
             continue
-        label = catalog_display_names.get(model_id)
-        if not label or label == model_id:
-            label = model_picker_label(claude_model_name(model_id))
+        label = catalog_display_names.get(entity_name)
+        if not label or unwrap_anthropic_gateway_model(label) == entity_name:
+            label = model_picker_label(claude_model_name(entity_name))
         display_names[model_id] = label
     label_counts = Counter(display_names.values())
     display_names = {
-        model_id: model_id
+        model_id: unwrap_anthropic_gateway_model(model_id)
         if label_counts[label] > 1 and model_id not in custom_service_ids
         else label
         for model_id, label in display_names.items()

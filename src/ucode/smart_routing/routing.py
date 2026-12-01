@@ -208,6 +208,14 @@ def claude_discovery_model_id(model_id: str) -> str:
     return f"anthropic-aigw-{checksum}-{model_id}"
 
 
+def claude_desktop_model_id(model_id: str) -> str:
+    """Hide vendor names throughout Desktop routing IDs, including UC namespaces."""
+    raw = unwrap_anthropic_gateway_model(model_id).encode("utf-8")
+    checksum = "".join(f"{byte:03d}" for byte in hashlib.sha256(raw).digest()[:4])
+    payload = "".join(f"{byte:03d}" for byte in raw)
+    return f"anthropic-aigw-v2-{checksum}-{payload}"
+
+
 def unwrap_anthropic_gateway_model(model: str) -> str:
     """Strip Claude's synthetic Anthropic gateway prefix from a model id."""
     if match := _ANTHROPIC_AIGW_V2_MODEL_RE.fullmatch(model):
