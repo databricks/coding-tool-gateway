@@ -346,7 +346,7 @@ and reading a PAT profile's token.
 mismatched or malformed result IDs, malformed tool inputs and file paths, missing skill calls,
 incomplete answers, and case-mismatched macOS paths. It tolerates unrelated
 non-message content and transcripts disappearing during polling without accepting invalid
-tool evidence. Native PowerShell checks and macOS harness component tests cover separate stderr
+tool evidence. Connector readiness tests cover delayed connection and deadline failure; PowerShell checks verify redacted proxy log contents use upload-visible names. Native PowerShell checks and macOS harness component tests cover separate stderr
 diagnostics, failed plugin installation, and nested plugin listing formats. macOS component
 checks reject mismatched or ambiguous native runtime skill copies. A file-read failure does not skip the skill case after successful baseline
 inference; either task failure still fails the job. UC skill downloads,
