@@ -87,6 +87,11 @@ class CodexAutoPicker:
             await self._disable_routing()
             await self.resync()
 
+    async def _reject(self, request_id: str | int, message: str) -> None:
+        await self.notify(
+            json.dumps({"id": request_id, "error": {"code": -32600, "message": message}})
+        )
+
     async def _disable_routing(self) -> None:
         async with self.router.lock:
             await asyncio.to_thread(
@@ -178,17 +183,7 @@ class CodexAutoPicker:
             self.requests[request_id] = method
         if method == "turn/start" and params.get("threadId") == self.thread_id:
             if self.busy:
-                await self.notify(
-                    json.dumps(
-                        {
-                            "id": request_id,
-                            "error": {
-                                "code": -32600,
-                                "message": "Finish or cancel the Auto model picker first.",
-                            },
-                        }
-                    )
-                )
+                await self._reject(request_id, "Finish or cancel the Auto model picker first.")
                 return True
         if method == "thread/settings/update" and params.get("threadId") == self.thread_id:
             model = params.get("model")
@@ -200,19 +195,13 @@ class CodexAutoPicker:
                 model is None
                 and isinstance(params.get("effort"), str)
                 and isinstance(collab_settings, dict)
-                and collab_settings.get("model") in self.models
+                and isinstance(collab_settings.get("model"), str)
+                and collab_settings["model"] in self.models
             ):
                 # Re-picking the current model omits it; the collaboration settings carry it.
                 model = collab_settings["model"]
             if model == AUTO_MODEL and _unsupported(self.verdict):
-                await self.notify(
-                    json.dumps(
-                        {
-                            "id": request_id,
-                            "error": {"code": -32600, "message": AUTO_UNAVAILABLE_MESSAGE},
-                        }
-                    )
-                )
+                await self._reject(request_id, AUTO_UNAVAILABLE_MESSAGE)
                 return True
             # Collaboration-only updates also carry the visible model (e.g. Shift+Tab).
             # Reselecting Auto without a model update is handled by its native config write.
@@ -271,14 +260,7 @@ class CodexAutoPicker:
         if _unsupported(self.verdict) and any(
             edit.get("keyPath") == "model" and edit.get("value") == AUTO_MODEL for edit in edits
         ):
-            await self.notify(
-                json.dumps(
-                    {
-                        "id": request_id,
-                        "error": {"code": -32600, "message": AUTO_UNAVAILABLE_MESSAGE},
-                    }
-                )
-            )
+            await self._reject(request_id, AUTO_UNAVAILABLE_MESSAGE)
             return True
         for edit in edits:
             if isinstance(edit, dict):
@@ -552,6 +534,11 @@ class CodexAutoPicker:
                 effort = answer[0]
             verdict = None
             if selection == AUTO_MODEL:
+                if self.verdict is None and not self.checking:
+                    assert self.thread_id is not None
+                    self.verdict = await asyncio.to_thread(
+                        self.router.check_model_list, self.thread_id
+                    )
                 async with self.router.lock:
                     verdict, recheck = await self._auto_verdict()
                     result = await self._execute("on", None, verdict)

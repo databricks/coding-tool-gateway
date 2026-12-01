@@ -1010,19 +1010,7 @@ async def register_auto_picker(upstream, tui, *, base_effort="medium", real_effo
 
     tui.incoming.put_nowait({"id": "models", "method": "model/list", "params": {}})
     assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["method"] == "model/list"
-    rows = [
-        {
-            "id": model,
-            "model": model,
-            "displayName": model,
-            "defaultReasoningEffort": base_effort,
-            "supportedReasoningEfforts": [
-                {"reasoningEffort": effort, "description": effort}
-                for effort in ("low", "medium", "high")
-            ],
-        }
-        for model in ("gpt-one", "gpt-two")
-    ]
+    rows = catalog_rows(base_effort)
     upstream.incoming.put_nowait({"id": "models", "result": {"data": rows}})
     catalog = await asyncio.wait_for(tui.outgoing.get(), 2)
     assert [row["model"] for row in catalog["result"]["data"]] == [AUTO_MODEL, "gpt-one", "gpt-two"]
@@ -1781,13 +1769,13 @@ def test_stale_auto_pick_after_unsupported_verdict_is_rejected_not_forwarded(
     asyncio.run(run())
 
 
-def catalog_rows():
+def catalog_rows(base_effort="medium"):
     return [
         {
             "id": model,
             "model": model,
             "displayName": model,
-            "defaultReasoningEffort": "medium",
+            "defaultReasoningEffort": base_effort,
             "supportedReasoningEfforts": [
                 {"reasoningEffort": effort, "description": effort}
                 for effort in ("low", "medium", "high")
@@ -2043,6 +2031,39 @@ def test_collaboration_mode_change_without_effort_is_not_a_model_pick(running_in
             assert await asyncio.wait_for(tui.outgoing.get(), 2) == {"id": "mode", "result": {}}
             await asyncio.sleep(0)
             assert upstream.outgoing.empty()
+            assert json.loads(controls.read_text()) == {}
+
+    asyncio.run(run())
+
+
+def test_non_string_collaboration_model_is_forwarded_without_ending_the_session(
+    running_interposer,
+):
+    startup = Future()
+    startup.set_result(PASSED)
+
+    async def run():
+        async with running_interposer(auto_picker=True, startup_verdict=startup) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            tui.incoming.put_nowait(
+                {
+                    "id": "odd",
+                    "method": "thread/settings/update",
+                    "params": {
+                        "threadId": thread_id,
+                        "model": None,
+                        "effort": "low",
+                        "collaborationMode": {"settings": {"model": ["gpt-one"]}},
+                    },
+                }
+            )
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert forwarded["id"] == "odd"
             assert json.loads(controls.read_text()) == {}
 
     asyncio.run(run())
