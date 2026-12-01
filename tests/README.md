@@ -434,8 +434,9 @@ turn completion, or immediately while idle, with one reason-specific transcript 
 the native model change. Session-control writes keep routing OFF after native model selection
 reapplies launch environment settings. Subagent completion does not trigger fallback, and a
 newer manual pick wins. A saved unsupported verdict refuses Auto without changing the model or
-checking again. Manual-model launches stay selected without a fallback warning. Off Auto, a failed result stays quiet and offers Auto
-again, while an unsupported list shows a plain OFF band. A later Auto pick reuses the saved result,
+checking again. Manual-model launches stay selected without a fallback warning. Their failed checks
+stay quiet and offer Auto again, while an unsupported list shows a plain OFF band.
+A later Auto pick reuses the saved result,
 or routes until a pending check fails. Choosing Auto after a failed check routes while the check
 reruns (or stays off with no validate command), and explicit `/model auto` entry retries before
 opening its main-model chooser (`mod_tests/auto-static.test.ts`). Rejected validation closes
