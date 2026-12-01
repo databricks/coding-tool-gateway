@@ -31,6 +31,17 @@ from ucode.smart_routing.session_env import (
 # The synthetic Auto row's placeholder effort; no user gesture sends another value.
 PLACEHOLDER_EFFORT = "medium"
 PASSED_VERDICT = {"routing_disabled": False}
+AUTO_UNAVAILABLE_MESSAGE = (
+    "Auto is unavailable: Smart Routing doesn't support this workspace's models."
+)
+SNAPSHOT_KEYS = (
+    "approvalPolicy",
+    "approvalsReviewer",
+    "collaborationMode",
+    "cwd",
+    "modelProvider",
+    "sandboxPolicy",
+)
 
 
 def _unsupported(verdict: dict | None) -> bool:
@@ -64,6 +75,8 @@ class CodexAutoPicker:
         self.saved_model: str | None = None
         self.upload_tasks: set[asyncio.Task] = set()
         self.checks: set[asyncio.Task] = set()
+        self.model_only_batches: set[str | int] = set()
+        self.model_only_pending = False
         # The session's verdict, kept in memory so picks reuse it without another check.
         done = startup is not None and startup.done()
         self.checking = startup is not None and not done
@@ -91,14 +104,13 @@ class CodexAutoPicker:
         settings = self.settings.copy()
         if await self.ui_enabled():
             settings["model"] = AUTO_MODEL
-        if {
-            "approvalPolicy",
-            "approvalsReviewer",
-            "collaborationMode",
-            "cwd",
-            "modelProvider",
-            "sandboxPolicy",
-        } <= settings.keys():
+        missing = [key for key in SNAPSHOT_KEYS if key not in settings]
+        if missing:
+            logging.getLogger(__name__).warning(
+                "Smart Router did not resync Codex settings: %s absent from the thread settings",
+                ", ".join(missing),
+            )
+        else:
             await self.notify(
                 json.dumps(
                     {
@@ -172,6 +184,16 @@ class CodexAutoPicker:
                 return True
         if method == "thread/settings/update" and params.get("threadId") == self.thread_id:
             model = params.get("model")
+            if model == AUTO_MODEL and _unsupported(self.verdict):
+                await self.notify(
+                    json.dumps(
+                        {
+                            "id": request_id,
+                            "error": {"code": -32600, "message": AUTO_UNAVAILABLE_MESSAGE},
+                        }
+                    )
+                )
+                return True
             # Collaboration-only updates also carry the visible model (e.g. Shift+Tab).
             # Reselecting Auto without a model update is handled by its native config write.
             if isinstance(model, str) and self.main_model and not self.busy:
@@ -225,6 +247,39 @@ class CodexAutoPicker:
         edits = params.get("edits", []) if method == "config/batchWrite" else []
         if method == "config/value/write":
             edits = [params]
+        edits = [edit for edit in edits if isinstance(edit, dict)]
+        if _unsupported(self.verdict) and any(
+            edit.get("keyPath") == "model" and edit.get("value") == AUTO_MODEL for edit in edits
+        ):
+            await self.notify(
+                json.dumps(
+                    {
+                        "id": request_id,
+                        "error": {"code": -32600, "message": AUTO_UNAVAILABLE_MESSAGE},
+                    }
+                )
+            )
+            return True
+        keys = {edit.get("keyPath") for edit in edits}
+        model = next((edit.get("value") for edit in edits if edit.get("keyPath") == "model"), None)
+        if (
+            method in ("config/batchWrite", "config/value/write")
+            and "model" in keys
+            and "model_reasoning_effort" not in keys
+            and model in self.models
+            and self.thread_id
+        ):
+            # A model-only save is a same-model re-pick or an effort-less change; apply the current effort.
+            if self.default_selection == model:
+                self.default_selection = None
+                self.model_only_batches.add(request_id)
+                self.selections[request_id] = (model, None)
+            elif self.busy:
+                self.model_only_pending = True
+            elif self.main_model:
+                self.busy = True
+                self.model_only_batches.add(request_id)
+                self.selections[request_id] = (model, None)
         for edit in edits:
             if isinstance(edit, dict):
                 if (
@@ -277,8 +332,12 @@ class CodexAutoPicker:
                         )
                     ):
                         self.models[row["model"]] = row
-                if self.models and not any(
-                    isinstance(row, dict) and row.get("model") == AUTO_MODEL for row in rows
+                if (
+                    self.models
+                    and not _unsupported(self.verdict)
+                    and not any(
+                        isinstance(row, dict) and row.get("model") == AUTO_MODEL for row in rows
+                    )
                 ):
                     base = self.models.get(self.main_model) or next(iter(self.models.values()))
                     result["data"] = [
@@ -301,6 +360,7 @@ class CodexAutoPicker:
             if self.router.threads.get(thread_id) is ThreadOwnership.ROOT:
                 self.thread_id = thread_id
                 self.settings = {
+                    **{key: result[key] for key in SNAPSHOT_KEYS if key in result},
                     "model": result.get("model"),
                     "effort": result.get("reasoningEffort"),
                 }
@@ -337,15 +397,28 @@ class CodexAutoPicker:
                     "Could not update Codex Auto model state: %s", exc
                 )
         choice = self.selections.pop(request_id, None) if is_reply else None
+        from_batch = request_id in self.model_only_batches
+        self.model_only_batches.discard(request_id)
         if choice and "error" in message:
             # The placeholder never reached Codex, so a failed save leaves nothing to undo.
             self.busy = False
             self.default_selection = None
             choice = None
-        if choice and choice[0] != AUTO_MODEL and choice[1] is None and self.busy:
-            # Enter saves its effort in a later batch write; the session shortcut sends it here.
-            self.default_selection = choice[0]
-            choice = None
+        if (
+            choice
+            and not from_batch
+            and choice[0] != AUTO_MODEL
+            and choice[1] is None
+            and self.busy
+        ):
+            if self.model_only_pending:
+                self.model_only_pending = False
+            else:
+                # Enter saves its effort in a later batch write; the session shortcut sends it here.
+                self.default_selection = choice[0]
+                choice = None
+        if choice:
+            self.model_only_pending = False
         return False, choice
 
     async def ask(self, question: dict) -> list[str] | None:
@@ -563,6 +636,7 @@ class CodexAutoPicker:
             )
         finally:
             self.busy = False
+            self.model_only_pending = False
             if recheck:
                 task = asyncio.create_task(self._recheck())
                 self.checks.add(task)

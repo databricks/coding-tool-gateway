@@ -1741,7 +1741,24 @@ def test_auto_pick_with_saved_supported_verdict_skips_validation(running_interpo
     asyncio.run(run())
 
 
-def test_auto_pick_with_saved_unsupported_verdict_is_refused_without_prompts(running_interposer):
+STALE_AUTO_PICKS = {
+    "settings_update": lambda thread_id: {
+        "method": "thread/settings/update",
+        "params": {"threadId": thread_id, "model": AUTO_MODEL, "effort": None},
+    },
+    "batch_write": lambda thread_id: {
+        "method": "config/batchWrite",
+        "params": {
+            "edits": [{"keyPath": "model", "value": AUTO_MODEL, "mergeStrategy": "replace"}]
+        },
+    },
+}
+
+
+@pytest.mark.parametrize("pick", list(STALE_AUTO_PICKS))
+def test_stale_auto_pick_after_unsupported_verdict_is_rejected_not_forwarded(
+    running_interposer, pick
+):
     startup = Future()
     validate = Mock(return_value=LATE_UNSUPPORTED)
 
@@ -1751,28 +1768,65 @@ def test_auto_pick_with_saved_unsupported_verdict_is_refused_without_prompts(run
         ) as (_, upstream, tui, controls):
             thread_id, _ = await register_auto_picker(upstream, tui)
             finish_startup_check(startup, controls, LATE_UNSUPPORTED)
-            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["method"] == (
-                "thread/settings/updated"
-            )
-            tui.incoming.put_nowait(
-                {
-                    "id": "pick",
-                    "method": "thread/settings/update",
-                    "params": {"threadId": thread_id, "model": AUTO_MODEL, "effort": None},
-                }
-            )
-            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
-            assert forwarded["params"]["model"] == "gpt-one"
-            upstream.incoming.put_nowait({"id": "pick", "result": {}})
-            assert await asyncio.wait_for(tui.outgoing.get(), 2) == {"id": "pick", "result": {}}
-            warning = await asyncio.wait_for(tui.outgoing.get(), 2)
-            assert warning["method"] == "warning"
-            assert warning["params"]["message"] == "⚠ smart routing unsupported"
-            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
-            assert updated["params"]["threadSettings"]["model"] == "gpt-one"
-            assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+            await asyncio.wait_for(tui.outgoing.get(), 2)
+            tui.incoming.put_nowait({"id": "pick", **STALE_AUTO_PICKS[pick](thread_id)})
+            reply = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert reply["id"] == "pick"
+            assert reply["error"]["code"] == -32600
+            assert reply["error"]["message"].startswith("Auto is unavailable")
             assert upstream.outgoing.empty()
+            assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
             validate.assert_not_called()
+
+    asyncio.run(run())
+
+
+def catalog_rows():
+    return [
+        {
+            "id": model,
+            "model": model,
+            "displayName": model,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": effort, "description": effort}
+                for effort in ("low", "medium", "high")
+            ],
+        }
+        for model in ("gpt-one", "gpt-two")
+    ]
+
+
+async def list_models(upstream, tui, request_id):
+    tui.incoming.put_nowait({"id": request_id, "method": "model/list", "params": {}})
+    assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["method"] == "model/list"
+    upstream.incoming.put_nowait({"id": request_id, "result": {"data": catalog_rows()}})
+    catalog = await asyncio.wait_for(tui.outgoing.get(), 2)
+    return [row["model"] for row in catalog["result"]["data"]]
+
+
+@pytest.mark.parametrize(
+    ("verdict", "listed"),
+    [(PASSED, True), (LATE_FAILED, True), (LATE_UNSUPPORTED, False)],
+    ids=["supported", "failed", "unsupported"],
+)
+def test_auto_row_is_listed_unless_the_verdict_is_unsupported(running_interposer, verdict, listed):
+    startup = Future()
+
+    async def run():
+        async with running_interposer(auto_picker=True, startup_verdict=startup) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            await register_auto_picker(upstream, tui)
+            finish_startup_check(startup, controls, verdict)
+            if verdict["routing_disabled"]:
+                await asyncio.wait_for(tui.outgoing.get(), 2)
+            models = await list_models(upstream, tui, "relist")
+            assert (AUTO_MODEL in models) is listed
+            assert models[-2:] == ["gpt-one", "gpt-two"]
 
     asyncio.run(run())
 
@@ -1837,6 +1891,124 @@ def test_auto_pick_during_pending_check_routes_without_second_check(running_inte
             assert resynced["params"]["threadSettings"]["model"] == "gpt-two"
             assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
             validate.assert_not_called()
+
+    asyncio.run(run())
+
+
+SNAPSHOT_VALUES = {
+    "approvalPolicy": "never",
+    "approvalsReviewer": "user",
+    "collaborationMode": {"mode": "default"},
+    "cwd": "/workspace",
+    "modelProvider": "databricks",
+    "sandboxPolicy": {"type": "workspaceWrite"},
+}
+SAME_MODEL_PICK = {
+    "method": "thread/settings/update",
+    "params": {"threadId": "THREAD", "model": "gpt-one", "effort": None},
+}
+MODEL_ONLY_BATCH = {
+    "method": "config/batchWrite",
+    "params": {"edits": [{"keyPath": "model", "value": "gpt-one", "mergeStrategy": "replace"}]},
+}
+
+
+async def ack_picker_requests(upstream, count):
+    for _ in range(count):
+        request = await asyncio.wait_for(upstream.outgoing.get(), 2)
+        assert str(request["id"]).startswith("ug-auto-")
+        upstream.incoming.put_nowait({"id": request["id"], "result": {}})
+
+
+async def start_thread(upstream, tui, result_extra):
+    tui.incoming.put_nowait({"id": "auto-start", "method": "thread/start", "params": {}})
+    assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"]["dynamicTools"]
+    thread_id = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
+    upstream.incoming.put_nowait(
+        {
+            "id": "auto-start",
+            "result": {
+                "thread": {"id": thread_id},
+                "model": "gpt-one",
+                "reasoningEffort": "medium",
+                **result_extra,
+            },
+        }
+    )
+    assert (await asyncio.wait_for(tui.outgoing.get(), 2))["result"]["model"] == AUTO_MODEL
+    return thread_id
+
+
+@pytest.mark.parametrize("ordering", ["update_then_batch", "batch_before_ack"])
+def test_same_model_repick_clears_the_error_and_resyncs(running_interposer, ordering):
+    startup = Future()
+
+    async def run():
+        async with running_interposer(auto_picker=True, startup_verdict=startup) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            finish_startup_check(startup, controls, LATE_UNSUPPORTED)
+            session_env.validation_result_path(controls).write_text(json.dumps(LATE_UNSUPPORTED))
+            await asyncio.wait_for(tui.outgoing.get(), 2)
+            update = {
+                "id": "same",
+                **json.loads(json.dumps(SAME_MODEL_PICK).replace("THREAD", thread_id)),
+            }
+            batch = {"id": "batch", **MODEL_ONLY_BATCH}
+            tui.incoming.put_nowait(update)
+            assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["id"] == "same"
+            if ordering == "batch_before_ack":
+                tui.incoming.put_nowait(batch)
+                assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["id"] == "batch"
+                upstream.incoming.put_nowait({"id": "same", "result": {}})
+                upstream.incoming.put_nowait({"id": "batch", "result": {}})
+            else:
+                upstream.incoming.put_nowait({"id": "same", "result": {}})
+                await asyncio.wait_for(tui.outgoing.get(), 2)
+                tui.incoming.put_nowait(batch)
+                assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["id"] == "batch"
+                upstream.incoming.put_nowait({"id": "batch", "result": {}})
+            await ack_picker_requests(upstream, 2)
+            message = await asyncio.wait_for(tui.outgoing.get(), 2)
+            while message.get("method") != "thread/settings/updated":
+                message = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert message["params"]["threadSettings"]["model"] == "gpt-one"
+            assert not session_env.validation_result_path(controls).exists()
+            assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "omitted", [None, "collaborationMode"], ids=["complete", "collaboration_missing"]
+)
+def test_late_verdict_before_any_settings_update_resyncs_from_thread_start(
+    running_interposer, omitted
+):
+    startup = Future()
+    result = {key: value for key, value in SNAPSHOT_VALUES.items() if key != omitted}
+
+    async def run():
+        async with running_interposer(auto_picker=True, startup_verdict=startup) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            await start_thread(upstream, tui, result)
+            finish_startup_check(startup, controls, LATE_UNSUPPORTED)
+            if omitted is not None:
+                with pytest.raises(asyncio.TimeoutError):
+                    await asyncio.wait_for(tui.outgoing.get(), 0.5)
+                return
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["method"] == "thread/settings/updated"
+            assert updated["params"]["threadSettings"]["model"] == "gpt-one"
+            assert set(SNAPSHOT_VALUES) <= set(updated["params"]["threadSettings"])
 
     asyncio.run(run())
 
