@@ -1,6 +1,7 @@
 """The MDM E2E harness must not print a minted credential, or leave processes, when a command
 times out or is interrupted."""
 
+import importlib.util
 import os
 import subprocess
 import time
@@ -10,9 +11,12 @@ import pytest
 try:
     from tests.e2e_mdm import conftest as harness
 except ImportError:
-    # The harness module imports pwd, which Windows lacks; keep the file collectable
-    # so its tests are counted as skipped and the unit shard coverage stays complete.
-    harness = None
+    # Only a missing pwd, which Windows lacks, may skip the file, so it stays collectable
+    # and its tests count as skipped. Any other broken import fails collection instead.
+    if importlib.util.find_spec("pwd") is None:
+        harness = None
+    else:
+        raise
 
 pytestmark = pytest.mark.skipif(harness is None, reason="Runs only on Linux and macOS")
 
