@@ -85,11 +85,7 @@ runs:
         UG_BUDGET_CUJ_SP_CLIENT_SECRET: ''
         DATABRICKS_BEARER_COMMAND: ''
         UG_COWORK_PAT: ''
-      run: | # zizmor: ignore[github-env] fixed executable names and numeric runner clock, not PR input
-        python=python3
-        if [ "$RUNNER_OS" = Windows ]; then python=python; fi
-        echo "BUDGET_PYTHON=$python" >> "$GITHUB_ENV"
-        echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      run: echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV" # zizmor: ignore[github-env] numeric runner clock, not PR input
     - name: Run the selected live cases against the e2e workspace
       shell: bash
       run: |

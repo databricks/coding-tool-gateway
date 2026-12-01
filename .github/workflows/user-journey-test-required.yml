@@ -63,10 +63,6 @@ jobs:
           sparse-checkout: .github/ci-time-budgets.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Mark setup done
-        if: ${{ github.event_name == 'pull_request' }}
-        run: echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-
       - name: Require meaningful user-journey coverage
         id: gate
         # Temporarily advisory while runner access is blocked by the org IP allowlist.
@@ -115,6 +111,10 @@ jobs:
       - name: Check this job's time budget
         if: ${{ github.event_name == 'pull_request' && !cancelled() }}
         run: |
+          if [ -z "${BUDGET_RUN_STARTED:-}" ] || [ -z "${BUDGET_RUN_ENDED:-}" ]; then
+            echo "::error::User-journey test clock is missing; the gate did not run after setup"
+            exit 1
+          fi
           export BUDGET_ENDED="$BUDGET_RUN_ENDED"
           python3 - <<'PY'
           import json

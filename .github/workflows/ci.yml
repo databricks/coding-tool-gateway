@@ -148,6 +148,9 @@ jobs:
           for report in "$RUNNER_TEMP/junit.xml" "$RUNNER_TEMP/ug-integration/junit.xml" "$RUNNER_TEMP/cuj-junit.xml"; do
             if [ -f "$report" ]; then reports+=(--junit "$report"); fi
           done
+          if [ -f "$RUNNER_TEMP/ug-integration/versions.json" ]; then
+            reports+=(--integration-report "$RUNNER_TEMP/ug-integration/versions.json")
+          fi
           "$python" scripts/ci_time_budget.py --budgets .github/ci-time-budgets.json \
             --workflow "$BUDGET_WORKFLOW" --job "$GITHUB_JOB" --name "$BUDGET_JOB_NAME" \
             --started "$BUDGET_JOB_STARTED" --run-started "${BUDGET_RUN_STARTED:-$BUDGET_JOB_STARTED}" \
@@ -178,10 +181,6 @@ jobs:
       - name: Inspect limits and run the bounded probe
         shell: bash
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
-            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
-          fi
           uv run --no-project --python 3.12 python scripts/managed_quota_diagnostics.py | tee "$RUNNER_TEMP/managed-quota-probe.jsonl"
       - name: Upload quota probe evidence
         if: ${{ !cancelled() }}
@@ -383,12 +382,8 @@ jobs:
       - *budget-setup-done
       - name: Validate and test the mod entry point
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
-            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
-          fi
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
-          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py -q
+          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py -q --junitxml="$RUNNER_TEMP/junit.xml"
       - *budget-check
 
   vscode-extension:

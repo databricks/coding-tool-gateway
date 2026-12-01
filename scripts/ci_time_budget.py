@@ -32,6 +32,7 @@ def main() -> int:
     parser.add_argument("--ended", type=int, required=True)
     parser.add_argument("--run-seconds", type=float)
     parser.add_argument("--junit", type=Path, action="append", default=[])
+    parser.add_argument("--integration-report", type=Path)
     parser.add_argument("--changed-files", default="")
     args = parser.parse_args()
 
@@ -40,14 +41,27 @@ def main() -> int:
     if budget is None:
         print(f"::error::No time budget for {args.workflow}/{args.job}/{args.name}")
         return 1
+    if args.run_seconds == 0 and not args.junit:
+        print("::error::No test-work timing evidence; no JUnit report or measured step completed")
+        return 1
     run = args.run_seconds if args.run_seconds is not None else args.ended - args.run_started
     for report in args.junit:
         durations = [
             float(suite.attrib["time"]) for suite in ET.parse(report).getroot().iter("testsuite")
         ]
+        if not durations:
+            print(f"::error::No test-work timing evidence: {report} has no test suites")
+            return 1
         if any(not math.isfinite(value) or value < 0 for value in durations):
             raise ValueError("Invalid JUnit duration")
         run += sum(durations)
+    if args.integration_report:
+        report = json.loads(args.integration_report.read_text(encoding="utf-8"))
+        post_test_seconds = float(report["post_test_seconds"])
+        if not math.isfinite(post_test_seconds) or post_test_seconds < 0:
+            raise ValueError("Invalid post-test assertion duration")
+        run += post_test_seconds
+        print(f"Post-pytest assertions: {post_test_seconds:g}s")
     times = {"setup": args.run_started - args.started, "run": run, "total": run}
     if args.ended < args.run_started or any(
         not math.isfinite(value) or value < 0 for value in times.values()

@@ -1918,7 +1918,7 @@ no dependency on agent e2e; a failure there does not prevent integration from ru
 The final required `e2e` check waits for both suites and requires both to succeed.
 On pull requests, integration jobs enforce the unchanged run and total limits in
 `.github/ci-time-budgets.json` against existing JUnit suite durations plus timed non-pytest
-assertion steps. Package/agent installation and interpreter bootstrap are outside pytest
+assertion steps, including post-suite version checks recorded in `versions.json`. Package/agent installation and interpreter bootstrap are outside pytest
 work. Checkout, setup, artifact uploads and between-step runner stalls are outside this clock. Setup time
 and setup-limit overruns remain visible separately; setup overruns produce notices.
 Test-work overruns fail blocking jobs; advisory jobs retain their non-blocking status.
