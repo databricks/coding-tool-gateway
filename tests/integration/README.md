@@ -3,6 +3,7 @@
 Cowork native stream display has component coverage for independent child labels,
 native SDK notice fallback from completed tool calls even without a spawn callback,
 local display traces despite unwritable plugin caches, unavailable notice hosts,
+native ARM runtime marker selection and frozen-lock wheel hash verification,
 permission-review guards, denied calls, failed selections and unchanged assignments.
 The macOS probe requires each recorded model and full reason in a native activity
 label, ignoring trailing punctuation that Desktop removes. This is additional to

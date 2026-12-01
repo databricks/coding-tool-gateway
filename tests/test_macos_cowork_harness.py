@@ -1387,3 +1387,61 @@ def test_server_review_display_check_requires_expected_native_agent(
     else:
         with pytest.raises(RuntimeError, match="Native agent versions"):
             tasks.assert_routing_review_mode(desktop, result)
+
+
+def test_native_runtime_requirements_filter_target_markers():
+    select = runpy.run_path(str(SCRIPTS / "runtime-wheels.py"))["arm_requirements"]
+    pins = select(
+        [
+            "# Frozen runtime export",
+            "cffi==2.1.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
+            "colorama==0.4.6; sys_platform == 'win32'",
+            "typing_extensions==4.16.0; python_version < '3.13'",
+            "typing_extensions==4.17.0; python_version >= '3.13'",
+        ]
+    )
+    assert pins == ["cffi==2.1.1", "typing_extensions==4.16.0"]
+
+
+@pytest.mark.parametrize(
+    "requirements",
+    [
+        ["cffi>=2"],
+        ["cffi==2.*"],
+        ["cffi @ https://example.invalid/cffi.whl"],
+        ["cffi==2.1.1", "cffi==2.1.0"],
+        ["cffi==2.1.1; platform_release >= '24.0'"],
+        [],
+    ],
+)
+def test_native_runtime_requirements_reject_unpinned_or_ambiguous_inputs(requirements):
+    select = runpy.run_path(str(SCRIPTS / "runtime-wheels.py"))["arm_requirements"]
+    with pytest.raises(ValueError):
+        select(requirements)
+
+
+@pytest.mark.parametrize("case", ["matched", "changed", "unknown", "empty"])
+def test_native_runtime_wheels_require_frozen_lock_hash(tmp_path, case):
+    import hashlib
+
+    verify = runpy.run_path(str(SCRIPTS / "runtime-wheels.py"))["verify_wheels"]
+    filename = "native-1.0-cp312-cp312-macosx_11_0_arm64.whl"
+    payload = b"native dependency wheel fixture"
+    digest = "sha256:" + hashlib.sha256(payload).hexdigest()
+    lock = {
+        "package": [
+            {
+                "wheels": [
+                    {"url": f"https://pypi-proxy.cloud.databricks.com/{filename}", "hash": digest}
+                ]
+            }
+        ]
+    }
+    if case != "empty":
+        path = tmp_path / ("unknown.whl" if case == "unknown" else filename)
+        path.write_bytes(payload + b"changed" if case == "changed" else payload)
+    if case == "matched":
+        assert verify(tmp_path, lock) == {filename: digest}
+    else:
+        with pytest.raises(ValueError):
+            verify(tmp_path, lock)

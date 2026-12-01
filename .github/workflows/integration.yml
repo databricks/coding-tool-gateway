@@ -8,12 +8,17 @@ on:
         type: choice
         options: [both, server-review]
         default: both
+      runner_arch:
+        description: Native application architectures to verify
+        type: choice
+        options: [both, apple-silicon, intel]
+        default: both
 
 permissions:
   contents: read
 
 concurrency:
-  group: cowork-smart-routing-macos-${{ github.ref }}
+  group: cowork-smart-routing-macos-${{ github.ref }}-${{ inputs.runner_arch || 'both' }}
   cancel-in-progress: false
 
 jobs:
@@ -42,6 +47,29 @@ jobs:
           path: ${{ runner.temp }}/ug-wheel/*-py3-none-any.whl
           if-no-files-found: error
           retention-days: 3
+      - name: Download locked ARM runtime through internal package proxy
+        if: ${{ inputs.runner_arch != 'intel' }}
+        env:
+          PIP_INDEX_URL: https://pypi-proxy.cloud.databricks.com/simple
+          PIP_EXTRA_INDEX_URL: ''
+          UV_DEFAULT_INDEX: https://pypi-proxy.cloud.databricks.com/simple
+        run: |
+          python -m pip install --disable-pip-version-check 'uv==0.13.5' 'packaging==26.3'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv export --frozen --no-dev --no-emit-project --no-hashes --no-annotate --no-header -o "$env:RUNNER_TEMP/runtime-all.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/cowork-inference/macos/runtime-wheels.py select --requirements "$env:RUNNER_TEMP/runtime-all.txt" --output "$env:RUNNER_TEMP/macos-arm-wheels/requirements.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip download --disable-pip-version-check --only-binary=:all: --no-deps --platform macosx_15_0_arm64 --implementation cp --abi cp312 --python-version 3.12.10 --dest "$env:RUNNER_TEMP/macos-arm-wheels" -r "$env:RUNNER_TEMP/macos-arm-wheels/requirements.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/cowork-inference/macos/runtime-wheels.py verify --directory "$env:RUNNER_TEMP/macos-arm-wheels" --lock uv.lock
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ inputs.runner_arch != 'intel' }}
+        with:
+          name: macos-arm-runtime-wheels
+          path: ${{ runner.temp }}/macos-arm-wheels/
+          if-no-files-found: error
+          retention-days: 3
 
   native-routing:
     name: Native macOS Cowork routing · ${{ matrix.runner }} · ${{ matrix.display_mode }}
@@ -50,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15-intel, macos-15]
+        runner: ${{ inputs.runner_arch == 'apple-silicon' && fromJSON('["macos-15"]') || inputs.runner_arch == 'intel' && fromJSON('["macos-15-intel"]') || fromJSON('["macos-15-intel", "macos-15"]') }}
         display_mode: ${{ inputs.display_modes == 'server-review' && fromJSON('["server-review"]') || fromJSON('["default", "server-review"]') }}
     timeout-minutes: 50
     env:
@@ -71,7 +99,7 @@ jobs:
         id: python
         with:
           python-version: '3.12.10'
-          architecture: x64
+          architecture: ${{ matrix.runner == 'macos-15' && 'arm64' || 'x64' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.19.0
@@ -92,7 +120,7 @@ jobs:
           key: claude-desktop-macos-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}
       - name: Inspect native display interfaces without modifying Desktop
         run: python scripts/cowork-inference/macos/inspect-display-protocol.py
-      # Setup helpers reuse the verified x64 caches under Rosetta; Desktop runs in its asserted native architecture.
+      # Registration CLI reuses the verified x64 cache under Rosetta; Python and Desktop run natively.
       - name: Restore trusted pinned CLI
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -100,11 +128,23 @@ jobs:
           key: cowork-claude-${{ runner.os }}-X64-node-22.19.0-2.1.290
           fail-on-cache-miss: true
       - name: Restore exact lockfile runtime
+        if: ${{ matrix.runner == 'macos-15-intel' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/macos-desktop-runtime
           key: cowork-runtime-${{ runner.os }}-X64-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
           fail-on-cache-miss: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: ${{ matrix.runner == 'macos-15' }}
+        with:
+          name: macos-arm-runtime-wheels
+          path: ${{ runner.temp }}/macos-arm-wheels
+      - name: Install native ARM runtime without downloads
+        if: ${{ matrix.runner == 'macos-15' }}
+        run: |
+          runtime="$RUNNER_TEMP/macos-desktop-runtime"
+          python -m venv "$runtime"
+          "$runtime/bin/python" -m pip install --disable-pip-version-check --no-index --find-links "$RUNNER_TEMP/macos-arm-wheels" -r "$RUNNER_TEMP/macos-arm-wheels/requirements.txt"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: macos-ug-wheel
