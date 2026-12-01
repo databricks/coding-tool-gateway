@@ -1,5 +1,14 @@
 # Integration tests
 
+Cowork native stream display has component coverage for independent child labels,
+permission-review guards, denied calls, failed selections and unchanged assignments.
+The macOS probe requires each recorded model and full reason in a native activity
+label, ignoring trailing punctuation that Desktop removes. This is additional to
+strict child-model, hidden-file and disabled-control assertions. Native display
+validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
+[run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
+Windows and Apple Silicon validation of this new native-module path remain pending.
+
 The Windows Cowork hosted-model lane also runs `test-task.ps1 -Capability routing`
 and its `-RoutingDisabled` control, with Sonnet 4.6 selected through the native picker
 as the parent for both tasks. The picker scrolls offscreen model options into view

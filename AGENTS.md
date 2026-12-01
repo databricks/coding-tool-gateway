@@ -420,7 +420,10 @@ managed and user-downloaded home-level skills, connector guidance, and hooks. It
 no MCP declarations; reconfigure removes legacy plugin MCP files.
 `ug cowork-smart-routing on|off|status` controls a per-workspace, default-off
 `cowork_smart_routing_enabled` preference. Enabled user plugins include model-specific
-Claude agents, routing config with no bearer token, and SessionStart/PreToolUse hooks.
+Claude agents, routing config with no bearer token, SessionStart validation, and a native
+stream/spawn module. The module labels recorded activity with selected model, task and
+reason; it preserves reviewed arguments when native review settings prevent rewriting.
+The Python PreToolUse entry point remains compatible with previously installed plugins.
 They use the same validated Desktop profile inventory and preserve specialized/resumed agents.
 Hook failures retain normal delegation; hooks check the saved preference before making requests.
 Routing-only users need no skills or connectors. This control does not enable CLI routing or MDM.
