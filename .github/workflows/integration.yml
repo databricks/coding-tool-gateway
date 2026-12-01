@@ -1531,9 +1531,15 @@ jobs:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - *budget-setup-done
       - id: plan
+        shell: bash
         env:
           RUN: ${{ (inputs.ug_version == '' || inputs.ug_version == 'checkout') && (inputs.claude_version == '' || inputs.claude_version == '2.1.290') && (inputs.codex_version == '' || inputs.codex_version == '0.156.0') && inputs.dependency == '' }}
-        run: echo "run=$RUN" >> "$GITHUB_OUTPUT"
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
       - *budget-check
 
   # Creates a user and writes /etc and /usr/local, which hosted runners (ephemeral, passwordless
@@ -1574,6 +1580,10 @@ jobs:
           UG_INSTALL_SPEC: ${{ github.workspace }}
           UG_MDM_E2E_ARTIFACTS: ${{ runner.temp }}/mdm-provision
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
           uv run --no-project --python 3.12 --default-index "$PACKAGE_INDEX" --with pytest==9.1.1 \
             pytest -c tests/e2e_mdm/pytest.ini --confcutdir=tests/e2e_mdm --rootdir=. tests/e2e_mdm -v \
             --junitxml="$UG_MDM_E2E_ARTIFACTS/junit.xml"
