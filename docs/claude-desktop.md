@@ -372,6 +372,11 @@ so layout and truncation follow Desktop's rendering.
 
 The plugin uses native stream and spawn extensions. When native permission-review
 settings prevent changing streamed labels, routing continues with the original label.
+If the native tool call still carries that original label, UG also emits a native SDK
+plugin notice with the selected model and reason. Notice rendering depends on the
+Desktop version; SDK 2.1.331 emission is verified, while Desktop 7.37095.0 rendering
+remains under investigation. Spawn receipts record the rewrite guard, selection phase,
+produced label and notice request so those paths can be distinguished.
 Server-side auto review and disabled local fallback checks preserve reviewed arguments.
 No permission decision is overridden. After updating UG, quit Desktop and run
 `ug cowork-smart-routing on` again to regenerate and refresh the plugin, then reopen it.

@@ -1,6 +1,7 @@
 # Integration tests
 
 Cowork native stream display has component coverage for independent child labels,
+native SDK notice fallback for unchanged labels or unavailable streamed tool inputs,
 permission-review guards, denied calls, failed selections and unchanged assignments.
 The macOS probe requires each recorded model and full reason in a native activity
 label, ignoring trailing punctuation that Desktop removes. This is additional to
