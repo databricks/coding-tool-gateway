@@ -4438,28 +4438,34 @@ def test_staging_cowork_onboards_each_leg_without_repeating_inference():
 def test_unit_timing_audit_detects_materially_stale_weights():
     from scripts.unit_test_times import stale_file_weights
 
-    recorded = {"tests/test_stale.py": [0.01, 90], "tests/test_normal.py": [5.0, 50]}
+    recorded = {
+        "tests/test_stale.py": [0.01, 90],
+        "tests/test_normal.py": [5.0, 50],
+        "tests/test_small_change.py": [1.0, 20],
+    }
     measured = {
         "tests/test_stale.py": [50.39, 135],
-        "tests/test_normal.py": [12.0, 50],
-        "tests/test_new.py": [12.0, 20],
+        "tests/test_normal.py": [50.0, 50],
+        "tests/test_small_change.py": [2.0, 22],
+        "tests/test_new.py": [40.0, 40],
     }
-    assert stale_file_weights(recorded, measured) == {
-        "tests/test_new.py": (1.0, 12.0),
-        "tests/test_stale.py": (0.01, 50.39),
-    }
+    assert stale_file_weights(recorded, measured) == {"tests/test_stale.py": (90, 135)}
 
 
 def test_unit_test_times_rejects_materially_stale_weights(tmp_path):
     from tests import shard
 
-    first = Path(shard.test_files()[0])
-    cases = [(f"tests.{first.stem}", "test_slow", 50.39)]
+    files = shard.test_files()
+    first = Path(files[0])
+    count = (
+        max(shard.load_times(system)["files"][files[0]][1] for system in ("Linux", "Windows")) + 11
+    )
+    cases = [(f"tests.{first.stem}", f"test_{i}", 0.1) for i in range(count)]
     for system in ("Linux", "Windows"):
         _write_unit_shard_artifact(
-            tmp_path / "shards", system, first_file_cases=cases, first_file_collected=1
+            tmp_path / "shards", system, first_file_cases=cases, first_file_collected=count
         )
     result, output = _audit_unit_shards(tmp_path)
     assert result.returncode != 0
-    assert f"{first}: recorded" in result.stderr
+    assert f"{files[0]}: recorded" in result.stderr
     assert output.is_file()
