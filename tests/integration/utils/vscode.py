@@ -343,22 +343,30 @@ class VSCode:
             lambda: not self.screen()["welcome"], STEP_TIMEOUT_S, "the Welcome editor closed"
         )
 
-    def pick_model(self, label: str, *, select: bool = True) -> None:
+    def pick_model(self, label: str, *, select: bool = True, from_picker: bool = False) -> None:
         """Choose ``label`` in Copilot Chat's model picker, trusting the folder and adding the
         model providers on the way when the picker asks for it.
 
         With ``select=False`` the model must already be the chat's model once the providers are
-        added; reaching the model list fails."""
+        added; reaching the model list fails.
+
+        ``from_picker`` ignores the model ug's extension put in the chat and picks the row from
+        the picker. A Copilot session drops that model's id when a prompt is sent and asks for a
+        GitHub sign-in, until the extension swaps in the session's own copy, which the session
+        lists some seconds later; the picker lists only that copy, so a row in it is the proof
+        the session has it. The row may take as long as that listing."""
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
         # Each action extends the step, up to a cap for a screen that never settles.
         cap = time.monotonic() + 3 * STEP_TIMEOUT_S
         deadline = time.monotonic() + STEP_TIMEOUT_S
         last, acted, picked_since = None, 0.0, None
+        chosen = not from_picker
         while time.monotonic() < deadline:
             screen = self.screen()
             if (
-                screen["modelButton"] == f"Models, {label}"
+                chosen
+                and screen["modelButton"] == f"Models, {label}"
                 and screen["picker"] is None
                 and not screen["modelsEditor"]
                 and not screen["copilotChatOffNotice"]
@@ -398,7 +406,12 @@ class VSCode:
             # screen read and a click. A closed picker is a screen of its own: open it once, and
             # again only if it is still closed after it had time to open.
             if state == "picker: no match" and time.monotonic() - acted >= SETTLE_S:
-                raise AssertionError(f"The model picker lists no {label}")
+                if chosen:
+                    raise AssertionError(f"The model picker lists no {label}")
+                # The session hasn't listed its copy yet: close the picker and search again later.
+                self._act("model picker: Escape", lambda: self.page.keyboard.press("Escape"))
+                last = None
+                continue
             if state == last and (state != "picker closed" or time.monotonic() - acted < SETTLE_S):
                 time.sleep(POLL_S)
                 continue
@@ -408,6 +421,7 @@ class VSCode:
                 continue
             try:
                 self._picker_action(state, screen, label)
+                chosen = chosen or state == "picker: row shown"
             except PlaywrightTimeoutError:
                 if self._picker_state(self.screen(), label) == state:
                     raise
