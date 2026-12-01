@@ -217,6 +217,7 @@ def append_cowork_display(payload: dict[str, Any]) -> None:
         "stream_label_produced",
         "native_call_has_label",
         "native_notice_requested",
+        "native_notice_recorded",
         "spawn_observed",
         "native_launch_reported",
         "tool_denied",

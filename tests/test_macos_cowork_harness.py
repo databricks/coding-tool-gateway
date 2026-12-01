@@ -1305,7 +1305,7 @@ def test_desktop_pat_profile_is_minted_on_disk_and_revoked(monkeypatch, tmp_path
     assert not state.exists()
 
 
-@pytest.mark.parametrize("change", [None, "model", "reason", "missing"])
+@pytest.mark.parametrize("change", [None, "model", "reason", "missing", "help-only"])
 def test_native_routing_display_matches_full_decision_despite_trimmed_punctuation(
     tasks, tmp_path, change
 ):
@@ -1323,6 +1323,8 @@ def test_native_routing_display_matches_full_decision_despite_trimmed_punctuatio
     if change == "reason":
         label = label.replace("clear target and limited scope", "different scope")
     rows = [] if change == "missing" else [["AXButton", label, "", "", "", "1", "0"]]
+    if change == "help-only":
+        rows = [["AXButton", "", "", "", label, "1", "0"]]
     (tmp_path / "response-ui.json").write_text(json.dumps(rows))
     desktop = SimpleNamespace(EVIDENCE=tmp_path)
     result = {"routingDecisions": [decision]}

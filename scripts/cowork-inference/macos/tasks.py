@@ -516,7 +516,7 @@ def assert_routing_display(desktop, result):
         for path in snapshots
         if path.exists()
         for row in json.loads(path.read_text())
-        for field in row[1:5]
+        for field in row[1:4]
     ]
     for decision in result["routingDecisions"]:
         model = decision["selected_model"]

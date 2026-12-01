@@ -14,10 +14,10 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
     const receipts: any[] = [];
     const notices: string[] = [];
     const traces: any[] = [];
-    on('ui.log', ($, e) => {
-      notices.push(e.text);
-      if (mode === 'notice-unavailable') throw new Error('Native notice unavailable');
-      return {value: undefined};
+    on('session.append', ($, e, next) => {
+      notices.push(e.message.content[0].text);
+      if (mode === 'notice-unavailable') return {deny: 'Native notice unavailable'};
+      return next(e);
     });
     on('env.get', ($, e) => ({value: (mode === 'server-review' && e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER')
       || (mode === 'fallback-off' && e.name === 'DISABLE_TELEMETRY') ? '1' : undefined}));
@@ -90,6 +90,7 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
     if (mode !== 'unavailable') {
       expect(traces.map(t => t.tool_use_id)).toEqual(['one', 'two']);
       expect(traces[0].display.native_notice_requested).toBe(needsNotice);
+      expect(traces[0].display.native_notice_recorded).toBe(needsNotice && mode !== 'notice-unavailable');
       expect(traces[0].display.spawn_observed).toBe(!['denied', 'host-no-spawn'].includes(mode));
       expect(traces[0].display.tool_denied).toBe(mode === 'denied');
       expect(traces.every(t => t.tool_input === undefined)).toBe(true);

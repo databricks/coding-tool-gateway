@@ -2,6 +2,12 @@ name: Cowork Smart Routing macOS native verification
 
 on:
   workflow_dispatch:
+    inputs:
+      display_modes:
+        description: Native display paths to verify
+        type: choice
+        options: [both, server-review]
+        default: both
 
 permissions:
   contents: read
@@ -44,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        display_mode: [default, server-review]
+        display_mode: ${{ inputs.display_modes == 'server-review' && fromJSON('["server-review"]') || fromJSON('["default", "server-review"]') }}
     timeout-minutes: 50
     env:
       CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/Claude-8175c354eda704cea00fdeddfa69cea329dd321a.zip
