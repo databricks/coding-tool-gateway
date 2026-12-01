@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from tests.integration.utils.model_discovery import claude_desktop_model_id
 from ucode.smart_routing import claude_routing, routing
 
 
@@ -31,31 +32,69 @@ def test_claude_discovery_model_id(model, expected):
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
-        ("system.ai.gpt-5", "anthropic-aigw-115121115116101109.097105.103112116045053"),
+        ("system.ai.gpt-5", "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"),
+        (
+            "system.ai.gpt-5[1m]",
+            "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
+        ),
+        (
+            "system.ai.gpt-5[200k]",
+            "anthropic-aigw-115121115116101109.097105.103112116045053[200k]",
+        ),
+        (
+            "system.ai.gpt-oss-120b",
+            "anthropic-aigw-115121115116101109.097105.103112116045111115115045049050048098",
+        ),
+        ("system.ai.claude-sonnet-5", "system.ai.claude-sonnet-5"),
+        ("system.ai.claude-opus-5[1m]", "system.ai.claude-opus-5[1m]"),
+        ("main.models.claude_haiku", "main.models.claude_haiku"),
+        ("us.anthropic.claude-sonnet-4-5-v1:0", "us.anthropic.claude-sonnet-4-5-v1:0"),
         (
             "main.models.custom_39887",
             "anthropic-aigw-109097105110.109111100101108115.099117115116111109095051057056056055",
+        ),
+        (
+            "main.models.custom[1m]",
+            "anthropic-aigw-109097105110.109111100101108115.099117115116111109091049109093",
+        ),
+        (
+            "claude.models.gpt-5",
+            "anthropic-aigw-099108097117100101.109111100101108115.103112116045053",
         ),
     ],
 )
 def test_desktop_model_id_matches_backend_wire_format(model, expected):
     assert routing.claude_desktop_model_id(model) == expected
+    assert claude_desktop_model_id(model) == expected
 
 
 @pytest.mark.parametrize(
-    "model",
+    ("model", "expected_model"),
     [
-        "system.ai.gpt-5",
-        "gpt-5",
-        "us.anthropic.claude-sonnet-4-5-v1:0",
-        "gpt_catalog.模型.claude[1m]",
+        ("system.ai.gpt-5", "system.ai.gpt-5[1m]"),
+        ("gpt-5", "gpt-5[1m]"),
+        ("us.anthropic.claude-sonnet-4-5-v1:0", "us.anthropic.claude-sonnet-4-5-v1:0"),
+        ("gpt_catalog.模型.claude[1m]", "gpt_catalog.模型.claude[1m]"),
     ],
 )
-def test_desktop_model_id_encodes_canonical_legacy_and_numeric_ids_once(model):
+def test_desktop_model_id_encodes_canonical_legacy_and_numeric_ids_once(model, expected_model):
     alias = routing.claude_desktop_model_id(model)
     assert routing.claude_desktop_model_id(routing.claude_discovery_model_id(model)) == alias
     assert routing.claude_desktop_model_id(alias) == alias
-    assert routing.unwrap_anthropic_gateway_model(alias) == model
+    assert routing.unwrap_anthropic_gateway_model(alias) == expected_model
+
+
+@pytest.mark.parametrize("suffix", ["[1m]", "[200k]"])
+def test_desktop_numeric_context_hint_stays_outside_custom_target(suffix):
+    alias = "anthropic-aigw-109097105110.109111100101108115.099117115116111109"
+    assert routing.claude_desktop_model_id(alias + suffix) == alias + suffix
+
+
+def test_desktop_normalizes_previously_encoded_gpt_hint():
+    alias = "anthropic-aigw-115121115116101109.097105.103112116045053091049109093"
+    assert routing.claude_desktop_model_id(alias) == (
+        "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"
+    )
 
 
 @pytest.mark.parametrize("gateway_hash", ["c442a48", "bf79c578", "BF79C578"])

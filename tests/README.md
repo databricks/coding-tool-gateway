@@ -1237,13 +1237,18 @@ agents; component checks cover both single-agent and selected-agent configure pa
 
 Model-source component tests cover Desktop-safe numeric aliases for GPT, OSS, and custom
 services across fixed inventories, static allowlists, schemas, and providers on simulated
-macOS, Windows, and Linux. Canonical, legacy, and numeric catalog inputs produce the same
-locally encoded IDs without negotiation. Static lists cannot gain models outside the allowlist. The backend decoder must
+macOS, Windows, and Linux. Claude names and existing context hints remain recognizable.
+The shared GPT rule adds an outer `[1m]` before numeric encoding, excluding GPT-OSS;
+literal custom-service suffixes retain their routing identity. Frozen wire vectors and generated
+profile checks cover these behaviors and label preservation after hint inference.
+Canonical, legacy, and numeric catalog inputs produce the same Desktop IDs without negotiation.
+Static lists cannot gain models outside the allowlist. The backend decoder must
 be deployed before the updated client. Tests preserve
 ordering, duplicates, labels, input lists, and disabled live discovery. CLI custom-location
 and MDM policy checks require the same local encoding and complete selected inventory. Shared decoder tests
 pin the backend's dotted numeric wire format and reject malformed byte groups and invalid
-UTF-8. These checks do not establish native inference or prove which model backs a service.
+UTF-8. These checks do not establish native inference, native context-window recognition,
+or prove which model backs a service.
 `test_cowork_session_evidence.py` also rejects missing or mismatched response model IDs for
 explicit-model native file/skill tasks, including successful tasks that silently used Claude.
 It recognizes the provider's dotted numeric versions, such as `glm-5.3-flash`, while rejecting

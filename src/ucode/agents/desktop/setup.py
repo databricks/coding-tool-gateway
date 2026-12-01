@@ -227,7 +227,9 @@ def resolve_gateway_profile(
         unwrap_anthropic_gateway_model(model): label
         for model, label in catalog.model_id_to_display_name.items()
     }
+    canonical_names = [unwrap_anthropic_gateway_model(model) for model in model_ids]
     model_ids = [claude_desktop_model_id(model) for model in model_ids]
+    entity_names = dict(zip(model_ids, canonical_names, strict=True))
     # Desktop resolves effort levels from its own catalog, keyed by Anthropic model IDs, and
     # doesn't recognize gateway routing IDs. Taken from the ID, not the label, which can fall
     # back to the full ID when labels collide. A provider lists only its External Models
@@ -241,8 +243,7 @@ def resolve_gateway_profile(
 
     display_names = {}
     custom_service_ids = set()
-    for model_id in model_ids:
-        entity_name = unwrap_anthropic_gateway_model(model_id)
+    for model_id, entity_name in entity_names.items():
         if (
             not provider
             and is_valid_catalog_schema_name(entity_name)
@@ -257,7 +258,7 @@ def resolve_gateway_profile(
         display_names[model_id] = label
     label_counts = Counter(display_names.values())
     display_names = {
-        model_id: unwrap_anthropic_gateway_model(model_id)
+        model_id: entity_names[model_id]
         if label_counts[label] > 1 and model_id not in custom_service_ids
         else label
         for model_id, label in display_names.items()

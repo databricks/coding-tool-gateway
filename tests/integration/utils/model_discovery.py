@@ -31,10 +31,25 @@ def claude_desktop_model_id(model_id: str) -> str:
         original = match.group("model")
         assert claude_discovery_model_id(original) == model_id, model_id
         model_id = original
+    name = re.split(r"\.(?!\d)", model_id)[-1].lower().removeprefix("databricks-")
+    if name.startswith(("claude-", "claude_")):
+        return model_id
+    gpt = r"(?:system\.ai\.)?(?:databricks-)?gpt-\d[a-z0-9.-]*"
+    if re.fullmatch(gpt, model_id):
+        model_id += "[1m]"
+    hint = re.search(r"\[(?:1m|200k)\]$", model_id)
+    suffix = ""
+    if hint and (
+        model_id.startswith("system.ai.")
+        or len(model_id.split(".")) < 3
+        or re.fullmatch(gpt, model_id[: hint.start()])
+    ):
+        suffix = hint.group()
+        model_id = model_id[: hint.start()]
     encoded = "".join(
         "." if byte == ord(".") else f"{byte:03d}" for byte in model_id.encode("utf-8")
     )
-    return f"anthropic-aigw-{encoded}"
+    return f"anthropic-aigw-{encoded}{suffix}"
 
 
 def claude_model_in_picker(screen: str, model_id: str, display_name: str | None) -> bool:

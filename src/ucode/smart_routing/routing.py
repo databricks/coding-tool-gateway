@@ -28,6 +28,7 @@ from typing import Any
 from ucode import metrics
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
 from ucode.smart_routing.rationale import format_rationale
+from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
 from ucode.ug_headers import parse_header_line, ug_headers
 from ucode.workspace import workspace_headers
@@ -209,10 +210,32 @@ def claude_discovery_model_id(model_id: str) -> str:
 
 
 def claude_desktop_model_id(model_id: str) -> str:
-    """Hide vendor names throughout Desktop routing IDs, including UC namespaces."""
-    parts = unwrap_anthropic_gateway_model(model_id).split(".")
-    encoded_parts = ("".join(f"{byte:03d}" for byte in part.encode("utf-8")) for part in parts)
-    return "anthropic-aigw-" + ".".join(encoded_parts)
+    """Preserve Claude names and context hints while hiding non-Claude vendor names."""
+    from ucode.databricks import maybe_add_gpt_1m_suffix
+
+    original = unwrap_anthropic_gateway_model(model_id)
+    name = unqualified_model_name(original).lower().removeprefix("databricks-")
+    if name.startswith(("claude-", "claude_")):
+        return original
+
+    model = maybe_add_gpt_1m_suffix(original)
+    hint = re.search(r"\[(?:1m|200k)\]$", model)
+    suffix = ""
+    if hint:
+        target = model[: hint.start()]
+        numeric_alias = _ANTHROPIC_AIGW_DESKTOP_MODEL_RE.fullmatch(model_id)
+        has_context_hint = (
+            model.startswith("system.ai.")
+            or len(target.split(".")) < 3
+            or maybe_add_gpt_1m_suffix(target) != target
+            or (numeric_alias is not None and numeric_alias.group(2) is not None)
+        )
+        if has_context_hint:
+            model, suffix = target, hint.group()
+    encoded_parts = (
+        "".join(f"{byte:03d}" for byte in part.encode("utf-8")) for part in model.split(".")
+    )
+    return "anthropic-aigw-" + ".".join(encoded_parts) + suffix
 
 
 def unwrap_anthropic_gateway_model(model: str) -> str:

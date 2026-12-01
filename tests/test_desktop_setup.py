@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
+from tests.integration.utils.model_discovery import claude_desktop_model_id as desktop_alias
 from ucode import cli
 from ucode import state as state_store
 from ucode.agents.desktop import claude as claude_desktop
@@ -71,7 +72,7 @@ def configured_profile(directory):
     return json.loads((directory / f"{metadata['appliedId']}.json").read_text())
 
 
-def desktop_alias(model):
+def numeric_alias(model):
     return "anthropic-aigw-" + ".".join(
         "".join(f"{byte:03d}" for byte in part.encode("utf-8")) for part in model.split(".")
     )
@@ -81,7 +82,7 @@ def desktop_alias(model):
 @pytest.mark.parametrize("source", ["discovery", "static", "schema", "provider"])
 def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, source, wire_format):
     models = ["system.ai.gpt-5", "system.ai.glm-5-2", "gpt_catalog.models.claude-sonnet-1"]
-    aliases = [desktop_alias(model) for model in models]
+    aliases = [numeric_alias(model) for model in models]
     wire_ids = {
         "canonical": models,
         "legacy": [
@@ -108,7 +109,7 @@ def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, so
     desktop_setup.configure_claude_desktop(state)
 
     profile = configured_profile(desktop)
-    expected = aliases[:2] if source == "static" else aliases
+    expected = [desktop_alias(model) for model in (models[:2] if source == "static" else models)]
     assert [model["name"] for model in profile["inferenceModels"]] == expected
     assert profile["modelDiscoveryEnabled"] is False
     assert all("alias_version" not in call for call in calls)
@@ -144,6 +145,37 @@ def test_encoded_catalog_ids_are_not_used_as_display_labels(desktop, monkeypatch
     assert configured_profile(desktop)["inferenceModels"] == [
         {"name": desktop_alias(entity), "labelOverride": "GPT 5"}
     ]
+
+
+@pytest.mark.parametrize("source", ["static", "discovery"])
+def test_desktop_keeps_claude_metadata_names_and_gpt_context_hints(desktop, monkeypatch, source):
+    models = [
+        "system.ai.claude-sonnet-5[1m]",
+        "system.ai.gpt-5",
+        "system.ai.gpt-oss-120b",
+        "system.ai.claude-haiku-4-5",
+    ]
+    monkeypatch.setattr(
+        desktop_setup,
+        "list_anthropic_model_catalog",
+        lambda *args, **kwargs: AnthropicModelCatalog(
+            models, {"system.ai.gpt-5": "GPT configured label"}
+        ),
+    )
+    state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
+    if source == "static":
+        state["claude_static_models"] = models
+
+    desktop_setup.configure_claude_desktop(state)
+
+    inventory = configured_profile(desktop)["inferenceModels"]
+    assert [model["name"] for model in inventory] == [
+        "system.ai.claude-sonnet-5[1m]",
+        "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
+        "anthropic-aigw-115121115116101109.097105.103112116045111115115045049050048098",
+        "system.ai.claude-haiku-4-5",
+    ]
+    assert inventory[1]["labelOverride"] == "GPT configured label"
 
 
 def test_configure_uses_claude_catalog_and_absolute_helper(desktop, tmp_path, capsys):
@@ -413,7 +445,7 @@ def test_reconfigure_repairs_otel_helper_execute_permission(desktop):
 
 
 @pytest.mark.parametrize("source", ["discovery", "static"])
-def test_configure_encodes_all_models_and_preserves_order_and_duplicates(
+def test_configure_preserves_claude_names_and_model_order_and_duplicates(
     desktop, monkeypatch, source
 ):
     model_ids = [

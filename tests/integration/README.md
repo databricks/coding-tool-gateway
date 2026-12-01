@@ -125,8 +125,10 @@ and complete native child work without routing or an extra flag. The app-server 
 journey retains its known-old-client fallback without an interactive prompt.
 
 Desktop-safe numeric alias component coverage is described in `../README.md`. It retains
-a fixed Desktop inventory with live discovery disabled, locally encoding canonical or legacy IDs
-without an alias-version header. Native GPT/OSS inference and parent/child
+a fixed Desktop inventory with live discovery disabled, preserving Claude names and locally
+encoding non-Claude canonical or legacy IDs without an alias-version header. GPT context hints
+remain outside the numeric payload; GPT-OSS gains no inferred `[1m]`. Native context-window
+recognition still needs validation. Native GPT/OSS inference and parent/child
 model correlation require the real Desktop runner checks; component passes do not establish them.
 Native file/skill evidence accepts dotted provider versions while rejecting other model identities.
 
@@ -1423,12 +1425,15 @@ user-authored skills. These checks substitute skill APIs and the native plugin C
 the integration suite does not validate native Cowork skill discovery or invocation.
 
 CUJ1 requires the complete static Desktop inventory, including its configured GPT routes,
-encoded as dotted numeric IDs. CUJ2 verifies provider target encoding and CUJ3 verifies
+with non-Claude models encoded as dotted numeric IDs and Claude names preserved.
+CUJ2 verifies provider target handling and CUJ3 verifies
 custom entity labels alongside the existing metadata/reader MCP registrations. The custom-service lifecycle
 exercises interactive location selection and reconfiguration.
 
-Model-source tests locally encode canonical and legacy IDs for GPT, OSS, Claude and custom
-services. Static allowlists preserve selection and never gain catalog models. Tests preserve
+Model-source tests locally encode non-Claude canonical and legacy IDs for GPT, OSS and custom
+services, while preserving Claude names. They check inferred GPT `[1m]` hints outside the
+payload and exact routing for literal custom-service suffixes.
+Static allowlists preserve selection and never gain catalog models. Tests preserve
 ordering, duplicates, labels, input lists and disabled live discovery. No new header or server
 advertisement is required; the backend dual-format decoder must deploy before the client.
 Component checks do not establish native inference or which model backs a service.

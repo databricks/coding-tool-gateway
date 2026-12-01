@@ -448,13 +448,20 @@ New native-module Windows and Apple Silicon validation remain pending.
 
 UG uses an admin's static model list when supplied. Otherwise it obtains the
 Anthropic-compatible gateway catalog, scoped to the same provider service or
-Unity Catalog location when applicable. UG encodes every selected model locally as
+Unity Catalog location when applicable. Claude model names stay recognizable so the native
+harness can infer model metadata and context limits. UG encodes non-Claude models locally as
 `anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`. Each UTF-8 byte becomes
 three decimal digits, with dots preserved between components. Provider targets can have a
 different number of components. No version or checksum field is added; the numeric pattern
 is reserved for aliases. This hides vendor names throughout the ID, including custom
 catalog/schema names. Canonical and legacy discovery IDs produce the same Desktop-safe ID.
 Static allowlists preserve their selected models, order and duplicates. Backend discovery and Claude Code's model list stay unchanged.
+
+Desktop reuses Claude Code's GPT context-hint rule before encoding: versioned GPT models
+gain `[1m]`, while GPT-OSS does not. The hint stays outside the numeric payload, for example
+`system.ai.gpt-5` becomes `anthropic-aigw-115121115116101109.097105.103112116045053[1m]`.
+`system.ai.claude-sonnet-5[1m]` stays unchanged. Literal bracket suffixes in custom service
+names remain part of the encoded target rather than becoming context hints.
 
 Deploy the backend's dual-format decoder before upgrading UG and reconfiguring Desktop.
 The existing coding-agent alias gate accepts both old and new IDs. No additional header or
@@ -655,9 +662,11 @@ orchestration; they do not prove GUI inference on every app version.
   Inheriting a particular Claude Code default needs further native evidence; UG
   does not guess a field or claim that list order selects the default.
 - Desktop rejects model IDs containing other vendors' names before inference. UG's numeric IDs
-  encode the entire original name while labels stay readable. Underlying services keep their
+  encode non-Claude names while labels and Claude names stay readable. Underlying services keep their
   names. Native OSS acceptance remains a rollout gate until the decoder reaches a workspace
   with working OSS routes.
+- Component checks verify context hints in generated profiles. Native Desktop context-window
+  recognition for the revised IDs still needs validation; successful inference alone does not prove it.
 - Custom OAuth/PAT profiles, Desktop parent-model routing, and native HTTP/OAuth connectors that
   bypass UG's MCP proxy are not implemented here. Native OTEL settings are generated, but native export and
   ingestion remain unverified; session auth limits are described above.
