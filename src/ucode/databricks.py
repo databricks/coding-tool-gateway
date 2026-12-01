@@ -2811,6 +2811,9 @@ def _get_model_services_page(
 # persisted: a long-lived process is not a thing here, and a new model appearing mid-command is not
 # worth a second walk. Failures are never cached, so a transient error still retries.
 _MODEL_SERVICES_CACHE: dict[str, list[ModelServiceEntry]] = {}
+# Workspaces whose memo holds an early-stopped walk: an ordinary caller reuses the
+# best-effort list, a `complete_only` caller must re-walk it instead of persisting it.
+_INCOMPLETE_MODEL_SERVICES: set[str] = set()
 # Workspaces whose memo came from the persisted launch cache, so discovery's hit label
 # says where the hit came from: `cache_hit` stays a real in-process walk's hit.
 _PRIMED_MODEL_SERVICES: set[str] = set()
@@ -2833,12 +2836,14 @@ def prime_model_services_cache(workspace: str, entries: list[ModelServiceEntry])
     if workspace not in _MODEL_SERVICES_CACHE:
         _MODEL_SERVICES_CACHE[workspace] = list(entries)
         _PRIMED_MODEL_SERVICES.add(workspace)
+        _INCOMPLETE_MODEL_SERVICES.discard(workspace)
 
 
 def clear_model_services_cache() -> None:
     """Forget cached model-service listings (used by tests, and after a workspace switch)."""
     _MODEL_SERVICES_CACHE.clear()
     _PRIMED_MODEL_SERVICES.clear()
+    _INCOMPLETE_MODEL_SERVICES.clear()
     _MODEL_PROVIDER_SERVICES_CACHE.clear()
     _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
     _RELAY_LOOKUP_FAILED_AT.clear()
@@ -2892,22 +2897,25 @@ def list_model_service_entries(
     requested schema's subset.
 
     A walk stopped early by an HTTP or network blip still returns what it collected
-    with reason None, so callers keep today's best-effort behavior; only the memo and
-    ``complete_only`` callers tell it apart. ``complete_only`` reports such a walk as
-    a failure (the partial entries come back with a reason), so callers that would
-    persist the listing never cache a truncated one.
+    with reason None, so callers keep today's best-effort behavior. Such a walk is
+    memoized like a complete one — later ordinary callers reuse the best-effort
+    list — but flagged, so a ``complete_only`` caller re-walks it rather than
+    persisting a truncated listing.
 
-    Successful default-schema results are memoized per workspace for the life of the process,
-    but only complete walks; pass ``use_cache=False`` to force a fresh walk. Other schemas
-    bypass that cache.
+    Successful default-schema results are memoized per workspace for the life of the
+    process; pass ``use_cache=False`` to force a fresh walk. Other schemas bypass
+    that cache.
     """
     parent = (
         f"schemas/{parent_schema}" if parent_schema is not None else _MODEL_SERVICE_PARENT_SCHEMA
     )
     use_cache = use_cache and parent == _MODEL_SERVICE_PARENT_SCHEMA
-    # A primed memo is disk-seeded, not walked: a complete_only caller re-walks it
-    # instead of trusting it, without depending on the caller clearing first.
-    if use_cache and not (complete_only and workspace in _PRIMED_MODEL_SERVICES):
+    # A memo an ordinary caller may reuse is not one a `complete_only` caller may
+    # persist: a disk-primed or early-stopped listing is re-walked instead.
+    if use_cache and not (
+        complete_only
+        and (workspace in _PRIMED_MODEL_SERVICES or workspace in _INCOMPLETE_MODEL_SERVICES)
+    ):
         cached = _MODEL_SERVICES_CACHE.get(workspace)
         if cached is not None:
             return list(cached), None
@@ -2950,14 +2958,21 @@ def list_model_service_entries(
         seen_tokens.add(page_token)
 
     listed = [entries[model_id] for model_id in sorted(entries)]
+    # With UG_LAUNCH_CACHE unset an early-stopped walk is still memoized, so later
+    # consumers keep today's best-effort reuse; the incompleteness flag keeps
+    # `complete_only` callers from persisting that partial listing.
+    if listed and use_cache:
+        # A real walk replaces the primed entry, so later hits report `cache_hit`.
+        _PRIMED_MODEL_SERVICES.discard(workspace)
+        _MODEL_SERVICES_CACHE[workspace] = list(listed)
+        if complete:
+            _INCOMPLETE_MODEL_SERVICES.discard(workspace)
+        else:
+            _INCOMPLETE_MODEL_SERVICES.add(workspace)
     if complete_only and not complete:
         # A caller that would persist the listing must not take a truncated walk.
         return listed, last_reason or "model-services listing stopped early"
     if listed:
-        if complete and use_cache:
-            # A real walk replaces the primed entry, so later hits report `cache_hit`.
-            _PRIMED_MODEL_SERVICES.discard(workspace)
-            _MODEL_SERVICES_CACHE[workspace] = list(listed)
         return listed, None
     return [], last_reason or "model-services listing returned no models"
 

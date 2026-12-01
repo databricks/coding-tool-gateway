@@ -7,11 +7,10 @@ from the last successful results under ``~/.ucode/launch-cache/`` and spawns a
 detached refresher for the next launch (the launch process execs the agent, so an
 in-process thread would die with it). `ug configure` never reads this cache.
 
-The entry identity and invalidation rules follow the persisted gateway-check
-record (#1389): workspace, profile, auth mode, custom OAuth, and ug version;
-configure and login always refresh; a failed refresh invalidates instead of
-serving. This cache extends that with the discovery listing and picker catalog,
-a credentials-file digest, a 24h max age, and the background refresher.
+Entries expire after 24h and are keyed by workspace, credentials and ug
+version; an external bearer is digested into that key, a bearer command never
+uses this cache, configure and login always refresh, and a failed refresh
+invalidates instead of serving.
 """
 
 from __future__ import annotations
@@ -53,7 +52,14 @@ REFRESH_LOCK_TIMEOUT_SECONDS = 30
 
 
 def launch_cache_enabled() -> bool:
-    return os.environ.get(ENV_VAR) == "1"
+    """True when this launch may use the cache: opted in, and no bearer command.
+
+    A ``DATABRICKS_BEARER_COMMAND`` mints its token per run, so its value can
+    change principals between two launches without any input the entry identity
+    digests — such a launch never reads or writes an entry."""
+    if os.environ.get(ENV_VAR) != "1":
+        return False
+    return not os.environ.get("DATABRICKS_BEARER_COMMAND", "").strip()
 
 
 def config_fingerprint() -> dict:
@@ -74,6 +80,17 @@ def config_fingerprint() -> dict:
     }
 
 
+def bearer_fingerprint() -> dict | None:
+    """Digest of an external bearer, so a different credential never reuses an entry.
+
+    A PAT workspace exports its token here before any identity is taken, and the
+    digest moves with the token like the credentials-file digest does."""
+    bearer = os.environ.get("DATABRICKS_BEARER", "").strip()
+    if not bearer:
+        return None
+    return {"sha256": hashlib.sha256(bearer.encode()).hexdigest()}
+
+
 def entry_identity(state: dict) -> dict:
     """The workspace and credentials a cache entry may serve."""
     return {
@@ -83,6 +100,7 @@ def entry_identity(state: dict) -> dict:
         "use_pat": bool(state.get("use_pat")),
         "custom_oauth": state.get("custom_oauth"),
         "config_fingerprint": config_fingerprint(),
+        "external_bearer": bearer_fingerprint(),
         "ug_version": ug_version(),
     }
 

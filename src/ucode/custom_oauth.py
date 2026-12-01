@@ -189,6 +189,11 @@ def ensure_custom_oauth_cli_token(
             run(login_args, timeout=CUSTOM_OAUTH_TIMEOUT_MS // 1000)
     finally:
         clear_databricks_token_cache()
+        # This login runs beside run_databricks_login's contract: a login always
+        # clears the launch cache, even when the profile file's bytes never change.
+        from ucode.launch_cache import clear_cache
+
+        clear_cache()
     return get_databricks_token(workspace, profile)
 
 

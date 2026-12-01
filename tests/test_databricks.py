@@ -18,6 +18,7 @@ import pytest
 
 import ucode.custom_oauth as custom_oauth_mod
 import ucode.databricks as db_mod
+import ucode.launch_cache as lc
 from tests.conftest import metric_observations
 from ucode import metrics
 from ucode.databricks import (
@@ -772,27 +773,38 @@ class TestDiscoverModelServices:
         assert db_mod.cached_model_service_entries(WS) is None
 
     @pytest.mark.parametrize("complete_only", [False, True], ids=["best-effort", "complete-only"])
-    def test_incomplete_walk_is_not_memoized(self, monkeypatch, complete_only):
+    def test_incomplete_walk_is_memoized_but_not_persisted(self, monkeypatch, complete_only):
         db_mod.clear_model_services_cache()
-        page = Mock(
-            side_effect=[
-                (
+        calls = {"n": 0}
+
+        def page(url, token):
+            calls["n"] += 1
+            if calls["n"] % 2:
+                return (
                     {
                         "model_services": [_model_service("system.ai.gpt-5")],
                         "next_page_token": "t2",
                     },
                     None,
-                ),
-                (None, "HTTP 503"),
-            ]
-        )
+                )
+            return None, "HTTP 503"
+
         monkeypatch.setattr(db_mod, "_get_model_services_page", page)
         entries, reason = db_mod.list_model_service_entries(
             WS, "token", complete_only=complete_only
         )
         assert [entry.id for entry in entries] == ["system.ai.gpt-5"]
         assert reason == ("HTTP 503" if complete_only else None)
-        assert db_mod.cached_model_service_entries(WS) is None
+        assert calls["n"] == 2
+        # The best-effort list is memoized for ordinary callers, like a complete walk.
+        assert [entry.id for entry in db_mod.cached_model_service_entries(WS)] == [
+            "system.ai.gpt-5"
+        ]
+        # A persistence caller re-walks the incomplete memo instead of trusting it.
+        entries, reason = db_mod.list_model_service_entries(WS, "token", complete_only=True)
+        assert reason == "HTTP 503"
+        assert [entry.id for entry in entries] == ["system.ai.gpt-5"]
+        assert calls["n"] == 4
 
 
 class TestModelServiceExists:
@@ -4233,9 +4245,18 @@ class TestGetDatabricksToken:
 
         monkeypatch.setattr(db_mod, "run", token_run)
 
+        # A primed launch-cache entry dies with the login even though the profile
+        # file's bytes never change: the login itself is the invalidation.
+        identity = lc.entry_identity(
+            {"workspace": WS, "custom_oauth": config, "profile": "custom-profile"}
+        )
+        lc.merge_entry(lc.cache_key(identity), identity, {})
+        assert lc.load_entry(lc.cache_key(identity), identity) is not None
+
         assert custom_oauth_mod.ensure_custom_oauth_cli_token(WS, config) == "fresh"
         assert len(login_calls) == 1
         assert len(token_calls) == 1
+        assert lc.load_entry(lc.cache_key(identity), identity) is None
 
         [(_, login_labels)] = metric_observations(
             metrics_recorder, metrics.DATABRICKS_LOGIN_DURATION_MS

@@ -64,6 +64,7 @@ def _identity(**overrides):
         "use_pat": False,
         "custom_oauth": None,
         "config_fingerprint": lc.config_fingerprint(),
+        "external_bearer": lc.bearer_fingerprint(),
         "ug_version": lc.ug_version(),
     }
     identity.update(overrides)
@@ -123,6 +124,19 @@ class TestKey:
             _key(custom_oauth={"client_id": "c"}),
         }
         assert len(keys) == 3
+
+    def test_external_bearer_rotates(self, monkeypatch):
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        none = _key()
+        monkeypatch.setenv("DATABRICKS_BEARER", "first")
+        first = _key()
+        monkeypatch.setenv("DATABRICKS_BEARER", "second")
+        assert len({none, first, _key()}) == 3
+
+    def test_bearer_command_disables_the_cache(self, monkeypatch):
+        assert lc.launch_cache_enabled()
+        monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "cat /var/run/secrets/token")
+        assert not lc.launch_cache_enabled()
 
 
 class TestEntry:
@@ -440,6 +454,10 @@ class TestLaunchJourney:
             cli_mod.launch_agent.assert_called_once()
 
         # The next launch starts Claude from the cache: no lookup requests at all.
+        # Clear both process memos first — otherwise a broken disk priming would
+        # still pass on the memos the cold launch left behind.
+        db_mod.clear_model_services_cache()
+        db_mod.clear_gateway_probe_cache()
         warm: list[str] = []
         self._journey_http(monkeypatch, warm)
         with _launch(state):
