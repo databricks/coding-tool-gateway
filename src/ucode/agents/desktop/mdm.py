@@ -308,7 +308,7 @@ def require_dedicated_workspace(workspace: str) -> None:
         raise RuntimeError("Desktop MDM currently requires a dedicated workspace hostname.")
 
 
-def configure(workspace: str, profile: str | None, *, managed_config: dict | None = None) -> None:
+def configure(workspace: str, profile: str | None) -> None:
     validate_mdm_execution()
     if managed_files.managed_settings_skipped():
         raise RuntimeError(
@@ -323,14 +323,10 @@ def configure(workspace: str, profile: str | None, *, managed_config: dict | Non
         return
     runtime = _runtime()
     token = databricks.get_databricks_token(workspace, profile)
-    managed = managed_config
-    if managed is None:
-        fetched = get_managed_config(workspace, token)
-        if fetched.reason and "feature_disabled" not in fetched.reason.lower():
-            raise RuntimeError(f"Could not read workspace configuration: {fetched.reason}")
-        managed = (
-            normalize_managed_config(fetched.manifest) if fetched.manifest is not None else None
-        )
+    fetched = get_managed_config(workspace, token)
+    if fetched.reason and "feature_disabled" not in fetched.reason.lower():
+        raise RuntimeError(f"Could not read workspace configuration: {fetched.reason}")
+    managed = normalize_managed_config(fetched.manifest) if fetched.manifest is not None else None
     enabled_tools = managed_enabled_tools(managed or {})
     if enabled_tools and "claude" not in enabled_tools:
         raise RuntimeError("The workspace configuration does not enable Claude.")

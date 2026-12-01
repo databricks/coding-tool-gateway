@@ -9,8 +9,6 @@ They must be owned by Administrators, SYSTEM, or TrustedInstaller, readable/exec
 by device users, and writable only by administrators. Links and reparse-point output
 paths are rejected. UG validates existing installations; it does not install shared runtimes.
 
-Workspace-managed configuration is optional, as on macOS. Without it, UG discovers
-accessible Claude models and configures inference without managed connectors or tracing.
 An explicit enabled-agent list excluding Claude, a configuration fetch error, or a failed
 publication skips Desktop with a warning; as on macOS, configure continues and exits normally.
 Dedicated workspace hostnames and normal Databricks OAuth are required; PAT/custom OAuth
@@ -45,15 +43,6 @@ removes recorded values, helpers, and the organization plugin; it never deletes 
 Claude registry key or unrelated helper-directory content. Ownership survives failed
 publication/removal so another elevated run can retry. Local `configLibrary` profiles are
 not changed by global provisioning.
-
-Component tests cover rendering, credential isolation, ownership, failure/retry, and cleanup.
-The separate [Windows deployment run](https://github.com/databricks/unity-gateway/actions/runs/42948740241)
-passed initial/repeated publication, standard-user helper access and write protection,
-rejection of inherited provisioning credentials, connector/tracing withdrawal, locked-file
-failure/retry, and revert while preserving unrelated policy and profiles.
-Live consuming-user OAuth, global UI inference, and MCP calls/deduplication remain unverified
-and are still required before fleet rollout. CI has only provisioning bearer credentials;
-these deployment checks do not establish authenticated end-user operation.
 
 ## macOS
 

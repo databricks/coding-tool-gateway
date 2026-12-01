@@ -1227,7 +1227,7 @@ def _setup_single_agent(
     if apply_managed and tool == "claude":
         from ucode.agents.desktop.setup import configure_claude_desktop
 
-        configure_claude_desktop(state, parent_schema=parent_schema, managed_config=managed)
+        configure_claude_desktop(state, parent_schema=parent_schema)
     if apply_managed and tool in _FRESH_POLICY_AGENTS and not is_dry_run():
         resolved_mcps = _configure_managed_mcp_servers(managed)
         skills_configured = _configure_managed_skills(managed)
@@ -1574,9 +1574,7 @@ def _configure_workspace_command(
                     if tool_name == "claude":
                         from ucode.agents.desktop.setup import configure_claude_desktop
 
-                        configure_claude_desktop(
-                            configured, parent_schema=parent_schema, managed_config=managed
-                        )
+                        configure_claude_desktop(configured, parent_schema=parent_schema)
                 else:
                     failed_tools.append(tool_name)
                     failure_reasons[tool_name] = "agent configuration failed"

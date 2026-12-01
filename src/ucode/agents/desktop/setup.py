@@ -51,9 +51,7 @@ from ucode.ui import print_kv, print_note, print_success, print_warning
 from ucode.workspace import workspace_headers, workspace_id_args
 
 
-def configure_claude_desktop(
-    state: dict, *, parent_schema: str | None = None, managed_config: dict | None = None
-) -> None:
+def configure_claude_desktop(state: dict, *, parent_schema: str | None = None) -> None:
     if sys.platform not in ("darwin", "win32", "linux"):
         return
     try:
@@ -69,7 +67,7 @@ def configure_claude_desktop(
                 raise RuntimeError(
                     "Desktop MDM provisioning does not support PAT/custom OAuth profiles."
                 )
-            mdm.configure(state["workspace"], state.get("profile"), managed_config=managed_config)
+            mdm.configure(state["workspace"], state.get("profile"))
             if not is_dry_run():
                 print_success(
                     "Claude Desktop MDM deployment configured. Restart Desktop and open new sessions; users authenticate with their own credentials."

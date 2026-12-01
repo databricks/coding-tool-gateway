@@ -63,9 +63,7 @@ def test_global_skips_user_desktop_setup(monkeypatch):
     desktop_setup.configure_claude_desktop({"workspace": "https://workspace.example"})
     desktop_setup.configure_claude_cowork({}, [])
     desktop_setup.configure_claude_code_plugin([])
-    machine_configure.assert_called_once_with(
-        "https://workspace.example", None, managed_config=None
-    )
+    machine_configure.assert_called_once_with("https://workspace.example", None)
 
 
 def test_global_skips_desktop_mdm_on_other_platforms(monkeypatch):
@@ -129,15 +127,23 @@ def configuration(monkeypatch):
 def test_successful_claude_setup_configures_desktop_once(configuration, monkeypatch, flow):
     configure = Mock()
     monkeypatch.setattr(desktop_setup, "configure_claude_desktop", configure)
-    managed = {
-        "enabled_agents": {"claude": {"model_config": {"unity_catalog_location": "main.models"}}}
-    }
     args: dict[str, Any] = {"selected_tools": ["claude"]}
     if flow == "single":
         args = {"tool": "claude"}
     if flow == "managed":
         args = {}
-        monkeypatch.setattr(cli, "refresh_managed_config", lambda *a, **k: (managed, False))
+        monkeypatch.setattr(
+            cli,
+            "refresh_managed_config",
+            lambda *a, **k: (
+                {
+                    "enabled_agents": {
+                        "claude": {"model_config": {"unity_catalog_location": "main.models"}}
+                    }
+                },
+                False,
+            ),
+        )
     assert (
         cli._configure_workspace_command(
             workspaces=[("https://workspace.example", "chosen-profile")], **args
@@ -145,11 +151,7 @@ def test_successful_claude_setup_configures_desktop_once(configuration, monkeypa
         == 0
     )
     configure.assert_called_once_with(
-        configuration,
-        parent_schema="main.models" if flow == "managed" else None,
-        **(
-            {"managed_config": managed if flow == "managed" else None} if flow != "selected" else {}
-        ),
+        configuration, parent_schema="main.models" if flow == "managed" else None
     )
 
 
@@ -168,7 +170,7 @@ def test_custom_model_location_is_forwarded_to_desktop(configuration, monkeypatc
     )
 
     assert configure.call_count == 1
-    assert configure.call_args.kwargs["parent_schema"] == "main.models"
+    assert configure.call_args.kwargs == {"parent_schema": "main.models"}
     assert configure.call_args.args[0]["workspace"] == configuration["workspace"]
 
 
@@ -258,19 +260,25 @@ def test_self_managed_agent_add_does_not_configure_desktop(configuration, monkey
 def test_single_managed_setup_passes_catalog_scope_to_desktop(configuration, monkeypatch):
     configure = Mock()
     monkeypatch.setattr(desktop_setup, "configure_claude_desktop", configure)
-    managed = {
-        "enabled_agents": {"claude": {"model_config": {"unity_catalog_location": "main.models"}}}
-    }
-    monkeypatch.setattr(cli, "refresh_managed_config", lambda *a, **k: (managed, False))
+    monkeypatch.setattr(
+        cli,
+        "refresh_managed_config",
+        lambda *a, **k: (
+            {
+                "enabled_agents": {
+                    "claude": {"model_config": {"unity_catalog_location": "main.models"}}
+                }
+            },
+            False,
+        ),
+    )
     assert (
         cli._configure_workspace_command(
             tool="claude", workspaces=[("https://workspace.example", "chosen-profile")]
         )
         == 0
     )
-    configure.assert_called_once_with(
-        configuration, parent_schema="main.models", managed_config=managed
-    )
+    configure.assert_called_once_with(configuration, parent_schema="main.models")
 
 
 def test_single_managed_claude_configures_cowork(configuration, monkeypatch):
