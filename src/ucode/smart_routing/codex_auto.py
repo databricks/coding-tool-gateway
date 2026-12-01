@@ -7,11 +7,13 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable
+from concurrent.futures import Future
 from uuid import uuid4
 
 from websockets.exceptions import ConnectionClosed
 
 from ucode.config_io import atomic_write_json
+from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing.codex_feedback import (
     CodexFeedbackInput,
     CodexSmartRouter,
@@ -23,10 +25,20 @@ from ucode.smart_routing.session_env import (
     auto_state_path,
     session_routing_enabled,
     set_session_environment,
+    validation_warning,
 )
 
 # The synthetic Auto row's placeholder effort; no user gesture sends another value.
 PLACEHOLDER_EFFORT = "medium"
+PASSED_VERDICT = {"routing_disabled": False}
+
+
+def _unsupported(verdict: dict | None) -> bool:
+    return (
+        verdict is not None
+        and verdict["routing_disabled"]
+        and not verdict.get("validation_failed")
+    )
 
 
 class CodexAutoPicker:
@@ -36,6 +48,7 @@ class CodexAutoPicker:
         inputs: CodexFeedbackInput,
         send: Callable[[str], Awaitable[None]],
         notify: Callable[[str], Awaitable[None]],
+        startup: Future[dict] | None = None,
     ):
         self.router = router
         self.inputs = inputs
@@ -52,6 +65,61 @@ class CodexAutoPicker:
         self.busy = False
         self.saved_model: str | None = None
         self.upload_tasks: set[asyncio.Task] = set()
+        self.checks: set[asyncio.Task] = set()
+        # The session's verdict, kept in memory so picks reuse it without another check.
+        done = startup is not None and startup.done()
+        self.checking = startup is not None and not done
+        self.verdict: dict | None = startup.result() if done else None
+
+    async def watch_startup(self, startup: Future[dict]) -> None:
+        self.verdict = await asyncio.wrap_future(startup)
+        self.checking = False
+        if self.verdict["routing_disabled"]:
+            await self.resync()
+
+    async def resync(self) -> None:
+        """Push the real settings so the TUI shows the main model whenever routing is off."""
+        if self.thread_id is None:
+            return
+        settings = self.settings.copy()
+        if await self.ui_enabled():
+            settings["model"] = AUTO_MODEL
+        if {
+            "approvalPolicy",
+            "approvalsReviewer",
+            "collaborationMode",
+            "cwd",
+            "modelProvider",
+            "sandboxPolicy",
+        } <= settings.keys():
+            await self.notify(
+                json.dumps(
+                    {
+                        "method": "thread/settings/updated",
+                        "params": {"threadId": self.thread_id, "threadSettings": settings},
+                    }
+                )
+            )
+
+    async def _auto_verdict(self) -> tuple[dict, bool]:
+        """Return the verdict that gates this Auto pick and whether a rerun must follow it."""
+        if self.checking:
+            return PASSED_VERDICT, False
+        if self.verdict is None:
+            self.verdict = await asyncio.to_thread(self.router.check_model_list, self.thread_id)
+        if self.verdict.get("validation_failed"):
+            return PASSED_VERDICT, True
+        return self.verdict, False
+
+    async def _recheck(self) -> None:
+        self.verdict = await asyncio.to_thread(self.router.check_model_list, self.thread_id)
+        if self.verdict["routing_disabled"]:
+            await asyncio.to_thread(
+                set_session_environment,
+                dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
+                env=self.router.environment,
+            )
+            await self.resync()
 
     async def ui_enabled(self) -> bool:
         try:
@@ -280,13 +348,17 @@ class CodexAutoPicker:
         # Picker prompts are independent of inference turns and must also work before the first prompt.
         return await self.inputs.ask(self.thread_id, f"ug-auto-{uuid4().hex}", question)
 
-    async def route(self, action: str, reason: str | None = None) -> dict:
+    async def route(
+        self, action: str, reason: str | None = None, verdict: dict | None = None
+    ) -> dict:
         arguments = {"action": action}
         if reason is not None:
             arguments["reason"] = reason
         async with self.router.lock:
             return await asyncio.to_thread(
-                self.router.execute, {"threadId": self.thread_id, "arguments": arguments}
+                self.router.execute,
+                {"threadId": self.thread_id, "arguments": arguments},
+                verdict,
             )
 
     async def report_delivery(self, report_id: str) -> None:
@@ -320,6 +392,10 @@ class CodexAutoPicker:
                 old_controls = None
                 raise ValueError("Invalid Smart Router session controls.")
             model = selection
+            if selection == AUTO_MODEL and _unsupported(self.verdict):
+                # Routing never changed, so there is nothing to roll back.
+                old_controls = None
+                raise ValueError(validation_warning(self.verdict))
             if selection == AUTO_MODEL:
                 ordered = sorted(self.models, key=lambda name: name != self.main_model)
                 names = {}
@@ -408,7 +484,17 @@ class CodexAutoPicker:
                 }:
                     raise ValueError("Select a reasoning effort from the offered model options.")
                 effort = answer[0]
-            result = await self.route("on" if selection == AUTO_MODEL else "off")
+            verdict, recheck = None, False
+            if selection == AUTO_MODEL:
+                verdict, recheck = await self._auto_verdict()
+            result = await self.route("on" if selection == AUTO_MODEL else "off", verdict=verdict)
+            if recheck:
+                task = asyncio.create_task(self._recheck())
+                self.checks.add(task)
+                task.add_done_callback(self.checks.discard)
+            if _unsupported(verdict):
+                old_controls = None
+                raise ValueError(validation_warning(verdict))
             if result.get("needs_reason"):
                 reason = await collect_feedback(self.ask)
                 if reason is None:
@@ -473,22 +559,4 @@ class CodexAutoPicker:
             )
         finally:
             self.busy = False
-            settings = self.settings.copy()
-            if await self.ui_enabled():
-                settings["model"] = AUTO_MODEL
-            if {
-                "approvalPolicy",
-                "approvalsReviewer",
-                "collaborationMode",
-                "cwd",
-                "modelProvider",
-                "sandboxPolicy",
-            } <= settings.keys():
-                await self.notify(
-                    json.dumps(
-                        {
-                            "method": "thread/settings/updated",
-                            "params": {"threadId": self.thread_id, "threadSettings": settings},
-                        }
-                    )
-                )
+            await self.resync()

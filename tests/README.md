@@ -41,7 +41,9 @@ the Auto row's non-advanced placeholder effort, rewriting the placeholder to the
 effort before it reaches Codex on reselection, interrupt/reopen and effort cancellation,
 Shift+Tab collaboration updates, synthetic-ID
 sanitization, model/effort saves, rejected-update rollback, validation-denied activation,
-and manual-model feedback cancellation and delivery monitoring. These component checks
+Auto picks that reuse the session's saved verdict (refused when unsupported, rechecked in
+the background after a failed check), late startup results that turn routing off and resync
+the TUI, and manual-model feedback cancellation and delivery monitoring. These component checks
 do not exercise a real TUI or contact the gateway.
 
 `test_ci_live_contract.py` checks draft and ready scheduling, conversion cancellation,

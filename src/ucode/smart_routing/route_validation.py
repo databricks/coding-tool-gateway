@@ -12,6 +12,7 @@ import re
 import threading
 import time
 from collections.abc import Iterable, Mapping
+from concurrent.futures import Future
 from contextlib import suppress
 from pathlib import Path
 from threading import Lock
@@ -362,21 +363,28 @@ def start(
     session_controls: Path,
     provider: str | None = None,
     available_harness: str = ROUTER_HARNESS_CLAUDE_CODE,
-) -> None:
+) -> Future[dict[str, Any]]:
+    """Run the check in the background; the future resolves with the published verdict."""
     body = _request_body(route_options, router_name)
+    verdict: Future[dict[str, Any]] = Future()
 
     def check() -> None:
         started = time.monotonic()
-        payload, diagnostics, reason = _check_route_options(workspace, token, body, provider)
-        result = _verdict(
-            payload, reason, router_name, started, available_harness, diagnostics=diagnostics
-        )
+        try:
+            payload, diagnostics, reason = _check_route_options(workspace, token, body, provider)
+            result = _verdict(
+                payload, reason, router_name, started, available_harness, diagnostics=diagnostics
+            )
+        except Exception:
+            result = check_failed(router_name, started)
         if result["routing_disabled"]:
             try:
                 atomic_write_json(session_controls, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
             except (OSError, RuntimeError):
                 result = {"routing_disabled": False}
         _publish(validation_result_path(session_controls), result)
+        verdict.set_result(result)
 
     with suppress(Exception):
         threading.Thread(target=check, daemon=True).start()
+    return verdict
