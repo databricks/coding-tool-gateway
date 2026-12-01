@@ -482,17 +482,52 @@ jobs:
         id: python
         with:
           python-version: '3.12'
+      - name: Restore pinned Node
+        if: ${{ inputs.ref == '' }}
+        id: cowork-node-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/node/22.19.0
+          key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0
+      - name: Discard partial Node
+        if: ${{ steps.cowork-node-cache.outputs.cache-hit != 'true' && steps.cowork-node-cache.outputs.cache-matched-key != '' }}
+        run: rm -rf "$RUNNER_TOOL_CACHE/node/22.19.0"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
           node-version: 22.19.0
-      # The pinned archive is cached by its verified SHA256; the script still checks it.
+      - name: Save pinned Node
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-node-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/node/22.19.0
+          key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0
+      # Only main can publish an installed app, after the pinned archive is verified.
+      - name: Restore verified Claude app
+        if: ${{ inputs.ref == '' }}
+        id: cowork-app-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: /Applications/Claude.app
+          key: cowork-verified-app-${{ runner.os }}-${{ runner.arch }}-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}-${{ hashFiles('scripts/cowork-inference/macos/install-desktop.sh') }}
+      - name: Discard partial Claude app
+        if: ${{ steps.cowork-app-cache.outputs.cache-hit != 'true' && steps.cowork-app-cache.outputs.cache-matched-key != '' }}
+        run: rm -rf /Applications/Claude.app
       - name: Cache the pinned Claude app
+        if: ${{ steps.cowork-app-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/Claude.zip
           key: claude-desktop-macos-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}
       - name: Install and verify Claude Desktop
+        env:
+          COWORK_VERIFIED_APP_CACHE_HIT: ${{ steps.cowork-app-cache.outputs.cache-hit }}
         run: bash scripts/cowork-inference/macos/install-desktop.sh
+      - name: Save verified Claude app
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-app-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: /Applications/Claude.app
+          key: cowork-verified-app-${{ runner.os }}-${{ runner.arch }}-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}-${{ hashFiles('scripts/cowork-inference/macos/install-desktop.sh') }}
       # Save only on trusted main, before installing the checkout or exposing test credentials.
       - name: Restore pinned Claude CLI
         if: ${{ inputs.ref == '' }}
@@ -518,19 +553,33 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/macos-desktop-runtime
-          key: cowork-runtime-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+          key: cowork-runtime-v2-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+      - name: Discard partial desktop runtime
+        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-cache.outputs.cache-matched-key != '' }}
+        run: rm -rf "$RUNNER_TEMP/macos-desktop-runtime"
+      - name: Restore legacy desktop runtime
+        if: ${{ inputs.ref == '' && steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        id: cowork-runtime-legacy-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          version: 0.13.5
-          # uv export --frozen reads only the lockfile, so no uv cache is needed;
-          # disabling it also keeps setup-uv's post-job cache save out of this job.
-          enable-cache: false
-      - name: Install desktop runtime dependencies
+          path: ${{ runner.temp }}/macos-desktop-runtime
+          key: cowork-runtime-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+      - name: Discard partial legacy runtime
+        if: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-matched-key != '' }}
+        run: rm -rf "$RUNNER_TEMP/macos-desktop-runtime"
+      - name: Initialize desktop runtime
         if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        env:
+          LEGACY_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit }}
         run: |
-          python -m venv "$RUNNER_TEMP/macos-desktop-runtime"
-          uv export --frozen --no-dev --no-emit-project --no-hashes -o "$RUNNER_TEMP/cowork-requirements.txt"
+          if [ "$LEGACY_RUNTIME_CACHE_HIT" != true ]; then
+            python -m venv "$RUNNER_TEMP/macos-desktop-runtime"
+          fi
+          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install --disable-pip-version-check uv==0.13.5 --index-url https://pypi.org/simple
+      - name: Install desktop runtime dependencies
+        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' }}
+        run: |
+          "$RUNNER_TEMP/macos-desktop-runtime/bin/uv" export --frozen --no-dev --no-emit-project --no-hashes -o "$RUNNER_TEMP/cowork-requirements.txt"
           PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install \
             --disable-pip-version-check --index-url https://pypi.org/simple -r "$RUNNER_TEMP/cowork-requirements.txt"
       - name: Save desktop runtime dependencies
@@ -538,7 +587,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/macos-desktop-runtime
-          key: cowork-runtime-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+          key: cowork-runtime-v2-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
       - name: Install UG checkout
         run: bash scripts/cowork-inference/macos/install-dependencies.sh
       - *budget-setup-done

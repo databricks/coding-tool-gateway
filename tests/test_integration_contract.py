@@ -4063,7 +4063,8 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
         1
     ].split("      - name: ", 1)[0]
     assert (
-        "uv export --frozen --no-dev --no-emit-project --no-hashes "
+        '"$RUNNER_TEMP/macos-desktop-runtime/bin/uv" export '
+        "--frozen --no-dev --no-emit-project --no-hashes "
         '-o "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
     )
     assert '-r "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
@@ -4072,6 +4073,54 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     ).read_text()
     assert "/usr/bin/codesign --verify --deep --strict" in desktop
     assert "/usr/sbin/spctl --assess" in desktop
+
+
+def test_macos_cowork_setup_reuses_exact_trusted_caches():
+    job = _integration_jobs()["cowork-inference-macos"]
+    assert job.index("Restore pinned Node") < job.index("Discard partial Node")
+    assert job.index("Discard partial Node") < job.index("actions/setup-node@")
+    assert "steps.cowork-node-cache.outputs.cache-matched-key != ''" in job
+    assert "key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0" in job
+    assert "${{ runner.tool_cache }}/node/22.19.0" in job
+    node_save = job.split("      - name: Save pinned Node\n", 1)[1].split("      - name: ", 1)[0]
+    assert "github.event_name == 'push'" in node_save
+    assert "github.ref == 'refs/heads/main'" in node_save
+    assert "inputs.ref == ''" in node_save
+    assert job.count("pip install --disable-pip-version-check uv==0.13.5") == 1
+    assert job.index("Restore legacy desktop runtime") < job.index(
+        "Install desktop runtime dependencies"
+    )
+    assert "steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true'" in job
+    assert (
+        "LEGACY_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit }}"
+        in job
+    )
+    assert job.index("Discard partial desktop runtime") < job.index(
+        "Restore legacy desktop runtime"
+    )
+    assert job.index("Discard partial legacy runtime") < job.index(
+        "Install desktop runtime dependencies"
+    )
+    assert "steps.cowork-runtime-cache.outputs.cache-matched-key != ''" in job
+    assert "steps.cowork-runtime-legacy-cache.outputs.cache-matched-key != ''" in job
+    assert job.index("Restore verified Claude app") < job.index("Discard partial Claude app")
+    assert job.index("Discard partial Claude app") < job.index("Cache the pinned Claude app")
+    assert "steps.cowork-app-cache.outputs.cache-matched-key != ''" in job
+    assert "steps.cowork-app-cache.outputs.cache-hit != 'true'" in job
+    assert job.index("Install and verify Claude Desktop") < job.index("Save verified Claude app")
+    app_save = job.split("      - name: Save verified Claude app\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "github.event_name == 'push'" in app_save
+    assert "github.ref == 'refs/heads/main'" in app_save
+    assert "inputs.ref == ''" in app_save
+    assert "env.CLAUDE_DESKTOP_MACOS_SHA256" in app_save
+    assert "hashFiles('scripts/cowork-inference/macos/install-desktop.sh')" in app_save
+    dependencies = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-dependencies.sh"
+    ).read_text()
+    assert "--require-hashes" in dependencies
+    assert "pip install --disable-pip-version-check uv==0.13.5" not in dependencies
 
 
 @pytest.mark.parametrize(
