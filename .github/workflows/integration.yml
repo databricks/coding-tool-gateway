@@ -252,15 +252,44 @@ jobs:
           $headers['Content-Type'] = 'application/json'
           $headers['x-databricks-use-coding-agent-mode'] = 'true'
           $headers['anthropic-version'] = '2023-06-01'
-          $body = @{
-            model = $env:UG_COWORK_MODEL
-            max_tokens = 64
-            messages = @(@{role = 'user'; content = 'Reply READY.'})
-          } | ConvertTo-Json -Depth 8
-          $response = Invoke-RestMethod -Method Post -Uri "$env:UCODE_TEST_WORKSPACE/ai-gateway/anthropic/v1/messages" -Headers $headers -Body $body -TimeoutSec 120
-          $response | ConvertTo-Json -Depth 12 | Set-Content "$env:RUNNER_TEMP/cowork-inference/candidate-v2-response.json"
-          if ($response.type -cne 'message' -or $response.model -cne $env:UG_COWORK_VERIFY_MODEL) {
-            throw 'Candidate decoder did not serve the requested model from its v2 ID'
+          $cases = @(@{ name = 'v2'; model = $env:UG_COWORK_MODEL; status = 200 })
+          if ($env:UG_COWORK_TASK -eq 'routing') {
+            $legacy = & $python -c 'import hashlib,os; model=os.environ["UG_COWORK_VERIFY_MODEL"]; print("anthropic-aigw-"+hashlib.sha256(model.encode()).hexdigest()[:8]+"-"+model)'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not derive legacy compatibility input' }
+            $cases += @(
+              @{ name = 'canonical'; model = $env:UG_COWORK_VERIFY_MODEL; status = 200 },
+              @{ name = 'legacy'; model = $legacy; status = 200 },
+              @{ name = 'v2-context'; model = "${env:UG_COWORK_MODEL}[1m]"; status = 200 },
+              @{ name = 'bad-checksum'; model = ($env:UG_COWORK_MODEL -replace 'v2-[0-9]{12}-', 'v2-000000000000-'); status = 404 },
+              @{ name = 'without-coding-header'; model = $env:UG_COWORK_MODEL; status = 404 }
+            )
+          }
+          $results = @()
+          foreach ($case in $cases) {
+            $requestHeaders = $headers.Clone()
+            if ($case.name -eq 'without-coding-header') { $requestHeaders.Remove('x-databricks-use-coding-agent-mode') }
+            $body = @{
+              model = $case.model
+              max_tokens = 256
+              messages = @(@{role = 'user'; content = 'Call echo with text candidate.'})
+              tools = @(@{
+                name = 'echo'
+                description = 'Echo text'
+                input_schema = @{ type = 'object'; properties = @{text = @{type = 'string'}}; required = @('text') }
+              })
+              tool_choice = @{ type = 'tool'; name = 'echo' }
+            } | ConvertTo-Json -Depth 12
+            $response = Invoke-RestMethod -Method Post -Uri "$env:UCODE_TEST_WORKSPACE/ai-gateway/anthropic/v1/messages" -Headers $requestHeaders -Body $body -TimeoutSec 120 -SkipHttpErrorCheck -StatusCodeVariable status -ResponseHeadersVariable responseHeaders
+            $results += @{ case = $case.name; status = [int]$status; model = $response.model; requestId = $responseHeaders['x-request-id'] }
+            $results | ConvertTo-Json -Depth 12 | Set-Content "$env:RUNNER_TEMP/cowork-inference/candidate-compatibility.json"
+            if ([int]$status -ne $case.status) { throw "Compatibility case $($case.name) returned $status, expected $($case.status)" }
+            if ($case.status -eq 200) {
+              if ($response.type -cne 'message' -or $response.model -cne $env:UG_COWORK_VERIFY_MODEL) {
+                throw "Compatibility case $($case.name) did not serve the requested model"
+              }
+              $toolCalls = @($response.content | Where-Object { $_.type -ceq 'tool_use' -and $_.name -ceq 'echo' -and $_.input.text -ceq 'candidate' })
+              if ($toolCalls.Count -ne 1) { throw "Compatibility case $($case.name) did not complete the requested tool call" }
+            }
           }
       - name: Configure fixed Desktop inventory
         id: desktop-configure
