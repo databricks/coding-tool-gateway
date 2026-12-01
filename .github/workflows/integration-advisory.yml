@@ -158,12 +158,20 @@ jobs:
         shell: bash
         working-directory: ${{ github.workspace }}
         env: *budget-secret-free
-        run: echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          echo "BUDGET_PYTHON=$python" >> "$GITHUB_ENV"
+          echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Verify the existing e2e workspace and credential are configured
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
           python3 - <<'PY'
           import os
           expected = os.environ["EXPECTED_WORKSPACE"].rstrip("/")
@@ -200,10 +208,17 @@ jobs:
           changed=$(git diff --name-only HEAD^1 HEAD -- uv.lock pyproject.toml)
           python=python3
           if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          reports=()
+          for report in "$RUNNER_TEMP/junit.xml" "$RUNNER_TEMP/ug-integration/junit.xml" "$RUNNER_TEMP/cuj-junit.xml"; do
+            if [ -f "$report" ]; then reports+=(--junit "$report"); fi
+          done
+          if [ -f "$RUNNER_TEMP/ug-integration/versions.json" ]; then
+            reports+=(--integration-report "$RUNNER_TEMP/ug-integration/versions.json")
+          fi
           "$python" scripts/ci_time_budget.py --budgets .github/ci-time-budgets.json \
             --workflow "$BUDGET_WORKFLOW" --job "$GITHUB_JOB" --name "$BUDGET_JOB_NAME" \
             --started "$BUDGET_JOB_STARTED" --run-started "${BUDGET_RUN_STARTED:-$BUDGET_JOB_STARTED}" \
-            --ended "$(date +%s)" --changed-files "$changed"
+            --ended "$(date +%s)" --run-seconds "${BUDGET_RUN_SECONDS:-0}" "${reports[@]}" --changed-files "$changed"
 
   anthropic-mps:
     name: Anthropic MPS - Staging workspace · Copilot · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }} (non-blocking)
@@ -433,9 +448,18 @@ jobs:
       - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
         with:
           version: 1.17.0
+      - *live-steps-checkout
+      - name: Prepare OpenCode plugin dependencies
+        id: opencode-dependencies
+        continue-on-error: true
+        uses: ./.ug-ci-trusted/.github/actions/opencode-dependencies
+        with:
+          version: ${{ env.OPENCODE_VERSION }}
       - *budget-setup-done
       - name: Run the self-managed OpenCode journey against the managed workspace
         shell: bash
+        env:
+          UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
         run: |
           # Bare `ug configure` applies the admin's Claude/Codex agents, and the journey launches
           # OpenCode, so all three CLIs must be installed.
@@ -461,4 +485,10 @@ jobs:
             ${{ runner.temp }}/ug-integration/artifacts/
             ${{ runner.temp }}/ug-integration/wheels/
 
+      - name: Save public OpenCode npm downloads
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && !cancelled() && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/opencode-npm-cache/_cacache
+          key: ${{ steps.opencode-dependencies.outputs.key }}
       - *budget-check

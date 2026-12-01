@@ -28,7 +28,7 @@ from ucode.constants import (
 )
 from ucode.databricks import _HTTP_TRACE, _http_post_json, workspace_origin
 from ucode.smart_routing import routing
-from ucode.smart_routing.session_env import validation_result_path
+from ucode.smart_routing.session_env import SessionFileWrites, validation_result_path
 from ucode.workspace import WorkspaceSelectionReason
 
 # The Claude mod shows routing ON after 11 s without a result, so the check must publish sooner.
@@ -235,7 +235,7 @@ def _validate_route_options(
 
 def _publish(path: Path, result: dict[str, Any]) -> None:
     with suppress(OSError, RuntimeError):
-        atomic_write_json(path, result)
+        atomic_write_json(path, result, create_parent=False)
 
 
 def _probe(
@@ -360,9 +360,11 @@ def start(
     *,
     router_name: str,
     session_controls: Path,
+    file_writes: SessionFileWrites | None = None,
     provider: str | None = None,
     available_harness: str = ROUTER_HARNESS_CLAUDE_CODE,
-) -> None:
+) -> threading.Thread | None:
+    writer = file_writes or SessionFileWrites()
     body = _request_body(route_options, router_name)
 
     def check() -> None:
@@ -371,12 +373,22 @@ def start(
         result = _verdict(
             payload, reason, router_name, started, available_harness, diagnostics=diagnostics
         )
-        if result["routing_disabled"]:
-            try:
-                atomic_write_json(session_controls, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
-            except (OSError, RuntimeError):
-                result = {"routing_disabled": False}
-        _publish(validation_result_path(session_controls), result)
+        with writer.publish() as active:
+            if not active:
+                return
+            if result["routing_disabled"]:
+                try:
+                    atomic_write_json(
+                        session_controls,
+                        dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
+                        create_parent=False,
+                    )
+                except (OSError, RuntimeError):
+                    result = {"routing_disabled": False}
+            _publish(validation_result_path(session_controls), result)
 
     with suppress(Exception):
-        threading.Thread(target=check, daemon=True).start()
+        worker = threading.Thread(target=check, daemon=True)
+        worker.start()
+        return worker
+    return None

@@ -28,6 +28,15 @@ function Get-CoworkProxyLogs {
         Where-Object { $_.Name -in @('backend.log', 'transport.log', 'transport.log.1') }
 }
 
+function Save-CoworkDiagnosticLogs {
+    param($Logs, [string]$HomePath, [string]$OutputDirectory)
+    New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+    foreach ($log in $Logs) {
+        $name = 'log-' + ($log.FullName.Substring($HomePath.Length) -replace '[\\/:]', '-').Trim('-')
+        Save-CoworkLogTail -LogPath $log.FullName -OutputPath (Join-Path $OutputDirectory $name)
+    }
+}
+
 function Get-CoworkLogPrefixHash {
     param([IO.Stream]$Stream, [long]$Length)
     [void]$Stream.Seek(0, [IO.SeekOrigin]::Begin)

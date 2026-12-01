@@ -451,7 +451,15 @@ class TestLaunchCodex:
         stopped = []
         token_calls = []
         validation_requests = []
+        validation_starts = []
         startup_check_sent = threading.Event()
+        start_validation = v2.route_validation.start
+
+        def track_validation_start(*args, **kwargs):
+            validation_starts.append(True)
+            return start_validation(*args, **kwargs)
+
+        monkeypatch.setattr(v2.route_validation, "start", track_validation_start)
 
         def validate(url, token, body, **kwargs):
             validation_requests.append((token, body, kwargs.get("headers")))
@@ -534,7 +542,12 @@ class TestLaunchCodex:
             )
 
         assert exc.value.code == 7
-        assert startup_check_sent.wait(3) is not omnigent
+        if omnigent:
+            assert validation_starts == []
+            assert not startup_check_sent.is_set()
+        else:
+            assert validation_starts == [True]
+            assert startup_check_sent.wait(3)
         validation_body = {
             "route_options": [
                 {"model": "system.ai.gpt-5-6-sol", "harness": "codex"},

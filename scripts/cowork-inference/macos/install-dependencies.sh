@@ -4,8 +4,6 @@ test "$(uname -s)" = Darwin
 "$RUNNER_TEMP/cowork-claude-2.1.290/node_modules/.bin/claude" --version
 echo "$RUNNER_TEMP/cowork-claude-2.1.290/node_modules/.bin" >> "$GITHUB_PATH"
 runtime="$RUNNER_TEMP/macos-desktop-runtime"
-PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$runtime/bin/python" -m pip install \
-  --disable-pip-version-check --index-url https://pypi.org/simple 'uv==0.13.5'
 "$runtime/bin/uv" export --frozen --no-dev --no-emit-project --format requirements-txt \
   --output-file "$RUNNER_TEMP/cowork-requirements.txt" > /dev/null
 PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$runtime/bin/python" -m pip install \
