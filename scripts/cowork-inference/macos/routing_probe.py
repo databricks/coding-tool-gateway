@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,32 +33,16 @@ def prepare_task(desktop):
     marker = uuid.uuid4().hex[:8]
     override = os.environ.get("UG_COWORK_ROUTING_OVERRIDE") == "true"
     profile = json.loads((Path.home() / desktop.DESKTOP_PROFILE).read_text())
-    targets = [row["name"] for row in profile["inferenceModels"] if row["name"] != desktop.MODEL]
-    if not targets:
+    configured_models = [row["name"] for row in profile["inferenceModels"]]
+    targets = [model for model in configured_models if model != desktop.MODEL]
+    explicit_target = os.environ.get("UG_COWORK_ROUTING_TARGET")
+    if not targets and not explicit_target:
         raise RuntimeError("The real Desktop catalog has no second Claude model")
-    target = os.environ.get("UG_COWORK_ROUTING_TARGET") or next(
+    target = explicit_target or next(
         (model for model in targets if "sonnet" in model.lower()), targets[0]
     )
-    if target not in targets:
-        headers = {
-            **profile.get("inferenceCustomHeaders", {}),
-            "Authorization": "Bearer " + os.environ["DATABRICKS_BEARER"],
-        }
-        request = urllib.request.Request(
-            profile["inferenceGatewayBaseUrl"].rstrip("/") + "/v1/models?limit=1000",
-            headers=headers,
-        )
-        with urllib.request.urlopen(request, timeout=30) as response:
-            catalog = json.load(response)
-        advertised = [
-            row["id"] for row in catalog.get("data", []) if isinstance(row.get("id"), str)
-        ]
-        desktop.save("routing-gateway-models.json", json.dumps(advertised, indent=2))
-        matches = [model for model in advertised if model_identity(model) == model_identity(target)]
-        if len(matches) != 1:
-            raise RuntimeError(
-                "The requested child model is not uniquely advertised by the configured gateway"
-            )
+    if configured_models.count(target) != 1:
+        raise RuntimeError("The requested child model is not uniquely configured in Desktop")
     assignment = (
         f"Calculate seventeen multiplied by nineteen. Task marker: {marker}. "
         "Reply with only the numeric result. Do not delegate further."
