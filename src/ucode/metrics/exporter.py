@@ -1,21 +1,26 @@
-"""Detached OTel SDK/exporter. Receive the complete handoff before importing the SDK."""
+"""Detached, bounded metric buffer; flush on a timer, agent handoff, or parent exit."""
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
-from collections import defaultdict
+import threading
+import time
+from collections import defaultdict, deque
 from contextlib import suppress
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, BinaryIO
 from urllib.parse import urlsplit, urlunsplit
+
+from ucode import tls
+from ucode.metrics import EXPORT_INTERVAL_SECONDS, MAX_HANDOFF_BYTES, MAX_OBSERVATIONS
 
 if TYPE_CHECKING:
     from opentelemetry.sdk.metrics.export import MetricsData
 
 INGEST_PATH = "/api/2.0/ai-gateway/ug-cli/otel/v1/metrics"
 EXPORT_TIMEOUT_SECONDS = 5
-MAX_HANDOFF_BYTES = 2 * 1024 * 1024
 MAX_POINTS_PER_REQUEST = 100
 DURATION_BOUNDS = (
     1,
@@ -40,47 +45,147 @@ DURATION_BOUNDS = (
 BYTE_BOUNDS = (256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216)
 
 
-def send_in_background(observations: list, credentials: dict):
+def _test_diagnostic(event: str, **values: int | bool) -> None:
+    directory = os.environ.get("UG_TEST_METRICS_DIAGNOSTICS")
+    if not directory:
+        return
+    with suppress(OSError):
+        path = os.path.join(directory, f"exporter-{os.getpid()}.jsonl")
+        with open(path, "a", encoding="utf-8") as output:
+            output.write(
+                json.dumps({"event": event, "monotonic_ns": time.monotonic_ns(), **values}) + "\n"
+            )
+
+
+def start_exporter():
     from ucode.os_compatibility import subprocess_cross_os
 
-    grouped: dict[str, list] = defaultdict(list)
-    for workspace, name, value, labels in observations:
-        if workspace in credentials:
-            grouped[workspace].append((name, value, labels))
-    if not grouped:
-        return None
-    batches = [
-        {
-            "workspace": workspace,
-            "token": credentials[workspace][0],
-            "headers": credentials[workspace][1],
-            "observations": points,
-        }
-        for workspace, points in grouped.items()
-    ]
-    payload = json.dumps(batches, separators=(",", ":")).encode()
-    if len(payload) > MAX_HANDOFF_BYTES:
-        return None
     options: dict[str, Any] = (
         {"creationflags": subprocess.CREATE_NO_WINDOW}
         if sys.platform == "win32"
         else {"start_new_session": True}
     )
-    with suppress(OSError):
-        reporter = subprocess_cross_os.popen(
-            [sys.executable, "-P", "-m", "ucode.metrics.exporter"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            **options,
+    reporter = subprocess_cross_os.popen(
+        [sys.executable, "-P", "-m", "ucode.metrics.exporter"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        text=False,
+        bufsize=0,
+        **options,
+    )
+    assert reporter.stdin is not None
+    try:
+        # Unbuffered, nonblocking writes cannot hold up a command, even if the child stalls.
+        os.set_blocking(reporter.stdin.fileno(), False)
+    except Exception:
+        reporter.stdin.close()
+        raise
+    return reporter
+
+
+class ExportBuffer:
+    def __init__(self):
+        self.pending: deque = deque(maxlen=MAX_OBSERVATIONS)
+        self.credentials: dict = {}
+        self.workspace: str | None = None
+        self.context: dict = {}
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.closed = threading.Event()
+
+    def receive(self, message: dict) -> None:
+        diagnostics_enabled = bool(os.environ.get("UG_TEST_METRICS_DIAGNOSTICS"))
+        with self.lock:
+            if "credentials" in message:
+                self.credentials = message["credentials"]
+            if self.workspace is None and message.get("workspace"):
+                self.workspace = message["workspace"]
+                self.pending = deque(
+                    ((w or self.workspace, n, v, a) for w, n, v, a in self.pending),
+                    maxlen=MAX_OBSERVATIONS,
+                )
+            context = message.get("context", {})
+            if context != self.context:
+                for _, _, _, attrs in self.pending:
+                    if "command" in context:
+                        attrs["command"] = context["command"]
+                    if "agent" in context and attrs.get("agent") in (None, "unknown"):
+                        attrs["agent"] = context["agent"]
+                self.context = context
+            for workspace, name, value, labels in message.get("observations", []):
+                self.pending.append((workspace or self.workspace, name, value, labels))
+            if diagnostics_enabled:
+                pending_count = len(self.pending)
+                credential_count = len(self.credentials)
+        if diagnostics_enabled:
+            _test_diagnostic(
+                "frame",
+                pending=pending_count,
+                credentials=credential_count,
+                flush=bool(message.get("flush")),
+            )
+        if message.get("flush"):
+            self.wake.set()
+
+    def read(self, stream: BinaryIO) -> None:
+        _test_diagnostic("reader-ready")
+        try:
+            while line := stream.readline(MAX_HANDOFF_BYTES + 1):
+                if len(line) > MAX_HANDOFF_BYTES or not line.endswith(b"\n"):
+                    _test_diagnostic("invalid-frame")
+                    break
+                self.receive(json.loads(line))
+            else:
+                _test_diagnostic("eof")
+        except Exception:
+            _test_diagnostic("read-error")
+            return
+        finally:
+            _test_diagnostic("closed")
+            self.closed.set()
+            self.wake.set()
+
+    def drain(self) -> list[dict]:
+        grouped: dict[str, list] = defaultdict(list)
+        with self.lock:
+            unbound: deque = deque(maxlen=MAX_OBSERVATIONS)
+            for workspace, name, value, labels in self.pending:
+                if workspace in self.credentials:
+                    grouped[workspace].append((name, value, labels))
+                else:
+                    unbound.append((workspace, name, value, labels))
+            self.pending = unbound
+            pending_count = len(unbound)
+            batches = [
+                {
+                    "workspace": workspace,
+                    "token": self.credentials[workspace][0],
+                    "headers": self.credentials[workspace][1],
+                    "observations": points,
+                }
+                for workspace, points in grouped.items()
+            ]
+        _test_diagnostic(
+            "drain", batches=len(batches), pending=pending_count, closed=self.closed.is_set()
         )
-        assert reporter.stdin is not None
-        # The child drains stdin before SDK initialization or networking. Credentials never go
-        # into argv, an added environment variable, or a persisted spool file.
-        with reporter.stdin:
-            reporter.stdin.write(payload)
-        return reporter
-    return None
+        return batches
+
+    def run(self, stream: BinaryIO) -> None:
+        # Keep draining the pipe while SDK initialization or an HTTP upload is in progress.
+        threading.Thread(target=self.read, args=(stream,), daemon=True).start()
+        while True:
+            self.wake.wait(EXPORT_INTERVAL_SECONDS)
+            self.wake.clear()
+            closed = self.closed.is_set()
+            batches = self.drain()
+            for batch in batches:
+                try:
+                    export_batch(batch)
+                except Exception:
+                    _test_diagnostic("export-error")
+            if closed:
+                return
 
 
 def aggregate(observations: list) -> MetricsData | None:
@@ -93,7 +198,7 @@ def aggregate(observations: list) -> MetricsData | None:
     from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
     from opentelemetry.sdk.resources import Resource
 
-    from ucode.metrics import COUNTER_METRICS, METRICS, _labels
+    from ucode.metrics import COUNTER_METRICS, METRICS, PROXY_RESPONSE_BYTES, _labels
     from ucode.telemetry import normalize_arch, normalize_os, ug_version
 
     reader = InMemoryMetricReader(
@@ -119,7 +224,7 @@ def aggregate(observations: list) -> MetricsData | None:
                 aggregation=ExplicitBucketHistogramAggregation(DURATION_BOUNDS),
             ),
             View(
-                instrument_name="proxy_response_bytes",
+                instrument_name=PROXY_RESPONSE_BYTES,
                 aggregation=ExplicitBucketHistogramAggregation(BYTE_BOUNDS),
             ),
         ],
@@ -135,7 +240,7 @@ def aggregate(observations: list) -> MetricsData | None:
                     meter.create_counter(name, unit="1")
                     if name in COUNTER_METRICS
                     else meter.create_histogram(
-                        name, unit="By" if name == "proxy_response_bytes" else "ms"
+                        name, unit="By" if name == PROXY_RESPONSE_BYTES else "ms"
                     )
                 )
             instrument = instruments[name]
@@ -174,6 +279,7 @@ def export_batch(batch: dict) -> None:
     session = NoRedirectSession()
     # Explicit auth prevents Requests from replacing the workspace bearer via .netrc.
     session.auth = WorkspaceBearerAuth()
+    _test_diagnostic("sdk-ready")
     exporter = OTLPMetricExporter(
         endpoint=endpoint,
         timeout=EXPORT_TIMEOUT_SECONDS,
@@ -187,24 +293,25 @@ def export_batch(batch: dict) -> None:
     try:
         observations = batch["observations"]
         for start in range(0, len(observations), MAX_POINTS_PER_REQUEST):
+            _test_diagnostic("aggregate-start")
             data = aggregate(observations[start : start + MAX_POINTS_PER_REQUEST])
-            if data is not None and exporter.export(data) != MetricExportResult.SUCCESS:
-                break
+            _test_diagnostic("aggregate-done", has_data=data is not None)
+            if data is not None:
+                _test_diagnostic("http-start")
+                success = exporter.export(data) == MetricExportResult.SUCCESS
+                _test_diagnostic("http-done", success=success)
+                if not success:
+                    break
     finally:
         exporter.shutdown()
 
 
 def main() -> None:
-    # No SDK import can delay the parent's pipe handoff.
-    payload = sys.stdin.buffer.read(MAX_HANDOFF_BYTES + 1)
-    if len(payload) > MAX_HANDOFF_BYTES:
-        return
-    try:
-        for batch in json.loads(payload):
-            export_batch(batch)
-    except Exception:
-        # Best-effort telemetry never writes to the user's terminal or changes command status.
-        return
+    _test_diagnostic("started")
+    with suppress(Exception):
+        tls.apply()
+        _test_diagnostic("tls-ready")
+        ExportBuffer().run(sys.stdin.buffer)
 
 
 if __name__ == "__main__":

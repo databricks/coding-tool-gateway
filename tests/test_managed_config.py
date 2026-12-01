@@ -126,6 +126,68 @@ class TestNormalize:
         }
         assert "agent_native_settings" not in agents["codex"]
 
+    def test_agent_native_config_variants(self):
+        raw = {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_CLAUDE_CODE",
+                    "config": {
+                        "agent_native_config": {
+                            "claude_code": {"managed_settings": {"cleanupPeriodDays": 7}}
+                        }
+                    },
+                },
+                {
+                    "agent": "CODING_AGENT_CODEX",
+                    "config": {
+                        "agent_native_config": {
+                            "codex": {
+                                "config": {"model_reasoning_effort": "high"},
+                                "requirements": {"allowed_sandbox_modes": ["read-only"]},
+                            }
+                        }
+                    },
+                },
+            ]
+        }
+        agents = normalize_managed_config(raw)["enabled_agents"]
+        assert agents["claude"] == {"claude_code": {"managed_settings": {"cleanupPeriodDays": 7}}}
+        assert agents["codex"] == {
+            "codex": {
+                "config": {"model_reasoning_effort": "high"},
+                "requirements": {"allowed_sandbox_modes": ["read-only"]},
+            }
+        }
+
+    def test_flat_variants_outside_agent_native_config_are_ignored(self):
+        # Fields 13 and 14 held the variants directly on AgentConfig; the server reserves them now.
+        raw = {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_CLAUDE_CODE",
+                    "config": {"claude_code": {"managed_settings": {"cleanupPeriodDays": 7}}},
+                }
+            ]
+        }
+        assert "claude_code" not in normalize_managed_config(raw)["enabled_agents"]["claude"]
+
+    def test_both_native_fields_are_kept(self):
+        raw = {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_CLAUDE_CODE",
+                    "config": {
+                        "agent_native_settings": {"a": 1},
+                        "agent_native_config": {"claude_code": {"managed_settings": {"b": 2}}},
+                    },
+                }
+            ]
+        }
+        assert normalize_managed_config(raw)["enabled_agents"]["claude"] == {
+            "agent_native_settings": {"a": 1},
+            "claude_code": {"managed_settings": {"b": 2}},
+        }
+
     def test_non_object_settings_are_dropped(self):
         raw = {
             "enabled_agents": [
@@ -241,6 +303,37 @@ class TestNormalize:
         assert cfg["mcp_servers"] == {"unity_catalog_location": "main.mcp"}
         assert cfg["skills"] == {"unity_catalog_location": "main.skills"}
 
+    def test_mcp_servers_carry_sources_across_several_schemas(self):
+        # `sources` lets one config keep `system.ai` and add a team schema plus a single service.
+        raw = {"mcp_servers": {"sources": ["system.ai.*", "main.exa.*", " main.tools.foo ", ""]}}
+        cfg = normalize_managed_config(raw)
+        assert cfg["mcp_servers"] == {"sources": ["system.ai.*", "main.exa.*", "main.tools.foo"]}
+
+    @pytest.mark.parametrize(
+        ("source", "kind"),
+        [
+            ("system.ai.*", mc_mod.MCP_SOURCE_SCHEMA),
+            ("main.tools.github", mc_mod.MCP_SOURCE_NAME),
+            ("system.*", None),
+            ("a.b.c.d", None),
+            ("*", None),
+            ("a.b.c*", None),
+            ("a.*.*", None),
+            ("*.a.b", None),
+            ("a..b", None),
+            ("a. b.c", None),
+            ("a.b. *", None),
+        ],
+    )
+    def test_mcp_source_kind(self, source, kind):
+        # The one rule shared by the resolver, MDM, and export validation.
+        assert mc_mod.mcp_source_kind(source) == kind
+
+    def test_skills_ignore_sources(self):
+        # Only mcp_servers has `sources`; a stray skills value must not become a selector.
+        cfg = normalize_managed_config({"skills": {"sources": ["system.ai.*"]}})
+        assert "skills" not in cfg
+
     def test_codex_provider_service(self):
         codex = normalize_managed_config(RAW_MANIFEST)["enabled_agents"]["codex"]
         assert codex["model_config"]["model_provider_service"] == "main.default.openai-mps"
@@ -344,6 +437,22 @@ class TestGetManagedConfig:
         cfg, reason = get_managed_config("https://ws", "tok")
         assert reason is None
         assert cfg == RAW_MANIFEST
+
+    def test_spec_version_2_with_mcp_sources_is_read(self, monkeypatch):
+        # The server serves a config that uses mcp_servers.sources as spec_version 2.
+        raw = {
+            **RAW_MANIFEST,
+            "spec_version": 2,
+            "mcp_servers": {"sources": ["system.ai.*", "main.exa.*"]},
+        }
+        monkeypatch.setattr(
+            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok: ([raw], None)
+        )
+        cfg, reason = get_managed_config("https://ws", "tok")
+        assert reason is None
+        assert normalize_managed_config(cfg)["mcp_servers"] == {
+            "sources": ["system.ai.*", "main.exa.*"]
+        }
 
     def test_spec_version_newer_than_supported_is_refused(self, monkeypatch):
         raw = {**RAW_MANIFEST, "spec_version": mc_mod.MAX_SPEC_VERSION + 1}
@@ -592,6 +701,7 @@ class TestFetchClient:
         captured = {}
 
         class _FakeResponse:
+            status = 200
             headers: dict[str, str] = {}
 
             def __enter__(self):
@@ -607,7 +717,7 @@ class TestFetchClient:
             captured["request"] = request
             return _FakeResponse()
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
         db_mod.fetch_managed_coding_agent_configs("https://ws", "tok")
         assert captured["request"].get_header("User-agent") == f"{expected} {client_platform()}"
 
@@ -2109,7 +2219,9 @@ class TestMdmOs:
 
     @pytest.mark.parametrize("mode", ["user_scope", "skip_os_settings"])
     @pytest.mark.parametrize("enabled", [True, False])
-    def test_without_machine_settings_mdm_is_a_no_op(self, monkeypatch, mode, enabled):
+    def test_without_machine_settings_mdm_is_saved_nowhere_but_still_read(
+        self, monkeypatch, mode, enabled
+    ):
         import ucode.managed_files as mf_mod
 
         save_managed_state(WORKSPACE, RAW_MANIFEST)
@@ -2125,10 +2237,11 @@ class TestMdmOs:
 
         assert mc_mod.MANAGED_CONFIG_PATH.read_bytes() == before
         assert not mc_mod.USER_MANAGED_CONFIG_PATH.exists()
-        assert os.environ["MDM_OS"] == "None"
+        # The machine's saved mark still reaches the run, as MDM aliases set UG_SKIP_OS_SETTINGS.
+        assert os.environ["MDM_OS"] == "Linux"
         assert len(warnings) == (1 if enabled else 0)
 
-    def test_scope_change_reads_the_selected_scope(self, monkeypatch):
+    def test_user_scope_still_reads_the_machine_mark(self, monkeypatch):
         import ucode.managed_files as mf_mod
 
         self._save(True)
@@ -2137,7 +2250,7 @@ class TestMdmOs:
         assert os.environ["MDM_OS"] == "Linux"
         monkeypatch.setattr(mf_mod, "_config_scope", "user")
         mc_mod.request_mdm_os(None)
-        assert os.environ["MDM_OS"] == "None"
+        assert os.environ["MDM_OS"] == "Linux"
 
     def test_windows_saves_machine_wide(self, monkeypatch):
         """An elevated MDM run (e.g. as SYSTEM) saves beside the ProgramData policy every user reads."""

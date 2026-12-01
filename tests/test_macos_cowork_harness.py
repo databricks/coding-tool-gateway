@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 import runpy
@@ -28,7 +29,111 @@ def test_desktop_evidence_redacts_credentials_and_preserves_diagnostics(monkeypa
         redact(text) == "failed [REDACTED] [REDACTED] Authorization: Bearer [REDACTED] [REDACTED]"
     )
     assert redact("token sk-ant-oat01-unknown_secret-1") == "token [REDACTED]"
+    fake_pat = "dapi" + "0" * 32 + "-2"  # built at runtime so it never looks like a token
+    assert redact(f"pat {fake_pat} end") == "pat [REDACTED] end"
     assert redact("Claude responded: 48213") == "Claude responded: 48213"
+
+
+@pytest.mark.parametrize("existing", [None, ["Read(secret/**)"], ["WebSearch"]])
+def test_mcp_search_policy_restores_profile_bytes(tmp_path, existing):
+    profile = tmp_path / "profile.json"
+    backup = tmp_path / "profile.backup"
+    data = {
+        "inferenceProvider": "gateway",
+        "managedMcpServers": [
+            {"name": "web_search", "args": ["mcp-proxy"], "env": {"EXISTING": "preserved"}},
+            {"name": "other", "args": ["other-server"]},
+        ],
+    }
+    if existing is not None:
+        data["disabledBuiltinTools"] = existing
+    original = (json.dumps(data, indent=4) + "\n").encode()
+    profile.write_bytes(original)
+    script = SCRIPTS.parent / "desktop-policy.py"
+    args = [sys.executable, str(script), "apply", str(profile), str(backup)]
+    result = subprocess.run(args, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    actual = json.loads(profile.read_text())
+    assert actual["managedMcpServers"] == [
+        {
+            "name": "web_search",
+            "args": ["mcp-proxy"],
+            "env": {"EXISTING": "preserved", "UCODE_RELAYED_PROXY_DIAGNOSTICS": "1"},
+        },
+        {"name": "other", "args": ["other-server"]},
+    ]
+    assert actual["disabledBuiltinTools"] == list(dict.fromkeys([*(existing or []), "WebSearch"]))
+    assert backup.read_bytes() == original
+    result = subprocess.run(
+        [sys.executable, str(script), "restore", str(profile), str(backup)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert profile.read_bytes() == original
+    assert not backup.exists()
+
+
+def test_mcp_preflight_passes_connector_diagnostics_to_the_child():
+    check = runpy.run_path(str(SCRIPTS.parent / "mcp-connect-check.py"))["check"]
+    server = {
+        "command": sys.executable,
+        "args": [
+            "-c",
+            "import json,os; print(json.dumps({'id':1,'result':os.getenv('UCODE_RELAYED_PROXY_DIAGNOSTICS')}))",
+        ],
+        "env": {"UCODE_RELAYED_PROXY_DIAGNOSTICS": "1"},
+    }
+    result = check(server, {"PATH": os.environ.get("PATH", "")})
+    assert result["initialized"]
+    assert json.loads(result["stdout"])["result"] == "1"
+
+
+@pytest.mark.parametrize("invalid", ["WebSearch", ["Read", 42]])
+def test_mcp_search_policy_rejects_malformed_existing_rules(tmp_path, invalid):
+    profile = tmp_path / "profile.json"
+    backup = tmp_path / "profile.backup"
+    original = json.dumps({"disabledBuiltinTools": invalid}).encode()
+    profile.write_bytes(original)
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS.parent / "desktop-policy.py"),
+            "apply",
+            str(profile),
+            str(backup),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert profile.read_bytes() == original
+    assert not backup.exists()
+
+
+def test_mcp_search_policy_refuses_to_overwrite_existing_backup(tmp_path):
+    profile = tmp_path / "profile.json"
+    backup = tmp_path / "profile.backup"
+    original = b'{"inferenceProvider":"gateway"}'
+    profile.write_bytes(original)
+    backup.write_bytes(b"earlier backup")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS.parent / "desktop-policy.py"),
+            "apply",
+            str(profile),
+            str(backup),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert profile.read_bytes() == original
+    assert backup.read_bytes() == b"earlier backup"
 
 
 @pytest.mark.parametrize(
@@ -81,6 +186,32 @@ def harness(monkeypatch, tmp_path):
         modules[name] = module
     (tmp_path / "macos-cowork-evidence").mkdir()
     return SimpleNamespace(**modules, root=tmp_path)
+
+
+def test_configure_reads_profile_from_current_home(harness, monkeypatch):
+    monkeypatch.setattr(harness.probe.Path, "home", lambda: harness.root)
+    monkeypatch.setattr(harness.probe, "MCP_SERVICE", "")
+    monkeypatch.setattr(harness.probe, "RELAY", False)
+    monkeypatch.setattr(harness.probe, "PROVIDER", "")
+    profile = (
+        harness.root / "Library/Application Support/Claude-3p/configLibrary/"
+        "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+    )
+    profile.parent.mkdir(parents=True)
+    profile.write_text(
+        json.dumps(
+            {"inferenceProvider": "gateway", "inferenceModels": [{"name": harness.probe.MODEL}]}
+        )
+    )
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        ),
+    )
+    assert harness.probe.configure() == harness.probe.MODEL
+    assert (harness.root / ".databrickscfg").is_file()
 
 
 @pytest.mark.parametrize(
@@ -336,6 +467,31 @@ def test_relay_probe_requires_service_and_subscription_token(harness, monkeypatc
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
     with pytest.raises(RuntimeError, match="CLAUDE_CODE_OAUTH_TOKEN"):
         harness.probe.configure()
+
+
+@pytest.mark.parametrize(("returncode", "stdout"), [(1, "unexpected-output"), (0, "")])
+def test_pat_setup_failure_retains_redacted_traceback(harness, monkeypatch, returncode, stdout):
+    monkeypatch.setattr(harness.probe, "MCP_SERVICE", "system.ai.web_search")
+    monkeypatch.setattr(harness.probe, "RELAY", False)
+    stderr = (
+        "desktop-pat.py call /api/2.0/token/create test-bearer\n"
+        + "traceback context\n" * 50
+        + "URLError: nodename nor servname provided, or not known"
+    )
+    # PAT creation needs the live workspace; exercise only the failed subprocess result.
+    monkeypatch.setattr(
+        harness.probe.process,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=returncode, stdout=stdout, stderr=stderr
+        ),
+    )
+    with pytest.raises(RuntimeError, match="Could not mint the Desktop PAT"):
+        harness.probe.configure()
+    saved = (harness.probe.EVIDENCE / "desktop-pat-stderr.txt").read_text()
+    assert saved == stderr.replace("test-bearer", "[REDACTED]")
+    assert "desktop-pat.py call /api/2.0/token/create" in saved[:-500]
+    assert "unexpected-output" not in saved
 
 
 def test_probe_reads_its_model_source_from_the_environment(harness, monkeypatch):
@@ -614,6 +770,70 @@ def tasks(monkeypatch, tmp_path):
     return module
 
 
+def test_mcp_task_restricts_native_search_only_while_desktop_runs(harness, tasks, monkeypatch):
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    evidence = harness.probe.EVIDENCE
+    (evidence / "configuration.json").write_text(json.dumps({"label": harness.probe.MODEL}))
+    profile = (
+        harness.root / "Library/Application Support/Claude-3p/configLibrary/"
+        "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+    )
+    profile.parent.mkdir(parents=True)
+    original = b'{"disabledBuiltinTools":["Read(secret/**)"],"managedMcpServers":[{"name":"web_search","args":["mcp-proxy"]}]}\n'
+    profile.write_bytes(original)
+    observed = []
+
+    def prepare(*_):
+        connector = json.loads(profile.read_text())["managedMcpServers"][0]
+        assert connector["env"]["UCODE_RELAYED_PROXY_DIAGNOSTICS"] == "1"
+        return {"capability": "mcp"}
+
+    monkeypatch.setattr(tasks, "prepare_task", prepare)
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *_: None)
+
+    def native_run(args, **kwargs):
+        if len(args) > 1 and str(args[1]).endswith("desktop-policy.py"):
+            return subprocess.run(args, **kwargs)
+        raise OSError("Accessibility unavailable")
+
+    def launch_native(*args, **kwargs):
+        observed.append(json.loads(profile.read_text())["disabledBuiltinTools"])
+        return SimpleNamespace(
+            terminate=lambda: observed.append(
+                json.loads(profile.read_text())["disabledBuiltinTools"]
+            ),
+            wait=lambda **kwargs: 0,
+            poll=lambda: 0,
+        )
+
+    monkeypatch.setattr(
+        harness.probe, "process", SimpleNamespace(run=native_run, popen=launch_native)
+    )
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
+    monkeypatch.setattr(
+        harness.probe,
+        "sys",
+        SimpleNamespace(platform="darwin", modules=sys.modules, executable=sys.executable),
+    )
+    if os.name == "nt":
+        monkeypatch.setattr(
+            harness.probe,
+            "signal",
+            SimpleNamespace(
+                SIGTERM=signal.SIGTERM,
+                SIGALRM=999,
+                SIG_IGN=signal.SIG_IGN,
+                signal=lambda *_: None,
+                alarm=lambda *_: None,
+            ),
+        )
+    assert harness.probe.main(private, "mcp") == 1
+    assert observed == [["Read(secret/**)", "WebSearch"]] * 2
+    assert profile.read_bytes() == original
+
+
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals and permissions")
 @pytest.mark.parametrize("capture_failure", [False, True])
 def test_task_diagnostics_preserve_report_and_independent_errors(
@@ -761,3 +981,192 @@ def test_macos_skill_runtime_copy_waits_for_partial_copy(tasks, tmp_path):
     assert tasks.runtime_task(task, runtime) is None
     (copy.parents[1] / "SKILL.md").write_text("Read references/facts.txt")
     assert tasks.runtime_task(task, runtime)["expectedFile"] == str(copy)
+
+
+def _mcp_profile(tmp_path, servers):
+    library = tmp_path / "Library/Application Support/Claude-3p/configLibrary"
+    library.mkdir(parents=True)
+    (library / "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json").write_text(
+        json.dumps({"managedMcpServers": servers})
+    )
+
+
+WEB_SEARCH_PROXY = {
+    "name": "web_search",
+    "transport": "stdio",
+    "args": [
+        "mcp-proxy",
+        "--url",
+        "https://workspace.example/ai-gateway/mcp-services/system.ai.web_search",
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("servers", "error"),
+    [
+        ([WEB_SEARCH_PROXY], None),
+        ([], "missing the web_search connector"),
+        ([WEB_SEARCH_PROXY, WEB_SEARCH_PROXY], "missing the web_search connector"),
+        ([{**WEB_SEARCH_PROXY, "transport": "http"}], "does not proxy"),
+        (
+            [{**WEB_SEARCH_PROXY, "args": ["mcp-proxy", "--url", "https://other.example/x"]}],
+            "does not proxy",
+        ),
+        ([{**WEB_SEARCH_PROXY, "args": ["mcp-proxy"]}], "does not proxy"),
+    ],
+)
+def test_macos_mcp_task_requires_the_configured_web_search_connector(
+    tasks, tmp_path, monkeypatch, servers, error
+):
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example/")
+    _mcp_profile(tmp_path, servers)
+    task = {"capability": "mcp"}
+    saved = {}
+
+    def connect_check(args, **kwargs):
+        assert Path(args[1]).name == "mcp-connect-check.py"
+        return subprocess.CompletedProcess(args, 0, stdout='{"fullEnvironment": {}}', stderr="")
+
+    # The connector check starts a live proxy; its result is diagnostic only.
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=connect_check))
+    desktop = SimpleNamespace(save=saved.__setitem__)
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            tasks.prepare_mcp_task(task, desktop)
+        return
+    task = tasks.prepare_mcp_task(task, desktop)
+    assert saved["mcp-connect.json"] == '{"fullEnvironment": {}}'
+    assert (task["mcpServer"], task["mcpTool"]) == ("web_search", "web_search")
+    assert task["prompt"] == tasks.FIXTURE["prompts"]["mcp"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_macos_configure_selects_the_mcp_service_only_when_enabled(monkeypatch, enabled):
+    if enabled:
+        monkeypatch.setenv("UG_COWORK_MCP", "true")
+    else:
+        monkeypatch.delenv("UG_COWORK_MCP", raising=False)
+    spec = importlib.util.spec_from_file_location("macos_cowork_probe_mcp", SCRIPTS / "probe.py")
+    probe = importlib.util.module_from_spec(spec)
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    monkeypatch.setenv("RUNNER_TEMP", "/tmp")
+    spec.loader.exec_module(probe)
+    assert probe.MCP_SERVICE == ("system.ai.web_search" if enabled else "")
+
+
+@pytest.mark.parametrize("label", [None, "Allow once", "Always allow"])
+def test_macos_mcp_task_approves_a_connector_prompt(tasks, label, monkeypatch):
+    rows = [["AXButton", label, "", "", "", "1", "0"]] if label else []
+    clicks, report = [], {}
+
+    def ui(*args, **kwargs):
+        if args[0] == "snapshot":
+            return json.dumps(rows)
+        clicks.append(args[1])
+        return "clicked"
+
+    tasks.approve_tool_permission(SimpleNamespace(ui=ui), report)
+    assert clicks == ([label] if label else [])
+    assert report.get("toolPermission") == label
+
+
+def test_macos_mcp_task_retries_when_the_prompt_closes_before_the_click(tasks):
+    def ui(*args, **kwargs):
+        if args[0] == "snapshot":
+            return json.dumps([["AXButton", "Allow once", "", "", "", "1", "0"]])
+        raise RuntimeError("no such control")
+
+    report = {}
+    tasks.approve_tool_permission(SimpleNamespace(ui=ui), report)
+    assert "toolPermission" not in report
+
+
+def test_macos_mcp_task_saves_recent_desktop_logs(tasks, tmp_path):
+    logs = tmp_path / "Library/Logs/Claude-3p"
+    logs.mkdir(parents=True)
+    (logs / "mcp-server-web_search.log").write_text("x" * 10 + "connector started")
+    old = logs / "main.log"
+    old.write_text("stale")
+    os.utime(old, (0, 0))
+    proxy = tmp_path / ".ucode/mcp-proxy/session"
+    proxy.mkdir(parents=True)
+    (proxy / "backend.log").write_text("backend error")
+    (proxy / "transport.log").write_text("current trace")
+    (proxy / "transport.log.1").write_text("previous trace")
+    (proxy / "transport.log.2").write_text("unrelated trace")
+    saved = {}
+    tasks.capture_desktop_logs(SimpleNamespace(save=saved.__setitem__), started=1)
+    assert saved == {
+        "desktop-log-Library-Logs-Claude-3p-mcp-server-web_search.log": "x" * 10
+        + "connector started",
+        "desktop-log-.ucode-mcp-proxy-session-backend.log": "backend error",
+        "desktop-log-.ucode-mcp-proxy-session-transport.log": "current trace",
+        "desktop-log-.ucode-mcp-proxy-session-transport.log.1": "previous trace",
+    }
+
+
+@pytest.mark.parametrize("source", ["bearer", "bearer_command"])
+def test_desktop_pat_is_minted_with_the_jobs_bearer_or_bearer_command(
+    monkeypatch, tmp_path, source
+):
+    pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example/")
+    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+    monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+    if source == "bearer":
+        monkeypatch.setenv("DATABRICKS_BEARER", "job-bearer")
+    else:
+        # The staging lane has no static bearer, only a command that mints one per call.
+        mint = tmp_path / "mint.py"
+        mint.write_text("print('job-bearer')\n")
+        monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", f'"{sys.executable}" "{mint}"')
+    sent = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(request, timeout):
+        sent.append((request.full_url, request.get_header("Authorization")))
+        return Response(b'{"token_value": "dapi-new", "token_info": {"token_id": "token-1"}}')
+
+    # The Tokens API needs a live workspace; the bearer lookup stays real.
+    monkeypatch.setattr(pat_script["urllib"].request, "urlopen", urlopen)
+    pat_script["create"](tmp_path / "databrickscfg", "desktop-ci", tmp_path / "pat-id")
+    assert sent == [("https://workspace.example/api/2.0/token/create", "Bearer job-bearer")]
+
+
+def test_desktop_pat_profile_is_minted_on_disk_and_revoked(monkeypatch, tmp_path):
+    pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example/")
+    monkeypatch.setenv("DATABRICKS_BEARER", "issuer-bearer")
+    calls = []
+
+    def workspace_api(path, payload):
+        calls.append((path, payload))
+        if path.endswith("/create"):
+            return {"token_value": "dapi-new", "token_info": {"token_id": "token-1"}}
+        return {}
+
+    # The Tokens API needs a live workspace; profile and state handling stay real.
+    monkeypatch.setitem(pat_script["create"].__globals__, "call", workspace_api)
+    config, state = tmp_path / "databrickscfg", tmp_path / "pat-id"
+    pat_script["create"](config, "desktop-ci", state)
+    assert config.read_text() == (
+        "[desktop-ci]\nhost = https://workspace.example\nauth_type = pat\ntoken = dapi-new\n"
+    )
+    if os.name == "posix":
+        assert stat.S_IMODE(config.stat().st_mode) == 0o600
+    assert state.read_text() == "token-1"
+    assert "token-1" not in config.read_text()
+    pat_script["revoke"](state)
+    pat_script["revoke"](state)
+    assert calls == [
+        ("/api/2.0/token/create", {"lifetime_seconds": 7200, "comment": "ug-ci-cowork-desktop"}),
+        ("/api/2.0/token/delete", {"token_id": "token-1"}),
+    ]
+    assert not state.exists()

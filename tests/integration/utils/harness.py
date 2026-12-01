@@ -74,6 +74,7 @@ def clean_environment(home: Path) -> dict[str, str]:
             "CODEX_HOME": str(home / ".codex"),
             "DATABRICKS_CONFIG_FILE": str(home / ".databrickscfg"),
             "DISABLE_AUTOUPDATER": "1",
+            "CODEX_SPARKLE_ENABLED": "false",
             # agy requires the literal "true"; "1" leaves background updates enabled.
             "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
             "UCODE_RELAYED_PROXY_DIAGNOSTICS": "1",
@@ -115,6 +116,131 @@ def stop_process(proc: subprocess.Popen) -> None:
     proc.wait(timeout=5)
 
 
+class _JobAccounting(ctypes.Structure):
+    # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_int64),
+        ("TotalKernelTime", ctypes.c_int64),
+        ("ThisPeriodTotalUserTime", ctypes.c_int64),
+        ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+        ("TotalPageFaultCount", ctypes.c_uint32),
+        ("TotalProcesses", ctypes.c_uint32),
+        ("ActiveProcesses", ctypes.c_uint32),
+        ("TotalTerminatedProcesses", ctypes.c_uint32),
+    ]
+
+
+class WindowsJob:
+    """A Windows job object holding a program and every process it starts.
+
+    taskkill /T and Popen.wait reach only processes whose parent is still alive. A child that
+    outlives its parent can keep a file under the session home open, and reading that file then
+    fails with PermissionError."""
+
+    def __init__(self):
+        handle = ctypes.c_void_p
+        self._kernel32 = kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._ntdll = ntdll = ctypes.WinDLL("ntdll")
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.CreateJobObjectW.restype = handle
+        kernel32.AssignProcessToJobObject.argtypes = [handle, handle]
+        kernel32.QueryInformationJobObject.argtypes = [
+            handle,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        kernel32.TerminateJobObject.argtypes = [handle, ctypes.c_uint]
+        kernel32.CloseHandle.argtypes = [handle]
+        ntdll.NtResumeProcess.argtypes = [handle]
+        ntdll.NtResumeProcess.restype = ctypes.c_long
+        self.handle = kernel32.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def popen(self, args, **options) -> subprocess.Popen:
+        """Start ``args`` in the job.
+
+        It starts suspended and runs only once it is in the job, so no child it starts escapes."""
+        options["creationflags"] = options.get("creationflags", 0) | 0x4  # CREATE_SUSPENDED
+        proc = subprocess.Popen(args, **options)
+        try:
+            process = ctypes.c_void_p(int(proc._handle))  # type: ignore[attr-defined]
+            if not self._kernel32.AssignProcessToJobObject(self.handle, process):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if status := self._ntdll.NtResumeProcess(process):
+                raise OSError(f"NtResumeProcess failed with NTSTATUS {status & 0xFFFFFFFF:#010x}")
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        return proc
+
+    def active_processes(self) -> int:
+        info = _JobAccounting()
+        if not self._kernel32.QueryInformationJobObject(
+            self.handle, 1, ctypes.byref(info), ctypes.sizeof(info), None
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return info.ActiveProcesses
+
+    def wait_until_empty(self, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while self.active_processes():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+        return True
+
+    def close(self) -> None:
+        """End every process still in the job, wait for them to exit, and release the job."""
+        if not self.handle:
+            return
+        self._kernel32.TerminateJobObject(self.handle, 1)
+        self.wait_until_empty(10)
+        self._kernel32.CloseHandle(self.handle)
+        self.handle = None
+
+
+def redact_text(text: str, env: dict[str, str], *, strip_ansi: bool = True) -> str:
+    names = (
+        "DATABRICKS_BEARER",
+        "DATABRICKS_SECOND_BEARER",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "UG_INTEGRATION_CLAUDE_OAUTH_TOKEN",
+        "CODEX_ACCESS_TOKEN",
+        "UG_INTEGRATION_CODEX_ACCESS_TOKEN",
+        "DATABRICKS_CLIENT_SECRET",
+        "UG_CUJ_SP_CLIENT_SECRET",
+        "UG_BUDGET_CUJ_SP_CLIENT_SECRET",
+        "UG_BENCH_CLIENT_SECRET",
+        "SLACK_WEBHOOK",
+        "UG_COWORK_PAT",
+        "UG_INTEGRATION_ISSUER_BEARER",
+        "CODEX_OAUTH_TOKEN",
+        "E2E_ADMIN_SP_CLIENT_SECRET",
+        "UG_ANTHROPIC_MPS_CLIENT_SECRET",
+        "UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET",
+        "SLACK_WEBHOOK_UG_CODING_AGENTS_POD",
+    )
+    secrets = {
+        variant
+        for name in names
+        for value in (os.environ.get(name), env.get(name))
+        if value and value.strip()
+        for token in (value, value.strip())
+        for variant in (token, json.dumps(token)[1:-1])
+    }
+    for secret in sorted(secrets, key=len, reverse=True):
+        text = text.replace(secret, "<redacted>")
+    return ANSI.sub("", text) if strip_ansi else text
+
+
 class UserSession:
     def __init__(self, root: Path, project_root: Path, binary: Path, artifacts: Path):
         self.home = root / "home"
@@ -131,17 +257,7 @@ class UserSession:
         self.commands = 0
 
     def redact(self, text: str, *, strip_ansi: bool = True) -> str:
-        # Also scrub the relayed launch's subscription OAuth token, not just the bearer.
-        for name in (
-            "DATABRICKS_BEARER",
-            "DATABRICKS_SECOND_BEARER",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "UG_INTEGRATION_CLAUDE_OAUTH_TOKEN",
-        ):
-            for token in (os.environ.get(name), self.env.get(name)):
-                if token:
-                    text = text.replace(token, "<redacted>")
-        return ANSI.sub("", text) if strip_ansi else text
+        return redact_text(text, self.env, strip_ansi=strip_ansi)
 
     def run(
         self,
@@ -216,6 +332,24 @@ class UserSession:
 
     def record(self, name: str, value: object) -> None:
         (self.artifacts / name).write_text(self.redact(json.dumps(value, indent=2)))
+
+    def record_claude_gateway_diagnostics(self, expected_ids: list[str]) -> None:
+        path = Path(self.env["CLAUDE_CONFIG_DIR"]) / "cache/gateway-models.json"
+        try:
+            contents = self.redact(path.read_text(encoding="utf-8", errors="replace"))
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            contents = None
+            mtime_ns = None
+        self.record(
+            "claude-gateway-cache-diagnostics.json",
+            {
+                "path": str(path),
+                "expected_ids": expected_ids,
+                "contents": contents,
+                "mtime_ns": mtime_ns,
+            },
+        )
 
     def state(self) -> dict:
         return json.loads((self.home / ".ucode/state.json").read_text())

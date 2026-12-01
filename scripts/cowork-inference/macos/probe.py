@@ -15,6 +15,14 @@ from ucode.os_compatibility import subprocess_cross_os as process
 MODEL = os.environ.get("UG_COWORK_MODEL") or "system.ai.claude-haiku-4-5"
 PROVIDER = os.environ.get("UG_COWORK_PROVIDER", "")
 RELAY = os.environ.get("UG_COWORK_RELAY") == "true"
+MCP_SERVICE = (
+    json.loads((Path(__file__).parents[1] / "task-fixture.json").read_text())["mcpService"]
+    if os.environ.get("UG_COWORK_MCP") == "true"
+    else ""
+)
+DESKTOP_PROFILE = Path(
+    "Library/Application Support/Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+)
 MODEL_LABEL_SUFFIXES = ("", " Extended", " Low", " Medium", " High", " Max")
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
@@ -145,8 +153,30 @@ def configure():
     if RELAY and not (PROVIDER and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()):
         raise RuntimeError("A relay test requires a provider service and CLAUDE_CODE_OAUTH_TOKEN")
     config = Path.home() / ".databrickscfg"
-    config.write_text(f"[desktop-ci]\nhost = {workspace}\nauth_type = databricks-cli\n")
-    config.chmod(0o600)
+    # Desktop gives connectors a near-empty environment, so MCP lanes use a PAT profile on disk.
+    if MCP_SERVICE:
+        minted = process.run(
+            [
+                sys.executable,
+                str(Path(__file__).parents[1] / "desktop-pat.py"),
+                "create",
+                "--config",
+                str(config),
+                "--state",
+                str(TEMP / "cowork-pat-id"),
+            ],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+        )
+        if minted.returncode or not minted.stdout.strip():
+            save("desktop-pat-stderr.txt", minted.stderr)
+            raise RuntimeError("Could not mint the Desktop PAT: " + redact(minted.stderr)[-500:])
+        os.environ["UG_COWORK_PAT"] = minted.stdout.strip()
+    else:
+        config.write_text(f"[desktop-ci]\nhost = {workspace}\nauth_type = databricks-cli\n")
+        config.chmod(0o600)
     result = process.run(
         [
             str(Path(sys.executable).parent / "ug"),
@@ -159,6 +189,8 @@ def configure():
             "--disable-databricks-ai-tools",
             "--skip-upgrade",
             *(["--provider", PROVIDER] if PROVIDER else []),
+            *(["--mcp", MCP_SERVICE] if MCP_SERVICE else []),
+            *(["--use-pat"] if MCP_SERVICE else []),
         ],
         capture_output=True,
         text=True,
@@ -168,12 +200,7 @@ def configure():
     save("configure.txt", result.stdout + result.stderr)
     if result.returncode:
         raise RuntimeError("UG configure failed; see configure.txt")
-    profile = json.loads(
-        (
-            Path.home() / "Library/Application Support/Claude-3p/configLibrary/"
-            "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
-        ).read_text()
-    )
+    profile = json.loads((Path.home() / DESKTOP_PROFILE).read_text())
     check_model_source(profile)
     label = configured_model_label(profile)
     save(
@@ -211,6 +238,9 @@ def main(private, capability="inference"):
     }
     app = None
     task = None
+    policy_backup = private / "desktop-profile.backup"
+    profile_path = Path.home() / DESKTOP_PROFILE
+    policy_script = Path(__file__).parents[1] / "desktop-policy.py"
     raw_log = private / "native.log"
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
@@ -224,6 +254,17 @@ def main(private, capability="inference"):
             model_label = json.loads((baseline_evidence / "configuration.json").read_text())[
                 "label"
             ]
+            if capability == "mcp":
+                process.run(
+                    [
+                        sys.executable,
+                        str(policy_script),
+                        "apply",
+                        str(profile_path),
+                        str(policy_backup),
+                    ],
+                    check=True,
+                )
             task = tasks.prepare_task(capability, sys.modules[__name__])
             save("task.json", json.dumps(task, indent=2))
             report.update(capability=capability, passed=False, submitted=False)
@@ -302,6 +343,21 @@ def main(private, capability="inference"):
             except OSError as exc:
                 report["logError"] = str(exc)
                 report["responseAsserted"] = False
+            if policy_backup.exists():
+                try:
+                    process.run(
+                        [
+                            sys.executable,
+                            str(policy_script),
+                            "restore",
+                            str(profile_path),
+                            str(policy_backup),
+                        ],
+                        check=True,
+                    )
+                except (OSError, subprocess.SubprocessError) as exc:
+                    report["policyRestoreError"] = str(exc)
+                    report["responseAsserted"] = False
             if task:
                 report["passed"] = report["responseAsserted"]
                 try:

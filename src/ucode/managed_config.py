@@ -48,8 +48,11 @@ from ucode.managed_files import (
     SKIP_OS_SETTINGS_ENV,
     UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
     current_os,
+    machine_wide_only,
     managed_file_fingerprint,
     managed_settings_skipped,
+    published_agent_config_marker,
+    published_agent_config_used,
     update_workspace_policy,
 )
 from ucode.os_compatibility import system_cross_os
@@ -93,7 +96,15 @@ AGENT_NAME_TO_TOOL: dict[str, str] = {
     enum[len(_AGENT_ENUM_PREFIX) :].lower(): tool for enum, tool in AGENT_ENUM_TO_TOOL.items()
 }
 
-MAX_SPEC_VERSION = 1
+# The newest managed-config ``spec_version`` this build reads. The server stamps 2 on a config that
+# uses ``mcp_servers.sources``, so builds that can't read ``sources`` refuse it and keep their cache.
+MAX_SPEC_VERSION = 2
+
+# AgentConfig's `agent_native_config` field, an `AgentNativeConfig` message whose `agent` oneof
+# holds one variant per agent, by proto field name. The normalized agent entry keeps each variant
+# under its own key.
+AGENT_NATIVE_CONFIG_FIELD = "agent_native_config"
+AGENT_NATIVE_CONFIG_VARIANTS = ("claude_code", "codex")
 
 # The last authoritative read's outcome, persisted alongside the config so a launch can replay it
 # without a GET. "none" and "feature_disabled" both persist an empty config, so the outcome is what
@@ -190,6 +201,9 @@ class AgentConfig:
     vscode_integration_enabled: bool | None = None
     # Harness-native settings delivered verbatim into the agent's managed settings file.
     settings: dict | None = None
+    # `agent_native_config`'s variant, keyed by its proto field name (`claude_code`, `codex`, ...)
+    # and kept verbatim. It may be set together with `agent_native_settings`.
+    native_config: dict[str, dict] | None = None
 
     @classmethod
     def from_wire(cls, config: object) -> AgentConfig:
@@ -200,6 +214,12 @@ class AgentConfig:
         agent_models = AgentModels.from_wire(
             config_dict.get("default_models"), config_dict.get("models")
         )
+        native = _as_dict(config_dict.get(AGENT_NATIVE_CONFIG_FIELD))
+        native_config = {
+            variant: value
+            for variant in AGENT_NATIVE_CONFIG_VARIANTS
+            if (value := _as_dict(native.get(variant)))
+        }
         return cls(
             http_headers=headers or None,
             models=agent_models,
@@ -207,6 +227,7 @@ class AgentConfig:
             otel_tracing_enabled=_enabled_flag(config_dict.get("tracing")),
             vscode_integration_enabled=_enabled_flag(config_dict.get("vscode_integration")),
             settings=_as_dict(config_dict.get("agent_native_settings")) or None,
+            native_config=native_config or None,
         )
 
     def to_internal(self) -> dict:
@@ -225,25 +246,62 @@ class AgentConfig:
             result["vscode_integration_enabled"] = self.vscode_integration_enabled
         if self.settings:
             result["agent_native_settings"] = self.settings
+        if self.native_config:
+            result.update(self.native_config)
         return result
+
+
+MCP_SOURCE_SCHEMA = "schema"
+MCP_SOURCE_NAME = "name"
+
+
+def mcp_source_kind(source: str) -> str | None:
+    """Classify one ``mcp_servers.sources`` entry, matching the server's rule.
+
+    Returns :data:`MCP_SOURCE_SCHEMA` for ``<catalog>.<schema>.*`` (every MCP service in that
+    schema), :data:`MCP_SOURCE_NAME` for an exact ``<catalog>.<schema>.<service>``, and ``None`` for
+    anything else: a different depth, an empty or whitespace-bearing part, or a ``*`` anywhere but
+    as the entire last part.
+    """
+    parts = source.split(".")
+    if len(parts) != 3 or any(not part or any(c.isspace() for c in part) for part in parts):
+        return None
+    catalog, schema, last = parts
+    if "*" in catalog or "*" in schema:
+        return None
+    if last == "*":
+        return MCP_SOURCE_SCHEMA
+    return None if "*" in last else MCP_SOURCE_NAME
 
 
 @dataclass(frozen=True)
 class NamesOrLocation:
-    """Selector for mcp_servers and skills: names list or UC location."""
+    """Selector for mcp_servers and skills: a names list, a UC location, or a sources list.
+
+    ``sources`` (mcp_servers only) mixes exact ``catalog.schema.name`` entries with
+    ``catalog.schema.*`` patterns, so one config can span several schemas; it supersedes the
+    deprecated single ``unity_catalog_location``.
+    """
 
     names: list[str] | None = None
     unity_catalog_location: str | None = None
+    sources: list[str] | None = None
 
     @classmethod
-    def from_wire(cls, value: object) -> NamesOrLocation | None:
-        """Parse the wire ``{names, unity_catalog_location}`` selector (exactly one per the API)."""
+    def from_wire(cls, value: object, *, allow_sources: bool = False) -> NamesOrLocation | None:
+        """Parse the wire ``{names, unity_catalog_location, sources}`` selector.
+
+        The API accepts exactly one of the three; keep whatever is present and let the resolver
+        apply the precedence ``sources`` > ``unity_catalog_location`` > ``names``. Only
+        ``mcp_servers`` has ``sources`` (``allow_sources``); a skills selector ignores it.
+        """
         value_dict = _as_dict(value)
         names = _str_list(value_dict.get("names"))
         location = _str(value_dict.get("unity_catalog_location"))
-        if not names and not location:
+        sources = _str_list(value_dict.get("sources")) if allow_sources else []
+        if not names and not location and not sources:
             return None
-        return cls(names=names or None, unity_catalog_location=location)
+        return cls(names=names or None, unity_catalog_location=location, sources=sources or None)
 
     def to_internal(self) -> dict:
         """Convert to internal shape."""
@@ -252,6 +310,8 @@ class NamesOrLocation:
             result["names"] = self.names
         if self.unity_catalog_location:
             result["unity_catalog_location"] = self.unity_catalog_location
+        if self.sources:
+            result["sources"] = self.sources
         return result
 
 
@@ -354,7 +414,7 @@ class CodingAgentConfig:
                 if tool is not None:
                     enabled_agents_dict[tool] = AgentConfig.from_wire(entry_dict.get("config"))
 
-        mcp_servers = NamesOrLocation.from_wire(raw_dict.get("mcp_servers"))
+        mcp_servers = NamesOrLocation.from_wire(raw_dict.get("mcp_servers"), allow_sources=True)
         skills = NamesOrLocation.from_wire(raw_dict.get("skills"))
 
         # ``smart_defaults`` is the current wire key. A config read or cached by an older ug may
@@ -751,8 +811,13 @@ def request_mdm_os(enabled: bool | None) -> None:
 
 
 def saved_mdm_os() -> str | None:
-    """The ``mdm_os`` saved by ``ug configure --mdm`` in machine-wide managed settings, or None."""
-    if not _machine_policy_installable():
+    """The ``mdm_os`` saved by ``ug configure --mdm`` in machine-wide managed settings, or None.
+
+    Read even when machine-wide settings are skipped (``UG_SKIP_OS_SETTINGS``, ``--user``, or a
+    managed run's marker): MDM machines launch through aliases that set ``UG_SKIP_OS_SETTINGS``,
+    and the mark describes the machine, not the run.
+    """
+    if not _machine_policy_supported():
         return None
     value = config_io.read_json_safe(MANAGED_CONFIG_PATH).get("mdm_os")
     return value if isinstance(value, str) and value else None
@@ -1003,6 +1068,17 @@ def refresh_managed_config(state: dict, *, force_refresh: bool = False) -> Manag
     workspace = selected if force_refresh else managed_launch_workspace(selected)
     if not workspace:
         return ManagedConfigResult(None, False)
+    if published_agent_config_used() and not machine_wide_only():
+        # The managed run fetched the policy and saved a copy; per-user runs read that copy, so the
+        # per-user settings follow the same policy as the machine-wide files, with no request.
+        saved = load_managed_state(workspace)
+        marker_workspace = (published_agent_config_marker() or {}).get("workspace")
+        if saved is None and marker_workspace and marker_workspace != workspace:
+            print_warning(
+                f"This machine's settings come from {marker_workspace}'s published agent "
+                f"configuration, so {workspace}'s agent configuration isn't applied."
+            )
+        return ManagedConfigResult(saved, False)
     host = split_workspace_key(workspace)[0]
     if not _machine_policy_installable() and _installed_config(workspace) is None:
         return _refresh_user_cache(state, workspace, force_refresh=force_refresh)
