@@ -11,6 +11,44 @@ from utils.terminal import AgentTerminal
 pytestmark = [pytest.mark.live, pytest.mark.codex, pytest.mark.codex_relay]
 
 
+def _login_with_access_token(session, token) -> None:
+    (session.home / ".codex").mkdir(exist_ok=True)
+    session.env["CODEX_ACCESS_TOKEN"] = token
+    login = session.run(
+        "-c",
+        'cli_auth_credentials_store="file"',
+        "login",
+        "--with-access-token",
+        binary=session.which("codex"),
+        input_text=token,
+        timeout=60,
+    )
+    assert "Successfully logged in" in login.stdout + login.stderr
+
+
+def _assert_relay_forwarded_200(lines) -> None:
+    """Require a forwarded /v1/responses request that completed with HTTP 200."""
+    diagnostics = [
+        json.loads(line.removeprefix("[ucode-relay] "))
+        for line in lines
+        if line.startswith("[ucode-relay] ")
+    ]
+    requests = {
+        event["request_id"]
+        for event in diagnostics
+        if event.get("event") == "request_start"
+        and event.get("path") == "/v1/responses"
+        and event.get("route") == "forward"
+    }
+    assert requests, diagnostics
+    assert any(
+        event.get("event") == "response_complete"
+        and event.get("request_id") in requests
+        and event.get("status") == 200
+        for event in diagnostics
+    ), diagnostics
+
+
 def test_ug_codex_relayed_completes_inference_through_the_relay(
     live_session, workspace, codex_relayed_provider, codex_access_token
 ):
@@ -21,18 +59,7 @@ def test_ug_codex_relayed_completes_inference_through_the_relay(
     and browser sign-in are outside this check.
     """
     session = live_session
-    (session.home / ".codex").mkdir(exist_ok=True)
-    session.env["CODEX_ACCESS_TOKEN"] = codex_access_token
-    login = session.run(
-        "-c",
-        'cli_auth_credentials_store="file"',
-        "login",
-        "--with-access-token",
-        binary=session.which("codex"),
-        input_text=codex_access_token,
-        timeout=60,
-    )
-    assert "Successfully logged in" in login.stdout + login.stderr
+    _login_with_access_token(session, codex_access_token)
     session.record("model.json", {"model": CODEX_RELAYED_MODEL})
     answer = fresh_id()
     result = session.run(
@@ -59,24 +86,7 @@ def test_ug_codex_relayed_completes_inference_through_the_relay(
         and event.get("item", {}).get("type") == "agent_message"
     ]
     assert answers == [answer], result.stdout
-    diagnostics = [
-        json.loads(line.removeprefix("[ucode-relay] "))
-        for line in result.stderr.splitlines()
-        if line.startswith("[ucode-relay] ")
-    ]
-    requests = {
-        event["request_id"]
-        for event in diagnostics
-        if event.get("event") == "request_start"
-        and event.get("path") == "/v1/responses"
-        and event.get("route") == "forward"
-    }
-    assert any(
-        event.get("event") == "response_complete"
-        and event.get("request_id") in requests
-        and event.get("status") == 200
-        for event in diagnostics
-    ), result.stderr
+    _assert_relay_forwarded_200(result.stderr.splitlines())
 
 
 @pytest.mark.codex_smart_routing
@@ -93,18 +103,7 @@ def test_ug_codex_relayed_smart_routing_routes_a_delegated_task(
     HTTP 200 responses through the loopback relay proxy, and the native TUI exits normally.
     """
     session = live_session
-    (session.home / ".codex").mkdir(exist_ok=True)
-    session.env["CODEX_ACCESS_TOKEN"] = codex_access_token
-    login = session.run(
-        "-c",
-        'cli_auth_credentials_store="file"',
-        "login",
-        "--with-access-token",
-        binary=session.which("codex"),
-        input_text=codex_access_token,
-        timeout=60,
-    )
-    assert "Successfully logged in" in login.stdout + login.stderr
+    _login_with_access_token(session, codex_access_token)
     session.env["ENABLE_SMART_ROUTING_V2"] = "1"
     session.env["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] = "1"
     task = FileTask(session)
@@ -166,22 +165,4 @@ def test_ug_codex_relayed_smart_routing_routes_a_delegated_task(
         for inference in inferences:
             response = recorder.response_for(inference, timeout=240)
             assert response.status_code == 200, response.status_code
-        diagnostics = [
-            json.loads(line.removeprefix("[ucode-relay] "))
-            for line in tui.proxy_diagnostics.read_text().splitlines()
-            if line.strip()
-        ]
-        relay_requests = {
-            row["request_id"]
-            for row in diagnostics
-            if row.get("event") == "request_start"
-            and row.get("path") == "/v1/responses"
-            and row.get("route") == "forward"
-        }
-        assert relay_requests, diagnostics
-        assert any(
-            row.get("event") == "response_complete"
-            and row.get("request_id") in relay_requests
-            and row.get("status") == 200
-            for row in diagnostics
-        ), diagnostics
+        _assert_relay_forwarded_200(tui.proxy_diagnostics.read_text().splitlines())

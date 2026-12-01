@@ -289,6 +289,7 @@ class TestLaunchCodex:
                     "binary": "codex",
                     "start_model": "gpt-start",
                     "render_overlay": codex._render_launch_overlay,
+                    "keep_host_process": False,
                 },
             )
         ]
@@ -984,11 +985,11 @@ class TestLaunchCodex:
                 render_overlay=codex.render_overlay,
             )
 
-    def test_relayed_app_server_launch_waits_on_the_child_instead_of_exec(
+    def test_app_server_launch_keeps_the_host_process_when_asked(
         self, tmp_path, monkeypatch, native_catalog
     ):
-        # The relay proxy lives in ug's own process, so a relayed app-server must run as
-        # a child; exec-replacing ug would kill the proxy mid-session.
+        # The launcher holds an in-process loopback proxy, so the app-server must run as a
+        # child; exec-replacing ug would kill that proxy mid-session.
         launches = []
         monkeypatch.setattr(v2, "exec_or_spawn", Mock(side_effect=AssertionError("exec-replaced")))
         monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")
@@ -1004,11 +1005,12 @@ class TestLaunchCodex:
 
         with pytest.raises(SystemExit) as exc:
             v2.launch_codex(
-                {"workspace": WS, "codex_relayed": True},
+                {"workspace": WS},
                 ["app-server", "--listen", "stdio://"],
                 binary="codex",
                 start_model="gpt-start",
                 render_overlay=codex.render_overlay,
+                keep_host_process=True,
             )
 
         assert exc.value.code == 0

@@ -1927,8 +1927,8 @@ class TestCodexLaunch:
 
     @staticmethod
     def _relay_patch(tmp_path, monkeypatch):
-        """The relayed-launch boundary stubs: a ready ChatGPT login, an owned relay proxy,
-        and a routed launcher whose native execution the test controls."""
+        """The relayed-launch boundary stubs: a ready ChatGPT login, an owned relay
+        proxy, and checks for its startup and release."""
         TestCodexLaunch._patch(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.171.0")
         monkeypatch.setattr(codex, "_has_chatgpt_login", Mock(return_value=True))
@@ -1942,16 +1942,26 @@ class TestCodexLaunch:
             return server, cache, client
 
         monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start_relay_proxy)
-        return server, cache, client, started
+
+        class RelayProxy:
+            def assert_started(self):
+                assert started == {"workspace": WS, "token": "tok", "agent": "codex"}
+
+            def assert_started_and_released(self):
+                self.assert_started()
+                for teardown in (cache.stop, server.shutdown, server.server_close, client.close):
+                    teardown.assert_called_once_with()
+
+        return RelayProxy()
 
     def test_relayed_smart_routing_launches_inside_the_relay_proxy_lifetime(
         self, tmp_path, monkeypatch
     ):
-        server, cache, client, started = self._relay_patch(tmp_path, monkeypatch)
+        relay = self._relay_patch(tmp_path, monkeypatch)
         monkeypatch.setattr(
             codex,
-            "get_model_provider_service",
-            lambda name, workspace, token: (
+            "resolve_provider_service",
+            lambda tool, name, workspace, token: (
                 {
                     "name": name,
                     "provider_type": "openai",
@@ -1977,10 +1987,10 @@ class TestCodexLaunch:
             codex.launch(state, [], options=LaunchOptions(launch_smart_routing=True))
 
         assert exc.value.code == 0
-        assert started == {"workspace": WS, "token": "tok", "agent": "codex"}
         routed.assert_called_once()
         routing_state = routed.call_args.args[0]
         assert routing_state["_codex_launch_provider"] == "cat.s.mps"
+        assert routed.call_args.kwargs["keep_host_process"] is True
         launch_config = routed.call_args.kwargs["launch_config"]
         provider_block = launch_config["model_providers"]["Databricks"]
         assert provider_block["base_url"] == "http://127.0.0.1:54321/v1"
@@ -1990,13 +2000,12 @@ class TestCodexLaunch:
             "system.ai.gpt-6-luna",
         ]
         spawn.assert_not_called()
-        for teardown in (cache.stop, server.shutdown, server.server_close, client.close):
-            teardown.assert_called_once_with()
+        relay.assert_started_and_released()
 
     def test_relayed_smart_routing_setup_failure_falls_back_to_the_relayed_launch(
         self, tmp_path, monkeypatch, capsys
     ):
-        server, cache, client, started = self._relay_patch(tmp_path, monkeypatch)
+        relay = self._relay_patch(tmp_path, monkeypatch)
         monkeypatch.setattr(
             codex.smart_routing_v2,
             "launch_codex",
@@ -2010,21 +2019,18 @@ class TestCodexLaunch:
             codex.launch(state, ["exec", "hi"], options=LaunchOptions(launch_smart_routing=True))
 
         assert exc.value.code == 0
-        assert started == {"workspace": WS, "token": "tok", "agent": "codex"}
-        warning = " ".join(capsys.readouterr().err.split())
-        assert "launching normally on the ChatGPT relay" in warning
+        warning = " ".join(capsys.readouterr().out.split())
+        assert "setup failed; starting Codex without Smart Routing." in warning
         spawn.assert_called_once()
         argv = spawn.call_args.args[0]
         assert any("http://127.0.0.1:54321/v1" in arg for arg in argv)
         assert argv[-2:] == ["exec", "hi"]
-        # The fallback hands the proxy to the normal launch path, which tears it down once.
-        for teardown in (cache.stop, server.shutdown, server.server_close, client.close):
-            teardown.assert_called_once_with()
+        relay.assert_started_and_released()
 
     def test_relayed_smart_routing_without_a_provider_still_wires_the_relay(
         self, tmp_path, monkeypatch
     ):
-        server, cache, client, started = self._relay_patch(tmp_path, monkeypatch)
+        relay = self._relay_patch(tmp_path, monkeypatch)
         routed = Mock(side_effect=SystemExit(0))
         monkeypatch.setattr(codex.smart_routing_v2, "launch_codex", routed)
 
@@ -2036,14 +2042,12 @@ class TestCodexLaunch:
             )
 
         assert exc.value.code == 0
-        assert started == {"workspace": WS, "token": "tok", "agent": "codex"}
         launch_config = routed.call_args.kwargs["launch_config"]
         assert (
             launch_config["model_providers"]["Databricks"]["base_url"]
             == "http://127.0.0.1:54321/v1"
         )
-        cache.stop.assert_called_once_with()
-        server.shutdown.assert_called_once_with()
+        relay.assert_started_and_released()
 
     def test_no_otel_config_when_tracing_disabled(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)

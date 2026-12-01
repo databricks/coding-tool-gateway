@@ -1067,7 +1067,7 @@ def _start_proxy(
     client agent authenticates with.
 
     Returns (server, cache, client); the caller runs the server (e.g. in a
-    thread) and calls shutdown()/cache.stop()/client.close() on exit.
+    thread) and calls ``stop_proxy`` on exit.
     """
     upstream = (
         upstream_base
@@ -1115,6 +1115,14 @@ def _start_proxy(
     refresher = threading.Thread(target=cache.run_refresher, daemon=True)
     refresher.start()
     return server, cache, client
+
+
+def stop_proxy(server: ThreadingHTTPServer, cache: TokenCache, client: httpx.Client) -> None:
+    """Stop a proxy started by ``_start_proxy``: refresher, listener, socket, client."""
+    cache.stop()
+    server.shutdown()
+    server.server_close()
+    client.close()
 
 
 # Each subscription relay's gateway route and request handler, by agent; another relayed

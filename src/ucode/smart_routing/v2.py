@@ -1330,6 +1330,7 @@ def launch_codex(
     render_overlay: Callable[..., dict],
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    keep_host_process: bool = False,
 ) -> NoReturn:
     from ucode.agents.args import has_explicit_model_arg
 
@@ -1434,9 +1435,9 @@ def launch_codex(
         config_args = codex_config_args(overlay)
         if app_server_launch:
             # The caller owns this app-server's address, model and clients, so run its
-            # command as is. The runtime proxy — and a relayed session's relay proxy in
-            # the launcher's process — stays alive by waiting on the child.
-            if runtime_active or state.get("codex_relayed"):
+            # command as is; a proxy held by this process stays alive only by waiting on
+            # the child rather than exec-replacing it.
+            if runtime_active or keep_host_process:
                 _wait_codex_process([binary, *config_args, *tool_args])
             exec_or_spawn([binary, *config_args, *tool_args])
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
