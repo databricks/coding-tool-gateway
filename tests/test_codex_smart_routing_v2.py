@@ -16,6 +16,7 @@ import pytest
 
 from ucode import agents, codex_config, custom_oauth, gateway_proxy, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
+from ucode.agents.args import has_explicit_model_arg
 from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
 from ucode.smart_routing import codex_interposer, codex_routing, orchestrator, session_env, v2
 
@@ -197,9 +198,14 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
         ("start", ["--config", "model=bare"], "bare"),
         ("start", ["--config=model=inline"], "inline"),
         ("start", ['--config=model="inline-quoted"'], "inline-quoted"),
-        ("start", ["--model", "flag", "-c", "model=later"], "later"),
+        # An explicit model outranks every `-c model=` layer, whatever the order.
+        ("start", ["--model", "flag", "-c", "model=later"], "flag"),
         ("start", ["-c", "model=early", "--model", "flag"], "flag"),
-        ("start", ["--model", "flag", "--config=model=later"], "later"),
+        ("start", ["--model", "flag", "--config=model=later"], "flag"),
+        # Values decode as TOML, with the raw string when that is not valid TOML.
+        ("start", ["-c", 'model="esc\\"ped"'], 'esc"ped'),
+        ("start", ["-c", 'model="cmt" # trailing'], "cmt"),
+        ("start", ["-c", "model=bare # trailing"], "bare # trailing"),
         ("start", ["-c", "model_provider=other"], "start"),
         ("start", ["--config=model_provider=other"], "start"),
         ("start", ["exec", "--", "-m", "after-separator"], "start"),
@@ -465,8 +471,14 @@ class TestLaunchCodex:
     @pytest.mark.parametrize("first_prompt", [False, True])
     @pytest.mark.parametrize(
         "model_args",
-        [[], ["--model", "gpt-start"], ["--model=gpt-start"], ["-m", "gpt-start"]],
-        ids=["default-model", "split-model", "equals-model", "short-model"],
+        [
+            [],
+            ["--model", "gpt-start"],
+            ["--model=gpt-start"],
+            ["-m", "gpt-start"],
+            ["-c", "model=gpt-override"],
+        ],
+        ids=["default-model", "split-model", "equals-model", "short-model", "config-model"],
     )
     def test_owns_app_server_interposer_and_tui_lifecycle(
         self, tmp_path, monkeypatch, platform_name, first_prompt, model_args, omnigent
@@ -596,6 +608,8 @@ class TestLaunchCodex:
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
+        # Every variant starts on gpt-start: an explicit model wins, and otherwise ug's own
+        # `--model` outranks a caller `-c model=` (the config-model variant below).
         assert config["responses_api_metadata"]["default_model"] == "gpt-start"
         native_overrides = config["features"]["multi_agent_v2"]
         assert native_overrides["non_code_mode_only"] is False
@@ -630,7 +644,8 @@ class TestLaunchCodex:
         expected_tui_args = [
             "--remote",
             "ws://127.0.0.1:41002",
-            *([] if model_args else ["--model", "gpt-start"]),
+            # ug's `--model` rides along unless the caller picked one; it outranks `-c model=`.
+            *([] if has_explicit_model_arg(model_args) else ["--model", "gpt-start"]),
             "--search",
             *model_args,
         ]

@@ -14,7 +14,9 @@ import { isRoutingEnabled } from './routing-state.ts';
 // managed: every other request field is preserved, and a session ug did not route is left untouched.
 // The launch model lets the gateway compare routed spend with the model the session would have used.
 
-// The launch model is read once, at session start: it is session-level, so a later `/model`
+// The launch model is read once, at session start, before the recipe logic below can return
+// early: a session that starts with routing off must still record it, or a later
+// `/smart-router on` would have no model to report. It is session-level, so a later `/model`
 // switch must not change it, and a report that is empty then leaves the field out. Claude
 // resolves `--model` and a pinned `ANTHROPIC_MODEL` itself; under static Auto it reports UG's
 // synthetic picker alias instead, which is no model the gateway could compare against.
@@ -49,7 +51,7 @@ async function routingFlags($: EngineInterface): Promise<Record<string, unknown>
   return environment;
 }
 
-async function apply($: EngineInterface, launch: LaunchModel, sessionStart: boolean): Promise<void> {
+async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
   const flags = await routingFlags($);
   if (flags === null) return;
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
@@ -70,9 +72,8 @@ async function apply($: EngineInterface, launch: LaunchModel, sessionStart: bool
     recipe = DISABLED_RECIPE;
   }
   const fields: Record<string, unknown> = {[RECIPE_FIELD]: recipe};
-  if (envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'))) {
-    if (sessionStart) await captureLaunchModel($, launch);
-    if (launch.value) fields[DEFAULT_MODEL_FIELD] = launch.value;
+  if (launch.value && envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'))) {
+    fields[DEFAULT_MODEL_FIELD] = launch.value;
   }
   let merged: string;
   try {
@@ -86,13 +87,17 @@ async function apply($: EngineInterface, launch: LaunchModel, sessionStart: bool
 export function register(on: On): void {
   const launch: LaunchModel = {};
   on('session.start', async ($, e, next) => {
-    await apply($, launch, true);
+    // Ahead of apply: an unrouted body is left untouched, but the launch model is still read.
+    if (envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'))) {
+      await captureLaunchModel($, launch);
+    }
+    await apply($, launch);
     return next(e);
   });
   // Claude rebuilds its client per request and a settings reload resets the variable, so add the
   // recipe again before each one.
   on('turn.step', async function* ($, e, next) {
-    await apply($, launch, false);
+    await apply($, launch);
     return yield* next(e);
   });
 }

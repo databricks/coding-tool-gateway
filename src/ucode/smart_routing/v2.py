@@ -24,6 +24,7 @@ from ucode import claude_answer_delivery, config_io, metrics
 from ucode.codex_config import (
     codex_config_args,
     codex_managed_config_path,
+    config_entry_value,
     custom_catalog_models,
     custom_catalog_path,
     is_codex_app_server_launch,
@@ -1209,20 +1210,18 @@ def _codex_routing_catalog(
     return str(output)
 
 
-def _codex_config_model(tool_args: list[str]) -> tuple[str | None, int]:
-    """The last ``-c``/``--config`` ``model=`` entry, with its option's index.
+def _codex_config_model(tool_args: list[str]) -> str | None:
+    """The last ``-c``/``--config`` ``model=`` entry: Codex applies the later entry.
 
-    Both the split and the ``--config=`` inline form are accepted, quoted TOML values included,
-    matching how the app-server launcher forwards them.
+    The split and ``--config=`` inline forms are both accepted, and values decode as TOML
+    with a bare-string fallback, as in Codex itself.
     """
     model: str | None = None
     index = 0
-    position = -1
     while index < len(tool_args):
         arg = tool_args[index]
         if arg == "--":
             break
-        option_index = index
         entry: str | None = None
         if arg in {"-c", "--config"} and index + 1 < len(tool_args):
             index += 1
@@ -1232,26 +1231,28 @@ def _codex_config_model(tool_args: list[str]) -> tuple[str | None, int]:
         if entry is not None:
             key, _, value = entry.partition("=")
             if key.strip() == "model":
-                value = value.strip().strip("\"'")
+                value = config_entry_value(value)
                 if value:
                     model = value
-                    position = option_index
         index += 1
-    return model, position
+    return model
 
 
-def _codex_launch_model(overlay: dict, tool_args: list[str]) -> str | None:
-    """The model Codex starts on: the overlay's, unless the caller's ``-m``/``--model`` or
-    ``-c model=`` (the last one wins, as in Codex) overrides it."""
+def _codex_launch_model(overlay: dict, launch_args: list[str]) -> str | None:
+    """The model the launched Codex starts on: the caller's ``-m``/``--model`` when given —
+    Codex resolves it over every ``-c model=`` layer regardless of argument order (verified
+    against codex-cli 0.172.0) — else the last ``-c``/``--config`` ``model=`` entry, else
+    the overlay's model, which ug forwards as an earlier ``-c`` layer than the caller's."""
     # Imported here: ucode.agents reads this module at import time, so a top-level import cycles.
-    from ucode.agents.args import explicit_model_arg
+    from ucode.agents.args import explicit_model_arg_value
 
+    model = explicit_model_arg_value(launch_args)
+    if model:
+        return model
+    model = _codex_config_model(launch_args)
+    if model:
+        return model
     model = overlay.get("model")
-    flagged, flagged_at = explicit_model_arg(tool_args)
-    configured, configured_at = _codex_config_model(tool_args)
-    override = flagged if flagged_at > configured_at else configured
-    if override and override.strip().strip("\"'"):
-        model = override.strip().strip("\"'")
     return model if isinstance(model, str) and model else None
 
 
@@ -1395,6 +1396,12 @@ def launch_codex(
             "Run `ucode configure codex` to enable routing."
         )
     app_server_launch = is_codex_app_server_launch(tool_args)
+    # The TUI launches with ug's own `--model` unless the caller picked one (these args are
+    # built into its argv below), so an unflagged TUI session starts on start_model even when
+    # the caller set `-c model=`; an app-server launch never receives one.
+    tui_model_args = (
+        [] if app_server_launch or has_explicit_model_arg(tool_args) else ["--model", start_model]
+    )
     if launch_config is None:
         custom_oauth = state.get("custom_oauth")
         overlay = render_overlay(
@@ -1411,9 +1418,10 @@ def launch_codex(
             overlay["model"] = start_model
     overlay["hooks"] = _v2_hooks(state, available_models)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
-    # The model this session starts on, so the gateway can compare routed spend with it. Gateways
-    # ignore unknown metadata keys, so unlike Claude Code's body field this needs no opt-in.
-    if launch_model := _codex_launch_model(overlay, tool_args):
+    # The model this session starts on, so the gateway can compare routed spend with it; it is
+    # resolved from the very args the launch carries, so the two cannot diverge. Gateways ignore
+    # unknown metadata keys, so unlike Claude Code's body field this needs no opt-in.
+    if launch_model := _codex_launch_model(overlay, [*tui_model_args, *tool_args]):
         overlay["responses_api_metadata.default_model"] = launch_model
     overlay["features.hooks"] = True
     overlay["features.multi_agent_v2.non_code_mode_only"] = False
@@ -1546,7 +1554,6 @@ def launch_codex(
                         if key in overlay
                     }
                 )
-            model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
             tui = subprocess_cross_os.popen(
                 [
                     binary,
@@ -1554,7 +1561,7 @@ def launch_codex(
                     *codex_config_args(codex_statusline.tui_config(overlay)),
                     "--remote",
                     tui_url,
-                    *model_args,
+                    *tui_model_args,
                     *tool_args,
                 ]
             )

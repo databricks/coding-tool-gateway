@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tomllib
 from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
@@ -164,6 +165,19 @@ def _toml_item(value: object) -> Item:
 
 def _toml_value(value: object) -> str:
     return _toml_item(value).as_string()
+
+
+def config_entry_value(text: str) -> str | None:
+    """Decode a ``--config`` entry's value as Codex does: TOML, keeping the raw string when
+    that fails (a bare string or trailing comment is not valid TOML, so it stays whole).
+
+    None marks a value that decodes to something other than a string, which cannot name a model.
+    """
+    try:
+        value = tomllib.loads(f"value = {text}")["value"]
+    except (tomllib.TOMLDecodeError, KeyError):
+        return text
+    return value if isinstance(value, str) else None
 
 
 def strip_hook_trust_state(config: dict) -> bool:

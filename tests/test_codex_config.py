@@ -6,6 +6,7 @@ import tomlkit
 from ucode.agents import codex
 from ucode.codex_config import (
     codex_config_args,
+    config_entry_value,
     is_codex_app_server_launch,
     is_codex_interactive_launch,
     strip_hook_trust_state,
@@ -186,3 +187,25 @@ class TestStripHookTrustState:
         doc = {"model_provider": "Databricks"}
 
         assert strip_hook_trust_state(doc) is False
+
+
+class TestConfigEntryValue:
+    # A `--config` value decodes as TOML, keeping the raw string when that fails: codex-cli
+    # 0.172.0 keeps a bare string and a trailing comment whole instead of stripping them.
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ('"quoted"', "quoted"),
+            ('"esc\\"ped"', 'esc"ped'),
+            ('"cmt" # trailing', "cmt"),
+            ("bare", "bare"),
+            ("bare # trailing", "bare # trailing"),
+            ("", ""),
+        ],
+    )
+    def test_decodes_like_codex(self, text, expected):
+        assert config_entry_value(text) == expected
+
+    def test_a_non_string_value_cannot_name_a_model(self):
+        assert config_entry_value("123") is None
+        assert config_entry_value("true") is None
