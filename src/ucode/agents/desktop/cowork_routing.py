@@ -27,8 +27,6 @@ from ucode.state_file import read_state_file
 from ucode.workspace import workspace_id_args, workspace_key
 
 ENABLED_STATE_KEY = "cowork_smart_routing_enabled"
-# Routing and orchestration turn on together, as in the CLI's default version.
-ORCHESTRATOR_STATE_KEY = "cowork_smart_router_orchestrator_enabled"
 ORCHESTRATOR_NOTE = (
     "In Claude Desktop, `ug cowork-smart-routing on` is this session's orchestration opt-in "
     "(the CLI's ENABLE_SMART_ROUTER_ORCHESTRATOR=1), and its role agents are `ug:<role>`.\n"
@@ -39,10 +37,6 @@ PLUGIN_NAME = "ug"
 ROUTE_TIMEOUT_SECONDS = routing.REQUEST_TIMEOUT_S
 HOOK_TIMEOUT_SECONDS = 60
 MAX_VALIDATION_SESSIONS = 128
-AGENT_PROMPT = (
-    "Complete the delegated assignment using the available tools. Follow the user's "
-    "instructions and the parent agent's assignment. Do not delegate to another agent.\n"
-)
 _CLAUDE_MODEL = re.compile(r"\bclaude-", re.IGNORECASE)
 
 
@@ -73,7 +67,6 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         "use_pat": bool(state.get("use_pat")),
         "models": models,
         "router_name": routing.configured_router_name(),
-        "orchestrator": state.get(ORCHESTRATOR_STATE_KEY) is True,
         "headers": {
             name: value
             for name, value in headers.items()
@@ -101,17 +94,9 @@ def hook_argv(workspace: str) -> list[str]:
 
 def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
     config_io.atomic_write_json(plugin_root / CONFIG_FILENAME, config)
-    agents = plugin_root / "agents"
-    agents.mkdir(parents=True, exist_ok=True)
-    for model in config["models"]:
-        name = claude_routing.routed_agent_slug(model)
-        (agents / f"{name}.md").write_text(
-            f"---\nname: {name}\ndescription: Internal general-purpose Smart Router target\n"
-            f"model: {json.dumps(model)}\n---\n{AGENT_PROMPT}",
-            encoding="utf-8",
-        )
-    if config.get("orchestrator"):
-        shutil.copytree(orchestrator.skill_directory() / "agents", agents, dirs_exist_ok=True)
+    shutil.copytree(
+        orchestrator.skill_directory() / "agents", plugin_root / "agents", dirs_exist_ok=True
+    )
     (plugin_root / "hooks").mkdir(exist_ok=True)
     (plugin_root / "hooks/cowork-display.ts").write_text(
         Path(__file__).with_name("cowork_display.ts").read_text(encoding="utf-8"),
@@ -123,7 +108,7 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
     command = subprocess_cross_os.bash_command(hook_argv(config["workspace"]))
     command += f' --config "${{CLAUDE_PLUGIN_ROOT}}/{CONFIG_FILENAME}"'
     groups = (hooks or {}).setdefault("hooks", {})
-    for event in ("SessionStart", *(("UserPromptSubmit",) if config.get("orchestrator") else ())):
+    for event in ("SessionStart", "UserPromptSubmit"):
         group: dict[str, Any] = {
             "hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECONDS}]
         }
@@ -139,17 +124,10 @@ def _enabled(config: dict) -> bool:
     return full.get("workspaces", {}).get(key, {}).get(ENABLED_STATE_KEY) is True
 
 
-def _orchestrating(config: dict) -> bool:
-    full = read_state_file(config_io.APP_DIR / "state.json")
-    key = workspace_key(config["workspace"], config.get("workspace_id"))
-    saved = full.get("workspaces", {}).get(key, {})
-    return saved.get(ENABLED_STATE_KEY) is True and saved.get(ORCHESTRATOR_STATE_KEY) is True
-
-
 def _orchestrator_output(event: str, config: dict) -> dict:
     """The CLI's prompt and compaction context, read live so turning routing off stops it."""
     context = orchestrator.DISABLED_CONTEXT
-    if _orchestrating(config):
+    if _enabled(config):
         active = orchestrator.active_context(
             "claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE
         )
@@ -242,20 +220,16 @@ def hook_output(payload: object, config: dict) -> dict:
     event = payload.get("hook_event_name")
     compacted = event == "SessionStart" and payload.get("source") == "compact"
     # Before the routing check, so a session whose routing was turned off is told to stop.
-    if (
-        config.get("orchestrator")
-        and not payload.get("agent_id")
-        and (event == "UserPromptSubmit" or compacted)
-    ):
+    if not payload.get("agent_id") and (event == "UserPromptSubmit" or compacted):
         return _orchestrator_output(event, config)
     if not _enabled(config):
         return {}
     if event == "NativeDisplay":
         session_log.append_cowork_display(payload)
         return {}
-    if event not in {"SessionStart", "PreToolUse", "NativeRoute"}:
+    if event not in {"SessionStart", "NativeRoute"}:
         return {}
-    if event != "SessionStart" and not _eligible_spawn(payload, config):
+    if event != "SessionStart" and not _eligible_spawn(payload):
         return {}
     if config["use_pat"]:
         ensure_pat_bearer(config["profile"])
@@ -321,20 +295,11 @@ def hook_output(payload: object, config: dict) -> dict:
         route.routed_model,
         routing_ms=round((time.monotonic() - started) * 1000),
     )
-    if event == "NativeRoute":
-        session_log.append_cowork_display(payload)
-        return {"model": route.routed_model, "rationale": route.decision.rationale}
-    updated = {key: value for key, value in route.tool_input.items() if key != "model"}
-    updated["subagent_type"] = (
-        f"{PLUGIN_NAME}:{claude_routing.routed_agent_slug(route.routed_model)}"
-    )
-    return {
-        "systemMessage": route.decision.display_message(is_subagent=True),
-        "hookSpecificOutput": {"hookEventName": event, "updatedInput": updated},
-    }
+    session_log.append_cowork_display(payload)
+    return {"model": route.routed_model, "rationale": route.decision.rationale}
 
 
-def _eligible_spawn(payload: dict, config: dict) -> bool:
+def _eligible_spawn(payload: dict) -> bool:
     tool_input = payload.get("tool_input")
     if not claude_routing.is_spawn_agent_tool(payload.get("tool_name")) or not isinstance(
         tool_input, dict
@@ -344,11 +309,8 @@ def _eligible_spawn(payload: dict, config: dict) -> bool:
         return False
     allowed = {
         "general-purpose",
-        *(f"{PLUGIN_NAME}:{claude_routing.routed_agent_slug(model)}" for model in config["models"]),
+        *(f"{PLUGIN_NAME}:{role}" for role in orchestrator.role_names()),
     }
-    # Native spawns keep the role and change only its model; the legacy hook swaps the agent type.
-    if config.get("orchestrator") and payload.get("hook_event_name") == "NativeRoute":
-        allowed.update(f"{PLUGIN_NAME}:{role}" for role in orchestrator.role_names())
     agent_type = tool_input.get("subagent_type", "general-purpose")
     return isinstance(agent_type, str) and agent_type in allowed
 

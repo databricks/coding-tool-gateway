@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -410,7 +411,7 @@ def capture_sessions(desktop, task):
             Path.home() / ".ucode/claude-cowork-marketplace",
         ]
         for index, root in enumerate(roots):
-            for number, path in enumerate(root.glob("**/cowork-display*")):
+            for number, path in enumerate(root.glob("**/cowork-display.*")):
                 if path.is_file():
                     desktop.save(
                         f"display-extension-{index}-{number}-{path.name}", path.read_text()
@@ -508,16 +509,12 @@ def assert_routing_display(desktop, result):
         for field in row[1:5]
     ]
     for decision in result["routingDecisions"]:
-        model = decision["selected_model"]
-        reason = " ".join((decision.get("rationale") or "No reason returned by router.").split())[
-            :1200
-        ]
+        model = decision["selected_model"].removeprefix("system.ai.")
         if not any(
-            "Smart Router" in field
-            and model in field
-            and reason.rstrip(" .!?") in field.rstrip(" .!?")
+            " · " in field
+            and re.search(rf"(?<![\w.-])(?:system\.ai\.)?{re.escape(model)}(?![\w.-])", field)
             for field in fields
         ):
             raise RuntimeError(
-                f"Native activity did not display selected model and routing reason for {decision['tool_use_id']}"
+                f"Native activity did not display selected model for {decision['tool_use_id']}"
             )

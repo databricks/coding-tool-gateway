@@ -419,14 +419,14 @@ Claude setup also installs a generated Cowork plugin containing the current work
 managed and user-downloaded home-level skills, connector guidance, and hooks. It contains
 no MCP declarations; reconfigure removes legacy plugin MCP files.
 `ug cowork-smart-routing on|off|status` controls a per-workspace, default-off
-`cowork_smart_routing_enabled` preference. Enabled user plugins include model-specific
-Claude agents, routing config with no bearer token, SessionStart validation, and a native
-stream/spawn module. The module labels recorded activity with selected model, task and
-reason; it preserves reviewed arguments when native review settings prevent rewriting.
-The Python PreToolUse entry point remains compatible with previously installed plugins.
-They use the same validated Desktop profile inventory and preserve specialized/resumed agents.
+`cowork_smart_routing_enabled` preference for routing and orchestration together. Enabled
+user plugins include the shared orchestration role agents, routing config with no bearer
+token, SessionStart validation, UserPromptSubmit context, and a native stream/spawn module.
+The module labels recorded activity with the selected model and task under server review;
+it preserves every other reviewed argument. Native spawning retains role instructions.
+Routing uses the validated Desktop profile inventory and preserves other specialized/resumed agents.
 Hook failures retain normal delegation; hooks check the saved preference before making requests.
-Routing-only users need no skills or connectors. This control does not enable CLI routing or MDM.
+Routing needs no downloaded skills or connectors. This control does not enable CLI routing or MDM.
 Downloaded skill additions and removals resync the plugin; project-local,
 user-authored, and other-workspace skills are excluded. The user-scope source lives at
 `~/.ucode/claude-cowork-marketplace`. Default configure and `--user` both write only

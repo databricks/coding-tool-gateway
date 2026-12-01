@@ -21,7 +21,7 @@ from ucode import databricks as db
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, cowork_routing
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
-from ucode.smart_routing import claude_routing, orchestrator, routing, session_log
+from ucode.smart_routing import orchestrator, routing, session_log
 from ucode.workspace import activate_state
 
 WORKSPACE = "https://workspace.example"
@@ -48,7 +48,7 @@ def configured(monkeypatch):
 
 def spawn(**changes):
     payload = {
-        "hook_event_name": "PreToolUse",
+        "hook_event_name": "NativeRoute",
         "session_id": "session",
         "tool_use_id": "spawn-1",
         "tool_name": "Agent",
@@ -102,13 +102,8 @@ def test_hook_routes_preserves_assignment_and_records_model(configured):
     with patch.object(routing.urllib.request, "urlopen", opener):
         output = cowork_routing.hook_output(payload, configured)
 
-    updated = output["hookSpecificOutput"]["updatedInput"]
-    assert updated == {
-        **{key: value for key, value in original["tool_input"].items() if key != "model"},
-        "subagent_type": f"ug:{claude_routing.routed_agent_slug(SONNET)}",
-    }
+    assert output["model"] == SONNET
     assert payload == original
-    assert "permissionDecision" not in output["hookSpecificOutput"]
     request, options = requests[0]
     body = json.loads(request.data)
     assert body["task"] == {"prompt": original["tool_input"]["prompt"]}
@@ -124,13 +119,11 @@ def test_hook_routes_preserves_assignment_and_records_model(configured):
 
 @pytest.mark.parametrize("tool", ["Agent", "Task"])
 @pytest.mark.parametrize("selected", [HAIKU, SONNET])
-def test_selects_generated_agent_for_each_candidate(configured, tmp_path, selected, tool):
-    cowork_routing.write_plugin(tmp_path, configured, None)
+def test_selects_native_model_for_each_candidate(configured, selected, tool):
     opener, _ = transport(selected)
     with patch.object(routing.urllib.request, "urlopen", opener):
         output = cowork_routing.hook_output(spawn(tool_name=tool), configured)
-    agent = output["hookSpecificOutput"]["updatedInput"]["subagent_type"].split(":", 1)[1]
-    assert f"model: {json.dumps(selected)}" in (tmp_path / "agents" / f"{agent}.md").read_text()
+    assert output["model"] == selected
 
 
 def test_routes_when_classifier_takes_longer_than_ten_seconds(configured):
@@ -171,9 +164,7 @@ def test_routes_when_classifier_takes_longer_than_ten_seconds(configured):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
-    assert output["hookSpecificOutput"]["updatedInput"]["subagent_type"] == (
-        f"ug:{claude_routing.routed_agent_slug(SONNET)}"
-    )
+    assert output["model"] == SONNET
     assert session_log.read_decisions("cowork", "session")[0]["selected_model"] == SONNET
 
 
@@ -448,10 +439,7 @@ def test_cli_controls_without_workspace_skills_or_connectors(configured, tmp_pat
     assert result.exit_code == 0, result.output
     root = config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
     agents = {path.stem for path in (root / "agents").glob("*.md")}
-    assert agents == {
-        *(claude_routing.routed_agent_slug(model) for model in (HAIKU, SONNET)),
-        *orchestrator.role_names(),
-    }
+    assert agents == set(orchestrator.role_names())
     assert "UserPromptSubmit" in json.loads((root / "hooks/hooks.json").read_text())["hooks"]
     result = runner.invoke(cli.app, ["cowork-smart-routing", "status"])
     assert "Smart Router Orchestrator on" in result.output
@@ -519,7 +507,7 @@ def test_hook_cli_preserves_utf8_assignment_on_windows(configured, tmp_path, mon
         cli.cowork_router_hook_cmd(path, WORKSPACE, None)
 
     output = json.loads(capsys.readouterr().out)
-    assert output["hookSpecificOutput"]["updatedInput"]["prompt"] == assignment
+    assert output["model"] == SONNET
     assert json.loads(requests[0][0].data)["task"]["prompt"] == assignment
     decision = session_log.read_decisions("cowork", "session")[0]
     assert decision["prompt"]["sha256"] == hashlib.sha256(assignment.encode("utf-8")).hexdigest()
@@ -563,7 +551,7 @@ def test_native_display_trace_is_local_and_excludes_sensitive_fields(configured,
             "route_origin": "tool-call",
             "display_guard": "server-review",
             "spawn_observed": False,
-            "native_notice_requested": True,
+            "native_call_has_label": True,
             "prompt": "sensitive prompt",
             "token": "sensitive token",
         },
@@ -574,14 +562,12 @@ def test_native_display_trace_is_local_and_excludes_sensitive_fields(configured,
     assert record["phase"] == "tool-completed"
     assert record["display_guard"] == "server-review"
     assert record["spawn_observed"] is False
-    assert record["native_notice_requested"] is True
+    assert record["native_call_has_label"] is True
     assert "sensitive" not in json.dumps(record)
     assert session_log.read_decisions("cowork", "session") == []
 
 
-@pytest.mark.parametrize(
-    "display", [None, [], "sensitive", {"native_notice_requested": "sensitive"}]
-)
+@pytest.mark.parametrize("display", [None, [], "sensitive", {"native_call_has_label": "sensitive"}])
 def test_native_display_trace_rejects_unstructured_values(configured, display):
     assert (
         cowork_routing.hook_output(
@@ -621,46 +607,6 @@ def test_native_display_trace_write_failure_preserves_delegation(configured, tmp
     )
 
 
-@pytest.fixture
-def orchestrating(configured):
-    saved = state.load_state()
-    saved[cowork_routing.ORCHESTRATOR_STATE_KEY] = True
-    state.save_state(saved)
-    return {**configured, "orchestrator": True}
-
-
-def test_on_defaults_to_orchestration_like_the_cli(configured, tmp_path, monkeypatch):
-    directory = tmp_path / "desktop/configLibrary"
-    directory.mkdir(parents=True)
-    monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
-    desktop.configure_claude_desktop(
-        model_ids=[HAIKU, SONNET],
-        base_url=WORKSPACE + "/ai-gateway/anthropic",
-        helper_command="/absolute/python",
-        helper_args=["helper"],
-    )
-    account = tmp_path / "desktop/local-agent-mode-sessions/account/org"
-    account.mkdir(parents=True)
-    monkeypatch.setattr(cowork, "_cowork_sessions_root_exists", lambda: True)
-    monkeypatch.setattr(cowork, "discover_cowork_root", lambda: account)
-    monkeypatch.setattr(cowork, "_install_plugin", lambda *args: None)
-    monkeypatch.setattr(cli, "load_managed_mcp_servers", lambda *args: [])
-    monkeypatch.setattr(cowork, "_workspace_skill_records", lambda *args: [])
-    runner = CliRunner()
-    result = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
-    assert result.exit_code == 0, result.output
-    root = config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
-    agents = {path.stem for path in (root / "agents").glob("*.md")}
-    assert set(orchestrator.role_names()) <= agents
-    hooks = json.loads((root / "hooks/hooks.json").read_text())["hooks"]
-    assert "UserPromptSubmit" in hooks
-    result = runner.invoke(cli.app, ["cowork-smart-routing", "status"])
-    assert "Smart Router Orchestrator on" in result.output
-    result = runner.invoke(cli.app, ["cowork-smart-routing", "off"])
-    assert result.exit_code == 0, result.output
-    assert state.load_state()[cowork_routing.ORCHESTRATOR_STATE_KEY] is False
-
-
 @pytest.mark.parametrize(
     "payload",
     [
@@ -669,41 +615,31 @@ def test_on_defaults_to_orchestration_like_the_cli(configured, tmp_path, monkeyp
     ],
 )
 def test_orchestrator_context_names_cowork_roles_and_follows_live_state(
-    orchestrating, payload, monkeypatch
+    configured, payload, monkeypatch
 ):
     monkeypatch.setattr(
         cowork_routing, "get_databricks_token", lambda *a: pytest.fail("unexpected auth")
     )
-    context = cowork_routing.hook_output(payload, orchestrating)["hookSpecificOutput"]
+    context = cowork_routing.hook_output(payload, configured)["hookSpecificOutput"]
     assert context["hookEventName"] == payload["hook_event_name"]
     text = context["additionalContext"]
     assert text.startswith(claude_answer_delivery.UNAVAILABLE_CONTEXT)
     assert "Smart Router Orchestrator is on" in text
     assert "ug:<role>" in text and "ug-smart-router:" not in text
     if payload["hook_event_name"] == "UserPromptSubmit":
-        assert cowork_routing.hook_output({**payload, "agent_id": "child"}, orchestrating) == {}
+        assert cowork_routing.hook_output({**payload, "agent_id": "child"}, configured) == {}
     saved = state.load_state()
     saved[cowork_routing.ENABLED_STATE_KEY] = False
     state.save_state(saved)
-    off = cowork_routing.hook_output(payload, orchestrating)["hookSpecificOutput"]
+    off = cowork_routing.hook_output(payload, configured)["hookSpecificOutput"]
     assert off["additionalContext"] == orchestrator.DISABLED_CONTEXT
 
 
-def test_routing_only_plugin_has_no_prompt_context(configured):
-    payload = {"hook_event_name": "UserPromptSubmit", "session_id": "session", "prompt": "Fix it"}
-    assert cowork_routing.hook_output(payload, configured) == {}
-
-
 @pytest.mark.parametrize("role", ["explorer", "worker"])
-def test_native_route_selects_model_for_orchestrator_roles(orchestrating, configured, role):
+def test_native_route_selects_model_for_orchestrator_roles(configured, role):
     payload = spawn(hook_event_name="NativeRoute")
     payload["tool_input"]["subagent_type"] = f"ug:{role}"
     opener, _ = transport()
     with patch.object(routing.urllib.request, "urlopen", opener):
-        output = cowork_routing.hook_output(payload, orchestrating)
+        output = cowork_routing.hook_output(payload, configured)
     assert output["model"] == SONNET
-    # Without orchestration, and on the legacy hook that would replace the role, roles keep theirs.
-    assert cowork_routing.hook_output(payload, configured) == {}
-    legacy = copy.deepcopy(payload)
-    legacy["hook_event_name"] = "PreToolUse"
-    assert cowork_routing.hook_output(legacy, orchestrating) == {}
