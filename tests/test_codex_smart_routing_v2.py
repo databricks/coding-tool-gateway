@@ -203,10 +203,12 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
         ("start", ["-c", "model = spaced"], "spaced"),
         # An explicit model outranks every `-c model=` layer, whatever the order.
         ("start", ["--model", "flag", "-c", "model=later"], "flag"),
+        ("start", ["-c", "model=early", "-c", "model=again"], "again"),
         ("start", ["-c", "model=early", "--model", "flag"], "flag"),
         ("start", ["--model", "flag", "--config=model=later"], "flag"),
         ("start", ["-c", "model_provider=other"], "start"),
         ("start", ["exec", "--", "-m", "after-separator"], "start"),
+        ("start", ["exec", "--", "-c", "model=after-separator"], "start"),
         (None, [], None),
         (None, ["app-server"], None),
     ],

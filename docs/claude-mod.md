@@ -223,7 +223,8 @@ keeps or drops a `[1m]` context hint, which the gateway strips.
 The mod reads it once, at session start, so a later `/model` switch does not change it; a report
 that is empty then leaves the field out. Auto launches send no `default_model`: the session
 reports UG's synthetic picker alias, and the real model behind it — the session's main model —
-is known to the routing mod alone, so the recipe mod skips the field rather than guess.
+is known to the routing mod alone, so the recipe mod omits the field rather than guess,
+clearing one a gated parent's nested launch would have inherited.
 The field stays off by default: a gateway that predates `default_model` rejects the request with
 HTTP 400 (`default_model: Extra inputs are not permitted`), so enable it only once every gateway
 accepts it. The managed mod files change, so run `ug configure` again to install them.

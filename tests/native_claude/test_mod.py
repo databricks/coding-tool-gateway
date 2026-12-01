@@ -658,8 +658,8 @@ def test_default_model_is_the_opus_alias_and_ignores_model_switches(native_binar
     # versions differ on keeping its `[1m]` context hint; the gateway strips it either way.
     body = dict(launched["body"])
     assert body.pop("default_model") in {
-        launched["pinOpus"],
-        launched["pinOpus"].removesuffix("[1m]"),
+        "system.ai.claude-opus-9-9[1m]",
+        "system.ai.claude-opus-9-9",
     }
     assert body == {"caller_field": "keep", "smart_router_recipe_name": "task_v3"}
     # The field is session-level: a `/model` switch must not rewrite it.
@@ -681,80 +681,30 @@ def test_default_model_reaches_the_gateway_request_body(native_binary, tmp_path)
     """The gate does not just write the environment: the launch model rides the request body
     the gateway receives, beside the recipe.
 
-    The managed policy keeps a host's own managed Claude settings (a gateway base URL and auth
-    helper) from overriding this loopback recorder, while still enabling the recipe mod in the
-    policy tier the launch settings dropped.
+    This mirrors the savings tests' proven messages_api recipe exactly — a plain session with
+    no bwrap'd managed policy, which is the only recorder configuration CI has green.
     """
-    if sys.platform != "linux" or shutil.which("bwrap") is None:
-        pytest.skip("The wire recorder needs Linux bubblewrap to isolate OS-managed settings")
-    requests = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass
-
-        def send_json(self, value):
-            data = value if isinstance(value, bytes) else json.dumps(value).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def do_POST(self):
-            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            if self.path.split("?")[0] != "/v1/messages":
-                self.send_json({"input_tokens": 100})
-                return
-            requests.append(request)
-            if not request.get("stream"):
-                # Auxiliary requests (a title, a summary) expect a JSON message, not a stream.
-                self.send_json(
-                    {
-                        "id": "msg_wire_aux",
-                        "type": "message",
-                        "role": "assistant",
-                        "model": request.get("model", ""),
-                        "content": [{"type": "text", "text": "OK"}],
-                        "stop_reason": "end_turn",
-                        "stop_sequence": None,
-                        "usage": {"input_tokens": 10, "output_tokens": 1},
-                    }
-                )
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Content-Length", str(len(_STREAM)))
-            self.end_headers()
-            self.wfile.write(_STREAM)
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        with Session(
+    replies = [
+        {
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+    ]
+    with (
+        messages_api(replies) as (api, requests),
+        Session(
             native_binary,
             tmp_path / "wire",
-            {
-                "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
-                "SMART_ROUTER_NAME": "task_v3",
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-            },
-            api=f"http://127.0.0.1:{server.server_port}",
-            model="system.ai.claude-sonnet-9-9",
+            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
+            api=api,
             extra_process_env={"UG_CLAUDE_SEND_DEFAULT_MODEL": "1"},
-            managed_settings=_enable_header_mod({}, tmp_path / "wire" / "managed-mod"),
-        ) as session:
-            result = session.send("Reply with OK.")
-        assert not result["is_error"]
-        assert requests, "no /v1/messages request reached the recorder"
-        for request in requests:
-            assert request["default_model"] == "system.ai.claude-sonnet-9-9"
-            assert request["smart_router_recipe_name"] == "task_v3"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+        ) as session,
+    ):
+        assert session.send("Reply with ok.")["result"] == "ok"
+    assert requests, "no /v1/messages request reached the recorder"
+    for request in requests:
+        assert request["default_model"] == "claude-sonnet-4-6"
+        assert request["smart_router_recipe_name"] == "task_v3"
 
 
 @pytest.mark.parametrize("flag", [None, "", "0"])

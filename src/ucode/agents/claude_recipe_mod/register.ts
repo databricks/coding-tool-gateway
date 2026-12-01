@@ -75,7 +75,10 @@ async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
     recipe = DISABLED_RECIPE;
   }
   const fields: Record<string, unknown> = {[RECIPE_FIELD]: recipe};
-  if (launch.value && envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'))) {
+  if (envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'))) {
+    // A nested launch inherits the parent's body; with no model of its own to report (an
+    // Auto session, an empty report), the parent's stale field must not stand in for it.
+    // An undefined value is dropped by the JSON merge below.
     fields[DEFAULT_MODEL_FIELD] = launch.value;
   }
   let merged: string;
