@@ -72,10 +72,10 @@ jobs:
           $catalog = Invoke-RestMethod -Uri "$env:UCODE_TEST_WORKSPACE/ai-gateway/anthropic/v1/models?limit=1000" -Headers $headers -TimeoutSec 30 -ResponseHeadersVariable responseHeaders
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/cowork-inference" | Out-Null
           $catalog | ConvertTo-Json -Depth 12 | Set-Content "$env:RUNNER_TEMP/cowork-inference/preflight-catalog.json"
-          $v2 = @($catalog.data | Where-Object { $_.id -clike 'anthropic-aigw-v2-*' })
+          $numeric = @($catalog.data | Where-Object { $_.id -cmatch '^anthropic-aigw-[0-9]+(?:[.][0-9]+)*$' })
           Write-Host "Candidate request ID: $($responseHeaders['x-request-id'])"
-          Write-Host "Candidate inventory: $($catalog.data.Count) entries, $($v2.Count) Desktop aliases"
-          if ($catalog.data.Count -eq 0 -or $v2.Count -ne 0) { throw 'Backend discovery must retain its legacy inventory' }
+          Write-Host "Candidate inventory: $($catalog.data.Count) entries, $($numeric.Count) Desktop aliases"
+          if ($catalog.data.Count -eq 0 -or $numeric.Count -ne 0) { throw 'Backend discovery must retain its legacy inventory' }
       - name: Restore pinned Node toolcache
         id: node-toolcache
         if: ${{ env.UG_CACHE_PINNED_NODE == 'true' }}
@@ -227,8 +227,8 @@ jobs:
         shell: pwsh
         run: |
           $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
-          $alias = & $python -c 'import hashlib,os; raw=os.environ["UG_COWORK_VERIFY_MODEL"].encode(); decimal=lambda value: "".join(f"{b:03d}" for b in value); print("anthropic-aigw-v2-"+decimal(hashlib.sha256(raw).digest()[:4])+"-"+decimal(raw))'
-          if ($LASTEXITCODE -ne 0) { throw 'Could not derive the expected v2 alias' }
+          $alias = & $python -c 'import os; raw=os.environ["UG_COWORK_VERIFY_MODEL"].encode(); print("anthropic-aigw-"+"".join("." if b==46 else f"{b:03d}" for b in raw))'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not derive the expected numeric alias' }
           "UG_COWORK_MODEL=$alias" | Add-Content $env:GITHUB_ENV
           "UG_COWORK_ROUTING_TARGET=$alias" | Add-Content $env:GITHUB_ENV
       - name: Require the candidate decoder to accept the selected Desktop alias
@@ -246,21 +246,21 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/cowork-inference" | Out-Null
           $catalog = Invoke-RestMethod -Uri "$env:UCODE_TEST_WORKSPACE/ai-gateway/anthropic/v1/models?limit=1000" -Headers $headers -TimeoutSec 30
           $catalog | ConvertTo-Json -Depth 12 | Set-Content "$env:RUNNER_TEMP/cowork-inference/candidate-catalog.json"
-          if (@($catalog.data | Where-Object { $_.id -clike 'anthropic-aigw-v2-*' }).Count -ne 0) {
-            throw 'Backend discovery unexpectedly changed to v2 IDs'
+          if (@($catalog.data | Where-Object { $_.id -cmatch '^anthropic-aigw-[0-9]+(?:[.][0-9]+)*$' }).Count -ne 0) {
+            throw 'Backend discovery unexpectedly changed to numeric IDs'
           }
           $headers['Content-Type'] = 'application/json'
           $headers['x-databricks-use-coding-agent-mode'] = 'true'
           $headers['anthropic-version'] = '2023-06-01'
-          $cases = @(@{ name = 'v2'; model = $env:UG_COWORK_MODEL; status = 200 })
+          $cases = @(@{ name = 'numeric'; model = $env:UG_COWORK_MODEL; status = 200 })
           if ($env:UG_COWORK_TASK -eq 'routing') {
             $legacy = & $python -c 'import hashlib,os; model=os.environ["UG_COWORK_VERIFY_MODEL"]; print("anthropic-aigw-"+hashlib.sha256(model.encode()).hexdigest()[:8]+"-"+model)'
             if ($LASTEXITCODE -ne 0) { throw 'Could not derive legacy compatibility input' }
             $cases += @(
               @{ name = 'canonical'; model = $env:UG_COWORK_VERIFY_MODEL; status = 200 },
               @{ name = 'legacy'; model = $legacy; status = 200 },
-              @{ name = 'v2-context'; model = "${env:UG_COWORK_MODEL}[1m]"; status = 200 },
-              @{ name = 'bad-checksum'; model = ($env:UG_COWORK_MODEL -replace 'v2-[0-9]{12}-', 'v2-000000000000-'); status = 404 },
+              @{ name = 'numeric-context'; model = "${env:UG_COWORK_MODEL}[1m]"; status = 200 },
+              @{ name = 'invalid-byte'; model = ($env:UG_COWORK_MODEL -creplace '^anthropic-aigw-[0-9]{3}', 'anthropic-aigw-999'); status = 404 },
               @{ name = 'without-coding-header'; model = $env:UG_COWORK_MODEL; status = 404 }
             )
           }
