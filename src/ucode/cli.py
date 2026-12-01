@@ -3159,19 +3159,13 @@ def cowork_smart_routing_cmd(
     state = load_state()
     if action == "status":
         enabled = state.get(cowork_routing.ENABLED_STATE_KEY) is True
-        orchestrating = enabled and state.get(cowork_routing.ORCHESTRATOR_STATE_KEY) is True
-        detail = (
-            f", with Smart Router Orchestrator {'on' if orchestrating else 'off'}"
-            if enabled
-            else ""
-        )
+        detail = ", with Smart Router Orchestrator on" if enabled else ""
         print_note(f"Cowork Smart Routing is {'on' if enabled else 'off'}{detail}.")
         return
     if not state.get("workspace") or not state.get("profile"):
         print_err("Run ug configure --agents claude with an explicit profile first.")
         raise typer.Exit(1)
     state[cowork_routing.ENABLED_STATE_KEY] = action == "on"
-    state[cowork_routing.ORCHESTRATOR_STATE_KEY] = action == "on"
     if action == "off":
         save_state(state)  # Existing sessions stop routing before the plugin refreshes.
         cowork_routing.clear_session_cache(state["workspace"], state.get("workspace_id"))

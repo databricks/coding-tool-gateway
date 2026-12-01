@@ -385,14 +385,12 @@ Agent call's `description`, to `<task> · <model>`, and keeps every other
 argument as streamed. On Desktop 7.37095.0 with embedded agent 2.1.331 (Apple Silicon)
 the relabelled call runs. The header now shows the selected model without the routing reason.
 When disabled local fallback checks prevent changing streamed labels, routing continues
-with the original label. If the native tool call still carries that original label, UG
-requests a native SDK plugin notice and adds the CLI's launch receipt to the tool result,
-so the parent reports the launched model and reason. This fallback does not require a
-spawn callback. Completed calls record the rewrite guard, selection phase,
-produced label, observed spawn and notice request in `~/.ucode/smart-router/sessions/cowork-*.jsonl`
+with the original label. If the native tool call still carries that original label and a
+child launch is confirmed, UG adds the CLI's launch receipt to the tool result so the
+parent can report the launched model and reason. Completed calls record the rewrite guard,
+selection phase, produced label and observed spawn in `~/.ucode/smart-router/sessions/cowork-*.jsonl`
 as `cowork_display` records. Recording uses the existing local CLI helper, requires no
-authentication, and does not depend on writing into the plugin cache. The SDK notice is
-fire-and-forget: a recorded request does not establish Desktop received or rendered it.
+authentication, and does not write into the plugin cache.
 Server-side auto review keeps every reviewed argument except the display description,
 and disabled local fallback checks keep all of them. No permission decision is overridden. After updating UG, quit Desktop and run
 `ug cowork-smart-routing on` again to regenerate and refresh the plugin, then reopen it.
@@ -400,8 +398,10 @@ and disabled local fallback checks keep all of them. No permission decision is o
 Use `ug cowork-smart-routing status` to check the saved setting, and
 `ug cowork-smart-routing off` to stop routing. Existing hooks check that saved setting,
 so turning it off stops new routing decisions immediately. Restart Desktop afterward
-to remove the routing agents from its loaded plugin. Reconfiguration refreshes the
-generated agents alongside the workspace's existing skills and connectors.
+to remove the orchestration role agents from its loaded plugin. Reconfiguration refreshes
+the role agents alongside the workspace's existing skills and connectors. Updates to this
+implementation require regenerating the plugin; earlier experimental command hooks are
+no longer supported.
 
 Routing failures preserve normal delegation. Classifier requests use the shared
 30-second router deadline; the native hook allows 60 seconds for authentication,

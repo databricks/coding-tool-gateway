@@ -123,23 +123,13 @@ export function register(on: On): void {
     const decision = decisions.get(tool_use_id);
     if (!decision) return result;
     const launch = launches.get(tool_use_id);
-    const noticeRequested = !result.deny && !result.isError && !callLabels.has(tool_use_id);
-    if (noticeRequested) {
-      try { $.ui.log(label(decision)); } catch {}
-    }
     const display = {phase: 'tool-completed', ...origins.get(tool_use_id), stream_label_produced: rewritten.has(tool_use_id),
-      native_call_has_label: callLabels.has(tool_use_id), native_notice_requested: noticeRequested,
+      native_call_has_label: callLabels.has(tool_use_id),
       spawn_observed: Boolean(launch),
       native_launch_reported: Boolean(launch?.agentId && !launch.deny),
       tool_denied: Boolean(result.deny), tool_error: Boolean(result.isError)};
     try {
       await hook($, {hook_event_name: 'NativeDisplay', tool_use_id, display}, 3000);
-    } catch {}
-    try {
-      await $.fs.write(`${$.plugin.root}/cowork-display-receipt-${tool_use_id}.json`,
-        JSON.stringify({session: await $.session.id(), tool: tool_use_id,
-          selected: decision.model, label: label(decision), launched: launch?.model,
-          agent: launch?.agentId, ...display}));
     } catch {}
     if (result.deny !== undefined || result.isError || !launch?.agentId || launch.deny
       || callLabels.has(tool_use_id)) return result;
