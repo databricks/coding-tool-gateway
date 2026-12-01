@@ -1833,13 +1833,13 @@ def test_security_scan_provenance_and_gate():
         ([[{}]], True, 1),
         ([[{"status": "in_progress", "conclusion": None}], [{}]], True, 2),
         ([[], [{}]], True, 2),
-        ([[]], False, 121),
-        ([[{"status": "queued", "conclusion": None}]], False, 121),
-        ([[{"created_at": "2026-11-12T00:00:00Z"}]], False, 121),
-        ([[{"display_title": "Security Scan #8"}]], False, 121),
-        ([[{"event": "pull_request"}]], False, 121),
-        ([[{"event": "workflow_dispatch"}]], False, 121),
-        ([[{"path": ".github/workflows/other.yml"}]], False, 121),
+        ([[]], False, 27),
+        ([[{"status": "queued", "conclusion": None}]], False, 27),
+        ([[{"created_at": "2026-11-12T00:00:00Z"}]], False, 27),
+        ([[{"display_title": "Security Scan #8"}]], False, 27),
+        ([[{"event": "pull_request"}]], False, 27),
+        ([[{"event": "workflow_dispatch"}]], False, 27),
+        ([[{"path": ".github/workflows/other.yml"}]], False, 27),
         ([[{"id": 2, "conclusion": "failure"}, {}]], False, 1),
         ([[{"conclusion": "failure"}, {"id": 2}]], True, 1),
     ]
@@ -1874,6 +1874,7 @@ def _run_security_gate(
     api_errors=None,
     observed=None,
     first_scan_page_matches=False,
+    quota_remaining=1000,
 ):
     body = _workflow("security-gate.yml").split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
     script = textwrap.dedent(body).removeprefix("python3 - <<'PY'\n").removesuffix("PY")
@@ -1946,7 +1947,19 @@ def _run_security_gate(
         which = endpoint_kind(endpoint.removeprefix("https://api.github.com/"))
         if page == "1":
             calls[which] += 1
-        return io.StringIO(json.dumps(pages(which, calls[which] - 1)[int(page) - 1]))
+        response = io.StringIO(json.dumps(pages(which, calls[which] - 1)[int(page) - 1]))
+        response.headers = {}
+        if quota_remaining is not None:
+            remaining, reset = (
+                quota_remaining()
+                if callable(quota_remaining)
+                else (max(0, quota_remaining - len(fetches) + 1), 1794605000)
+            )
+            response.headers = {
+                "X-RateLimit-Remaining": str(remaining),
+                "X-RateLimit-Reset": str(reset),
+            }
+        return response
 
     slept = []
     monkeypatch.setattr(urllib.request, "urlopen", fetch)
@@ -1954,12 +1967,12 @@ def _run_security_gate(
     monkeypatch.setattr("time.time", lambda: 1794602000 + sum(slept))
     with pytest.raises(SystemExit) as result:
         exec(compile(script, "security-gate.yml", "exec"), {})
-    if not api_errors and not api_error:
-        assert slept == ([10] * 120)[: len(slept)]
+    if not api_errors and not api_error and quota_remaining == 1000:
+        assert slept == ([10] * 12 + [30] * 6 + [60] + [120] * 7)[: len(slept)]
     assert sum(slept) <= 20 * 60
-    if max(calls.values()) == 121:
+    if max(calls.values()) == 27:
         assert sum(slept) == 20 * 60
-    assert len(fetches) <= 244
+    assert len(fetches) <= 56
     if observed is not None:
         observed.update(sleeps=slept, fetches=fetches)
     return result.value.code, max(calls.values())
@@ -1977,7 +1990,7 @@ def _run_security_gate(
 )
 def test_security_gate_rejects_a_scan_for_another_request(monkeypatch, change):
     code, calls = _run_security_gate(monkeypatch, [[{}]], request_change=change)
-    assert code != 0 and calls == 121
+    assert code != 0 and calls == 27
 
 
 @pytest.mark.parametrize("matches_commit", [True, False])
@@ -1988,7 +2001,7 @@ def test_security_gate_comment_requires_existing_scan_of_authorized_commit(
     sha = HEAD if matches_commit else "a" * 40
     code, calls = _run_security_gate(monkeypatch, [[{}]], updated="", sha=sha)
     assert (code == 0) == matches_commit
-    assert calls == (1 if matches_commit else 121)
+    assert calls == (1 if matches_commit else 27)
 
 
 @pytest.mark.parametrize(("pr", "sha"), [("", HEAD), ("0", HEAD), ("7", ""), ("7", "main")])
@@ -1997,21 +2010,91 @@ def test_security_gate_rejects_missing_or_invalid_authorized_commit(monkeypatch,
     assert code != 0 and calls == 0
 
 
-def test_security_gate_rejects_missing_api_token(monkeypatch):
-    observed = {}
-    code, _ = _run_security_gate(monkeypatch, [[{}]], authenticated=False, observed=observed)
-    assert str(code).startswith("::error::")
-    assert not observed["fetches"]
-
-
-def test_security_gate_notices_late_scan_promptly(monkeypatch):
-    def responses():
-        return [{}] if time.time() >= 1794602131 else [{"status": "in_progress"}]
-
-    observed = {}
-    code, _ = _run_security_gate(monkeypatch, responses, observed=observed)
+@pytest.mark.parametrize("authenticated", [True, False])
+def test_security_gate_supports_anonymous_and_authenticated_requests(monkeypatch, authenticated):
+    code, _ = _run_security_gate(monkeypatch, [[{}]], authenticated=authenticated)
     assert code == 0
-    assert sum(observed["sleeps"]) <= 140
+
+
+def test_security_gate_accepts_a_scan_with_anonymous_quota_available(monkeypatch):
+    code, _ = _run_security_gate(monkeypatch, [[{}]], authenticated=False, quota_remaining=59)
+    assert code == 0
+
+
+def test_security_gate_limits_its_share_of_anonymous_quota(monkeypatch):
+    observed = {}
+    code, _ = _run_security_gate(
+        monkeypatch,
+        [[{"status": "in_progress"}]],
+        authenticated=False,
+        quota_remaining=11,
+        observed=observed,
+    )
+    assert "quota" in str(code).lower()
+    assert len(observed["fetches"]) <= 3
+
+
+def test_security_gate_resumes_after_anonymous_quota_reset(monkeypatch):
+    def quota():
+        return (11, 1794602050) if time.time() < 1794602051 else (59, 1794605651)
+
+    observed = {}
+    code, _ = _run_security_gate(
+        monkeypatch, [[{}]], authenticated=False, quota_remaining=quota, observed=observed
+    )
+    assert code == 0
+    assert observed["sleeps"] == [51]
+
+
+def test_security_gate_cannot_accept_a_partially_read_scan_when_quota_runs_out(monkeypatch):
+    code, _ = _run_security_gate(
+        monkeypatch,
+        [[{}]],
+        authenticated=False,
+        quota_remaining=11,
+        first_scan_page_matches=True,
+    )
+    assert code != 0
+
+
+def test_security_gate_fails_closed_without_anonymous_quota_headers(monkeypatch):
+    code, _ = _run_security_gate(monkeypatch, [[{}]], authenticated=False, quota_remaining=None)
+    assert "quota headers" in str(code)
+
+
+def test_security_gate_does_not_repeat_anonymous_server_errors_without_quota_headers(monkeypatch):
+    error = urllib.error.HTTPError("https://api.github.com", 503, "failure", {}, None)
+    observed = {}
+    code, _ = _run_security_gate(
+        monkeypatch, [[{}]], authenticated=False, api_error=error, observed=observed
+    )
+    assert "quota headers" in str(code)
+    assert len(observed["fetches"]) == 1
+
+
+def test_security_gate_explains_anonymous_primary_rate_limit(monkeypatch):
+    error = urllib.error.HTTPError(
+        "https://api.github.com",
+        403,
+        "rate limited",
+        {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1794605000"},
+        None,
+    )
+    code, _ = _run_security_gate(monkeypatch, [[{}]], authenticated=False, api_error=error)
+    assert "60 requests/hour per IP" in str(code)
+
+
+def test_security_gate_reports_ip_allowlist_rejection_without_echoing_body(monkeypatch):
+    error = urllib.error.HTTPError(
+        "https://api.github.com",
+        403,
+        "forbidden",
+        {},
+        io.BytesIO(b'{"message":"Resource protected by organization IP allow list. body-secret"}'),
+    )
+    code, _ = _run_security_gate(monkeypatch, [[{}]], api_error=error)
+    assert "organization IP allow list" in str(code)
+    assert "body-secret" not in str(code)
 
 
 @pytest.mark.parametrize(
@@ -2029,19 +2112,6 @@ def test_security_gate_api_errors_block_ci(monkeypatch, error):
     code, _ = _run_security_gate(monkeypatch, [[{}]], api_error=error)
     assert str(code).startswith("::error::")
     assert "tests remain blocked" in code and "re-run failed CI jobs" in code
-
-
-def test_security_gate_reports_ip_allowlist_rejection_without_echoing_body(monkeypatch):
-    error = urllib.error.HTTPError(
-        "https://api.github.com",
-        403,
-        "forbidden",
-        {},
-        io.BytesIO(b'{"message":"Resource protected by organization IP allow list. body-secret"}'),
-    )
-    code, _ = _run_security_gate(monkeypatch, [[{}]], api_error=error)
-    assert "organization IP allow list" in code
-    assert "body-secret" not in code
 
 
 @pytest.mark.parametrize(
@@ -2087,7 +2157,7 @@ def test_security_gate_persistent_server_errors_still_fail_closed(monkeypatch, s
     assert "did not complete" in code
     assert f"HTTP {status}" in code
     assert sum(observed["sleeps"]) == 20 * 60
-    assert len(observed["fetches"]) == 121
+    assert len(observed["fetches"]) == 27
 
 
 @pytest.mark.parametrize("status", [403, 429])
@@ -2105,6 +2175,7 @@ def test_security_gate_waits_through_rate_limits(monkeypatch, status, failure_ca
     code, _ = _run_security_gate(
         monkeypatch,
         [[{}]],
+        authenticated=False,
         api_errors={failure_call: error},
         observed=observed,
     )
@@ -2125,7 +2196,9 @@ def test_security_gate_waits_through_a_secondary_limit_without_retry_headers(mon
         io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'),
     )
     observed = {}
-    code, _ = _run_security_gate(monkeypatch, [[{}]], api_errors={1: error}, observed=observed)
+    code, _ = _run_security_gate(
+        monkeypatch, [[{}]], authenticated=False, api_errors={1: error}, observed=observed
+    )
     assert code == 0
     assert observed["sleeps"] == [60]
 
@@ -2214,7 +2287,7 @@ def test_security_gate_reserves_its_final_poll_after_repeated_rate_limits(monkey
             {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(1794602000 + call)},
             None,
         )
-        for call in range(1, 121)
+        for call in range(1, 27)
     }
 
     def responses():
@@ -2260,7 +2333,7 @@ def test_security_gate_rate_limit_persists_until_the_existing_deadline(monkeypat
     else:
         assert "did not complete within 20 minutes" in code
         assert sum(observed["sleeps"]) == 20 * 60
-        assert len(observed["fetches"]) == 121
+        assert len(observed["fetches"]) == 27
 
 
 @pytest.mark.parametrize("status", [403, 429])
@@ -2323,7 +2396,7 @@ def test_security_gate_runner_and_token_respect_event_trust(event_name, head_rep
         if hosted
         else {"group": "databricks-protected-runner-group", "labels": "linux-ubuntu-latest"}
     )
-    assert evaluate(token) == "test-token"
+    assert evaluate(token) == ("" if hosted else "test-token")
     assert evaluate(condition) == waits
 
 
