@@ -89,7 +89,9 @@ def github():
 
 
 @contextlib.contextmanager
-def _relay(gateway, github, *, token_provider=None, copilot_host=None, **kwargs):
+def _relay(
+    gateway, github, *, token_provider=None, copilot_host=None, socket_observer=None, **kwargs
+):
     direct: list[tuple[str, str]] = []
     server, cache, client = copilot_relay.start_copilot_relay_proxy(
         gateway.base_url,
@@ -102,6 +104,14 @@ def _relay(gateway, github, *, token_provider=None, copilot_host=None, **kwargs)
         on_direct_request=lambda method, path: direct.append((method, path)),
         **kwargs,
     )
+    if socket_observer is not None:
+        get_request = server.get_request
+
+        def observed_request():
+            connection, address = get_request()
+            return socket_observer(connection), address
+
+        server.get_request = observed_request
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
     try:
@@ -650,29 +660,48 @@ class TestGate:
         assert body["error"]["message"]
         assert gateway.requests == [] and github.requests == [] and direct == []
 
-    def test_chunked_rejection_starts_graceful_close(self, gateway, github, monkeypatch):
-        entered = threading.Event()
-        linger_close = copilot_relay._CopilotRelayHandler._linger_close
+    def test_chunked_rejection_drains_body_sent_after_response(self, gateway, github):
+        received = bytearray()
+        drained = threading.Event()
 
-        def observe_close(handler):
-            entered.set()
-            linger_close(handler)
+        class ObservedSocket:
+            def __init__(self, sock):
+                self.sock = sock
 
-        monkeypatch.setattr(copilot_relay._CopilotRelayHandler, "_linger_close", observe_close)
-        with _relay(gateway, github) as (_http, port, direct):
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-            conn.putrequest("POST", f"/{SECRET}/mcp/readonly")
-            conn.putheader("Authorization", f"Bearer {GITHUB_TOKEN}")
-            conn.putheader("Transfer-Encoding", "chunked")
-            conn.endheaders()
-            response = conn.getresponse()
-            assert response.status == 411
-            response.read()
-            assert entered.wait(10)
-            conn.close()
+            def __getattr__(self, name):
+                return getattr(self.sock, name)
+
+            def recv(self, size):
+                data = self.sock.recv(size)
+                received.extend(data)
+                if received == b"2\r\n{}\r\n0\r\n\r\n":
+                    drained.set()
+                return data
+
+        with _relay(gateway, github, socket_observer=ObservedSocket) as (_http, port, direct):
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+                client.sendall(
+                    f"POST /{SECRET}/mcp/readonly HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{port}\r\n"
+                    f"Authorization: Bearer {GITHUB_TOKEN}\r\n"
+                    "Transfer-Encoding: chunked\r\n\r\n".encode()
+                )
+                response = http.client.HTTPResponse(client)
+                response.begin()
+                assert response.status == 411
+                response.read()
+                client.sendall(b"2\r\n{}\r\n0\r\n\r\n")
+                client.shutdown(socket.SHUT_WR)
+                assert drained.wait(10), "Relay closed before draining the late request body"
         assert gateway.requests == [] and github.requests == [] and direct == []
 
-    @pytest.mark.parametrize("body", [b"2\r\n{}\r\n0\r\n\r\n", b"x" * (64 * 1024 + 1)])
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(b"2\r\n{}\r\n0\r\n\r\n", id="chunked"),
+            pytest.param(b"x" * (64 * 1024 + 1), id="over-cap"),
+        ],
+    )
     def test_chunked_rejection_drains_bytes_after_response(self, body):
         received = []
 
@@ -704,6 +733,40 @@ class TestGate:
             thread.join(10)
             assert not thread.is_alive()
             assert b"".join(received) == body[: 64 * 1024]
+
+    def test_chunked_rejection_stops_lingering_for_idle_peer(self):
+        server, client = socket.socketpair()
+        with server, client:
+            client.settimeout(10)
+            handler = object.__new__(copilot_relay._CopilotRelayHandler)
+            handler.connection = server
+            thread = threading.Thread(target=handler._linger_close)
+            thread.start()
+            assert client.recv(1) == b""
+            thread.join(10)
+            assert not thread.is_alive()
+
+    def test_chunked_rejection_limits_total_trickle_time(self, monkeypatch):
+        ticks = iter([0.0, 0.25, 0.75, 1.0])
+        monkeypatch.setattr(
+            copilot_relay, "time", types.SimpleNamespace(monotonic=lambda: next(ticks))
+        )
+        timeouts = []
+
+        class TrickleSocket:
+            def shutdown(self, how):
+                assert how == socket.SHUT_WR
+
+            def settimeout(self, value):
+                timeouts.append(value)
+
+            def recv(self, size):
+                return b"x"
+
+        handler = object.__new__(copilot_relay._CopilotRelayHandler)
+        handler.connection = TrickleSocket()
+        handler._linger_close()
+        assert timeouts == [0.75, 0.25]
 
     @pytest.mark.parametrize(
         "headers",
