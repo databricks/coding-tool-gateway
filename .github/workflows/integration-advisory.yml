@@ -158,12 +158,20 @@ jobs:
         shell: bash
         working-directory: ${{ github.workspace }}
         env: *budget-secret-free
-        run: echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          echo "BUDGET_PYTHON=$python" >> "$GITHUB_ENV"
+          echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Verify the existing e2e workspace and credential are configured
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
           python3 - <<'PY'
           import os
           expected = os.environ["EXPECTED_WORKSPACE"].rstrip("/")
@@ -200,10 +208,17 @@ jobs:
           changed=$(git diff --name-only HEAD^1 HEAD -- uv.lock pyproject.toml)
           python=python3
           if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          reports=()
+          for report in "$RUNNER_TEMP/junit.xml" "$RUNNER_TEMP/ug-integration/junit.xml" "$RUNNER_TEMP/cuj-junit.xml"; do
+            if [ -f "$report" ]; then reports+=(--junit "$report"); fi
+          done
+          if [ -f "$RUNNER_TEMP/ug-integration/versions.json" ]; then
+            reports+=(--integration-report "$RUNNER_TEMP/ug-integration/versions.json")
+          fi
           "$python" scripts/ci_time_budget.py --budgets .github/ci-time-budgets.json \
             --workflow "$BUDGET_WORKFLOW" --job "$GITHUB_JOB" --name "$BUDGET_JOB_NAME" \
             --started "$BUDGET_JOB_STARTED" --run-started "${BUDGET_RUN_STARTED:-$BUDGET_JOB_STARTED}" \
-            --ended "$(date +%s)" --changed-files "$changed"
+            --ended "$(date +%s)" --run-seconds "${BUDGET_RUN_SECONDS:-0}" "${reports[@]}" --changed-files "$changed"
 
   anthropic-mps:
     name: Anthropic MPS - Staging workspace · Copilot · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }} (non-blocking)
