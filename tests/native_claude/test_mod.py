@@ -179,12 +179,13 @@ def test_default_model_is_the_opus_alias_and_ignores_model_switches(native_binar
         settings_env={"ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-9-9[1m]"},
     )
     # With no `--model`, Default resolves through the Opus family alias that ug pins. Claude
-    # reports the model without its context-window suffix.
-    assert launched["body"] == {
-        "caller_field": "keep",
-        "smart_router_recipe_name": "task_v3",
-        "default_model": launched["pinOpus"].removesuffix("[1m]"),
+    # versions differ on keeping its `[1m]` context hint; the gateway strips it either way.
+    body = dict(launched["body"])
+    assert body.pop("default_model") in {
+        launched["pinOpus"],
+        launched["pinOpus"].removesuffix("[1m]"),
     }
+    assert body == {"caller_field": "keep", "smart_router_recipe_name": "task_v3"}
     # The field is session-level: a `/model` switch must not rewrite it.
     assert switched["sessionModel"] != launched["sessionModel"]
     assert switched["body"] == launched["body"]
