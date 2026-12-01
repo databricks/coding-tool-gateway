@@ -131,6 +131,35 @@ against the installed fixture, then requires a Read of that exact runtime path. 
 stays pending until that copy exists; ambiguous copies fail. Both platforms build prompts and
 the skill fixture from `task-fixture.json`. File-path comparisons remain case-sensitive on macOS.
 
+## Smart Routing
+
+The hosted Windows lane runs `test-task.ps1 -Capability routing` and its
+`-RoutingDisabled` control. The hosted macOS file leg runs
+`macos/terminal.py --capability routing-on` and `routing-off`. Both select
+Sonnet 4.6 as the parent through the native model picker and toggle routing through
+installed `ug cowork-smart-routing` commands.
+
+Each task delegates a hidden-file read. Enabled evidence must correlate every
+classifier decision's assignment digest and tool-use ID with a completed native
+receipt and the selected child model. The parent stays unchanged and returns the
+exact hidden value. Disabled evidence must contain no routing decisions or UG
+routing role. Native recovery can create additional children; no exact call count
+is assumed. Artifacts retain parent/child transcripts and routing history.
+
+The macOS driver chooses an exact matching recent-folder path through the visible
+UI when available; otherwise it uses the native picker. Both paths retain the
+normal folder permission grant. It reuses the existing macOS pointer helper for
+menu rows exposed as static text.
+
+Focused real-app on/off verification passed on
+[Windows](https://github.com/databricks/unity-gateway/actions/runs/46519795106) and
+[Intel macOS](https://github.com/databricks/unity-gateway/actions/runs/46544975523).
+The macOS verification restored trusted exact-lock dependency and CLI caches and
+installed a wheel built through the internal package proxy. The isolated diagnostic
+workflow is excluded from the implementation PR. Apple Silicon, organization-plugin
+routing, GPT/OSS model compatibility, and the full integration matrix remain outside
+these focused results.
+
 ## Dependencies
 
 The official Claude Desktop 2.42304.2 x64 MSIX is pinned by URL and SHA256 once in

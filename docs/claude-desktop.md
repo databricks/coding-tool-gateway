@@ -374,8 +374,8 @@ Routing failures preserve normal delegation. Startup validates the configured
 candidate list; an unsupported list or failed validation disables routing for that
 session. Decision logs live in `~/.ucode/smart-router/sessions/cowork-<session>.jsonl`.
 This initial integration uses the user marketplace plugin; organization-plugin/MDM
-delivery is not supported by this command. Native macOS routing validation remains
-outstanding; Windows CI exercises routing and a disabled control through the real app.
+delivery is not supported by this command. Native Windows and Intel macOS runs verify
+routing and a disabled control through the real app. Apple Silicon remains unverified.
 
 ### Model inventory
 
