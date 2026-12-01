@@ -85,7 +85,7 @@ def record_spawn(payload: dict, output: dict | None, environment: dict[str, str]
         )
 
 
-def message_usage(raw: object) -> dict[str, int] | None:
+def message_usage(raw: object, *, model: str | None = None) -> dict[str, int] | None:
     """Normalize native Responses counts to the shared pricer's token classes."""
     if not isinstance(raw, dict):
         return None
@@ -96,16 +96,24 @@ def message_usage(raw: object) -> dict[str, int] | None:
         return None
     if raw["reasoningOutputTokens"] > raw["outputTokens"]:
         return None
-    # Native Codex drops the cache-write TTL. Do not guess a 5m/1h price for a
-    # translated provider's writes. Hosted GPT responses normally have no writes.
+    # Native Codex drops the cache-write TTL. Hosted GPT Responses use the
+    # existing base-write contract; other providers' writes remain ambiguous.
     writes = raw.get("cacheWriteInputTokens", 0)
-    if type(writes) is not int or writes != 0:
+    if (
+        type(writes) is not int
+        or writes < 0
+        or raw["cachedInputTokens"] + writes > raw["inputTokens"]
+        or (writes and not savings.uses_base_cache_writes(model or "", native_responses=True))
+    ):
         return None
-    return {
-        "input_tokens": raw["inputTokens"] - raw["cachedInputTokens"],
+    usage = {
+        "input_tokens": raw["inputTokens"] - raw["cachedInputTokens"] - writes,
         "cache_read_input_tokens": raw["cachedInputTokens"],
         "output_tokens": raw["outputTokens"],
     }
+    if writes:
+        usage["cache_creation_input_tokens"] = writes
+    return usage
 
 
 def _text(value: object) -> str | None:
@@ -374,7 +382,10 @@ class Accounting:
             if enabled is not False and (pending is None or pending.enabled is not False):
                 document["incomplete_usage"] = True
             return
-        usage = message_usage(params.get("usage"))
+        model = (pending.model if pending is not None else None) or self.threads.get(
+            _text(thread) or "", {}
+        ).get("model")
+        usage = message_usage(params.get("usage"), model=model)
         seen = document["codex"]["responses"]
         key = json.dumps([thread, response])
         digest = hashlib.sha256(json.dumps([turn, usage], sort_keys=True).encode()).hexdigest()
@@ -442,6 +453,12 @@ class Accounting:
                 document["entries"].append(entry)
             for name, value in usage.items():
                 entry["usage"][name] = entry["usage"].get(name, 0) + value
+            if entry["usage"].get("cache_creation_input_tokens"):
+                # Only known base-write Responses models reach here with writes.
+                # Keep that split explicit for the shared Claude/Codex pricer.
+                entry["usage"]["cache_creation"] = {
+                    "ephemeral_5m_input_tokens": entry["usage"]["cache_creation_input_tokens"]
+                }
         del self.turns[key]
 
     def publish(self, *, save: bool = True) -> None:
@@ -460,7 +477,13 @@ class Accounting:
             }
             if save:
                 savings._write_usage(self._path(root), document)
-            if root == self.selected:
+            # An idle refresh must not revive an older snapshot after a newer
+            # pending or incomplete state failed to save.
+            if (
+                root == self.selected
+                and not document["incomplete_usage"]
+                and not document["pending_steps"]
+            ):
                 computed = savings.usage_savings(
                     self._path(root),
                     price_cache=self.price_cache,

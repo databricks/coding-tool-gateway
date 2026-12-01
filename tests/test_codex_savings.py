@@ -146,6 +146,54 @@ def test_cached_input_is_subtracted_and_reasoning_is_not_added_twice():
     }
 
 
+@pytest.mark.parametrize("model", [MAIN, f"system.ai.{MAIN}", f"databricks-{MAIN}"])
+def test_native_gpt_cache_writes_use_shared_base_rates(events, model):
+    write_price_cache(
+        events.prices,
+        {
+            MAIN: ModelPrice(
+                input=Decimal(10),
+                output=Decimal(20),
+                cache_read=Decimal(5),
+                cache_write_5m=Decimal("12.5"),
+            ),
+            CHEAP: ModelPrice(
+                input=Decimal(1),
+                output=Decimal(2),
+                cache_read=Decimal("0.5"),
+                cache_write_5m=Decimal("1.25"),
+            ),
+        },
+    )
+    usage = {**USAGE, "cacheWriteInputTokens": 100_000}
+    events.open(model=model)
+    events.start()
+    events.response(usage=usage)
+    events.spawn()
+    events.child_turn(usage=usage)
+    events.complete()
+    # Writes are removed from ordinary input and priced once at the endpoint's
+    # base cache-write rate. No one-hour rate is configured for these models.
+    assert events.display()["savings"] == {"saved": True, "amount": "$10.13", "percent": "45%"}
+
+
+@pytest.mark.parametrize(
+    "model,writes",
+    [
+        (MAIN, -1),
+        (MAIN, True),
+        (MAIN, 800_001),
+        (None, 1),
+        ("claude-opus-5-5", 1),
+        ("custom.gpt-6-astra", 1),
+    ],
+)
+def test_invalid_or_unknown_native_cache_writes_are_not_priced(model, writes):
+    assert (
+        codex_savings.message_usage({**USAGE, "cacheWriteInputTokens": writes}, model=model) is None
+    )
+
+
 @pytest.mark.parametrize(
     "patch",
     [
@@ -289,6 +337,29 @@ def test_pending_and_interrupted_work_cannot_reappear_as_savings(events):
     assert events.display()["savings"] is None
     events.reopen()
     assert events.display()["savings"] is None
+
+
+@pytest.mark.parametrize("state", ["pending", "incomplete"])
+def test_failed_usage_save_stays_hidden_on_idle(events, monkeypatch, state):
+    events.spawn()
+    events.child_turn()
+    assert events.display()["savings"]
+    path = next(events.account.directory.glob("*.json"))
+    before = path.read_bytes()
+    events.start("child", "unsaved")
+    if state == "incomplete":
+        events.response("child", "unsaved", "unsaved", usage=None)
+        events.complete("child", "unsaved")
+
+    def fail_write(*args, **kwargs):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(savings, "_write_usage", fail_write)
+    with pytest.raises(OSError, match="disk unavailable"):
+        events.account.publish()
+    assert path.read_bytes() == before
+    events.account.publish(save=False)
+    assert json.loads(codex_savings.footer_path(events.controls).read_text())["savings"] is None
 
 
 def test_cold_resume_preserves_accounting_but_hides_an_unverifiable_estimate(events):

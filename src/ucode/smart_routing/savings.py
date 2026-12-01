@@ -105,13 +105,20 @@ def _valid_token_usage(usage: object) -> bool:
     )
 
 
-def _uses_base_cache_writes(model: str) -> bool:
-    """Recognize hosted GPT Responses aliases whose cache_control is not forwarded."""
-    prefix = "anthropic-aigw-"
-    if not model.startswith(prefix):
-        return False
-    checksum, _, original = model.removesuffix("[1m]")[len(prefix) :].partition("-")
-    if original not in {
+def uses_base_cache_writes(model: str, *, native_responses: bool = False) -> bool:
+    """Recognize hosted GPT Responses models, including verified Claude aliases."""
+    if native_responses:
+        original = model.removeprefix("databricks-")
+        if not original.startswith("system.ai."):
+            original = f"system.ai.{original}"
+    else:
+        prefix = "anthropic-aigw-"
+        if not model.startswith(prefix):
+            return False
+        checksum, _, original = model.removesuffix("[1m]")[len(prefix) :].partition("-")
+        if checksum != hashlib.sha256(original.encode("utf-8")).hexdigest()[:8]:
+            return False
+    return original in {
         "system.ai.gpt-5-6-luna",
         "system.ai.gpt-5-6-sol",
         "system.ai.gpt-5-6-terra",
@@ -120,9 +127,7 @@ def _uses_base_cache_writes(model: str) -> bool:
         "system.ai.gpt-6-sol",
         "system.ai.gpt-6-1-sol",
         "system.ai.gpt-6-1-terra",
-    }:
-        return False
-    return checksum == hashlib.sha256(original.encode("utf-8")).hexdigest()[:8]
+    }
 
 
 def pricer_argv(*, python: str, price_cache: Path, baseline_session_start: bool) -> list[str]:
@@ -199,7 +204,7 @@ def usage_savings(
         # Hosted GPT translations drop Claude's 1h cache_control and bill base cache writes.
         # Keep unknown models conservative, and preserve every explicit TTL split.
         tokens = TokenUsage.from_message_usage(
-            usage, uncovered_writes_1h=not _uses_base_cache_writes(served)
+            usage, uncovered_writes_1h=not uses_base_cache_writes(served)
         )
         if not any(tokens):
             continue

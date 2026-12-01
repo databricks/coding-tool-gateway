@@ -2431,11 +2431,12 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
-`test_codex_savings.py` covers native response usage, cached input, reasoning output,
+`test_codex_savings.py` covers native response usage, cached input, hosted GPT base
+cache-write pricing, unknown cache-write suppression, reasoning output,
 deduplication, routed/unrouted child attribution through both v2 activity and legacy
 collaboration receipts, disabled turns, first-prompt baselines,
 model changes, extra cost, workspace/session isolation, absent child events, cold-resume suppression, malformed
-snapshots and missing/expired rates. `test_codex_metadata.py` checks
+snapshots, failed saves during idle refresh and missing/expired rates. `test_codex_metadata.py` checks
 opt-in raw events, invalid startup requests and continued forwarding while accounting stalls.
 `test_codex_statusline.py` checks savings/extra-cost colors, amounts and percentages,
 warning priority, toggles, expiry, wrong-thread suppression and a validation update
