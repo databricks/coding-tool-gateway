@@ -119,6 +119,7 @@ type RoutingSyncState = {
   selectionGeneration: number;
   fallback?: number;
   internalModels: string[];
+  dismissChooser: () => void;
 };
 type ManualOffRequest = {autoModel: string; manualModel: string; phase: 'restoring' | 'feedback' | 'committing'};
 type AutoSaveRequest = {
@@ -164,6 +165,10 @@ async function applyAutoRouting(
     // Fresh Auto controls start OFF. Initialize the process too, even when
     // the control file already agrees with a native manual-model selection.
     if (state.model === undefined || current !== enabled || (change === 'validated' && !enabled)) await setRouting($, options, enabled, true);
+    if (!enabled && (state.verdict === 'unsupported' || state.verdict === 'failed')) {
+      state.dismissChooser();
+      await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
+    }
     const retried = change === 'picked' && selected && state.verdict !== 'supported';
     if (change === 'validated' || retried || model !== state.model || current !== enabled) {
       showStatusBand();
@@ -523,7 +528,7 @@ export function register(on: On, options: PluginOptions): void {
   const internalModels: string[] = [];
   const routingSync: RoutingSyncState = {
     verdict: options.startupValidation === '1' ? 'pending' : 'supported',
-    turnActive: false, sessionActive: true, selectionGeneration: 0, internalModels,
+    turnActive: false, sessionActive: true, selectionGeneration: 0, internalModels, dismissChooser: dismissAutoChooser,
   };
   type MainModelChooser = {
     key: string;
@@ -556,6 +561,19 @@ export function register(on: On, options: PluginOptions): void {
     pendingChooser = undefined;
     awaitingModelChoice = false;
     manualOffRequest = undefined;
+    clearAutoSave();
+  }
+
+  function autoUnavailable(): boolean {
+    return routingSync.verdict === 'unsupported' || routingSync.verdict === 'failed';
+  }
+
+  function dismissAutoChooser(): void {
+    pendingSelection?.cancel();
+    pendingSelection = undefined;
+    pendingChooser = undefined;
+    awaitingModelChoice = false;
+    staticEntry = undefined;
     clearAutoSave();
   }
 
@@ -819,7 +837,7 @@ export function register(on: On, options: PluginOptions): void {
       };
 
       async function openChooser(): Promise<void> {
-        if (pendingChooser || !sessionActive) return;
+        if (pendingChooser || !sessionActive || autoUnavailable()) return;
         // Native retains a Select's last submitted value by key, including a cancelled switch.
         const request: MainModelChooser = {key:`main-model-${++chooserGeneration}`};
         pendingChooser = request;
@@ -852,6 +870,10 @@ export function register(on: On, options: PluginOptions): void {
           const focusPane = async () => {
             if (pendingChooser !== request) return;
             const pane = await $.ui.open({...AUTO_MODELS_PANE, focus:true});
+            if (pendingChooser !== request) {
+              if (!pendingChooser) await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
+              return;
+            }
             if (!pane.isPlaced) throw new Error('Claude could not place the chooser pane');
           };
           await focusPane();
@@ -894,9 +916,14 @@ export function register(on: On, options: PluginOptions): void {
         throw error;
       }
       if (internalCommand) return result;
-      if (!e.args.trim() && typeof result.ref === 'number') {
+      if (!e.args.trim() && typeof result.ref === 'number' && !autoUnavailable()) {
         // Reserve the seat behind /model. Narrow terminals only seat panes opened by the person's command.
         await $.ui.open(AUTO_MODELS_PANE);
+        if (autoUnavailable()) {
+          dismissAutoChooser();
+          await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
+          return result;
+        }
         if (envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))) {
           await $.ui.open({id:'auto-main', title:'Smart Router feedback'});
           await $.ui.close({id:'auto-main'});

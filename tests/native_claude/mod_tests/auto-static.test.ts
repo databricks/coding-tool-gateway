@@ -57,6 +57,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     beforeOpen?: () => Promise<void>;
     beforeClose?: () => void;
     beforeStore?: () => void;
+    confirmModel?: (model: string) => Promise<void>;
   } = {};
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => {
@@ -83,10 +84,13 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     return { value: { exitCode: 0, stderr: '', stdout: '' } };
   });
   on('command.register', () => ({ value: undefined }));
-  on('command.run', ($, e) => {
+  on('command.run', async ($, e) => {
     commands.push({ command: e.command, args: e.args });
     // Native /model <id> selects that model and appends its confirmation.
-    if (e.command === 'model' && e.args) selected = e.args;
+    if (e.command === 'model' && e.args) {
+      selected = e.args;
+      await chooser.confirmModel?.(selected);
+    }
     return { value: { ref: 1, text: '' } };
   });
   on('ui.open', async ($, e) => {
@@ -389,7 +393,7 @@ test('each /model auto main-model save updates the hint without logging', { opti
   }
 });
 
-test('saving a main model in /model auto after a failed check reruns it', {
+test('choosing /model auto after a failed check reruns it before opening the chooser', {
   options: { ...OPTIONS, startupValidation: '1', validateCommand: ['/bin/ug', 'validate'] },
 }, async ($, on) => {
   const session = staticCatalogSession($, on, DEFAULT_ALIAS);
@@ -397,8 +401,8 @@ test('saving a main model in /model auto after a failed check reruns it', {
   // The result file never reports, so the startup check times out as failed.
   await session.clock.advance(11000);
   expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  session.chooser.confirmModel = async model => { await appendNativeNotice($, `Set model to \`${model}\``); };
   await $.command.run({ command: 'model', args: 'auto' });
-  await session.choose(MAIN);
   expect(session.runs.filter(argv => argv[1] === 'validate')).toHaveLength(1);
 });
 

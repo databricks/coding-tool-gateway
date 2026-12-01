@@ -437,8 +437,10 @@ newer manual pick wins. A saved unsupported verdict refuses Auto without changin
 checking again. Manual-model launches stay selected without a fallback warning. Off Auto, a failed result stays quiet and offers Auto
 again, while an unsupported list shows a plain OFF band. A later Auto pick reuses the saved result,
 or routes until a pending check fails. Choosing Auto after a failed check routes while the check
-reruns (or stays off with no validate command), and reselecting Auto retries, as does saving a
-main model in `/model auto` (`mod_tests/auto-static.test.ts`).
+reruns (or stays off with no validate command), and explicit `/model auto` entry retries before
+opening its main-model chooser (`mod_tests/auto-static.test.ts`). Rejected validation closes
+an open chooser and cancels its pending focus and save callbacks. A saved unsupported verdict
+keeps that chooser closed even when a managed native hook bypasses the selection refusal.
 `mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto with a validate
 command adds the retry hint. These control the validation result and
 the validate command's reply; the live journeys use the real Gateway.

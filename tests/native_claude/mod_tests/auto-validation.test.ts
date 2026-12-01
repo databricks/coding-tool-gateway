@@ -63,6 +63,9 @@ function autoSession($: any, on: On, initial: string) {
   const tails: unknown[] = [];
   const transcript: string[] = [];
   const commands: string[] = [];
+  const panes = new Set<string>();
+  const opened: string[] = [];
+  const native: {confirmModel?: (model: string) => Promise<void>} = {};
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => {
     env[e.name] = e.value;
@@ -97,19 +100,24 @@ function autoSession($: any, on: On, initial: string) {
   });
   on('command.register', () => ({ value: undefined }));
   on('classic.PreModelSwitch', () => ({}));
-  on('command.run', ($, e) => {
+  on('command.run', async ($, e) => {
     if (e.args) {
       commands.push(e.args);
       selected = e.args;
       Object.assign(env, FLAGS);
       transcript.push(`Set model to ${e.args}`);
+      await native.confirmModel?.(e.args);
     }
     return { value: { ref: 1, text: '' } };
   });
   on('ui.log', ($, e) => { transcript.push(e.text); return { value: undefined }; });
   on('turn.complete', () => ({ text: '' }));
-  on('ui.open', () => ({ value: { isPlaced: true } }));
-  on('ui.close', () => ({ value: undefined }));
+  on('ui.open', ($, e) => {
+    panes.add(e.id);
+    opened.push(e.id);
+    return { value: { isPlaced: true } };
+  });
+  on('ui.close', ($, e) => { panes.delete(e.id); return { value: undefined }; });
   on('agent.list', () => ({ value: [] }));
   on('session.start', () => ({ cwd: '/work' }));
   on('turn.step', async function* ($, e) {
@@ -122,7 +130,7 @@ function autoSession($: any, on: On, initial: string) {
   });
   const clock = mock.clock(on);
   return {
-    env, files, validator, recorded, clock, transcript, commands,
+    env, files, validator, recorded, clock, transcript, commands, panes, opened, native,
     selected: () => selected,
     routed: () => (JSON.parse(files['/session/env.json'] ?? '{}').ENABLE_SMART_ROUTING_SUBAGENT_ONLY ?? env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY) === '1',
     // A native model switch reaches the mod at the next main-agent step.
@@ -386,4 +394,49 @@ test('idle static Auto falls back to the held main model', {
   expect(session.transcript).toEqual([
     "Smart Routing is unavailable for this session's models. Switching to Opus 5.", `Set model to ${MANUAL}`,
   ]);
+});
+
+for (const {name, result} of [
+  {name:'unsupported', result:UNSUPPORTED},
+  {name:'failed', result:FAILED},
+]) {
+  test(`a ${name} verdict closes the Auto chooser before fallback and keeps it closed`, {options:OPTIONS}, async ($, on) => {
+    const session = autoSession($, on, AUTO_ALIAS);
+    await $.session.start(START);
+    await session.select(AUTO_ALIAS);
+    await $.command.run({command:'auto', args:''});
+    expect(session.panes.has('auto-models')).toBe(true);
+    await session.publish(result);
+    expect(session.panes.has('auto-models')).toBe(false);
+    await session.clock.advance(0);
+    await flush();
+    expect(session.panes.has('auto-models')).toBe(false);
+    await session.complete();
+    expect(session.selected()).toBe(MAIN);
+    expect(session.panes.has('auto-models')).toBe(false);
+  });
+}
+
+test('an unsupported Auto pick with a skipped native guard never opens its chooser', {options:OPTIONS}, async ($, on) => {
+  const session = autoSession($, on, MANUAL);
+  await $.session.start(START);
+  await session.publish(UNSUPPORTED);
+  await $.command.run({command:'model', args:''});
+  session.native.confirmModel = async model => {
+    try {
+      await $.session.append({
+        door:'command', origin:{kind:'engine'}, uuid:'model-confirmation',
+        message:{type:'system', content:[{type:'text', text:`<local-command-stdout>Set model to \`${model}\`</local-command-stdout>`}]},
+      });
+    } catch (error) {
+      if (!String(error).includes(NO_TRANSCRIPT_SINK)) throw error;
+    }
+  };
+  await $.command.run({command:'model', args:'auto'});
+  await $.command.run({command:'auto', args:''});
+  await session.clock.advance(0);
+  await flush();
+  expect(session.opened).not.toContain('auto-models');
+  expect(session.panes.has('auto-models')).toBe(false);
+  expect(session.selected()).toBe(MAIN);
 });
