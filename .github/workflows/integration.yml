@@ -142,7 +142,11 @@ jobs:
         shell: bash
         working-directory: ${{ github.workspace }}
         env: *budget-secret-free
-        run: echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          echo "BUDGET_PYTHON=$python" >> "$GITHUB_ENV"
+          echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - name: Test a fresh installed package without credentials
         run: |
           uv run --no-project --python 3.12 python scripts/run_integration.py \
@@ -188,10 +192,14 @@ jobs:
           changed=$(git diff --name-only HEAD^1 HEAD -- uv.lock pyproject.toml)
           python=python3
           if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          reports=()
+          for report in "$RUNNER_TEMP/junit.xml" "$RUNNER_TEMP/ug-integration/junit.xml" "$RUNNER_TEMP/cuj-junit.xml"; do
+            if [ -f "$report" ]; then reports+=(--junit "$report"); fi
+          done
           "$python" scripts/ci_time_budget.py --budgets .github/ci-time-budgets.json \
             --workflow "$BUDGET_WORKFLOW" --job "$GITHUB_JOB" --name "$BUDGET_JOB_NAME" \
             --started "$BUDGET_JOB_STARTED" --run-started "${BUDGET_RUN_STARTED:-$BUDGET_JOB_STARTED}" \
-            --ended "$(date +%s)" --changed-files "$changed"
+            --ended "$(date +%s)" --run-seconds "${BUDGET_RUN_SECONDS:-0}" "${reports[@]}" --changed-files "$changed"
 
   installation-windows:
     name: Windows installation tests
@@ -312,7 +320,16 @@ jobs:
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-        run: ./scripts/cowork-inference/configure.ps1
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
+          try {
+            ./scripts/cowork-inference/configure.ps1
+          } finally {
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
+              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - name: Assert Cowork inference through Windows UI Automation
         id: cowork-inference
         shell: pwsh
@@ -320,9 +337,17 @@ jobs:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
-          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
-            -OutputDirectory "$env:RUNNER_TEMP/cowork-inference"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
+          try {
+            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
+              -OutputDirectory "$env:RUNNER_TEMP/cowork-inference"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
+              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - name: Assert Cowork file read
         timeout-minutes: 10
         shell: pwsh
@@ -330,9 +355,17 @@ jobs:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
-          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
-            -Capability file -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/file"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
+          try {
+            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+              -Capability file -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/file"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
+              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - name: Assert Cowork skill execution
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' }}
         timeout-minutes: 10
@@ -341,9 +374,17 @@ jobs:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
-          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
-            -Capability skill -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/skill"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
+          try {
+            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+              -Capability skill -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/skill"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
+              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - name: Assert Cowork MCP web search
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' }}
         timeout-minutes: 10
@@ -353,9 +394,17 @@ jobs:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
-          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
-            -Capability mcp -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/mcp"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
+          try {
+            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+              -Capability mcp -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/mcp"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
+              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - name: Revoke the Desktop PAT
         if: always()
         shell: pwsh
@@ -496,7 +545,12 @@ jobs:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: '"$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py'
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
       - name: Assert Cowork file read
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'file' }}
         timeout-minutes: 19
@@ -504,7 +558,12 @@ jobs:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: '"$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability file'
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability file
       - name: Assert Cowork skill execution
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'skill' }}
         timeout-minutes: 19
@@ -512,7 +571,12 @@ jobs:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: '"$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability skill'
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability skill
       - name: Assert Cowork MCP web search
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'mcp' }}
         timeout-minutes: 19
@@ -520,7 +584,12 @@ jobs:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: '"$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp'
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp
       - name: Stop desktop processes
         if: always()
         run: |
@@ -755,26 +824,51 @@ jobs:
         id: desktop-configure
         if: ${{ !cancelled() && steps.desktop-dependencies.outcome == 'success' }}
         shell: pwsh
-        run: ./scripts/cowork-inference/configure.ps1
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
+          try {
+            ./scripts/cowork-inference/configure.ps1
+          } finally {
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
+              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - name: Assert Cowork inference through Windows UI Automation
         id: desktop-inference
         if: ${{ !cancelled() && steps.desktop-configure.outcome == 'success' }}
         timeout-minutes: 15
         shell: pwsh
         run: |
-          $inferenceArgs = @()
-          if ($env:UG_COWORK_TASK -ne 'skill') { $inferenceArgs += '-OnboardingOnly' }
-          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
-            -OutputDirectory "$env:RUNNER_TEMP/cowork-inference" @inferenceArgs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
+          try {
+            $inferenceArgs = @()
+            if ($env:UG_COWORK_TASK -ne 'skill') { $inferenceArgs += '-OnboardingOnly' }
+            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
+              -OutputDirectory "$env:RUNNER_TEMP/cowork-inference" @inferenceArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
+              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - name: Assert Cowork ${{ matrix.check.task_name }}
         if: ${{ !cancelled() && steps.desktop-inference.outcome == 'success' }}
         timeout-minutes: 10
         shell: pwsh
         run: |
-          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
-            -Capability "$env:UG_COWORK_TASK" -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/$env:UG_COWORK_TASK"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
+          try {
+            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+              -Capability "$env:UG_COWORK_TASK" -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/$env:UG_COWORK_TASK"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
+              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - name: Record staging Desktop model usage
         if: ${{ !cancelled() && steps.desktop-dependencies.outcome != 'skipped' }}
         continue-on-error: true
@@ -830,6 +924,10 @@ jobs:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
           python3 - <<'PY'
           import os
           expected = os.environ["EXPECTED_WORKSPACE"].rstrip("/")
@@ -1292,6 +1390,10 @@ jobs:
       - name: Build and validate observed model ledger
         if: ${{ !cancelled() }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
           uv run --no-project --python 3.12 python tests/integration/utils/traffic_ledger.py \
             "$RUNNER_TEMP/ug-integration" --lane "$UG_MODEL_LEDGER"
       - name: Upload managed test evidence
@@ -1362,6 +1464,10 @@ jobs:
         id: discover
         shell: bash
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
           set -euo pipefail
           # A CUJ file slow enough to dominate `e2e` (tests/live_test_times.json) runs as that
           # many shards; every other file keeps today's single runner.
@@ -1528,7 +1634,12 @@ jobs:
             echo 'Intervals include runner scheduling and timing-marker overhead.'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Prove the shards ran every case once and record fresh times
-        run: python3 scripts/live_shard_times.py "$RUNNER_TEMP/shards" "$RUNNER_TEMP/live_test_times.json"
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
+          python3 scripts/live_shard_times.py "$RUNNER_TEMP/shards" "$RUNNER_TEMP/live_test_times.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: live-test-times
@@ -1558,6 +1669,10 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
           python3 - <<'PY'
           import json
           import os
@@ -1639,6 +1754,10 @@ jobs:
       - name: Build and validate observed desktop model ledger
         if: ${{ !cancelled() }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
           uv run --no-project --python 3.12 python tests/integration/utils/traffic_ledger.py \
             "$RUNNER_TEMP/ug-integration" --lane desktop
       - name: Upload macOS desktop evidence
@@ -1748,6 +1867,10 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
           uv run --no-project --python 3.12 python tests/integration/utils/traffic_ledger.py \
             "$RUNNER_TEMP/ug-integration" --lane desktop
       - name: Upload Windows desktop evidence

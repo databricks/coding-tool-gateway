@@ -95,7 +95,7 @@ def test_job_over_budget_fails(tmp_path):
     assert "over budget" in result.stdout.lower()
 
 
-def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget(tmp_path):
+def test_live_shard_setup_summary_shows_download_stalls_outside_test_budget(tmp_path):
     source = (WORKFLOWS / "integration.yml").read_text(encoding="utf-8")
     job = source.split("\n  live-shard-times:\n", 1)[1].split("\n  cujs:\n", 1)[0]
     steps = (
@@ -176,8 +176,8 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
         capture_output=True,
         check=False,
     )
-    assert result.returncode != 0
-    assert "setup 139s > 20s" in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "::notice::Setup over budget: 139s > 20s" in result.stdout
 
 
 def test_job_within_budget_passes(tmp_path):
@@ -316,12 +316,11 @@ def test_blocking_jobs_do_not_suppress_budget_failures():
 @pytest.mark.parametrize(
     ("budget", "phase"),
     [
-        ({"setup": 9, "run": 20, "total": 100}, "setup"),
         ({"setup": 10, "run": 19, "total": 100}, "run"),
-        ({"setup": 10, "run": 20, "total": 29}, "total"),
+        ({"setup": 10, "run": 20, "total": 19}, "total"),
     ],
 )
-def test_each_phase_independently_fails_when_over_budget(tmp_path, budget, phase):
+def test_each_work_phase_independently_fails_when_over_budget(tmp_path, budget, phase):
     budgets = tmp_path / "budgets.json"
     budgets.write_text(json.dumps({"ci": {"sample": {"sample": budget}}}))
     result = subprocess.run(
@@ -903,7 +902,7 @@ def test_pi_windows_budget_covers_observed_successful_test_run():
     assert result.returncode == 0, result.stdout + result.stderr
     assert "setup: 221s /" in result.stdout
     assert "run: 286s /" in result.stdout
-    assert "total: 507s /" in result.stdout
+    assert "total: 286s /" in result.stdout
 
 
 def test_artifact_audit_budget_allows_observed_download_latency():
@@ -931,3 +930,152 @@ def test_artifact_audit_budget_allows_observed_download_latency():
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(("run_seconds", "exit_code"), [(19, 0), (21, 1)])
+def test_test_work_budget_excludes_setup_upload_and_runner_stalls(tmp_path, run_seconds, exit_code):
+    budgets = tmp_path / "budgets.json"
+    budgets.write_text(
+        json.dumps({"ci": {"sample": {"sample": {"setup": 10, "run": 20, "total": 30}}}})
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(budgets),
+            "--workflow",
+            "ci",
+            "--job",
+            "sample",
+            "--name",
+            "sample",
+            "--started",
+            "100",
+            "--run-started",
+            "342",
+            "--ended",
+            "999",
+            "--run-seconds",
+            str(run_seconds),
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    assert "setup: 242s / 10s" in result.stdout
+    assert f"run: {run_seconds}s / 20s" in result.stdout
+    assert f"total: {run_seconds}s / 30s" in result.stdout
+    assert "::notice::" in result.stdout
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+@pytest.mark.parametrize("event", ["pull_request", "issue_comment", "merge_group"])
+def test_step_clock_accumulates_only_pr_work_and_preserves_failure(tmp_path, exit_code, event):
+    bash = shutil.which("bash")
+    assert bash is not None
+    source = (WORKFLOWS / "ci.yml").read_text()
+    step = source.split("name: Run every check and list each failure\n", 1)[1]
+    body = step.split("        run: |\n", 1)[1].split("      - ", 1)[0]
+    prefix = textwrap.dedent(body).split("failed=()", 1)[0]
+    output = tmp_path / "env"
+    result = subprocess.run(
+        [bash, "-eo", "pipefail", "-c", prefix + f"echo executed\nexit {exit_code}\n"],
+        cwd=ROOT if event == "pull_request" else tmp_path,
+        env={
+            **os.environ,
+            "GITHUB_ENV": str(output),
+            "GITHUB_EVENT_NAME": event,
+            "BUDGET_RUN_SECONDS": "12.5",
+            "BUDGET_PYTHON": sys.executable,
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == exit_code, result.stderr
+    assert result.stdout.strip() == "executed"
+    if event == "pull_request":
+        key, value = output.read_text().strip().split("=")
+        assert key == "BUDGET_RUN_SECONDS"
+        assert float(value) >= 12.5
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize("event", ["pull_request", "issue_comment", "merge_group"])
+@pytest.mark.parametrize("failure", ["exit", "native", "throw"])
+def test_powershell_clock_preserves_native_exit_and_error_semantics(tmp_path, event, failure):
+    pwsh = shutil.which("pwsh")
+    assert pwsh is not None
+    source = (WORKFLOWS / "ci.yml").read_text()
+    step = source.split("name: Windows provisioning helpers (PowerShell 7)\n", 1)[1]
+    body = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+    command = {
+        "exit": "exit 7",
+        "native": '& $env:CLOCK_CHILD -c "import sys; sys.exit(7)"',
+        "throw": 'throw "expected failure"',
+    }[failure]
+    body = body.replace("./tests/mdm/windows-provision.Tests.ps1", command)
+    # These are the runner's native PowerShell preamble and exit-code suffix.
+    body = "$ErrorActionPreference = 'stop'\n" + body
+    body += "\nif (Test-Path variable:LASTEXITCODE) { exit $LASTEXITCODE }"
+    output = tmp_path / "env"
+    result = subprocess.run(
+        [pwsh, "-NoLogo", "-NoProfile", "-Command", body],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CLOCK_CHILD": sys.executable,
+            "GITHUB_ENV": str(output),
+            "GITHUB_EVENT_NAME": event,
+            "BUDGET_RUN_SECONDS": "12.5",
+            "BUDGET_PYTHON": sys.executable,
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == (1 if failure == "throw" else 7), result.stdout + result.stderr
+    if event == "pull_request":
+        key, value = output.read_text(encoding="utf-8-sig").strip().split("=")
+        assert key == "BUDGET_RUN_SECONDS"
+        assert float(value) >= 12.5
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize(("seconds", "exit_code"), [(136.05, 0), (141, 1)])
+def test_junit_clock_excludes_nested_setup_and_upload(tmp_path, seconds, exit_code):
+    report = tmp_path / "junit.xml"
+    report.write_text(f'<testsuites><testsuite time="{seconds}"/></testsuites>')
+    budgets = tmp_path / "budgets.json"
+    budgets.write_text(
+        json.dumps({"ci": {"sample": {"sample": {"setup": 65, "run": 140, "total": 195}}}})
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(budgets),
+            "--workflow",
+            "ci",
+            "--job",
+            "sample",
+            "--name",
+            "sample",
+            "--started",
+            "100",
+            "--run-started",
+            "136",
+            "--ended",
+            "1000",
+            "--run-seconds",
+            "0",
+            "--junit",
+            str(report),
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    assert f"run: {seconds:g}s / 140s" in result.stdout

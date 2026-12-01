@@ -49,13 +49,16 @@ unchanged fork and merge-group conditions, security-gate dependencies, and the r
 `e2e` rollup's response to passing, failed, skipped, and cancelled results. These are
 workflow-contract tests; they do not verify GitHub event delivery or live suites.
 
-`test_ci_time_budgets.py` checks that PR CI jobs have setup, run and total budgets,
-that each phase can fail a blocking job, and that dependency changes produce a notice.
-The budgets are in `.github/ci-time-budgets.json`; contracts validate measured phase
-percentiles and margins. The Security Gate's budget is inline because the gate never checks
-out PR code; its calibration uses successful PR gates and records already-failed exclusions.
-Live shard coverage reports checkout and each
-artifact-download interval in the job summary without excluding them from the budget.
+`test_ci_time_budgets.py` checks that PR CI jobs retain their setup, run and total limits,
+that test-work overruns fail blocking jobs, and that dependency changes produce a notice.
+Setup overruns are reported separately as notices. Pytest jobs use existing JUnit suite
+durations, excluding package installation and interpreter/plugin bootstrap. Other test
+and assertion steps sum monotonic shell-step durations. Checkout, setup, artifact uploads
+and between-step runner stalls are outside the work budget; shell failures still propagate. The budgets remain
+in `.github/ci-time-budgets.json`; contracts validate their recorded calibration.
+The Security Gate's budget is inline because the gate never checks out PR code.
+Live shard coverage reports checkout and each artifact-download interval in the job summary,
+separately from budgeted test work.
 Budget checks do not run in the merge queue.
 
 `test_integration_contract.py::test_claude_launch_smoke_does_not_inherit_repo_instructions`

@@ -4,6 +4,7 @@ import ast
 import os
 import re
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -112,13 +113,20 @@ def test_pr_rollup_evaluates_even_when_upstream_work_is_cancelled():
 
 @pytest.mark.skipif(os.name == "nt", reason="required-e2e runs on Linux")
 @pytest.mark.parametrize("shards", ["success", "failure", "skipped", "cancelled"])
-def test_agent_rollup_requires_every_shard(shards):
+def test_agent_rollup_requires_every_shard(tmp_path, shards):
     agent = _job("e2e")
     assert "needs: [security-gate, e2e-shards]" in agent
     assert "needs.security-gate.result == 'success'" in agent
+    script = textwrap.dedent(agent.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
     result = subprocess.run(
-        ["/bin/bash", "-c", agent.split("        run: ", 1)[1].split("\n      - ", 1)[0].strip()],
-        env={**os.environ, "RESULT": shards},
+        ["/bin/bash", "-c", script],
+        env={
+            **os.environ,
+            "RESULT": shards,
+            "GITHUB_EVENT_NAME": "pull_request",
+            "GITHUB_ENV": str(tmp_path / "env"),
+            "BUDGET_PYTHON": sys.executable,
+        },
         capture_output=True,
         timeout=10,
         check=False,
@@ -131,18 +139,21 @@ def test_agent_rollup_requires_every_shard(shards):
 @pytest.mark.parametrize("agent", ["success", "failure", "cancelled", "skipped"])
 @pytest.mark.parametrize("integration", ["success", "failure", "cancelled", "skipped"])
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_required_rollup_fails_closed(event, gate, agent, integration):
+def test_required_rollup_fails_closed(tmp_path, event, gate, agent, integration):
     required = _job("required-e2e")
     assert "needs: [security-gate, e2e, integration]" in required
     assert (
         "if: ${{ always() && (github.event_name == 'pull_request' || !cancelled()) }}" in required
     )
-    script = required.split("        run: ", 1)[1].split("\n      - ", 1)[0].strip()
+    script = textwrap.dedent(required.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
     result = subprocess.run(
         ["/bin/bash", "-c", script],
         env={
             **os.environ,
             "EVENT_NAME": event,
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_ENV": str(tmp_path / "env"),
+            "BUDGET_PYTHON": sys.executable,
             "GATE_RESULT": gate,
             "RESULT": agent,
             "INTEGRATION_RESULT": integration,
@@ -160,7 +171,7 @@ def test_required_rollup_fails_closed(event, gate, agent, integration):
 
 @pytest.mark.skipif(os.name == "nt", reason="required-tests runs on Linux")
 @pytest.mark.parametrize("gate", ["success", "failure", "cancelled", "skipped"])
-def test_required_tests_rollup_requires_the_security_gate(gate):
+def test_required_tests_rollup_requires_the_security_gate(tmp_path, gate):
     required = _job("required-tests")
     assert (
         "needs: [security-gate, checks, unit-linux, unit-windows, unit-test-times, "
@@ -178,6 +189,9 @@ def test_required_tests_rollup_requires_the_security_gate(gate):
             "PROVISIONING_RESULT": "success",
             "VSCODE_EXTENSION_RESULT": "success",
             "COVERAGE_RESULT": "success",
+            "GITHUB_EVENT_NAME": "pull_request",
+            "GITHUB_ENV": str(tmp_path / "env"),
+            "BUDGET_PYTHON": sys.executable,
         },
         capture_output=True,
         timeout=10,

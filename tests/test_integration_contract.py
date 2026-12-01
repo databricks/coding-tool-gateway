@@ -2863,14 +2863,19 @@ def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners
     ],
 )
 @pytest.mark.parametrize("gate_result", ["success", "failure", "skipped", "cancelled"])
-def test_required_e2e_enforces_integration_result(event, integration_result, passes, gate_result):
+def test_required_e2e_enforces_integration_result(
+    tmp_path, event, integration_result, passes, gate_result
+):
     required = _workflow("ci.yml").split("\n  required-e2e:\n", 1)[1]
-    script = required.split("        run: ", 1)[1].split("\n      - ", 1)[0].strip()
+    script = textwrap.dedent(required.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
     result = subprocess.run(
         ["/bin/bash", "-c", script],
         env={
             **os.environ,
             "EVENT_NAME": event,
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_ENV": str(tmp_path / "env"),
+            "BUDGET_PYTHON": sys.executable,
             "GATE_RESULT": gate_result,
             "RESULT": "success",
             "INTEGRATION_RESULT": integration_result,
@@ -2940,7 +2945,7 @@ def test_latest_harness_drives_the_newest_vscode_and_copilot():
     ],
 )
 @pytest.mark.parametrize("bad", ["failure", "skipped", "cancelled"])
-def test_required_tests_enforces_lint_result(failing, bad):
+def test_required_tests_enforces_lint_result(tmp_path, failing, bad):
     required = (
         _workflow("ci.yml").split("\n  required-tests:\n", 1)[1].split("\n  required-e2e:\n")[0]
     )
@@ -2961,6 +2966,9 @@ def test_required_tests_enforces_lint_result(failing, bad):
         **os.environ,
         **dict.fromkeys(names, "success"),
         "COVERAGE_RESULT": "success",
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_ENV": str(tmp_path / "env"),
+        "BUDGET_PYTHON": sys.executable,
     }
     if failing:
         env[failing] = bad
@@ -3783,7 +3791,7 @@ def test_checks_run_exactly_the_just_lint_commands():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="required-tests runs on Linux")
 @pytest.mark.parametrize("coverage", ["success", "skipped", "failure"])
-def test_required_tests_requires_unit_shard_coverage(coverage):
+def test_required_tests_requires_unit_shard_coverage(tmp_path, coverage):
     required = (
         _workflow("ci.yml").split("\n  required-tests:\n", 1)[1].split("\n  required-e2e:\n")[0]
     )
@@ -3800,6 +3808,9 @@ def test_required_tests_requires_unit_shard_coverage(coverage):
         **os.environ,
         **dict.fromkeys(names, "success"),
         "COVERAGE_RESULT": coverage,
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_ENV": str(tmp_path / "env"),
+        "BUDGET_PYTHON": sys.executable,
     }
     result = subprocess.run(
         ["/bin/bash", "-c", textwrap.dedent(script)],
@@ -4014,9 +4025,9 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
             "        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && "
             f"matrix.check == '{capability}' }}}}\n"
         ) in step
-        assert f"--capability {capability}'" in step
+        assert f"--capability {capability}\n" in step
         assert "timeout-minutes: 19" in step
-    assert job.count("scripts/cowork-inference/macos/terminal.py'") == 1
+    assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 1
     assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" in job
     assert "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}\n" in job
 
