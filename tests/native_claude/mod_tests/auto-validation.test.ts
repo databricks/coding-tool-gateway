@@ -101,6 +101,8 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
   const native: {
     confirmModel?: (model: string) => Promise<void>;
     placePane?: (id: string) => boolean;
+    beforeClose?: (id: string) => void;
+    beforeOff?: () => Promise<void>;
     offError?: string;
     offAttempts: number;
   } = {offAttempts:0};
@@ -123,6 +125,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
   on('process.run', async ($, e) => {
     if (e.argv.includes('--disable-smart-routing')) {
       native.offAttempts++;
+      await native.beforeOff?.();
       if (native.offError) return {value:{exitCode:1, stderr:native.offError, stdout:''}};
       const feedbackRequired = (e.init?.env?.ISAAC_SMART_ROUTER_FEEDBACK ?? env.ISAAC_SMART_ROUTER_FEEDBACK) === '1';
       const reasonIndex = e.argv.indexOf('--smart-router-feedback');
@@ -170,7 +173,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
     opened.push(e.id);
     return { value: { isPlaced } };
   });
-  on('ui.close', ($, e) => { panes.delete(e.id); return { value: undefined }; });
+  on('ui.close', ($, e) => { native.beforeClose?.(e.id); panes.delete(e.id); return { value: undefined }; });
   on('agent.list', () => ({ value: [] }));
   on('session.start', () => ({ cwd: '/work' }));
   on('turn.step', async function* ($, e) {
@@ -659,9 +662,16 @@ test('a failed check preserves the main model of an open static Auto picker', {
 
 test('a saved failed verdict reserves a narrow-terminal chooser seat for an explicit Auto retry', {options:OPTIONS}, async ($, on) => {
   const session = autoSession($, on, MANUAL);
+  session.env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
+  session.files['/session/env.json'] = JSON.stringify({ENABLE_SMART_ROUTING_V2:'0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY:'0'});
   let reserved = false;
+  let feedbackReserved = false;
   let nativePickerOpen = false;
   session.native.placePane = id => {
+    if (id === 'auto-main') {
+      if (nativePickerOpen) feedbackReserved = true;
+      return feedbackReserved;
+    }
     if (id !== 'auto-models') return true;
     if (nativePickerOpen) reserved = true;
     return reserved;
@@ -672,6 +682,8 @@ test('a saved failed verdict reserves a narrow-terminal chooser seat for an expl
   await $.command.run({command:'model', args:''});
   nativePickerOpen = false;
   expect(session.panes.has('auto-models')).toBe(false);
+  expect(session.panes.has('auto-main')).toBe(false);
+  expect(feedbackReserved).toBe(true);
   let finishValidation: () => void = () => {};
   session.validator.gate = new Promise<void>(resolve => { finishValidation = resolve; });
   session.validator.stdout = JSON.stringify(FAILED);
@@ -689,6 +701,29 @@ test('a saved failed verdict reserves a narrow-terminal chooser seat for an expl
   expect(session.panes.has('auto-models')).toBe(false);
   expect(session.selected()).toBe(MAIN);
 });
+
+for (const operation of ['open', 'close']) {
+  test(`a failed retry-seat ${operation} preserves the native model picker result`, {options:OPTIONS}, async ($, on) => {
+    const session = autoSession($, on, MANUAL);
+    await $.session.start(START);
+    await session.publish(FAILED);
+    let rejected = false;
+    const rejectOnce = (id: string) => {
+      if (id !== 'auto-models' || rejected) return;
+      rejected = true;
+      throw new Error('Panel reservation unavailable');
+    };
+    if (operation === 'open') session.native.placePane = id => { rejectOnce(id); return true; };
+    else session.native.beforeClose = rejectOnce;
+    const result = await $.command.run({command:'model', args:''});
+    expect(result.ref).toBe(1);
+    expect(session.selected()).toBe(MANUAL);
+    expect(session.panes.has('auto-models')).toBe(false);
+    expect(session.panes.has('auto-main')).toBe(false);
+    expect(session.toasts).toHaveLength(1);
+    expect(session.toasts[0]).toContain('model');
+  });
+}
 
 for (const {name, result, action} of [
   {name:'unsupported', result:UNSUPPORTED, action:'submit'},
@@ -804,6 +839,41 @@ test('a feedback form placement failure after rejected validation offers retry g
   expect(session.selected()).toBe(MAIN);
   expect(session.routed()).toBe(false);
   expect(session.panes.has('auto-main')).toBe(false);
+});
+
+test('a direct Auto command cannot interrupt a submitted manual selection', {
+  options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
+}, async ($, on) => {
+  const session = await feedbackSession($, on);
+  session.native.confirmModel = model => confirmModel($, model, false, {kind:'plugin', name:'ug-smart-router'});
+  session.setSelected(MANUAL);
+  await confirmModel($, MANUAL);
+  await session.clock.advance(0);
+  await flush();
+  await session.clock.advance(0);
+  await flush();
+  expect(session.panes.has('auto-main')).toBe(true);
+  const form = await $.ui.mount({
+    plugin:'ug-smart-router', surface:'terminal', component:'Pane', requestId:'auto-main',
+    props:{title:'Turn Smart Router off', isFocused:true, bodyColumns:56, placement:'dock', scroll:{offset:0, bodyRows:6}, view:{}},
+  });
+  let finishOff: () => void = () => {};
+  const offGate = new Promise<void>(resolve => { finishOff = resolve; });
+  let started: () => void = () => {};
+  const offStarted = new Promise<void>(resolve => { started = resolve; });
+  session.native.beforeOff = async () => { started(); await offGate; };
+  const submitted = form.input({key:'reason', text:'The routed model was too slow'});
+  await offStarted;
+  await $.command.run({command:'auto', args:''});
+  finishOff();
+  await submitted;
+  await session.clock.advance(0);
+  await flush();
+  expect(session.selected()).toBe(MANUAL);
+  expect(session.routed()).toBe(false);
+  expect(session.panes.has('auto-models')).toBe(false);
+  expect(session.transcript.some(text => text.includes('Could not turn Smart Router off'))).toBe(false);
+  await form.unmount();
 });
 
 test('a newer direct Auto chooser supersedes queued manual-selection feedback', {

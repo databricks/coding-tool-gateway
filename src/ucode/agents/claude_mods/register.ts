@@ -560,7 +560,6 @@ export function register(on: On, options: PluginOptions): void {
   let reopenChooser: (() => Promise<void>) | undefined;
   let awaitingModelChoice = false;
   let switchingAuto = false;
-  let sessionActive = true;
   let manualOffRequest: ManualOffRequest | undefined;
   let autoSave: AutoSaveRequest | undefined;
   let publicAutoEcho: { model: string; args: string; origin: PromptOrigin } | undefined;
@@ -625,7 +624,6 @@ export function register(on: On, options: PluginOptions): void {
       $.ui.log('Could not restore subagent display labels; native labels remain where unavailable.');
     }
     $.ui.invalidate('ui.render');
-    sessionActive = true;
     routingSync.sessionActive = true;
     try {
       if (auto) {
@@ -646,7 +644,6 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
-    sessionActive = false;
     routingSync.sessionActive = false;
     routingSync.turnActive = false;
     routingSync.selectionGeneration++;
@@ -741,6 +738,9 @@ export function register(on: On, options: PluginOptions): void {
       if (result.permissionDecision === 'deny' || result.permissionDecision === 'ask' || result.block || result.preventContinuation) return result;
       const to = resolveAutoModel(auto, e.to_model);
       if (routingSync.verdict === 'unsupported' && auto.models.some(row => row.autoModel === to)) {
+        awaitingModelChoice = false;
+        modelRequest = undefined;
+        publicAutoEcho = undefined;
         showStatusBand();
         warnUnsupportedModelList();
         $.ui.invalidate('ui.render');
@@ -761,7 +761,7 @@ export function register(on: On, options: PluginOptions): void {
         manualOffRequest = undefined;
         const active = auto.models.some(row => row.autoModel === baseline);
         const previousMain = isStaticAuto(auto, baseline) && modelRequest ? modelRequest.entry : await mainModel($, auto);
-        if (pendingChooser !== chooserRequest || !sessionActive) return;
+        if (pendingChooser !== chooserRequest || !routingSync.sessionActive) return;
         pendingChooser = undefined;
         pendingSelection?.cancel();
         const request: AutoSaveRequest = {
@@ -866,7 +866,7 @@ export function register(on: On, options: PluginOptions): void {
       };
 
       async function openChooser(): Promise<void> {
-        if (pendingChooser || !sessionActive || autoUnavailable()) return;
+        if (pendingChooser || !routingSync.sessionActive || autoUnavailable()) return;
         // Native retains a Select's last submitted value by key, including a cancelled switch.
         const request: MainModelChooser = {key:`main-model-${++chooserGeneration}`};
         pendingChooser = request;
@@ -881,7 +881,7 @@ export function register(on: On, options: PluginOptions): void {
           const baseline = await selectedModel($, auto);
           const current = isStaticAuto(auto, baseline) && modelRequest ? modelRequest.entry : await mainModel($, auto);
           const rows = [...auto.models.filter(row => row.model === current), ...auto.models.filter(row => row.model !== current)];
-          if (pendingChooser !== request || !sessionActive) return;
+          if (pendingChooser !== request || !routingSync.sessionActive) return;
           request.options = rows.map(row => ({
             value:row.model, label:rows.some(other => other !== row && other.label === row.label)
               ? `${row.label} (${row.model})` : row.label,
@@ -914,6 +914,7 @@ export function register(on: On, options: PluginOptions): void {
       }
       reopenChooser = openChooser;
       if (e.command === 'auto') {
+        if (manualOffRequest?.phase === 'committing') return {};
         if (manualOffRequest) {
           resetChooser();
           await $.ui.close({id:'auto-main'}).catch(() => undefined);
@@ -951,23 +952,28 @@ export function register(on: On, options: PluginOptions): void {
         throw error;
       }
       if (internalCommand) return result;
-      if (!e.args.trim() && typeof result.ref === 'number' && routingSync.verdict === 'failed'
-        && (options.validateCommand as string[] | undefined)?.length) {
-        // Reserve the narrow-terminal seat for a later retry without showing a disabled chooser.
-        await $.ui.open(AUTO_MODELS_PANE);
-        await $.ui.close({id:AUTO_MODELS_PANE.id});
-      }
-      if (!e.args.trim() && typeof result.ref === 'number' && !autoUnavailable()) {
-        // Reserve the seat behind /model. Narrow terminals only seat panes opened by the person's command.
-        await $.ui.open(AUTO_MODELS_PANE);
-        if (autoUnavailable()) {
-          dismissAutoChooser();
+      const canRetryValidation = Boolean((options.validateCommand as string[] | undefined)?.length);
+      if (!e.args.trim() && typeof result.ref === 'number'
+        && (!autoUnavailable() || (routingSync.verdict === 'failed' && canRetryValidation))) {
+        try {
+          // Narrow terminals only seat panes opened by the person's command.
+          await $.ui.open(AUTO_MODELS_PANE);
+          if (autoUnavailable()) {
+            await $.ui.close({id:AUTO_MODELS_PANE.id});
+            if (routingSync.verdict !== 'failed' || !canRetryValidation) {
+              dismissAutoChooser();
+              return result;
+            }
+          }
+          if (envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))) {
+            await $.ui.open({id:'auto-main', title:'Smart Router feedback'});
+            await $.ui.close({id:'auto-main'});
+          }
+        } catch (error) {
           await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
+          await $.ui.close({id:'auto-main'}).catch(() => undefined);
+          $.ui.toast(`Could not prepare Auto controls: ${String(error)}. Retry /model or restart ug claude.`);
           return result;
-        }
-        if (envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))) {
-          await $.ui.open({id:'auto-main', title:'Smart Router feedback'});
-          await $.ui.close({id:'auto-main'});
         }
       }
       if (e.args.trim().toLowerCase() === 'auto' && awaitingModelChoice && await autoSelected($, auto)) {
@@ -1129,7 +1135,7 @@ export function register(on: On, options: PluginOptions): void {
                 manualOffRequest = undefined;
               } catch (error) {
                 if (manualOffRequest !== request) {
-                  if (sessionActive && auto) await syncAutoRouting($, options, auto, routingSync);
+                  if (routingSync.sessionActive && auto) await syncAutoRouting($, options, auto, routingSync);
                   throw error;
                 }
                 try {

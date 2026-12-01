@@ -187,13 +187,12 @@ async function openRoutingOff(
 ): Promise<string | undefined> {
   if (state.submitted) return 'Feedback is being prepared.';
   const autoRequest = state.paneId === 'auto-main';
-  const offRetry = autoRequest ? 'selecting a model in /model' : '/smart-router off';
   try {
     if (!state.readRoutingEnabled || !state.disableRouting) {
       throw new Error('Smart Router controls are unavailable.');
     }
     if (!await state.readRoutingEnabled()
-      && !(state.paneId === 'auto-main' && state.routingOffPending?.())) return SMART_ROUTER_OFF_REPLY;
+      && !(autoRequest && state.routingOffPending?.())) return SMART_ROUTER_OFF_REPLY;
     state.submitted = false;
     state.reason = '';
     state.category = 'smart-routing';
@@ -204,7 +203,7 @@ async function openRoutingOff(
   }
   return autoRequest
     ? 'Could not open the feedback form. Retry selecting a model in /model.'
-    : `Could not open the feedback form. Smart Router is still on; retry ${offRetry}.`;
+    : 'Could not open the feedback form. Smart Router is still on; retry /smart-router off.';
 }
 
 export function registerIsaacFeedback(
