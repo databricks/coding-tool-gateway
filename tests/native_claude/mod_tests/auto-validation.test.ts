@@ -49,6 +49,25 @@ const flush = async () => {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
+function queuedClock(on: On) {
+  const afters: (() => void)[] = [];
+  const intervals: (() => void)[] = [];
+  on('clock.now', () => ({value:0}));
+  on('clock.after', () => new Promise(resolve => { afters.push(() => resolve({value:undefined})); }));
+  on('clock.every', () => new Promise(resolve => { intervals.push(() => resolve({value:undefined})); }));
+  return {
+    async advance(ms: number) {
+      if (ms > 0) intervals.shift()?.();
+      else afters.shift()?.();
+      await flush();
+    },
+    async drain() {
+      for (const resolve of afters.splice(0)) resolve();
+      await flush();
+    },
+  };
+}
+
 async function confirmModel($: any, model: string, kept = false, origin: PromptOrigin = {kind:'engine'}): Promise<void> {
   try {
     await $.session.append({
@@ -432,6 +451,22 @@ test('a rejected Auto preserves a newer manual pick', { options: OPTIONS }, asyn
   expect(session.transcript).toEqual([]);
 });
 
+test('a queued idle Auto fallback preserves a newer confirmed manual pick', {options:OPTIONS}, async ($, on) => {
+  const clock = queuedClock(on);
+  const session = autoSession($, on, AUTO_ALIAS, clock);
+  await $.session.start(START);
+  await session.publish(UNSUPPORTED);
+  expect(session.routed()).toBe(false);
+  expect(session.selected()).toBe(AUTO_ALIAS);
+  session.setSelected(MANUAL);
+  await confirmModel($, MANUAL);
+  await clock.drain();
+  expect(session.selected()).toBe(MANUAL);
+  expect(session.routed()).toBe(false);
+  expect(session.commands).toEqual([]);
+  expect(session.transcript).toEqual([]);
+});
+
 test('idle static Auto falls back to the held main model', {
   options: { ...OPTIONS, autoPicker: JSON.stringify({
     ...AUTO, staticModel:AUTO_ALIAS, mainModel:MANUAL,
@@ -649,22 +684,7 @@ for (const phase of ['before restoration', 'before the form opens']) {
   test(`failed validation ${phase} preserves manual-selection feedback and cancel fallback`, {
     options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
   }, async ($, on) => {
-    const afters: (() => void)[] = [];
-    const intervals: (() => void)[] = [];
-    on('clock.now', () => ({value:0}));
-    on('clock.after', () => new Promise(resolve => { afters.push(() => resolve({value:undefined})); }));
-    on('clock.every', () => new Promise(resolve => { intervals.push(() => resolve({value:undefined})); }));
-    const clock = {
-      async advance(ms: number) {
-        if (ms > 0) intervals.shift()?.();
-        else afters.shift()?.();
-        await flush();
-      },
-      async drain() {
-        for (const resolve of afters.splice(0)) resolve();
-        await flush();
-      },
-    };
+    const clock = queuedClock(on);
     const session = await feedbackSession($, on, clock);
     let accept: () => void = () => {};
     const nativeAcceptance = new Promise<void>(resolve => { accept = resolve; });

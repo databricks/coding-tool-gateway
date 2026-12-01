@@ -58,6 +58,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     beforeClose?: () => void;
     beforeStore?: () => void;
     confirmModel?: (model: string) => Promise<void>;
+    validation?: Promise<void>;
   } = {};
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => {
@@ -79,8 +80,12 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     return { value: undefined };
   });
   on('fs.read', () => ({ value: '{}' }));
-  on('process.run', ($, e) => {
+  on('process.run', async ($, e) => {
     runs.push(e.argv);
+    if (e.argv[1] === 'validate') {
+      await chooser.validation;
+      return {value:{exitCode:0, stderr:'', stdout:JSON.stringify({routing_disabled:false})}};
+    }
     return { value: { exitCode: 0, stderr: '', stdout: '' } };
   });
   on('command.register', () => ({ value: undefined }));
@@ -402,8 +407,15 @@ test('choosing /model auto after a failed check reruns it before opening the cho
   await session.clock.advance(11000);
   expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
   session.chooser.confirmModel = async model => { await appendNativeNotice($, `Set model to \`${model}\``); };
+  let finishValidation: () => void = () => {};
+  session.chooser.validation = new Promise<void>(resolve => { finishValidation = resolve; });
   await $.command.run({ command: 'model', args: 'auto' });
   expect(session.runs.filter(argv => argv[1] === 'validate')).toHaveLength(1);
+  const picker = await session.picker();
+  expect((await picker.find({type:'Select'})).props.options[0].value).toBe(MAIN);
+  expect(session.opened).toContain('auto-models');
+  finishValidation();
+  await picker.unmount();
 });
 
 test('ending a session dismisses the chooser and keeps the model for the next launch', {options:OPTIONS}, async ($, on) => {
