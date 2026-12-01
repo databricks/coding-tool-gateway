@@ -124,6 +124,36 @@ test('a displayed subagent question reports its reason until that exact call res
   expect(result.result).toEqual({ answers: {} });
 });
 
+test('only the dialog for the engine-assigned tool call marks its subagent as asking', async ($, on) => {
+  const agents: AgentInfo[] = [{ id: 'a', description: '', type: 'worker', status: 'running' }];
+  const { clock, writes } = engine(on, agents);
+  const started = deferred();
+  const answer = deferred();
+  let callId = '';
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e) => {
+    callId = e.tool_use_id;
+    started.resolve();
+    await answer.promise;
+    return { result: { answers: {} } };
+  });
+  await $.session.start(start);
+  const call = $.tool.call({ tool: 'AskUserQuestion', agentId: 'a', questions: [] });
+  await started.promise;
+  await $.ui.render({ surface: 'terminal', component: 'AskUserQuestion', requestId: `different-${callId}`, props: { tool: 'AskUserQuestion', questions: [] } });
+  await clock.advance(1000);
+  const unrelated = writes.at(-1)?.agents;
+  await $.ui.render({ surface: 'terminal', component: 'AskUserQuestion', requestId: callId, props: { tool: 'AskUserQuestion', questions: [] } });
+  await clock.advance(1000);
+  const matched = writes.at(-1)?.agents;
+  answer.resolve();
+  await call;
+  await clock.advance(1000);
+  expect(callId.length).toBeGreaterThan(0);
+  expect(unrelated).toEqual([{ id: 'a', status: 'running', title: 'worker' }]);
+  expect(matched).toEqual([{ id: 'a', status: 'waiting', title: 'worker', kind: 'question' }]);
+  expect(writes.at(-1)?.agents).toEqual(unrelated);
+});
+
 test('automatic answers and late dialog redraws never invent a request for input', async ($, on) => {
   const agents: AgentInfo[] = [{ id: 'a', description: '', type: 'worker', status: 'waiting' }];
   const { clock, writes } = engine(on, agents);
