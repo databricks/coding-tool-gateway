@@ -105,6 +105,7 @@ def test_workspace_policy_installed(machine, provisioned):
 def test_claude_machine_wide_settings(machine, provisioned):
     assert_root_owned(CLAUDE_SETTINGS)
     settings = json.loads(CLAUDE_SETTINGS.read_text())
+    save_evidence("claude-settings.json", CLAUDE_SETTINGS.read_text())
     helper = settings["apiKeyHelper"]
     assert helper.startswith("/usr/local/bin/ug auth-token"), helper
     assert machine.workspace in helper
@@ -167,10 +168,11 @@ def test_demoted_user_launches_agent(machine, demoted, agent):
     argv = LAUNCH[agent]
     if agent == "claude":
         # The machine-wide Claude catalog carries only wildcard patterns, so Claude Code's own
-        # default and any literal catalog entry are not routable. Launch on the concrete model
-        # the workspace pins for Codex, which the patterns allow and the gateway serves.
+        # default is not routable. Forward the Codex-pinned model, which the gateway serves,
+        # verbatim past the separator the way the integration lanes pin theirs; ug's own --model
+        # appends the [1m] hint, for which this workspace's picker has no row.
         model = tomllib.loads(CODEX_CONFIG.read_text())["model"]
-        argv = ["ug", "claude", "--model", model, *argv[2:]]
+        argv = ["ug", "claude", "--", "--model", model, *argv[2:]]
     result = machine.as_user(
         with_secret("DATABRICKS_BEARER", argv),
         timeout=240,
