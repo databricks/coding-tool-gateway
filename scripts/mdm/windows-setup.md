@@ -34,13 +34,12 @@ On the package-building Windows computer, open **Windows PowerShell as administr
 
 ```powershell
 New-Item -ItemType Directory -Force -Path C:\UGPackage, C:\UGTools, C:\UGOutput | Out-Null
-Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/databricks/unity-gateway/577890916743d8c1c175667063b9bbd77aae84a2/scripts/mdm/windows-provision.ps1' -OutFile C:\UGPackage\windows-provision.ps1
+Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/databricks/unity-gateway/main/scripts/mdm/windows-provision.ps1' -OutFile C:\UGPackage\windows-provision.ps1
 Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/microsoft/Microsoft-Win32-Content-Prep-Tool/master/IntuneWinAppUtil.exe' -OutFile C:\UGTools\IntuneWinAppUtil.exe
 ```
 
-This pins the installer to the revision with the standard-user runtime-permissions fix. Do not
-use an older test copy. These commands prepare files; do not run the provisioning script manually
-when testing Intune delivery.
+This downloads the installer from `main`. These commands prepare files; do not run the provisioning
+script manually when testing Intune delivery.
 
 If your network requires package mirrors, edit `C:\UGPackage\windows-provision.ps1` before the
 next step. Add process settings below `$ErrorActionPreference = 'Stop'`, after the `param(...)`
@@ -87,15 +86,17 @@ In the [Intune admin center](https://intune.microsoft.com):
 ## 5. Set the Program fields
 
 Choose **Command line** as the installer type if the selector appears. In **Install command**,
-replace `<workspace-url>`, `<client-id>`, and `<client-secret>`. Keep the quoted `-UgRef` value:
+replace `<workspace-url>`, `<client-id>`, and `<client-secret>`. Keep the quoted `-UgRef` argument:
 
 ```text
-C:\Windows\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\windows-provision.ps1" -Workspace "<workspace-url>" -ClientId "<client-id>" -ClientSecret "<client-secret>" -UgRef "577890916743d8c1c175667063b9bbd77aae84a2"
+C:\Windows\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\windows-provision.ps1" -Workspace "<workspace-url>" -ClientId "<client-id>" -ClientSecret "<client-secret>" -UgRef "main"
 ```
 
 The workspace URL is the complete `https://` origin without a trailing path. Enter the populated
-command only in Intune. Do not omit `-UgRef`: the installer's older default predates the managed-agent
-installation fix. The supplied commit includes that fix and the runtime-permissions repair.
+command only in Intune. Keep `-UgRef`: the installer's default is an older revision. The example
+installs Unity Gateway from `main`, which can change between packaging and installation. To pin a
+specific version, pass a commit SHA or tag to `-UgRef` and download the script from that same ref;
+the ref must include `windows-provision.ps1`.
 
 For **Uninstall command**, use:
 
@@ -152,8 +153,9 @@ Test-Path 'C:\Program Files\UnityGateway\provisioned.json'
 Get-Content 'C:\Program Files\UnityGateway\provisioned.json'
 ```
 
-Expect `True`, your workspace, and the requested `ugRef` in the marker. If Intune reports failure,
-stop and inspect logs instead of installing manually over the failed attempt.
+Expect `True`, your workspace, and the requested `ugRef` in the marker. For this example, `ugRef`
+is the literal branch name `main`, not the resolved commit. If Intune reports failure, stop and
+inspect logs instead of installing manually over the failed attempt.
 
 ## 8. Restart and verify as a developer
 
@@ -192,7 +194,7 @@ exit code, not PowerShell stderr.
 | --- | --- |
 | `0x80070001` with `lpExitCode 1` | PowerShell failed; this is not a specific PyPI diagnosis. Check which shared tools exist and collect the script error before retrying. Do not map code 1 to success. |
 | uv exists but ug does not | Check Git/PyPI reachability as SYSTEM and approved mirrors. Edit the package source and rebuild if settings need to change. |
-| `PermissionError` reading `ucode/managed_replace.sh` | Check the packaged script includes `Set-SharedReadAccess` from the pinned revision. Standard users need RX, not write access; re-running that installer reapplies the permissions. |
+| `PermissionError` reading `ucode/managed_replace.sh` | Check the packaged script includes `Set-SharedReadAccess`. Standard users need RX, not write access; re-running that installer reapplies the permissions. |
 | Codex reports missing bundled models and its `.cmd` says Node is unrecognized | Sign out/restart, then verify `Get-Command node` resolves the shared runtime. |
 | The app shows Installed but never ran | Check whether the marker already existed before assignment. |
 | Profile scripts are blocked | Check `Get-ExecutionPolicy -List`. Do not override organization policy; direct launch is `$env:UG_SKIP_OS_SETTINGS = '1'; ug claude` or `ug codex`. |
