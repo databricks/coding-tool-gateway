@@ -92,7 +92,8 @@ test('debug in Auto returns while capture runs, reuses evidence and never change
   await host.finished[0].ready;
 
   expect(host.results[0].status).toBe('completed');
-  expect(host.results[0].result).toContain('Why were tests skipped?');
+  expect(host.results[0].schema_version).toBe(2);
+  expect(host.results[0].question).toBe('Why were tests skipped?');
   expect(requests[0].model).toBe('sonnet');
   expect(requests[0].prompt).toContain('task.jsonl:7');
   const form = await $.ui.mount(PANE);
@@ -101,12 +102,28 @@ test('debug in Auto returns while capture runs, reuses evidence and never change
   expect(host.captures.length).toBe(1);
   expect(host.results.map(r => r.id)).toEqual([host.results[0].id, host.results[0].id]);
   expect(host.results.map(r => r.revision)).toEqual([1, 2]);
-  expect(host.results[1].result).toContain('Why were tests skipped?');
-  expect(host.results[1].result).toContain('What should I check next?');
+  expect(host.results[1].question).toBe('What should I check next?');
   expect(host.results[1].result).toContain('The test requirement was omitted (task.jsonl:7).');
   expect(requests[1].prompt).toContain('Why were tests skipped?');
   expect(host.forbidden).toEqual([]);
   await form.unmount();
+});
+
+test('an interrupted follow-up keeps its question when the saved investigation resumes', { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  host.saved['smart-router-debug:session-1'] = {
+    id: '10000000-0000-4000-8000-000000000001', sessionId: 'session-1', turnId: 'original-task',
+    model: 'sonnet', question: 'Why were tests skipped?', history: 'The first answer.',
+    revision: 1, executing: true, executingQuestion: 'Which test should have run?',
+    environment: { CLAUDE_CODE_SESSION_ID: 'session-1' },
+  };
+  on('model.complete', () => ({ value: { isAnswered: true, text: 'Check the requested test.', usage: USAGE } }));
+  await $.command.run({ command: 'smart-router', args: 'debug What now?' });
+  await host.finished[2].ready;
+  expect(host.results.map(r => [r.revision, r.status, r.question])).toEqual([
+    [2, 'failed', 'Which test should have run?'], [3, 'completed', 'What now?'],
+  ]);
+  expect(host.captures.length).toBe(1);
 });
 
 for (const boundary of ['capture', 'checkpoint', 'session resume']) {

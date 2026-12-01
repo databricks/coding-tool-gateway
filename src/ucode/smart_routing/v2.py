@@ -573,6 +573,7 @@ def _claude_mod_launch_args(options: Mapping[str, object]) -> list[str]:
 
 def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = None) -> None:
     """Write the native routing mod and roles; model IDs support legacy hook agents."""
+    mods = Path(__file__).parents[1] / "agents" / "claude_mods"
     write_json_file(
         plugin_dir / ".claude-plugin" / "plugin.json",
         {
@@ -616,6 +617,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": "",
                     "title": "Smart Router diagnostic preview",
                     "description": "1 to enable the independent diagnostic chat with automatic Isaac feedback",
+                },
+                "debugInstructions": {
+                    "type": "string",
+                    "default": (mods / "smart-router-debug.md").read_text(encoding="utf-8"),
+                    "title": "Smart Router investigation guide",
+                    "description": "Local evidence and answer guidance for the diagnostic chat",
                 },
                 "validateCommand": {
                     "type": "string",
@@ -689,7 +696,6 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
             ),
         )
     orchestrator.add_claude_agents(plugin_dir)
-    mods = Path(__file__).parents[1] / "agents" / "claude_mods"
     # These are imported by the entry point, so they ship beside it rather than as modules.
     for name in (
         "register.ts",

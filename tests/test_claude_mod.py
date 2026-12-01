@@ -19,6 +19,10 @@ def test_plugin_contains_mod_entry_point(tmp_path):
 
     assert json.loads((tmp_path / "hooks/hooks.json").read_text()) == {"modules": ["./register.ts"]}
     mods = Path(v2.__file__).parents[1] / "agents" / "claude_mods"
+    manifest = json.loads((tmp_path / ".claude-plugin/plugin.json").read_text())
+    assert manifest["userConfig"]["debugInstructions"]["default"] == (
+        mods / "smart-router-debug.md"
+    ).read_text(encoding="utf-8")
     # The entry point imports these, so they ship beside it unmodified.
     filenames = (
         "register.ts",
