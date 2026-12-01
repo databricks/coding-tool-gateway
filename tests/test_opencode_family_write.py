@@ -1,6 +1,6 @@
 """Tests for how OpenCode and Kilo write their config file and MCP table.
 
-They pin write_tool_config and the MCP writers on both agents before the shared code moves."""
+They pin write_tool_config and the MCP writers on both agents."""
 
 from __future__ import annotations
 
@@ -15,10 +15,10 @@ from ucode.databricks import build_opencode_base_urls
 WS = "https://example.databricks.com"
 ARGV = ["/bin/ug", "mcp-proxy", "--url", f"{WS}/api/2.0/mcp/functions/system/ai"]
 
-# (module, tool name in state, config file name)
+# (module, tool name in state)
 AGENTS = [
-    pytest.param(opencode, "opencode", "opencode.json", id="opencode"),
-    pytest.param(kilo, "kilo", "kilo.json", id="kilo"),
+    pytest.param(opencode, "opencode", id="opencode"),
+    pytest.param(kilo, "kilo", id="kilo"),
 ]
 
 
@@ -55,16 +55,16 @@ def _write(module, state, model="claude-sonnet", token="tok"):
     return result, save
 
 
-@pytest.mark.parametrize(("agent", "tool", "_file"), AGENTS)
+@pytest.mark.parametrize(("agent", "tool"), AGENTS)
 class TestWriteToolConfigContract:
-    def test_returns_state_and_token_and_saves_once(self, agent, tool, _file, paths):
+    def test_returns_state_and_token_and_saves_once(self, agent, tool, paths):
         (state, token), save = _write(agent, _state())
 
         assert token == "tok"
         save.assert_called_once()
         assert save.call_args.args == (state,)
 
-    def test_marks_the_tool_managed_with_the_overlay_keys(self, agent, tool, _file, paths):
+    def test_marks_the_tool_managed_with_the_overlay_keys(self, agent, tool, paths):
         (state, _), _save = _write(agent, _state())
 
         assert state["managed_configs"][tool] == {
@@ -73,7 +73,7 @@ class TestWriteToolConfigContract:
         assert state["last_tool"] == tool
         assert list(state["managed_configs"]) == [tool]
 
-    def test_keeps_other_tools_managed_entries(self, agent, tool, _file, paths):
+    def test_keeps_other_tools_managed_entries(self, agent, tool, paths):
         state = _state(managed_configs={"claude": {"keys": [["env"]]}})
 
         (state, _), _save = _write(agent, state)
@@ -82,7 +82,7 @@ class TestWriteToolConfigContract:
         assert state["managed_configs"][tool]["keys"][0] == ["model"]
 
     def test_fetches_a_token_with_workspace_and_profile_when_none_is_given(
-        self, agent, tool, _file, paths
+        self, agent, tool, paths
     ):
         with (
             patch.object(agent, "agent_version", return_value="9.9.9"),
@@ -96,13 +96,13 @@ class TestWriteToolConfigContract:
         provider = json.loads(paths[0].read_text())["provider"]["databricks-anthropic"]
         assert provider["options"]["apiKey"] == "fetched"
 
-    def test_does_not_fetch_a_token_when_one_is_given(self, agent, tool, _file, paths):
+    def test_does_not_fetch_a_token_when_one_is_given(self, agent, tool, paths):
         with patch.object(agent, "get_databricks_token") as fetch:
             _write(agent, _state(), token="given")
 
         fetch.assert_not_called()
 
-    def test_builds_base_urls_when_state_has_none(self, agent, tool, _file, paths):
+    def test_builds_base_urls_when_state_has_none(self, agent, tool, paths):
         state = _state()
         del state["base_urls"]
 
@@ -112,7 +112,7 @@ class TestWriteToolConfigContract:
         expected = build_opencode_base_urls(WS)["anthropic"]
         assert provider["options"]["baseURL"] == expected
 
-    def test_backs_up_the_existing_file_before_writing(self, agent, tool, _file, paths):
+    def test_backs_up_the_existing_file_before_writing(self, agent, tool, paths):
         config, backup = paths
         config.write_text(json.dumps({"theme": "dark"}), encoding="utf-8")
 
@@ -121,7 +121,7 @@ class TestWriteToolConfigContract:
         assert json.loads(backup.read_text()) == {"theme": "dark"}
         assert json.loads(config.read_text())["theme"] == "dark"
 
-    def test_keeps_the_mcp_table_when_writing_the_config(self, agent, tool, _file, paths):
+    def test_keeps_the_mcp_table_when_writing_the_config(self, agent, tool, paths):
         config, _ = paths
         config.write_text(json.dumps({"mcp": {"mine": {"type": "local"}}}), encoding="utf-8")
 
@@ -129,7 +129,7 @@ class TestWriteToolConfigContract:
 
         assert json.loads(config.read_text())["mcp"] == {"mine": {"type": "local"}}
 
-    def test_replaces_a_provider_value_that_is_not_a_table(self, agent, tool, _file, paths):
+    def test_replaces_a_provider_value_that_is_not_a_table(self, agent, tool, paths):
         config, _ = paths
         config.write_text(json.dumps({"provider": "oops"}), encoding="utf-8")
 
@@ -139,11 +139,9 @@ class TestWriteToolConfigContract:
         assert list(written["provider"]) == ["databricks-anthropic"]
 
 
-@pytest.mark.parametrize(("agent", "tool", "_file"), AGENTS)
+@pytest.mark.parametrize(("agent", "tool"), AGENTS)
 class TestStaleProviderCleanup:
-    def test_removes_managed_providers_the_overlay_no_longer_writes(
-        self, agent, tool, _file, paths
-    ):
+    def test_removes_managed_providers_the_overlay_no_longer_writes(self, agent, tool, paths):
         config, _ = paths
         config.write_text(
             json.dumps(
@@ -196,9 +194,9 @@ class TestDatabricksOpenaiRemoval:
         assert providers["other"] == {"keep": True}
 
 
-@pytest.mark.parametrize(("agent", "tool", "_file"), AGENTS)
+@pytest.mark.parametrize(("agent", "tool"), AGENTS)
 class TestMcpWriters:
-    def test_write_creates_the_file_and_the_entry(self, agent, tool, _file, paths):
+    def test_write_creates_the_file_and_the_entry(self, agent, tool, paths):
         config, _ = paths
 
         removed = agent.write_mcp_server_config("sql", ARGV)
@@ -208,7 +206,7 @@ class TestMcpWriters:
             "mcp": {"sql": {"type": "local", "command": ARGV, "enabled": True}}
         }
 
-    def test_write_reports_whether_the_name_was_already_there(self, agent, tool, _file, paths):
+    def test_write_reports_whether_the_name_was_already_there(self, agent, tool, paths):
         config, _ = paths
 
         first = agent.write_mcp_server_config("sql", ARGV)
@@ -220,7 +218,7 @@ class TestMcpWriters:
         assert mcp["sql"]["command"] == [*ARGV, "--again"]
         assert mcp["other"]["command"] == ARGV
 
-    def test_write_backs_up_the_existing_file(self, agent, tool, _file, paths):
+    def test_write_backs_up_the_existing_file(self, agent, tool, paths):
         config, backup = paths
         config.write_text(json.dumps({"model": "m"}), encoding="utf-8")
 
@@ -228,7 +226,7 @@ class TestMcpWriters:
 
         assert json.loads(backup.read_text()) == {"model": "m"}
 
-    def test_write_replaces_an_mcp_value_that_is_not_a_table(self, agent, tool, _file, paths):
+    def test_write_replaces_an_mcp_value_that_is_not_a_table(self, agent, tool, paths):
         config, _ = paths
         config.write_text(json.dumps({"mcp": ["x"]}), encoding="utf-8")
 
@@ -237,7 +235,7 @@ class TestMcpWriters:
         assert removed is False
         assert list(json.loads(config.read_text())["mcp"]) == ["sql"]
 
-    def test_entry_copies_the_argv(self, agent, tool, _file, paths):
+    def test_entry_copies_the_argv(self, agent, tool, paths):
         argv = list(ARGV)
 
         entry = agent.build_mcp_server_entry(argv)
@@ -245,7 +243,7 @@ class TestMcpWriters:
 
         assert entry["command"] == ARGV
 
-    def test_remove_without_the_file_creates_nothing(self, agent, tool, _file, paths):
+    def test_remove_without_the_file_creates_nothing(self, agent, tool, paths):
         config, backup = paths
 
         assert agent.remove_mcp_server_config("sql") is False
@@ -253,7 +251,7 @@ class TestMcpWriters:
         assert not config.exists()
         assert not backup.exists()
 
-    def test_remove_of_a_missing_name_leaves_the_file_as_it_was(self, agent, tool, _file, paths):
+    def test_remove_of_a_missing_name_leaves_the_file_as_it_was(self, agent, tool, paths):
         config, _ = paths
         text = '{"mcp": {"keep": {}},   "model": "m"}'
         config.write_text(text, encoding="utf-8")
@@ -262,7 +260,7 @@ class TestMcpWriters:
 
         assert config.read_text() == text
 
-    def test_remove_ignores_an_mcp_value_that_is_not_a_table(self, agent, tool, _file, paths):
+    def test_remove_ignores_an_mcp_value_that_is_not_a_table(self, agent, tool, paths):
         config, _ = paths
         config.write_text(json.dumps({"mcp": ["x"]}), encoding="utf-8")
 
@@ -270,7 +268,7 @@ class TestMcpWriters:
 
         assert json.loads(config.read_text()) == {"mcp": ["x"]}
 
-    def test_batch_reports_only_names_that_were_there(self, agent, tool, _file, paths):
+    def test_batch_reports_only_names_that_were_there(self, agent, tool, paths):
         config, backup = paths
         config.write_text(json.dumps({"mcp": {"gone": {}, "keep": {}}}), encoding="utf-8")
 
