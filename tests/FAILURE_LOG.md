@@ -53,6 +53,8 @@ Collection started 2026-11-21.
 | 2026-12-01 | Windows atomic JSON rename buffer | caught regression | #1971 | Job 142421286348 exposed WinError123 because the Win32 filename translator requires a terminating WCHAR; the buffer now includes it without counting it in FileNameLength. Native contracts assert x64 field offsets, structure bounds, normalized absolute paths, and the terminator. |
 | 2026-12-01 | Windows atomic JSON unsupported-filesystem compatibility | caught regression | #1971 | Unsupported POSIX-rename capabilities (WinError50/87) retain legacy os.replace only after the source handle closes; native capability-contract tests preserve ordinary file replacement while other errors still propagate. |
 
+| 2026-12-01 | `test_ug_codex_native_v2_plain_assignment_routing[split]` | test bug | #1969 | Job 142053623900: the child read `99127e`, but the parent returned `99127`; the test now checks the completed file-read tool and its routed child turn rather than requiring the model to copy the value. |
+
 Pending investigations and third-party defects are recorded separately and do not count toward test-retirement decisions.
 
 | date | test | kind | PR | status |

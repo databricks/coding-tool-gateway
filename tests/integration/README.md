@@ -1800,8 +1800,10 @@ It checks the exact multiline assignment at PreToolUse and the actual native rec
 and matches the router decision's SHA-256 digest and character count to that assignment.
 The observer retains the caller's task name; the child path includes `__sr_on` for attribution.
 The launch/off/on journeys match audit digests against native assignment text;
-CUJ4 matches them against the recorded real router requests. Full native plaintext,
-completed parent and child models, and preserved settings remain required. Select it with
+CUJ4 matches them against the recorded real router requests. The native journey also requires
+successful file-tool output and child completion in the routed-model turn, plus a completed parent
+turn on its selected model; it does not depend on either model copying the file value verbatim.
+Full native plaintext and preserved settings remain required. Select it with
 `--codex-version 0.171.0 -- -k test_ug_codex_native_v2_plain_assignment_routing`.
 The `codex_smart_routing` marker also selects the native launch/off/on journeys,
 managed routing banner, catalog-fallback routing-on case, and the routing-on
