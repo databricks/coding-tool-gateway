@@ -1,29 +1,30 @@
 import type { On } from 'claude-code';
 
-type Decision = { model: string; rationale: string };
+type Decision = { model: string; rationale: string; title: string };
 const clean = (value: string, limit: number): string => value
   .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
   .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit);
 const label = (decision: Decision): string =>
-  `Smart Router · Selected: ${clean(decision.model, 240)} · Reason: ${clean(decision.rationale, 1200) || 'No reason returned by router.'}`;
+  `Smart Router · Selected: ${clean(decision.model, 240)} · Task: ${decision.title} · Reason: ${clean(decision.rationale, 1200) || 'No reason returned by router.'}`;
 
 type RoutingState = {decisions: Map<string, Decision>; attempted: Set<string>};
 async function route($: any, state: RoutingState, tool: string, id: string, input: Record<string, any>, agentId?: string) {
   const {decisions, attempted} = state;
-    if (attempted.has(id)) return decisions.get(id);
-    if (input.resume || input.subagent_type === 'fork') return;
-    attempted.add(id);
-    try {
-      const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
-      const result = await $.process.run([...config.routeCommand, '--config', `${$.plugin.root}/cowork-routing.json`], {
-        stdin: JSON.stringify({hook_event_name: 'NativeRoute', session_id: await $.session.id(),
-          agent_id: agentId, tool_name: tool, tool_use_id: id, tool_input: input}), timeoutMs: 60000,
-      });
-      const decision = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
-      if (typeof decision?.model !== 'string' || !decision.model || typeof decision.rationale !== 'string') return;
-      decisions.set(id, decision);
-      return decision as Decision;
-    } catch { return; }
+  if (attempted.has(id)) return decisions.get(id);
+  if (input.resume || input.subagent_type === 'fork') return;
+  attempted.add(id);
+  try {
+    const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
+    const result = await $.process.run([...config.routeCommand, '--config', `${$.plugin.root}/cowork-routing.json`], {
+      stdin: JSON.stringify({hook_event_name: 'NativeRoute', session_id: await $.session.id(),
+        agent_id: agentId, tool_name: tool, tool_use_id: id, tool_input: input}), timeoutMs: 60000,
+    });
+    const decision = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
+    if (typeof decision?.model !== 'string' || !decision.model || typeof decision.rationale !== 'string') return;
+    const record: Decision = {...decision, title: clean(typeof input.prompt === 'string' ? input.prompt : 'Subagent task', 80)};
+    decisions.set(id, record);
+    return record;
+  } catch { return; }
 }
 
 export function register(on: On): void {

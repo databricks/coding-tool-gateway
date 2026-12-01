@@ -460,6 +460,17 @@ def capture_routing_activity(desktop, result):
         raise RuntimeError("No native agent activity labels in completed transcript")
     for index, label in enumerate(labels):
         try:
+            snapshot = desktop.ui("snapshot")
+            label = next(
+                (
+                    field
+                    for row in json.loads(snapshot)
+                    if row[0] == "AXButton"
+                    for field in row[1:5]
+                    if field.rstrip(" .!?") == label.rstrip(" .!?")
+                ),
+                label,
+            )
             desktop.ui("click", label, wait_until_enabled=False)
             desktop.save(f"agent-detail-{index}-ui.json", desktop.ui("snapshot"))
             desktop.ui("click-last", label, wait_until_enabled=False)
@@ -496,7 +507,10 @@ def assert_routing_display(desktop, result):
             :1200
         ]
         if not any(
-            "Smart Router" in field and model in field and reason in field for field in fields
+            "Smart Router" in field
+            and model in field
+            and reason.rstrip(" .!?") in field.rstrip(" .!?")
+            for field in fields
         ):
             raise RuntimeError(
                 f"Native activity did not display selected model and routing reason for {decision['tool_use_id']}"

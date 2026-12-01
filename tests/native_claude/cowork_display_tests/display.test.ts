@@ -47,7 +47,7 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
     for (const [index, id] of [[1, 'one'], [2, 'two']] as const) {
       const rewritten = JSON.parse(chunks.filter(c => c.kind === 'input' && c.index === index).map(c => c.json).join(''));
       if (early && mode !== 'unavailable') {
-        expect(rewritten).toEqual({...input, description: `Smart Router · Selected: ${id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'} · Reason: Clear target for ${id}.`});
+        expect(rewritten).toEqual({...input, description: `Smart Router · Selected: ${id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'} · Task: Read invoice.txt · Reason: Clear target for ${id}.`});
       } else {expect(rewritten).toEqual(input);}
       const event = {tool: 'Agent' as const, tool_use_id: id, ...rewritten};
       const result = await $.tool.call(event);

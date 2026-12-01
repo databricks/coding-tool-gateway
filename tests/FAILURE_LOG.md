@@ -80,3 +80,5 @@ Pending investigations and third-party defects are recorded separately and do no
 - 2026-12-01: `test_routes_when_classifier_takes_longer_than_ten_seconds` — caught regression: Cowork used a ten-second classifier deadline although the shared router allows thirty seconds. A real eleven-second HTTP response failed before the fix and routed after it. Match the shared deadline, allow a sixty-second native hook budget, and surface safe selection failures. User Apple Silicon hooks at 10.7 seconds fit a timeout; the local cause remains pending retest.
 
 - 2026-12-01: Cowork stream display component receipt assertion — test bug: host fs.write event uses `text`, not `content`. Correct host-boundary fixture; preserved positive receipt/model assertions.
+
+- 2026-12-01: Native Cowork stream display, run46645174209 — test bug: Desktop removes trailing sentence punctuation from activity labels; model, complete reason text and selected/resolved model already matched. Compare labels after trimming trailing punctuation only, retaining full model and reason checks. Match actual native button label before expanding it.
