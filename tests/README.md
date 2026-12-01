@@ -18,9 +18,11 @@ of this native-module path remain pending.
 auth and HTTP transport: offered-model selection, preserved assignments, immediate off,
 specialized/resumed/encrypted-task exclusions, UTF-8 assignments through Windows stdin,
 validation failures, source/workspace headers, plugin installation and cleanup.
-Enable-time checks cover unsupported inventories, HTTP errors, timeouts, malformed responses,
-authentication failures and unchanged state/profile/plugin on failure. Supported lists and
-the CLI's HTTP 404 compatibility path enable routing; off and status need no validation.
+CLI control checks cover on/off/status without routing authentication or validation,
+including a single candidate whose eligibility is left to Desktop. Session checks cover
+unsupported models and validation timeouts disabling both routing and subsequent prompt/
+compaction orchestration, while another valid session stays active. Shared validator tests
+retain HTTP errors, malformed responses and the CLI-compatible HTTP 404 behavior.
 A real loopback HTTP response delayed by 11 seconds verifies routing beyond the old ten-second deadline. Failure
 notices preserve delegation, omit backend contents, and remain silent after off. `test_cowork_session_evidence.py`
 rejects native false passes from silent model fallback, missing/failed child reads,

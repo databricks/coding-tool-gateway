@@ -124,17 +124,24 @@ def _enabled(config: dict) -> bool:
     return full.get("workspaces", {}).get(key, {}).get(ENABLED_STATE_KEY) is True
 
 
-def _orchestrator_output(event: str, config: dict) -> dict:
-    """The CLI's prompt and compaction context, read live so turning routing off stops it."""
+def _orchestrator_output(payload: dict, config: dict) -> dict:
+    """Honor saved controls and the session verdict without validating again."""
     context = orchestrator.DISABLED_CONTEXT
-    if _enabled(config):
+    path = _validation_path(config, payload)
+    verdict = config_io.read_json_safe(path) if path is not None else {}
+    if _enabled(config) and verdict.get("routing_disabled") is not True:
         active = orchestrator.active_context(
             "claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE
         )
         if active is None:
             return {}
         context = f"{claude_answer_delivery.UNAVAILABLE_CONTEXT}\n\n{active}"
-    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": payload["hook_event_name"],
+            "additionalContext": context,
+        }
+    }
 
 
 def _provider(config: dict) -> str | None:
@@ -148,42 +155,33 @@ def _provider(config: dict) -> str | None:
     )
 
 
-def _validate_model_list(config: dict, token: str) -> dict:
-    return route_validation.validate(
-        config["workspace"],
-        token,
-        routing.route_options_for(config["models"], "claude"),
-        router_name=config["router_name"],
-        provider=_provider(config),
-    )
-
-
-def validate_for_enable(config: dict) -> None:
-    if config["use_pat"]:
-        ensure_pat_bearer(config["profile"])
-    token = get_databricks_token(config["workspace"], config["profile"])
-    verdict = _validate_model_list(config, token)
-    if verdict.get("routing_disabled") is not False:
-        raise RuntimeError(
-            f"Cannot enable Cowork Smart Routing: {session_log.validation_reason(verdict)}"
-        )
-
-
-def _validated(config: dict, payload: dict, token: str) -> bool:
+def _validation_path(config: dict, payload: dict) -> Path | None:
     session = payload.get("session_id")
     if not isinstance(session, str) or not session:
-        return False
+        return None
     fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     key = hashlib.sha256(f"{fingerprint}:{session}".encode()).hexdigest()
     directory = _cache_directory(config["workspace"], config.get("workspace_id"))
-    path = directory / f"{key}.json"
+    return directory / f"{key}.json"
+
+
+def _validated(config: dict, payload: dict, token: str) -> bool:
+    path = _validation_path(config, payload)
+    if path is None:
+        return False
     verdict = config_io.read_json_safe(path)
     if not verdict:
-        verdict = _validate_model_list(config, token)
+        verdict = route_validation.validate(
+            config["workspace"],
+            token,
+            routing.route_options_for(config["models"], "claude"),
+            router_name=config["router_name"],
+            provider=_provider(config),
+        )
         config_io.atomic_write_json(path, verdict)
-        _prune_cache(directory)
+        _prune_cache(path.parent)
         if verdict.get("routing_disabled"):
-            session_log.append_route_validation("cowork", session, verdict)
+            session_log.append_route_validation("cowork", payload["session_id"], verdict)
     return verdict.get("routing_disabled") is False
 
 
@@ -236,7 +234,7 @@ def hook_output(payload: object, config: dict) -> dict:
     compacted = event == "SessionStart" and payload.get("source") == "compact"
     # Before the routing check, so a session whose routing was turned off is told to stop.
     if not payload.get("agent_id") and (event == "UserPromptSubmit" or compacted):
-        return _orchestrator_output(event, config)
+        return _orchestrator_output(payload, config)
     if not _enabled(config):
         return {}
     if event == "NativeDisplay":
