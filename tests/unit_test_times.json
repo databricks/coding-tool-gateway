@@ -441,14 +441,6 @@
     0.05,
     13
    ],
-   "tests/test_mdm_e2e_harness.py": [
-    2.62,
-    5
-   ],
-   "tests/test_mdm_provision_scripts.py": [
-    0.0,
-    1
-   ],
    "tests/test_metrics.py": [
     0.26,
     47
@@ -1178,14 +1170,6 @@
    "tests/test_mcp_web_search_concurrency.py": [
     0.15,
     13
-   ],
-   "tests/test_mdm_e2e_harness.py": [
-    0.0,
-    5
-   ],
-   "tests/test_mdm_provision_scripts.py": [
-    0.01,
-    1
    ],
    "tests/test_metrics.py": [
     1.22,
