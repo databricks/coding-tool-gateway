@@ -2432,7 +2432,8 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 ## Smart Routing savings
 
 `test_codex_savings.py` covers native response usage, cached input, reasoning output,
-deduplication, routed/unrouted child attribution, disabled turns, first-prompt baselines,
+deduplication, routed/unrouted child attribution through both v2 activity and legacy
+collaboration receipts, disabled turns, first-prompt baselines,
 model changes, extra cost, workspace/session isolation, absent child events, cold-resume suppression, malformed
 snapshots and missing/expired rates. `test_codex_metadata.py` checks
 opt-in raw events and continued forwarding while accounting stalls. `test_codex_statusline.py`

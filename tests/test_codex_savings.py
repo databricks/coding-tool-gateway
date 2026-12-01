@@ -27,7 +27,8 @@ USAGE = {
 
 
 class NativeEvents:
-    def __init__(self, directory, *, first_prompt=False, model=MAIN):
+    def __init__(self, directory, *, first_prompt=False, model=MAIN, collaboration="v2"):
+        self.collaboration = collaboration
         self.controls = directory / "launch" / "env.json"
         self.controls.parent.mkdir(parents=True, exist_ok=True)
         self.controls.write_text("{}")
@@ -65,7 +66,8 @@ class NativeEvents:
         self.emit("turn/started", {"threadId": thread, "turn": {"id": turn}}, enabled)
 
     def emit(self, method, params, enabled=True):
-        self.account.engine({"method": method, "params": params}, enabled)
+        message = codex_savings.Collector._event("engine", {"method": method, "params": params})
+        self.account.engine(message, enabled)
 
     def response(
         self, thread="root", turn="turn", response="response", *, usage=USAGE, enabled=True
@@ -94,20 +96,25 @@ class NativeEvents:
             {"hookSpecificOutput": {"updatedInput": {"model": model}}} if routed else None,
             {SESSION_ENV_VAR: str(self.controls)},
         )
-        self.emit(
-            "item/completed",
-            {
-                "threadId": parent,
-                "item": {
-                    "type": "collabAgentToolCall",
-                    "tool": "spawnAgent",
-                    "id": call,
-                    "senderThreadId": parent,
-                    "receiverThreadIds": [child],
-                    "model": model,
-                },
-            },
-        )
+        if self.collaboration == "v2":
+            item = {
+                "type": "subAgentActivity",
+                "kind": "started",
+                "id": call,
+                "agentThreadId": child,
+                "model": model,
+            }
+        else:
+            item = {
+                "type": "collabAgentToolCall",
+                "tool": "spawnAgent",
+                "id": call,
+                "senderThreadId": parent,
+                "receiverThreadIds": [child],
+                "model": model,
+            }
+        for method in ("item/started", "item/completed"):
+            self.emit(method, {"threadId": parent, "item": item})
 
     def child_turn(self, child="child", turn="child-turn", *, usage=USAGE, enabled=True):
         self.start(child, turn, enabled=enabled)
@@ -124,9 +131,9 @@ class NativeEvents:
         self.open(root=root, model=model, resume=True)
 
 
-@pytest.fixture
-def events(tmp_path):
-    stream = NativeEvents(tmp_path)
+@pytest.fixture(params=["v2", "legacy"])
+def events(tmp_path, request):
+    stream = NativeEvents(tmp_path, collaboration=request.param)
     yield stream
     stream.account.close()
 
@@ -192,6 +199,27 @@ def test_late_spawn_receipt_waits_instead_of_losing_fast_child(events):
     assert events.display()["savings"] is None
     events.receipt()
     assert events.display()["savings"]["amount"] == "$9.90"
+
+
+@pytest.mark.parametrize("kind", ["interacted", "interrupted", "completed"])
+def test_later_v2_activity_preserves_child_attribution(events, kind):
+    events.spawn()
+    events.child_turn()
+    events.emit(
+        "item/completed",
+        {
+            "threadId": "root",
+            "item": {
+                "type": "subAgentActivity",
+                "kind": kind,
+                "id": "later-activity",
+                "agentThreadId": "child",
+                "model": None,
+            },
+        },
+    )
+    events.child_turn(turn="later-turn")
+    assert events.display()["savings"] == {"saved": True, "amount": "$19.80", "percent": "90%"}
 
 
 def test_disabled_usage_is_excluded_and_unrouted_identity_survives_warm_resume(events):

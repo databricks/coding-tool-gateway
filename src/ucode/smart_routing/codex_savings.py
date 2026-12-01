@@ -315,12 +315,18 @@ class Accounting:
 
     def _spawn(self, params: dict, document: dict) -> None:
         item = _object(params.get("item"))
-        if item.get("type") != "collabAgentToolCall" or item.get("tool") != "spawnAgent":
+        if item.get("type") == "subAgentActivity" and item.get("kind") == "started":
+            # Native v2 retains the hook call ID on the parent's activity item.
+            sender = _text(params.get("threadId"))
+            children = [item.get("agentThreadId")]
+        elif item.get("type") == "collabAgentToolCall" and item.get("tool") == "spawnAgent":
+            sender = _text(item.get("senderThreadId"))
+            children = item.get("receiverThreadIds")
+        else:
             return
-        children = item.get("receiverThreadIds")
         if not isinstance(children, list) or not children:
             return
-        sender, call = _text(item.get("senderThreadId")), _text(item.get("id"))
+        call = _text(item.get("id"))
         routed = None
         selected = None
         try:
@@ -336,8 +342,9 @@ class Accounting:
                     selected = _text(record.get("model"))
         except (OSError, ValueError):
             pass
-        for child in children:
-            if not _text(child):
+        for value in children:
+            child = _text(value)
+            if child is None:
                 continue
             details = self.threads.setdefault(child, {"root": document["session_id"]})
             requested = _text(item.get("model"))
@@ -530,12 +537,25 @@ class Collector:
                 ("thread", ("id", "parentThreadId", "model")),
                 ("turn", ("id", "status")),
                 ("threadSettings", ("model",)),
-                ("item", ("id", "type", "tool", "senderThreadId", "receiverThreadIds", "model")),
+                (
+                    "item",
+                    (
+                        "id",
+                        "type",
+                        "tool",
+                        "senderThreadId",
+                        "receiverThreadIds",
+                        "model",
+                        "kind",
+                        "agentThreadId",
+                    ),
+                ),
             ):
                 value = _object(source.get(key))
                 if value:
                     if key == "item" and value.get("type") not in (
                         "collabAgentToolCall",
+                        "subAgentActivity",
                         "contextCompaction",
                     ):
                         return {}
