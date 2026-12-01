@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import http.client
 import json
+import socket
 import threading
 import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -640,11 +641,69 @@ class TestGate:
             conn.send(b"2\r\n{}\r\n0\r\n\r\n")
             resp = conn.getresponse()
             status, closing = resp.status, resp.getheader("Connection")
+            body = json.loads(resp.read())
             conn.close()
 
         assert status == 411
         assert closing == "close"
+        assert body["error"]["type"] == "invalid_request_error"
+        assert body["error"]["message"]
         assert gateway.requests == [] and github.requests == [] and direct == []
+
+    def test_chunked_rejection_starts_graceful_close(self, gateway, github, monkeypatch):
+        entered = threading.Event()
+        linger_close = copilot_relay._CopilotRelayHandler._linger_close
+
+        def observe_close(handler):
+            entered.set()
+            linger_close(handler)
+
+        monkeypatch.setattr(copilot_relay._CopilotRelayHandler, "_linger_close", observe_close)
+        with _relay(gateway, github) as (_http, port, direct):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.putrequest("POST", f"/{SECRET}/mcp/readonly")
+            conn.putheader("Authorization", f"Bearer {GITHUB_TOKEN}")
+            conn.putheader("Transfer-Encoding", "chunked")
+            conn.endheaders()
+            response = conn.getresponse()
+            assert response.status == 411
+            response.read()
+            assert entered.wait(10)
+            conn.close()
+        assert gateway.requests == [] and github.requests == [] and direct == []
+
+    @pytest.mark.parametrize("body", [b"2\r\n{}\r\n0\r\n\r\n", b"x" * (64 * 1024 + 1)])
+    def test_chunked_rejection_drains_bytes_after_response(self, body):
+        received = []
+
+        class RecordingSocket:
+            def __init__(self, sock):
+                self.sock = sock
+
+            def shutdown(self, how):
+                self.sock.shutdown(how)
+
+            def settimeout(self, value):
+                self.sock.settimeout(value)
+
+            def recv(self, size):
+                data = self.sock.recv(size)
+                received.append(data)
+                return data
+
+        server, client = socket.socketpair()
+        with server, client:
+            client.settimeout(10)
+            handler = object.__new__(copilot_relay._CopilotRelayHandler)
+            handler.connection = RecordingSocket(server)
+            thread = threading.Thread(target=handler._linger_close)
+            thread.start()
+            assert client.recv(1) == b""
+            client.sendall(body)
+            client.shutdown(socket.SHUT_WR)
+            thread.join(10)
+            assert not thread.is_alive()
+            assert b"".join(received) == body[: 64 * 1024]
 
     @pytest.mark.parametrize(
         "headers",
