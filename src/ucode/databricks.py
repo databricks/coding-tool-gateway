@@ -4928,6 +4928,8 @@ def build_tool_base_url(tool: str, workspace: str) -> str:
         )
     if tool == "pi":
         raise RuntimeError("Pi has multiple base URLs — use build_pi_base_urls() instead.")
+    if tool == "omp":
+        raise RuntimeError("Oh My Pi has multiple base URLs — use build_pi_base_urls() instead.")
     raise RuntimeError(f"Unsupported tool '{tool}'.")
 
 
@@ -5008,7 +5010,7 @@ def build_opencode_base_urls(workspace: str) -> dict[str, str]:
 
 
 def build_pi_base_urls(workspace: str) -> dict[str, str]:
-    # Pi speaks each model family's native API dialect to its dedicated gateway
+    # Pi and Oh My Pi speak each model family's native API dialect to its dedicated gateway
     # path (verified end-to-end). Each `api` type appends its own path suffix:
     #
     # - anthropic-messages       appends `/v1/messages`
@@ -5017,7 +5019,7 @@ def build_pi_base_urls(workspace: str) -> dict[str, str]:
     # - openai-completions       appends `/chat/completions`
     #
     # So the baseUrls below stop just before the suffix Pi will tack on.
-    # Compat flags applied per-provider in agents/pi.py; required for `oss`
+    # Compat flags applied per-provider in agents/pi.py and agents/omp.py; required for `oss`
     # only (MLflow rejects `store` and `tools[].function.strict`).
     return {
         "claude": build_tool_base_url("claude", workspace),
@@ -5039,6 +5041,7 @@ def build_shared_base_urls(workspace: str) -> dict[str, str | dict[str, str]]:
         "opencode": build_opencode_base_urls(workspace),
         "copilot": build_copilot_base_url(workspace),
         "pi": build_pi_base_urls(workspace),
+        "omp": build_pi_base_urls(workspace),
         "antigravity": build_tool_base_url("antigravity", workspace),
     }
     return urls

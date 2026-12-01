@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import questionary
 from rich.table import Table
 
-from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, kilo, opencode
+from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, kilo, omp, opencode
 from ucode.config_io import read_json_safe, read_toml_safe
 from ucode.constants import MCP_CLEANUP_SCOPES, MCP_USER_SCOPE
 from ucode.databricks import (
@@ -136,6 +136,12 @@ MCP_CLIENTS = {
         "binary": "agy",
         "display": "Antigravity CLI",
         "list_command": "agy mcp list",
+    },
+    "omp": {
+        # No list_command: omp publishes no `mcp list` subcommand; live status
+        # reads configured entries from OMP_MCP_PATH without claiming health.
+        "binary": "omp",
+        "display": "Oh My Pi",
     },
 }
 
@@ -284,7 +290,11 @@ def available_mcp_clients() -> list[str]:
 
 
 def _mcp_cli_available(client: str) -> bool:
-    return shutil.which(str(MCP_CLIENTS[client]["binary"])) is not None
+    if shutil.which(str(MCP_CLIENTS[client]["binary"])) is not None:
+        return True
+    if client == "omp":
+        return omp.resolve_binary() is not None
+    return False
 
 
 def _config_only_mcp_client(client: str) -> bool:
@@ -511,6 +521,9 @@ def configure_client_mcp_server(
     if client == "antigravity":
         removed = antigravity.write_mcp_server_config(name, argv)
         return [MCP_USER_SCOPE] if removed else []
+    if client == "omp":
+        removed = omp.write_mcp_server_config(name, argv)
+        return [MCP_USER_SCOPE] if removed else []
     raise RuntimeError(f"Unsupported MCP client '{client}'.")
 
 
@@ -536,6 +549,8 @@ def remove_client_mcp_server(client: str, name: str) -> list[str]:
         return [MCP_USER_SCOPE] if cursor.remove_mcp_server_config(name) else []
     if client == "antigravity":
         return [MCP_USER_SCOPE] if antigravity.remove_mcp_server_config(name) else []
+    if client == "omp":
+        return [MCP_USER_SCOPE] if omp.remove_mcp_server_config(name) else []
     raise RuntimeError(f"Unsupported MCP client '{client}'.")
 
 
@@ -1765,6 +1780,7 @@ _MCP_CLIENT_MODULES = {
     "opencode": opencode,
     "kilo": kilo,
     "antigravity": antigravity,
+    "omp": omp,
 }
 
 
@@ -1815,6 +1831,8 @@ def _managed_mcp_entry(
         return kilo.build_mcp_server_entry(argv)
     if client == "antigravity":
         return antigravity.build_mcp_server_entry(argv)
+    if client == "omp":
+        return omp.build_mcp_server_entry(argv)
     raise RuntimeError(f"Unsupported MCP client '{client}'.")
 
 
@@ -2315,7 +2333,7 @@ def setup_mcp_clients(
     if not clients:
         raise RuntimeError(
             "No configured MCP-capable coding agents are installed. Run `ug configure` "
-            "for Codex, Claude, Gemini, OpenCode, or GitHub Copilot CLI first."
+            "for Codex, Claude, Gemini, OpenCode, Oh My Pi, or GitHub Copilot CLI first."
         )
     configured_tools = set(state.get("available_tools") or [])
     missing_clients = [
@@ -2961,7 +2979,10 @@ def _run_mcp_list(client: str) -> str | None:
     spec = MCP_CLIENTS.get(client)
     if not spec:
         return None
-    argv = str(spec["list_command"]).split()
+    list_command = spec.get("list_command")
+    if not list_command:
+        return None
+    argv = str(list_command).split()
     # Gemini, Kilo and OpenCode read their MCP config from ug's isolated directories.
     if client == "gemini":
         env = _gemini_cli_env()
@@ -2987,6 +3008,18 @@ def _run_mcp_list(client: str) -> str | None:
 
 def query_live_mcp_status(client: str) -> dict[str, str]:
     """MCP ``{server_name: state}`` for one client, including config-only status."""
+    if client == "omp":
+        servers = read_json_safe(omp.OMP_MCP_PATH).get("mcpServers")
+        if not isinstance(servers, Mapping):
+            return {}
+        return {
+            name: (
+                LIVE_DISABLED
+                if isinstance(entry, Mapping) and entry.get("enabled") is False
+                else LIVE_UNKNOWN
+            )
+            for name, entry in servers.items()
+        }
     config_only = _config_only_mcp_client(client) and not _mcp_cli_available(client)
     output = None if config_only else _run_mcp_list(client)
     statuses = parse_mcp_list_output(client, output) if output is not None else {}

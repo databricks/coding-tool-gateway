@@ -288,6 +288,10 @@ class TestBuildToolBaseUrl:
         with pytest.raises(RuntimeError, match="multiple base URLs"):
             build_tool_base_url("opencode", WS)
 
+    def test_omp_raises(self):
+        with pytest.raises(RuntimeError, match="multiple base URLs"):
+            build_tool_base_url("omp", WS)
+
     def test_unsupported_tool_raises(self):
         with pytest.raises(RuntimeError, match="Unsupported"):
             build_tool_base_url("unknown", WS)
@@ -316,6 +320,8 @@ class TestBuildSharedBaseUrls:
         assert "claude" in urls
         assert "gemini" in urls
         assert "opencode" in urls
+        assert "omp" in urls
+        assert urls["omp"] == urls["pi"]
 
     def test_opencode_is_dict(self):
         urls = build_shared_base_urls(WS)
