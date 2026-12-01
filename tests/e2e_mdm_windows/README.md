@@ -113,3 +113,9 @@ uv run pytest tests/test_windows_mdm_e2e_contract.py tests/test_integration_cont
 These cover syntax/native declaration compilation, redaction, scan/snapshot boundaries, pipe EOF
 handling, profile/environment restoration and CI guards. They do not run SYSTEM tasks or inference
 and are not evidence of a Windows end-to-end pass.
+
+The [Windows MDM job in run 46724021022](https://github.com/databricks/unity-gateway/actions/runs/46724021022/job/142916897513)
+passed the complete harness on 2026-12-01 at commit `b2e9006e`, with Claude Code 2.1.333 and Codex
+0.172.0. This includes real SYSTEM provisioning, both standard-user inference launches, unchanged
+machine snapshots, credential scanning, descendant termination and profile unload. It does not
+establish browser sign-in, interactive TUI or Intune delivery coverage.
