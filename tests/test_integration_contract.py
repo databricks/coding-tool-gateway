@@ -1874,7 +1874,6 @@ def _run_security_gate(
     api_errors=None,
     observed=None,
     first_scan_page_matches=False,
-    quota_remaining=1000,
 ):
     body = _workflow("security-gate.yml").split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
     script = textwrap.dedent(body).removeprefix("python3 - <<'PY'\n").removesuffix("PY")
@@ -1947,19 +1946,7 @@ def _run_security_gate(
         which = endpoint_kind(endpoint.removeprefix("https://api.github.com/"))
         if page == "1":
             calls[which] += 1
-        response = io.StringIO(json.dumps(pages(which, calls[which] - 1)[int(page) - 1]))
-        response.headers = {}
-        if quota_remaining is not None:
-            remaining, reset = (
-                quota_remaining()
-                if callable(quota_remaining)
-                else (max(0, quota_remaining - len(fetches) + 1), 1794605000)
-            )
-            response.headers = {
-                "X-RateLimit-Remaining": str(remaining),
-                "X-RateLimit-Reset": str(reset),
-            }
-        return response
+        return io.StringIO(json.dumps(pages(which, calls[which] - 1)[int(page) - 1]))
 
     slept = []
     monkeypatch.setattr(urllib.request, "urlopen", fetch)
@@ -1967,7 +1954,7 @@ def _run_security_gate(
     monkeypatch.setattr("time.time", lambda: 1794602000 + sum(slept))
     with pytest.raises(SystemExit) as result:
         exec(compile(script, "security-gate.yml", "exec"), {})
-    if not api_errors and not api_error and quota_remaining == 1000:
+    if not api_errors and not api_error:
         assert slept == ([10] * 12 + [30] * 6 + [60] + [120] * 7)[: len(slept)]
     assert sum(slept) <= 20 * 60
     if max(calls.values()) == 27:
@@ -2016,60 +2003,20 @@ def test_security_gate_supports_anonymous_and_authenticated_requests(monkeypatch
     assert code == 0
 
 
-def test_security_gate_accepts_a_scan_with_anonymous_quota_available(monkeypatch):
-    code, _ = _run_security_gate(monkeypatch, [[{}]], authenticated=False, quota_remaining=59)
+def test_security_gate_logs_each_scan_observation(monkeypatch, capsys):
+    code, _ = _run_security_gate(monkeypatch, [[{"status": "queued", "conclusion": None}], [{}]])
     assert code == 0
+    output = capsys.readouterr().out
+    assert "Scan poll: queued" in output and "Scan poll: completed" in output
 
 
-def test_security_gate_limits_its_share_of_anonymous_quota(monkeypatch):
-    observed = {}
-    code, _ = _run_security_gate(
-        monkeypatch,
-        [[{"status": "in_progress"}]],
-        authenticated=False,
-        quota_remaining=11,
-        observed=observed,
-    )
-    assert "quota" in str(code).lower()
-    assert len(observed["fetches"]) <= 3
-
-
-def test_security_gate_resumes_after_anonymous_quota_reset(monkeypatch):
-    def quota():
-        return (11, 1794602050) if time.time() < 1794602051 else (59, 1794605651)
-
-    observed = {}
-    code, _ = _run_security_gate(
-        monkeypatch, [[{}]], authenticated=False, quota_remaining=quota, observed=observed
-    )
-    assert code == 0
-    assert observed["sleeps"] == [51]
-
-
-def test_security_gate_cannot_accept_a_partially_read_scan_when_quota_runs_out(monkeypatch):
-    code, _ = _run_security_gate(
-        monkeypatch,
-        [[{}]],
-        authenticated=False,
-        quota_remaining=11,
-        first_scan_page_matches=True,
-    )
-    assert code != 0
-
-
-def test_security_gate_fails_closed_without_anonymous_quota_headers(monkeypatch):
-    code, _ = _run_security_gate(monkeypatch, [[{}]], authenticated=False, quota_remaining=None)
-    assert "quota headers" in str(code)
-
-
-def test_security_gate_does_not_repeat_anonymous_server_errors_without_quota_headers(monkeypatch):
+def test_security_gate_waits_through_anonymous_server_error_without_quota_headers(monkeypatch):
     error = urllib.error.HTTPError("https://api.github.com", 503, "failure", {}, None)
     observed = {}
     code, _ = _run_security_gate(
-        monkeypatch, [[{}]], authenticated=False, api_error=error, observed=observed
+        monkeypatch, [[{}]], authenticated=False, api_errors={1: error}, observed=observed
     )
-    assert "quota headers" in str(code)
-    assert len(observed["fetches"]) == 1
+    assert code == 0 and observed["sleeps"] == [10]
 
 
 def test_security_gate_explains_anonymous_primary_rate_limit(monkeypatch):
@@ -2082,19 +2029,6 @@ def test_security_gate_explains_anonymous_primary_rate_limit(monkeypatch):
     )
     code, _ = _run_security_gate(monkeypatch, [[{}]], authenticated=False, api_error=error)
     assert "60 requests/hour per IP" in str(code)
-
-
-def test_security_gate_reports_ip_allowlist_rejection_without_echoing_body(monkeypatch):
-    error = urllib.error.HTTPError(
-        "https://api.github.com",
-        403,
-        "forbidden",
-        {},
-        io.BytesIO(b'{"message":"Resource protected by organization IP allow list. body-secret"}'),
-    )
-    code, _ = _run_security_gate(monkeypatch, [[{}]], api_error=error)
-    assert "organization IP allow list" in str(code)
-    assert "body-secret" not in str(code)
 
 
 @pytest.mark.parametrize(

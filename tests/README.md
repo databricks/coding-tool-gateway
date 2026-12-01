@@ -1976,13 +1976,12 @@ minutes, every 30 seconds for three minutes, then after one minute and every two
 most 27 polls and 20 minutes of total sleep. API latency is additional; the job timeout is 25
 minutes. A rate limit leaves the scan pending: `Retry-After` takes precedence, otherwise an
 exhausted primary quota waits for `X-RateLimit-Reset`, and secondary limits without a retry time
-back off from one minute. Anonymous calls share the hosted runner IP's 60-request/hour limit.
-Each gate caps its requests to one quarter of the quota observed after its first response (at least
-one request), and reduces its remaining allowance if other clients consume the shared quota.
-When its share is spent it waits until the reported reset, or fails closed if reset is beyond the
-existing deadline. Missing quota headers also fail closed. Concurrent gates can still race for the
-same IP quota; this budget does not replace an allowlisted runner. GitHub API 5xx responses leave
-the scan pending within the same poll budget; persistent 5xx responses still fail closed.
+back off from one minute. Waiting never exceeds the original sleep budget, and a limit that
+outlasts the gate still causes a timeout. Extra pages or gates sharing an IP can reach the
+anonymous API's 60 requests/hour per IP limit; failures report that limit explicitly. Each scan
+poll logs the observed status, allowing its timestamp to be compared with scan completion.
+GitHub API 5xx responses also leave the scan pending within that same poll budget; persistent 5xx
+responses still fail closed.
 `test_security_gate_waits_for_the_current_scan` covers failure/timeout, pagination and scan
 provenance; separate cases cover authentication and mismatched request/comment identities.
 Rate-limit and server-error cases cover recovery and persistent failures; the API-error cases
