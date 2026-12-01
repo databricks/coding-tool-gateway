@@ -303,6 +303,21 @@ def test_native_usage_opt_in_and_forwarding_survive_stalled_accounting(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("params", [{}, {"params": None}, {"params": []}])
+def test_savings_preserves_invalid_start_requests_for_native_errors(running_interposer, params):
+    async def run():
+        async with running_interposer(savings=True) as (task, upstream, tui, _):
+            request = {"id": "start", "method": "thread/start", **params}
+            tui.incoming.put_nowait(request)
+            assert await asyncio.wait_for(upstream.outgoing.get(), 2) == request
+            error = {"id": "start", "error": {"code": -32602, "message": "Invalid params"}}
+            upstream.incoming.put_nowait(error)
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == error
+            assert not task.done()
+
+    asyncio.run(run())
+
+
 def test_controls_recovery_gates_main_input_and_preserves_forwarding(
     running_interposer, monkeypatch
 ):

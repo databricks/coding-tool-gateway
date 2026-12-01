@@ -349,15 +349,16 @@ class Accounting:
             details = self.threads.setdefault(child, {"root": document["session_id"]})
             requested = _text(item.get("model"))
             actual = details.get("model") or requested
-            if routed and (
+            child_routed = routed
+            if child_routed and (
                 not selected
                 or not requested
                 or not actual
                 or model_key(selected) != model_key(requested)
                 or model_key(selected) != model_key(actual)
             ):
-                routed = None
-            details.update(routed=routed, model=actual, selected=selected)
+                child_routed = None
+            details.update(routed=child_routed, model=actual, selected=selected)
             for key in list(self.turns):
                 if key[0] == child:
                     self._finish(key)
@@ -476,8 +477,12 @@ class Accounting:
 
     def close(self) -> None:
         for lock in self.locks.values():
-            release_file_lock(lock)
-            lock.close()
+            with suppress(OSError):
+                try:
+                    release_file_lock(lock)
+                finally:
+                    lock.close()
+        self.locks.clear()
 
 
 class Collector:

@@ -2436,10 +2436,11 @@ deduplication, routed/unrouted child attribution through both v2 activity and le
 collaboration receipts, disabled turns, first-prompt baselines,
 model changes, extra cost, workspace/session isolation, absent child events, cold-resume suppression, malformed
 snapshots and missing/expired rates. `test_codex_metadata.py` checks
-opt-in raw events and continued forwarding while accounting stalls. `test_codex_statusline.py`
-checks savings/extra-cost colors, amounts and percentages, warning priority, toggles,
-expiry and wrong-thread suppression. These checks use controlled native events; they do
-not establish live Codex savings or Windows rendering coverage.
+opt-in raw events, invalid startup requests and continued forwarding while accounting stalls.
+`test_codex_statusline.py` checks savings/extra-cost colors, amounts and percentages,
+warning priority, toggles, expiry, wrong-thread suppression and a validation update
+during rendering. These checks use controlled native events; they do not establish
+live Codex savings or Windows rendering coverage.
 
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.

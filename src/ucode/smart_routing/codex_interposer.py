@@ -329,8 +329,9 @@ async def _handle_tui(
                         message = await controller.before_tui(message)
                         if savings is not None:
                             savings.submit("tui", message)
-                            if message.get("method") == "thread/start":
-                                message["params"]["experimentalRawEvents"] = True
+                            params = message.get("params")
+                            if message.get("method") == "thread/start" and isinstance(params, dict):
+                                params["experimentalRawEvents"] = True
                         frame = json.dumps(message)
                     result = await asyncio.to_thread(sess.on_tui_frame, frame)
                     if result.needs_settings_update and sess.thread_id:

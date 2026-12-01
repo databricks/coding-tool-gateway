@@ -224,6 +224,34 @@ def test_unavailable_savings_never_hides_routing_status(tmp_path, monkeypatch, s
         assert "ERROR" in labels and LOGS_DETAILS_HINT in labels
 
 
+def test_warning_and_savings_use_the_same_validation_snapshot(tmp_path, monkeypatch):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    result_path = validation_result_path(controls)
+    result_path.write_text(json.dumps({"validation_failed": True, "routing_disabled": True}))
+    codex_savings.footer_path(controls).write_text(
+        json.dumps(
+            {
+                "thread_id": "current",
+                "expires_at": time.time() + 60,
+                "savings": {"saved": True, "amount": "$1.23", "percent": "12%"},
+            }
+        )
+    )
+    read_result = statusline.read_validation_result
+
+    def cleared_after_read(path):
+        result = read_result(path)
+        result_path.unlink(missing_ok=True)
+        return result
+
+    monkeypatch.setattr(statusline, "read_validation_result", cleared_after_read)
+    labels = _labels(statusline.render({"thread": {"id": "current"}}))
+    assert "ERROR" in labels and LOGS_DETAILS_HINT in labels
+    assert "est." not in labels
+
+
 @pytest.mark.parametrize(
     ("enabled", "label", "background"), [(True, "ON", "green"), (False, "OFF", "#808080")]
 )

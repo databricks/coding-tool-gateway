@@ -2734,11 +2734,12 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 See the [component and native coverage](../README.md#smart-routing-savings).
 Codex savings accounting and footer coverage is currently component-only, including
-stalled-accounting forwarding, exact response usage, v2 and legacy spawn receipts,
-absent child events, cold-resume suppression and warnings. A real routed child,
-completed file task, correlated usage and native color
-recording are required for live savings evidence; the ordinary routing journeys alone
-do not establish it. See the [footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
+stalled-accounting forwarding, invalid startup requests, exact response usage, v2 and
+legacy spawn receipts, absent child events, cold-resume suppression and warnings
+during validation updates. A real routed child, completed file task, correlated usage
+and native color recording are required for live savings evidence; the ordinary
+routing journeys alone do not establish it. See the
+[footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
 
 ## CUJ2 request matching
 

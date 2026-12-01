@@ -56,7 +56,8 @@ v1 collaboration path, keep the estimate hidden instead of leaving their cost ou
 
 Usage is saved separately from Claude's under `~/.ucode/codex-savings/`, scoped to the
 fully selected workspace and native root thread. Snapshots with no writes for 30 days
-are removed using the shared retention policy. Switching to a new native conversation
+are removed using the shared retention policy. Empty session lock files remain so
+overlapping connections keep using the same lock. Switching to a new native conversation
 starts independent totals. Returning to a tracked conversation in the same connection
 retains its totals. A cold `ug codex resume` preserves saved accounting but hides the
 estimate: Codex 0.171.0 cannot enable exact response events on cold resume or prove
