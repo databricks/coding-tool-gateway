@@ -1,7 +1,6 @@
 """Measure Cowork's native spawn hooks and a plugin-agent model override."""
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -216,16 +215,17 @@ def text(content):
 
 
 def model_identity(model):
-    matched = re.fullmatch(r"anthropic-aigw-v2-([0-9]{12})-([0-9]+)", model)
+    model = model.removesuffix("[1m]")
+    matched = re.fullmatch(r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)", model)
     if matched:
-        checksum, payload = matched.groups()
-        if len(payload) % 3:
+        parts = matched.group(1).split(".")
+        if any(len(part) % 3 for part in parts):
             raise ValueError("Malformed numeric model alias")
-        raw = bytes(int(payload[index : index + 3]) for index in range(0, len(payload), 3))
-        if checksum != "".join(f"{b:03d}" for b in hashlib.sha256(raw).digest()[:4]):
-            raise ValueError("Invalid model alias checksum")
-        model = raw.decode("utf-8")
-    model = re.sub(r"^anthropic-aigw-[0-9a-fA-F]{7,8}-", "", model).removesuffix("[1m]")
+        model = ".".join(
+            bytes(int(part[index : index + 3]) for index in range(0, len(part), 3)).decode("utf-8")
+            for part in parts
+        )
+    model = re.sub(r"^anthropic-aigw-[0-9a-fA-F]{7,8}-", "", model)
     model = model.removeprefix("system.ai.").removeprefix("databricks-")
     model = re.sub(r"(?<=\d)\.(?=\d)", "-", model)
     return re.sub(r"-\d{8}$", "", model)
