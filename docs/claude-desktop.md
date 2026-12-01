@@ -373,14 +373,14 @@ so layout and truncation follow Desktop's rendering.
 The plugin uses native stream and spawn extensions. When native permission-review
 settings prevent changing streamed labels, routing continues with the original label.
 If the native tool call still carries that original label, UG also requests a native SDK
-informational session message with the selected model and reason after successful tool completion.
+plugin notice with the selected model and reason after successful tool completion.
 This fallback does not require a spawn callback. Notice rendering depends on the
 Desktop version; SDK 2.1.331 emission is verified, while Desktop 7.37095.0 rendering
 remains under investigation. Completed calls record the rewrite guard, selection phase,
 produced label, observed spawn and notice request in `~/.ucode/smart-router/sessions/cowork-*.jsonl`
 as `cowork_display` records. Recording uses the existing local CLI helper, requires no
-authentication, and does not depend on writing into the plugin cache. The native append receipt confirms the informational row was recorded; it does not
-establish Desktop rendered it. The informational row is excluded from model input.
+authentication, and does not depend on writing into the plugin cache. The SDK notice is
+fire-and-forget: a recorded request does not establish Desktop received or rendered it.
 Server-side auto review and disabled local fallback checks preserve reviewed arguments.
 No permission decision is overridden. After updating UG, quit Desktop and run
 `ug cowork-smart-routing on` again to regenerate and refresh the plugin, then reopen it.

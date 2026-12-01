@@ -14,10 +14,10 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
     const receipts: any[] = [];
     const notices: string[] = [];
     const traces: any[] = [];
-    on('session.append', ($, e, next) => {
-      notices.push(e.message.content[0].text);
-      if (mode === 'notice-unavailable') return {deny: 'Native notice unavailable'};
-      return next(e);
+    on('ui.log', ($, e) => {
+      notices.push(e.text);
+      if (mode === 'notice-unavailable') throw new Error('Native notice unavailable');
+      return {value: undefined};
     });
     on('env.get', ($, e) => ({value: (mode === 'server-review' && e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER')
       || (mode === 'fallback-off' && e.name === 'DISABLE_TELEMETRY') ? '1' : undefined}));
@@ -74,7 +74,8 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
       expect(forwarded.at(-1)).toEqual(event);
       if (mode === 'denied') {expect(result.deny).toBe('User denied'); continue;}
       if (mode !== 'host-no-spawn') expect(spawns.at(-1)).toEqual(mode === 'unavailable' ? spawn(id)
-          : {...spawn(id), model: id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'});
+          : {...spawn(id), model: id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5',
+            description: `Smart Router · Selected: ${id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'} · Task: Read invoice.txt · Reason: Clear target for ${id}.`});
     }
     expect(requests.length).toBe(2);
     expect(requests.map(r => r.tool_input)).toEqual([input, input]);
@@ -90,7 +91,6 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
     if (mode !== 'unavailable') {
       expect(traces.map(t => t.tool_use_id)).toEqual(['one', 'two']);
       expect(traces[0].display.native_notice_requested).toBe(needsNotice);
-      expect(traces[0].display.native_notice_recorded).toBe(needsNotice && mode !== 'notice-unavailable');
       expect(traces[0].display.spawn_observed).toBe(!['denied', 'host-no-spawn'].includes(mode));
       expect(traces[0].display.tool_denied).toBe(mode === 'denied');
       expect(traces.every(t => t.tool_input === undefined)).toBe(true);

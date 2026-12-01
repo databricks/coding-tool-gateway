@@ -113,18 +113,11 @@ export function register(on: On): void {
     if (!decision) return result;
     const launch = launches.get(tool_use_id);
     const noticeRequested = !result.deny && !result.isError && !callLabels.has(tool_use_id);
-    let noticeRecorded = false;
     if (noticeRequested) {
-      try {
-        const notice = await $.session.append({message: {type: 'system', content: [
-          {type: 'text', text: `Unity Gateway · ${label(decision)}`},
-        ]}});
-        noticeRecorded = Boolean(notice.uuid);
-      } catch {}
+      try { $.ui.log(label(decision)); } catch {}
     }
     const display = {phase: 'tool-completed', ...origins.get(tool_use_id), stream_label_produced: rewritten.has(tool_use_id),
       native_call_has_label: callLabels.has(tool_use_id), native_notice_requested: noticeRequested,
-      native_notice_recorded: noticeRecorded,
       spawn_observed: Boolean(launch),
       native_launch_reported: Boolean(launch?.agentId && !launch.deny),
       tool_denied: Boolean(result.deny), tool_error: Boolean(result.isError)};
@@ -142,7 +135,7 @@ export function register(on: On): void {
 
   on('agent.spawn', async ($, event, next) => {
     const decision = !event.resume && !event.fork && decisions.get(event.tool_use_id);
-    const result = await next(decision ? {...event, model: decision.model} : event);
+    const result = await next(decision ? {...event, model: decision.model, description: label(decision)} : event);
     if (decision) {
       applied.add(event.tool_use_id);
       launches.set(event.tool_use_id, result);
