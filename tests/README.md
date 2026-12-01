@@ -439,14 +439,19 @@ again, while an unsupported list shows a plain OFF band. A later Auto pick reuse
 or routes until a pending check fails. Choosing Auto after a failed check routes while the check
 reruns (or stays off with no validate command), and explicit `/model auto` entry retries before
 opening its main-model chooser (`mod_tests/auto-static.test.ts`). Rejected validation closes
-an open chooser and cancels its pending focus and save callbacks. A saved unsupported verdict
+an open chooser and cancels its pending focus callbacks. A saved unsupported verdict
 keeps that chooser closed even when a managed native hook bypasses the selection refusal.
 HTTP 400 timing cases check that validation failure does not implicitly retry a pending Auto
 selection, and that a later native picker confirmation still synchronizes routing after rejection
 has closed the chooser. A failed explicit retry falls back immediately while idle, or when an
 active turn completes. Unsupported and failed validation warnings survive native fallback
-confirmations, including delayed confirmations. Explicit manual selection clears the band warning,
-including reselecting the current model.
+confirmations. Explicit manual selection clears the band warning, including native Set and Kept
+confirmations for the current model. Explicit Auto reselection retries even when an earlier native
+fallback was blocked. Failure cleanup preserves the main model captured by an open static picker.
+A saved failed verdict keeps a narrow-terminal chooser reservation for an explicit retry without
+leaving the chooser visible. Unsupported and failed checks leave optional manual-selection feedback
+open with routing OFF: submitting finishes the requested manual selection, while cancelling runs
+the pending fallback.
 `mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto with a validate
 command adds the retry hint. These control the validation result and
 the validate command's reply; the live journeys use the real Gateway.

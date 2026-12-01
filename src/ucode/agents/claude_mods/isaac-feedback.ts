@@ -44,6 +44,7 @@ type FeedbackState = {
   turnOff?: boolean;
   readRoutingEnabled?: () => Promise<boolean>;
   disableRouting?: (sessionControlArgs: readonly string[]) => Promise<void>;
+  cancelRoutingOff?: () => void;
   paneId?: 'auto-main';
   openRoutingOff?: () => Promise<string | undefined>;
 };
@@ -221,6 +222,7 @@ export function registerIsaacFeedback(
     state.lastPromptId = undefined;
     state.paneId = undefined;
     state.openRoutingOff = undefined;
+    state.cancelRoutingOff = undefined;
     return next(e);
   });
   on('command.run', { command: 'isaac-feedback' }, async ($, e, next) => {
@@ -325,7 +327,10 @@ export function registerIsaacFeedback(
             if (error) $.ui.toast(error);
           },
         }),
-        Button({ key: 'cancel', label: state.turnOff ? 'Cancel (keep routing on)' : 'Cancel', onPress: () => $.ui.close({ id: state.paneId ?? FEEDBACK_PANE }) }),
+        Button({ key: 'cancel', label: state.turnOff && state.paneId !== 'auto-main' ? 'Cancel (keep routing on)' : 'Cancel', onPress: () => {
+          if (state.paneId === 'auto-main') state.cancelRoutingOff?.();
+          return $.ui.close({ id: state.paneId ?? FEEDBACK_PANE });
+        } }),
       ],
     });
   });
