@@ -56,6 +56,8 @@ $env:UV_TOOL_DIR = Join-Path $Prefix 'tools'
 $env:UV_TOOL_BIN_DIR = $BinDir
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $Prefix 'python'
 $env:UV_PYTHON_PREFERENCE = 'only-managed'
+# Copies, not cache hard links, so installed files inherit Program Files' read access for users.
+$env:UV_LINK_MODE = 'copy'
 $env:npm_config_prefix = $NpmDir
 
 # Download, checksum, PATH and profile helpers
