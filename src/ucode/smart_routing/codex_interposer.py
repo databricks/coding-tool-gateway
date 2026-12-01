@@ -13,7 +13,7 @@ from pathlib import Path
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-from ucode.smart_routing import codex_routing, routing
+from ucode.smart_routing import codex_routing, codex_savings, routing
 from ucode.smart_routing.codex_auto import CodexAutoPicker
 from ucode.smart_routing.codex_feedback import (
     CodexFeedbackInput,
@@ -253,6 +253,7 @@ async def _handle_tui(
         switch_message_fn,
     )
     async with connect(uri, max_size=None) as upstream:
+        savings = codex_savings.start(session_controls, log)
         controller = (
             RoutingMetadata(session_controls, log) if session_controls is not None else None
         )
@@ -326,9 +327,17 @@ async def _handle_tui(
                             continue
                         smart_router.before_tui(message)
                         message = await controller.before_tui(message)
+                        if savings is not None:
+                            savings.submit("tui", message)
+                            if message.get("method") == "thread/start":
+                                message["params"]["experimentalRawEvents"] = True
                         frame = json.dumps(message)
                     result = await asyncio.to_thread(sess.on_tui_frame, frame)
                     if result.needs_settings_update and sess.thread_id:
+                        if savings is not None:
+                            savings.submit(
+                                "route", {"thread": sess.thread_id, "model": sess.target}
+                            )
                         update_id = f"ucode-route-{uuid.uuid4().hex}"
                         update_req = json.dumps(
                             {
@@ -434,6 +443,8 @@ async def _handle_tui(
                         continue
                     frame = json.dumps(message)
                 await tui.send(frame)
+                if savings is not None and message is not None:
+                    savings.submit("engine", message)
                 if selection is not None and picker is not None:
                     task = asyncio.create_task(picker.choose(selection))
                     tool_tasks.add(task)
@@ -478,6 +489,8 @@ async def _handle_tui(
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            if savings is not None:
+                await asyncio.to_thread(savings.stop)
     log("[CONN] TUI session closed")
 
 

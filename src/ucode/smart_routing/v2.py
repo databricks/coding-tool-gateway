@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -75,6 +76,7 @@ from ucode.skills import (
 from ucode.smart_routing import (
     claude_routing,
     codex_routing,
+    codex_savings,
     codex_statusline,
     orchestrator,
     route_validation,
@@ -446,9 +448,9 @@ def _claude_mod_launch_options(
     }
 
 
-def savings_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Whether a routed Claude launch explicitly enables the savings feature."""
-    source = resolve_environment(env, agent=AGENT_CLAUDE)
+def savings_enabled(env: Mapping[str, str] | None = None, *, agent: str = AGENT_CLAUDE) -> bool:
+    """Whether a routed launch explicitly enables the savings feature."""
+    source = resolve_environment(env, agent=agent)
     return source.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1"
 
 
@@ -546,7 +548,7 @@ def _start_savings_price_refresh(
     price_cache: Path,
     file_writes: SessionFileWrites | None = None,
 ) -> None:
-    """Refresh prices off the launch path so a slow rates API never delays Claude's startup."""
+    """Refresh prices off the launch path so a slow rates API never delays agent startup."""
     try:
         threading.Thread(
             target=_refresh_savings_prices,
@@ -561,6 +563,59 @@ def _start_savings_price_refresh(
             continued_with_fallback=True,
             workspace=workspace,
         )
+
+
+@contextmanager
+def _codex_savings_launch(
+    state: dict,
+    controls: Path,
+    token: str,
+    models: list[str],
+    *,
+    interactive: bool,
+    file_writes: SessionFileWrites | None = None,
+):
+    """Optional per-launch rates and accounting configuration for the native footer."""
+    if not interactive or not savings_enabled(agent=AGENT_CODEX):
+        yield
+        return
+    workspace = state_workspace_key(state) or state["workspace"]
+    price_cache = pricing.price_cache_path(controls.parent, workspace)
+    file_writes = file_writes or SessionFileWrites()
+    try:
+        try:
+            (controls.parent / "savings-spawns").mkdir(exist_ok=True)
+            config_io.atomic_write_json(
+                codex_savings.config_path(controls),
+                {
+                    "usage_directory": str(
+                        savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
+                    ),
+                    "price_cache": str(price_cache),
+                    "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
+                },
+                create_parent=False,
+            )
+            services = set()
+            for model in models:
+                if re.match(r"(?:databricks-)?gpt-\d", model):
+                    services.add("system.ai." + pricing.model_key(model))
+                elif len(model.split(".")) == 3:
+                    services.add(model)
+            _start_savings_price_refresh(
+                workspace, token, sorted(services), price_cache, file_writes=file_writes
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            metrics.failure(
+                metrics.SAVINGS_PRICE_REFRESH_OPERATION,
+                exc,
+                continued_with_fallback=True,
+                workspace=workspace,
+            )
+        yield
+    finally:
+        file_writes.close()
+        shutil.rmtree(controls.parent, ignore_errors=True)
 
 
 def _claude_mod_launch_args(options: Mapping[str, object]) -> list[str]:
@@ -1572,6 +1627,7 @@ def launch_codex(
             f"Could not enable plaintext Codex task routing: {exc} "
             "Encrypted subagent assignments will keep their requested model."
         )
+    session_file_writes = SessionFileWrites()
     # On POSIX an app-server launch execs Codex in place of ug, which ends the background check.
     if route_validation.is_route_validation_enabled(os.environ) and not (
         app_server_launch and os.name != "nt"
@@ -1585,6 +1641,7 @@ def launch_codex(
             codex_routing.codex_route_options(available_models),
             router_name=routing.configured_router_name(),
             session_controls=session_env_path,
+            file_writes=session_file_writes,
             provider=state.get("_codex_launch_provider"),
             available_harness=AGENT_CODEX,
         )
@@ -1596,7 +1653,17 @@ def launch_codex(
     ]
     statusline_config = codex_statusline.launch_config(session_env_path)
     config_io.deep_merge_dict(overlay, statusline_config)
-    with _codex_runtime_proxy(state, overlay) as runtime_active:
+    with (
+        _codex_savings_launch(
+            state,
+            session_env_path,
+            token,
+            [*available_models, start_model],
+            interactive=not app_server_launch,
+            file_writes=session_file_writes,
+        ),
+        _codex_runtime_proxy(state, overlay) as runtime_active,
+    ):
         config_args = codex_config_args(overlay)
         if app_server_launch:
             # The caller owns this app-server's address, model and clients, so run its

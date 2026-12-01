@@ -1,4 +1,4 @@
-"""Price the Claude mod's token sums into a smart-routing savings estimate.
+"""Price coding-agent token sums into a smart-routing savings estimate.
 
 Each routed child's tokens are compared with the main model selected when it ran.
 Unrouted children add their actual cost to both totals, without a routing saving.
@@ -37,9 +37,9 @@ _USAGE_RETENTION_SECONDS = 30 * 24 * 3600
 _CENT = Decimal("0.01")
 
 
-def usage_directory(app_dir: Path, workspace: str) -> Path:
+def usage_directory(app_dir: Path, workspace: str, *, agent: str = AGENT_CLAUDE) -> Path:
     """Durable native-session snapshots for one fully selected workspace."""
-    return app_dir / "claude-savings" / workspace_digest(workspace)
+    return app_dir / f"{agent}-savings" / workspace_digest(workspace)
 
 
 def _write_usage(path: Path, document: dict) -> None:

@@ -213,11 +213,26 @@ class StreamingWire(Wire):
 def running_interposer(tmp_path, monkeypatch):
     @asynccontextmanager
     async def run(
-        *, controls_text="{}", log=lambda _: None, auto_picker=False, validate_model_list=None
+        *,
+        controls_text="{}",
+        log=lambda _: None,
+        auto_picker=False,
+        validate_model_list=None,
+        savings=False,
     ):
         controls = tmp_path / "controls.json"
         if controls_text is not None:
             controls.write_text(controls_text)
+        if savings:
+            codex_interposer.codex_savings.config_path(controls).write_text(
+                json.dumps(
+                    {
+                        "usage_directory": str(tmp_path / "usage"),
+                        "price_cache": str(tmp_path / "prices.json"),
+                        "first_prompt": False,
+                    }
+                )
+            )
         upstream, tui = StreamingWire(), StreamingWire()
 
         @asynccontextmanager
@@ -251,6 +266,41 @@ def running_interposer(tmp_path, monkeypatch):
             await asyncio.gather(task, return_exceptions=True)
 
     return run
+
+
+@pytest.mark.parametrize("savings", [False, True])
+def test_native_usage_opt_in_and_forwarding_survive_stalled_accounting(
+    running_interposer, monkeypatch, savings
+):
+    entered, release = threading.Event(), threading.Event()
+
+    def stalled_publish(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(codex_interposer.codex_savings.Accounting, "publish", stalled_publish)
+
+    async def run():
+        async with running_interposer(savings=savings) as (task, upstream, tui, _):
+            try:
+                if savings:
+                    assert await asyncio.to_thread(entered.wait, 2)
+                tui.incoming.put_nowait(
+                    {"id": "start", "method": "thread/start", "params": {"model": "gpt-6-astra"}}
+                )
+                forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+                assert forwarded["params"].get("experimentalRawEvents", False) is savings
+                response = {
+                    "method": "rawResponse/completed",
+                    "params": {"threadId": "main", "turnId": "t", "responseId": "r", "usage": None},
+                }
+                upstream.incoming.put_nowait(response)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == response
+                assert not task.done()
+            finally:
+                release.set()
+
+    asyncio.run(run())
 
 
 def test_controls_recovery_gates_main_input_and_preserves_forwarding(

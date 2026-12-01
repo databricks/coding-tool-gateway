@@ -2431,6 +2431,15 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
+`test_codex_savings.py` covers native response usage, cached input, reasoning output,
+deduplication, routed/unrouted child attribution, disabled turns, first-prompt baselines,
+model changes, extra cost, workspace/session isolation, cold-resume suppression, malformed
+snapshots and missing/expired rates. `test_codex_metadata.py` checks
+opt-in raw events and continued forwarding while accounting stalls. `test_codex_statusline.py`
+checks savings/extra-cost colors, amounts and percentages, warning priority, toggles,
+expiry and wrong-thread suppression. These checks use controlled native events; they do
+not establish live Codex savings or Windows rendering coverage.
+
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
 Launch tests check the reused token/model list, workspace-scoped per-launch prices,

@@ -1,0 +1,592 @@
+"""Account for native Codex responses off the terminal's forwarding path.
+
+The context counter is not a billing record. Only ``rawResponse/completed``
+contains the provider's usage for an identified response. Missing events, usage,
+or spawn attribution hide the estimate; they never become zero-cost work.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import queue
+import threading
+import time
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ucode.config_io import atomic_write_json
+from ucode.constants import (
+    ENABLE_SMART_ROUTING_ENV_VAR,
+    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
+    ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+)
+from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
+from ucode.smart_routing import savings
+from ucode.smart_routing.pricing import model_key
+from ucode.smart_routing.session_env import SESSION_ENV_VAR, _read
+
+_DISPLAY_LIFETIME_SECONDS = 3
+
+
+def config_path(controls: Path) -> Path:
+    return controls.with_suffix(".savings-config.json")
+
+
+def footer_path(controls: Path) -> Path:
+    return controls.with_suffix(".savings.json")
+
+
+def enabled(controls: Path) -> bool | None:
+    """Read overrides without retries; this adapter exists only on opted-in launches."""
+    try:
+        values = _read(controls)
+        return (
+            not all(
+                values.get(key) == "0"
+                for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
+            )
+            and values.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) != "0"
+        )
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def _spawn_path(controls: Path, thread: str, call: str) -> Path:
+    key = hashlib.sha256(json.dumps([thread, call]).encode()).hexdigest()
+    return controls.parent / "savings-spawns" / f"{key}.json"
+
+
+def record_spawn(payload: dict, output: dict | None, environment: dict[str, str]) -> None:
+    """Retain the hook's actual decision, including a routing bypass, by native call ID."""
+    marker = environment.get(SESSION_ENV_VAR)
+    thread, call = payload.get("session_id"), payload.get("tool_use_id")
+    if not marker or not isinstance(thread, str) or not isinstance(call, str):
+        return
+    controls = Path(marker)
+    # The launcher creates this only for an opted-in terminal. Keep recording OFF
+    # spawns too, so turning routing back on cannot claim their cost as a saving.
+    if not config_path(controls).is_file():
+        return
+    with suppress(OSError, RuntimeError, ValueError):
+        selected = _object(_object(output).get("hookSpecificOutput")).get("updatedInput")
+        atomic_write_json(
+            _spawn_path(controls, thread, call),
+            {
+                "thread": thread,
+                "call": call,
+                "routed": output is not None,
+                "model": _text(_object(selected).get("model")),
+            },
+            create_parent=False,
+        )
+
+
+def message_usage(raw: object) -> dict[str, int] | None:
+    """Normalize native Responses counts to the shared pricer's token classes."""
+    if not isinstance(raw, dict):
+        return None
+    keys = ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens")
+    if any(type(raw.get(key)) is not int or raw[key] < 0 for key in keys):
+        return None
+    if raw["cachedInputTokens"] > raw["inputTokens"]:
+        return None
+    if raw["reasoningOutputTokens"] > raw["outputTokens"]:
+        return None
+    # Native Codex drops the cache-write TTL. Do not guess a 5m/1h price for a
+    # translated provider's writes. Hosted GPT responses normally have no writes.
+    writes = raw.get("cacheWriteInputTokens", 0)
+    if type(writes) is not int or writes != 0:
+        return None
+    return {
+        "input_tokens": raw["inputTokens"] - raw["cachedInputTokens"],
+        "cache_read_input_tokens": raw["cachedInputTokens"],
+        "output_tokens": raw["outputTokens"],
+    }
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _object(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+@dataclass
+class _Turn:
+    model: str | None
+    baseline: str | None
+    enabled: bool | None
+    responses: list[tuple[str, dict | None, bool | None]] = field(default_factory=list)
+    completed: bool = False
+
+
+class Accounting:
+    """One connection's native session ledgers. Called only by its background worker."""
+
+    def __init__(self, controls: Path, config: dict):
+        self.controls = controls
+        self.directory = Path(config["usage_directory"])
+        self.price_cache = Path(config["price_cache"])
+        self.first_prompt = config["first_prompt"] is True
+        self.roots: dict[str, dict] = {}
+        self.threads: dict[str, dict] = {}
+        self.turns: dict[tuple[str, str], _Turn] = {}
+        self.requests: dict[str | int, str] = {}
+        self.selected: str | None = None
+        self.locks: dict[str, Any] = {}
+        self.unwritable: set[str] = set()
+
+    def _path(self, root: str) -> Path:
+        return self.directory / f"{hashlib.sha256(root.encode()).hexdigest()}.json"
+
+    def _open(self, root: str, model: str | None, *, resumed: bool) -> None:
+        self.selected = root
+        if root in self.roots:
+            self._model(root, model)
+            return
+        document: dict = {
+            "version": 2,
+            "session_id": root,
+            "entries": [],
+            "incomplete_usage": False,
+            "pending_steps": 0,
+            "codex": {
+                "version": 1,
+                "model": model,
+                "start_model": model,
+                "first_prompt_seen": False,
+                "user_switched": False,
+                "threads": {},
+                "responses": {},
+            },
+        }
+        self.roots[root] = document
+        self.threads[root] = {"root": root, "model": model, "routed": False}
+        if resumed:
+            # Cold resume cannot enable exact response events on Codex 0.171.0
+            # or prove there was no unobserved work between launches. Leave its
+            # saved accounting untouched; only a new session gets an estimate.
+            self.unwritable.add(root)
+            return
+        path = self._path(root)
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            lock = path.with_suffix(".lock").open("a")
+            try:
+                acquire_exclusive_file_lock(lock, timeout=0)
+            except BaseException:
+                lock.close()
+                raise
+            self.locks[root] = lock
+            # Native thread/start creates a new identity. Never replace an
+            # existing session's accounting when that contract is violated.
+            if path.exists():
+                self.unwritable.add(root)
+        except (OSError, RuntimeError, ValueError):
+            self.unwritable.add(root)
+
+    def _root(self, thread: str) -> dict | None:
+        root = self.threads.get(thread, {}).get("root")
+        return self.roots.get(root)
+
+    def _baseline(self, document: dict) -> str | None:
+        native = document["codex"]
+        if self.first_prompt and not native["user_switched"]:
+            return _text(native["start_model"])
+        return _text(native["model"])
+
+    def _model(self, thread: str, model: str | None, *, routed: bool = False) -> None:
+        document = self._root(thread)
+        if document is None or model is None:
+            return
+        details = self.threads[thread]
+        previous = details.get("model")
+        details["model"] = model
+        if previous and model_key(previous) == model_key(model):
+            return
+        if previous and any(
+            pending.enabled is not False
+            and (
+                tid == thread or (thread == document["session_id"] and self._root(tid) is document)
+            )
+            for (tid, _), pending in self.turns.items()
+        ):
+            # A live model switch has no per-response request-start event. Its
+            # in-flight model/baseline is ambiguous, even with complete tokens.
+            document["incomplete_usage"] = True
+        if thread == document["session_id"]:
+            native = document["codex"]
+            if not routed and native["first_prompt_seen"]:
+                native["user_switched"] = True
+            if not native["first_prompt_seen"]:
+                native["start_model"] = model
+            native["model"] = model
+
+    def tui(self, message: dict) -> None:
+        method, params = _text(message.get("method")), _object(message.get("params"))
+        request = message.get("id")
+        if method in ("thread/start", "thread/resume") and isinstance(request, (str, int)):
+            self.requests[request] = method
+        thread = _text(params.get("threadId"))
+        if method == "turn/start" and thread and (document := self._root(thread)):
+            self.selected = document["session_id"]
+            self._model(thread, _text(params.get("model")))
+            native = document["codex"]
+            native["first_prompt_seen"] = True
+
+    def route(self, thread: str, model: str) -> None:
+        self._model(thread, model, routed=True)
+
+    def engine(self, message: dict, enabled: bool | None) -> None:
+        method = message.get("method")
+        params, result = _object(message.get("params")), _object(message.get("result"))
+        request = message.get("id")
+        requested = self.requests.pop(request, None) if type(request) in (str, int) else None
+        thread_info = _object(result.get("thread") or params.get("thread"))
+        tid = _text(thread_info.get("id"))
+        parent = _text(thread_info.get("parentThreadId"))
+        if parent and tid and (document := self._root(parent)):
+            details = self.threads.setdefault(tid, {"root": document["session_id"], "routed": None})
+            selected = details.get("selected")
+            model = _text(thread_info.get("model"))
+            if selected and model and model_key(selected) != model_key(model):
+                document["incomplete_usage"] = True
+            self._model(tid, _text(thread_info.get("model")))
+        elif requested and tid and not parent:
+            self._open(
+                tid,
+                _text(result.get("model") or thread_info.get("model")),
+                resumed=requested == "thread/resume",
+            )
+        thread = _text(params.get("threadId"))
+        if not thread:
+            return
+        document = self._root(thread)
+        if document is None:
+            if method in ("turn/started", "rawResponse/completed") and enabled is not False:
+                # A missed child-start notification must not silently omit its
+                # billable work from an otherwise valid root estimate.
+                for root in self.roots.values():
+                    root["incomplete_usage"] = True
+            return
+        if method == "thread/settings/updated":
+            self._model(thread, _text(_object(params.get("threadSettings")).get("model")))
+        elif method in ("item/started", "item/completed"):
+            if _object(params.get("item")).get("type") == "contextCompaction":
+                # Compaction may use a different model; native events do not
+                # identify its request model, so these totals cannot be priced.
+                if enabled is not False:
+                    document["incomplete_usage"] = True
+            else:
+                self._spawn(params, document)
+        elif method == "model/rerouted" and enabled is not False:
+            document["incomplete_usage"] = True
+        elif method == "turn/started":
+            turn = _text(_object(params.get("turn")).get("id"))
+            if turn:
+                self.turns.setdefault(
+                    (thread, turn),
+                    _Turn(self.threads[thread].get("model"), self._baseline(document), enabled),
+                )
+        elif method == "rawResponse/completed":
+            self._response(params, enabled, document)
+        elif method == "turn/completed":
+            turn = _object(params.get("turn"))
+            turn_id = _text(turn.get("id"))
+            if turn_id is None:
+                return
+            key = (thread, turn_id)
+            pending = self.turns.get(key)
+            if pending:
+                pending.completed = True
+                if pending.enabled is not False and (
+                    turn.get("status") != "completed" or not pending.responses
+                ):
+                    document["incomplete_usage"] = True
+                self._finish(key)
+        elif method == "error" and enabled is not False:
+            document["incomplete_usage"] = True
+
+    def _spawn(self, params: dict, document: dict) -> None:
+        item = _object(params.get("item"))
+        if item.get("type") != "collabAgentToolCall" or item.get("tool") != "spawnAgent":
+            return
+        children = item.get("receiverThreadIds")
+        if not isinstance(children, list) or not children:
+            return
+        sender, call = _text(item.get("senderThreadId")), _text(item.get("id"))
+        routed = None
+        selected = None
+        try:
+            if sender and sender == params.get("threadId") and call:
+                record = json.loads(_spawn_path(self.controls, sender, call).read_text())
+                if (
+                    isinstance(record, dict)
+                    and record.get("thread") == sender
+                    and record.get("call") == call
+                    and type(record.get("routed")) is bool
+                ):
+                    routed = record["routed"]
+                    selected = _text(record.get("model"))
+        except (OSError, ValueError):
+            pass
+        for child in children:
+            if not _text(child):
+                continue
+            details = self.threads.setdefault(child, {"root": document["session_id"]})
+            requested = _text(item.get("model"))
+            actual = details.get("model") or requested
+            if routed and (
+                not selected
+                or not requested
+                or not actual
+                or model_key(selected) != model_key(requested)
+                or model_key(selected) != model_key(actual)
+            ):
+                routed = None
+            details.update(routed=routed, model=actual, selected=selected)
+            for key in list(self.turns):
+                if key[0] == child:
+                    self._finish(key)
+
+    def _response(self, params: dict, enabled: bool | None, document: dict) -> None:
+        thread, turn, response = (
+            params.get("threadId"),
+            params.get("turnId"),
+            _text(params.get("responseId")),
+        )
+        pending = self.turns.get((thread, turn))
+        if response is None:
+            if enabled is not False and (pending is None or pending.enabled is not False):
+                document["incomplete_usage"] = True
+            return
+        usage = message_usage(params.get("usage"))
+        seen = document["codex"]["responses"]
+        key = json.dumps([thread, response])
+        digest = hashlib.sha256(json.dumps([turn, usage], sort_keys=True).encode()).hexdigest()
+        if key in seen:
+            if seen[key] != digest:
+                document["incomplete_usage"] = True
+            return
+        if pending is None:
+            if enabled is not False:
+                document["incomplete_usage"] = True
+            return
+        seen[key] = digest
+        pending.responses.append((response, usage, enabled))
+
+    def _finish(self, key: tuple[str, str]) -> None:
+        pending = self.turns[key]
+        thread = key[0]
+        details = self.threads[thread]
+        if not pending.completed:
+            return
+        if pending.enabled is False or not any(
+            active is not False for _, _, active in pending.responses
+        ):
+            del self.turns[key]
+            return
+        document = self.roots[details["root"]]
+        routed = details.get("routed")
+        if routed is None:
+            # A fast child can finish before its parent's spawn receipt arrives.
+            # Leave it pending until that receipt supplies the exact call identity.
+            return
+        for _, usage, enabled in pending.responses:
+            if pending.enabled is False or enabled is False:
+                continue
+            model = pending.model or details.get("model")
+            baseline = pending.baseline if routed or thread == document["session_id"] else model
+            if (
+                enabled is None
+                or pending.enabled is None
+                or usage is None
+                or not model
+                or not baseline
+                or routed is None
+            ):
+                document["incomplete_usage"] = True
+                continue
+            agent = "main" if thread == document["session_id"] else thread
+            entry: dict | None = next(
+                (
+                    e
+                    for e in document["entries"]
+                    if (e["agent"], e["served"], e["baseline"], e["routed"])
+                    == (agent, model, baseline, routed)
+                ),
+                None,
+            )
+            if entry is None:
+                entry = {
+                    "agent": agent,
+                    "served": model,
+                    "baseline": baseline,
+                    "routed": routed,
+                    "usage": {},
+                }
+                document["entries"].append(entry)
+            for name, value in usage.items():
+                entry["usage"][name] = entry["usage"].get(name, 0) + value
+        del self.turns[key]
+
+    def publish(self, *, save: bool = True) -> None:
+        display: dict = {"savings": None}
+        for root, document in self.roots.items():
+            if root in self.unwritable:
+                continue
+            document["pending_steps"] = sum(
+                self.threads.get(tid, {}).get("root") == root for tid, _ in self.turns
+            )
+            document["codex"]["threads"] = {
+                tid: details for tid, details in self.threads.items() if details.get("root") == root
+            }
+            if save:
+                savings._write_usage(self._path(root), document)
+            if root == self.selected:
+                computed = savings.usage_savings(
+                    self._path(root),
+                    price_cache=self.price_cache,
+                    baseline_session_start=self.first_prompt,
+                )
+                if computed is not None:
+                    saved, baseline, expiry = computed
+                    display = {
+                        "thread_id": root,
+                        "savings": savings.savings_segment(saved, baseline),
+                        "expires_at": min(expiry, time.time() + _DISPLAY_LIFETIME_SECONDS),
+                    }
+        atomic_write_json(footer_path(self.controls), display, create_parent=False)
+
+    def close(self) -> None:
+        for lock in self.locks.values():
+            release_file_lock(lock)
+            lock.close()
+
+
+class Collector:
+    """Bounded, nonblocking event handoff; price reads and writes stay in one worker."""
+
+    def __init__(self, controls: Path, config: dict, log: Callable[[str], None]):
+        self.controls = controls
+        self.events: queue.Queue = queue.Queue(maxsize=1024)
+        self.stopping = threading.Event()
+        self.overflow = False
+        self.worker = threading.Thread(
+            target=self._run, args=(config, log), daemon=True, name="ug-codex-savings"
+        )
+        self.worker.start()
+
+    def submit(self, kind: str, message: dict) -> None:
+        message = self._event(kind, message)
+        if not message:
+            return
+        active = enabled(self.controls) if kind == "engine" else None
+        try:
+            self.events.put_nowait((kind, message, active))
+        except queue.Full:
+            self.overflow = True
+
+    @staticmethod
+    def _event(kind: str, message: dict) -> dict:
+        """Keep only accounting fields, never prompts, tool results or streamed text."""
+        if kind == "route":
+            return dict(message)
+        method = message.get("method")
+        if method not in (
+            None,
+            "thread/start",
+            "thread/resume",
+            "turn/start",
+            "thread/started",
+            "thread/settings/updated",
+            "model/rerouted",
+            "turn/started",
+            "turn/completed",
+            "rawResponse/completed",
+            "item/started",
+            "item/completed",
+            "error",
+        ):
+            return {}
+        result: dict = {"id": message.get("id"), "method": method}
+        for section in ("params", "result"):
+            source = _object(message.get(section))
+            selected = {
+                key: source[key]
+                for key in ("threadId", "turnId", "responseId", "model", "usage")
+                if key in source
+            }
+            for key, fields in (
+                ("thread", ("id", "parentThreadId", "model")),
+                ("turn", ("id", "status")),
+                ("threadSettings", ("model",)),
+                ("item", ("id", "type", "tool", "senderThreadId", "receiverThreadIds", "model")),
+            ):
+                value = _object(source.get(key))
+                if value:
+                    if key == "item" and value.get("type") not in (
+                        "collabAgentToolCall",
+                        "contextCompaction",
+                    ):
+                        return {}
+                    selected[key] = {name: value[name] for name in fields if name in value}
+            result[section] = selected
+        # Decouple mutable protocol objects from the background reader.
+        return json.loads(json.dumps(result))
+
+    def _run(self, config: dict, log: Callable[[str], None]) -> None:
+        accounting = Accounting(self.controls, config)
+        try:
+            while not self.stopping.is_set() or not self.events.empty():
+                try:
+                    kind, message, enabled = self.events.get(timeout=0.5)
+                except queue.Empty:
+                    kind = "idle"
+                try:
+                    if kind == "tui":
+                        accounting.tui(message)
+                    elif kind == "route":
+                        accounting.route(message["thread"], message["model"])
+                    elif kind == "engine":
+                        accounting.engine(message, enabled)
+                    if self.overflow:
+                        for document in accounting.roots.values():
+                            document["incomplete_usage"] = True
+                    if self.events.empty():
+                        accounting.publish(save=kind != "idle")
+                except Exception as exc:  # noqa: BLE001 - optional accounting cannot fail inference
+                    log(f"[SAVINGS] Unavailable: {type(exc).__name__}")
+                    for document in accounting.roots.values():
+                        document["incomplete_usage"] = True
+                    with suppress(OSError, RuntimeError):
+                        atomic_write_json(
+                            footer_path(self.controls), {"savings": None}, create_parent=False
+                        )
+        finally:
+            accounting.close()
+
+    def stop(self) -> None:
+        self.stopping.set()
+        self.worker.join(timeout=1)
+
+
+def start(controls: Path | None, log: Callable[[str], None]) -> Collector | None:
+    if controls is None:
+        return None
+    try:
+        config = json.loads(config_path(controls).read_text())
+        if (
+            not isinstance(config, dict)
+            or not all(_text(config.get(k)) for k in ("usage_directory", "price_cache"))
+            or type(config.get("first_prompt")) is not bool
+        ):
+            return None
+        return Collector(controls, config, log)
+    except (OSError, RuntimeError, ValueError):
+        return None
