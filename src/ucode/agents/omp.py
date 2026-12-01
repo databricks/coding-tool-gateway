@@ -408,12 +408,15 @@ def build_runtime_env() -> dict[str, str]:
 
     ``omp`` ignores ``PI_CODING_AGENT_DIR`` when ``OMP_PROFILE`` / ``PI_PROFILE`` or
     ``PI_CONFIG_DIR`` is set, so inherited overrides are cleared while ``HOME`` stays intact
-    for ``~/.agents/skills``, git, and SSH.
+    for ``~/.agents/skills``, git, and SSH. ``OMP_SKIP_SETUP`` defaults to ``"1"`` so
+    first-run TTY launches skip the interactive provider sign-in wizard (``models.yml``
+    already configures Databricks Gateway auth).
     """
     env = os.environ.copy()
     for key in ("OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"):
         env.pop(key, None)
     env["PI_CODING_AGENT_DIR"] = str(OMP_AGENT_DIR)
+    env.setdefault("OMP_SKIP_SETUP", "1")
     return env
 
 

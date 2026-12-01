@@ -403,15 +403,24 @@ class TestBuildRuntimeEnvAndLaunch:
         monkeypatch.setenv("PI_PROFILE", "personal")
         monkeypatch.setenv("PI_CONFIG_DIR", ".custom")
         monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "/etc/ssl/corp.pem")
+        monkeypatch.delenv("OMP_SKIP_SETUP", raising=False)
 
         env = omp.build_runtime_env()
 
         assert env["PI_CODING_AGENT_DIR"] == str(omp.OMP_AGENT_DIR)
+        assert env["OMP_SKIP_SETUP"] == "1"
         assert env["HOME"] == "/real-home"
         assert env["NODE_EXTRA_CA_CERTS"] == "/etc/ssl/corp.pem"
         for key in ("OMP_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"):
             assert key not in env
         assert "OAUTH_TOKEN" not in env
+
+    def test_build_runtime_env_respects_explicit_omp_skip_setup_override(self, monkeypatch):
+        monkeypatch.setenv("OMP_SKIP_SETUP", "0")
+
+        env = omp.build_runtime_env()
+
+        assert env["OMP_SKIP_SETUP"] == "0"
 
     def test_launch_raises_when_no_models_available(self):
         with pytest.raises(RuntimeError, match="No Oh My Pi model"):
