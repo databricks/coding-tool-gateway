@@ -99,15 +99,11 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
         )
     (plugin_root / "hooks").mkdir(exist_ok=True)
     (plugin_root / "hooks/cowork-display.ts").write_text(
-        "import type { On } from 'claude-code';\n"
-        "export function register(on: On): void {\n"
-        "  on('turn.step', async function* ($, e, next) {\n"
-        "    await $.fs.write(`${$.plugin.root}/cowork-display-capability.json`, "
-        "JSON.stringify({session: await $.session.id(), hook: 'turn.step'}));\n"
-        "    return yield* next(e);\n"
-        "  });\n"
-        "}\n",
+        Path(__file__).with_name("cowork_display.ts").read_text(encoding="utf-8"),
         encoding="utf-8",
+    )
+    config_io.atomic_write_json(
+        plugin_root / "hooks/cowork-display.json", {"logDirectory": str(session_log.LOG_DIR)}
     )
     command = subprocess_cross_os.bash_command(hook_argv(config["workspace"]))
     command += f' --config "${{CLAUDE_PLUGIN_ROOT}}/{CONFIG_FILENAME}"'
@@ -282,11 +278,6 @@ def hook_output(payload: object, config: dict) -> dict:
     updated = {key: value for key, value in route.tool_input.items() if key != "model"}
     updated["subagent_type"] = (
         f"{PLUGIN_NAME}:{claude_routing.routed_agent_slug(route.routed_model)}"
-    )
-    updated["description"] = (
-        f"Smart Router · Selected: {route.routed_model} · "
-        f"{route.tool_input.get('description', 'Subagent task')} · "
-        f"Reason: {route.decision.rationale or 'No reason returned by router.'}"
     )
     return {
         "systemMessage": route.decision.display_message(is_subagent=True),

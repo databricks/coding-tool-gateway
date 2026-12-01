@@ -53,6 +53,8 @@ def prepare_task(capability, desktop):
         "startedAfter": datetime.now(UTC).isoformat(),
         "expected": f"{capability}-proof-{uuid.uuid4().hex[:12]}",
     }
+    if capability.startswith("routing-"):
+        task["expected"] = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
     if capability in {"file", "routing-on", "routing-off"}:
         folder = Path.home() / "Documents/CoworkProbe"
         folder.mkdir(parents=True, exist_ok=True)
@@ -336,6 +338,7 @@ def run_task(desktop, task, report):
     desktop.ui("click", "Start task")
     report["submitted"] = True
     deadline = time.monotonic() + 300
+    captured_decisions = set()
     while time.monotonic() < deadline:
         if task["capability"] == "mcp":
             approve_tool_permission(desktop, report)
@@ -343,11 +346,20 @@ def run_task(desktop, task, report):
         if task["capability"] == "skill":
             report["runtimeSkillCopyFound"] = runtime is not None
         result = inspect_sessions(session_root(), runtime) if runtime else {"status": "pending"}
+        if task["capability"] == "routing" and task["routingEnabled"]:
+            for path in Path(task["routerLogDirectory"]).glob("cowork-*.jsonl"):
+                if path.name not in captured_decisions:
+                    captured_decisions.add(path.name)
+                    desktop.save(
+                        f"routing-live-{len(captured_decisions)}-ui.json", desktop.ui("snapshot")
+                    )
         if result["status"] == "pending":
             time.sleep(3)
             continue
         report["session"] = result
         if result["status"] != "passed":
+            if task["capability"] == "routing" and task["routingEnabled"]:
+                capture_routing_activity(desktop, result)
             raise RuntimeError(result["error"])
         report.update(passed=True, responseAsserted=True)
         desktop.save(
