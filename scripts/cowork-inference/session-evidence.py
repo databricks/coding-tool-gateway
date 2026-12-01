@@ -48,9 +48,42 @@ def databricks_urls(text):
     return urls
 
 
-def evaluate_mcp(answer, calls, results, task):
+def offered_deferred_tools(records):
+    """Tool names the session announced as deferred, or None when it announced none."""
+    deltas = [
+        record["attachment"]
+        for record in records
+        if isinstance(record, dict)
+        and isinstance(record.get("attachment"), dict)
+        and record["attachment"].get("type") == "deferred_tools_delta"
+    ]
+    if not deltas:
+        return None
+    return {
+        name
+        for delta in deltas
+        for key in ("addedNames", "readdedNames")
+        if isinstance(delta.get(key), list)
+        for name in delta[key]
+        if isinstance(name, str)
+    }
+
+
+def evaluate_mcp(answer, calls, results, task, blocks, records):
     # Desktop names connector tools mcp__<connector>__<tool>.
     tool_name = f"mcp__{task['mcpServer']}__{task['mcpTool']}"
+    offered = offered_deferred_tools(records)
+    attempted = any(
+        block.get("type") == "tool_use" and block.get("name") == tool_name for block in blocks
+    )
+    if offered is not None and tool_name not in offered and not attempted:
+        # Desktop can start a session without a connector that is connecting at the same time.
+        return {
+            "status": "failed",
+            "error": f"{task['mcpServer']} connector not attached to session (Desktop race)",
+            "connectorAttached": False,
+            "answer": answer,
+        }
     searches = [
         call
         for call in calls
@@ -132,7 +165,7 @@ def evaluate(records, task):
         and not results[block["id"]].get("is_error")
     ]
     if task["capability"] == "mcp":
-        return evaluate_mcp(answer, calls, results, task)
+        return evaluate_mcp(answer, calls, results, task, blocks, records)
     if answer != task["expected"]:
         return {
             "status": "failed",
@@ -174,8 +207,12 @@ def evaluate(records, task):
 
 def inspect_sessions(root, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
+    # A retried task must not be judged by the earlier attempt's transcript.
+    excluded = set(task.get("excludeTranscripts") or [])
     paths = []
     for path in root.glob("**/projects/session/*.jsonl"):
+        if str(path) in excluded:
+            continue
         try:
             modified = path.stat().st_mtime
         except FileNotFoundError:

@@ -230,48 +230,77 @@ try {
     $script:window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
     Invoke-Control (Wait-Control -Names @('Cowork'))
     Save-UI 'cowork-open'
-    $newTask = Find-Control -Names @('New', 'New task', 'New Task')
-    if ($newTask) { Invoke-Control $newTask }
     $configuration = Get-Content (Join-Path (Split-Path $evidence -Parent) 'configuration.json') -Raw | ConvertFrom-Json
-    $report.initialModel = Select-CoworkModel -Root $script:window -Label $configuration.targetModelLabel
     $report.model = $configuration.targetModel
-    $editor = Wait-Control -Names @('Write your prompt to Claude')
-    Save-UI 'new-task'
-    if ($task.capability -eq 'file') { Select-Folder }
-    $editor = Wait-Control -Names @('Write your prompt to Claude')
-    $valuePattern = $null
-    if ($editor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
-        $valuePattern.SetValue($task.prompt)
-    } else {
-        $editor.SetFocus()
-        [Windows.Forms.Clipboard]::SetText($task.prompt)
-        [Windows.Forms.SendKeys]::SendWait('^v')
-    }
-    Invoke-Control (Wait-Control -Names @('Start task'))
-    $report.submitted = $true
-    $deadline = [DateTime]::UtcNow.AddSeconds(300)
-    Wait-CoworkVmReady -Deadline $deadline -IsReady {
-        Test-CoworkVmReady -LogPath $vmLog -Offset $vmCheckpoint.offset -PrefixHash $vmCheckpoint.prefixHash
-    }
-    $report.vmReady = $true
-    # Desktop may ask before a connector tool's first use; the prompt label is not pinned.
-    $toolPermissionLabels = @('Allow once', 'Allow for this task', 'Allow for this chat', 'Always allow')
-    do {
-        Start-Sleep -Seconds 3
-        if ($task.capability -eq 'mcp') {
-            $allow = Find-Control -Names $toolPermissionLabels
-            if ($allow) {
-                $report.toolPermission = $allow.Current.Name
-                Invoke-Control $allow
-            }
+    # Desktop can start a session without a connector that finishes connecting at the same moment,
+    # so an MCP task whose session never offered the tool gets one fresh session in the same budget.
+    $maxAttempts = if ($Capability -eq 'mcp') { 2 } else { 1 }
+    $retryMinimumSeconds = 120
+    $deadline = $null
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        $report.attempts = $attempt
+        $newTaskNames = @('New', 'New task', 'New Task')
+        # The retry must leave the finished session; the first task may already be on a new one.
+        $newTask = if ($attempt -eq 1) { Find-Control -Names $newTaskNames } else { Wait-Control -Names $newTaskNames }
+        if ($newTask) { Invoke-Control $newTask }
+        $initialModel = Select-CoworkModel -Root $script:window -Label $configuration.targetModelLabel
+        if ($attempt -eq 1) { $report.initialModel = $initialModel }
+        $editor = Wait-Control -Names @('Write your prompt to Claude')
+        Save-UI 'new-task'
+        if ($task.capability -eq 'file') { Select-Folder }
+        $editor = Wait-Control -Names @('Write your prompt to Claude')
+        $valuePattern = $null
+        if ($editor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
+            $valuePattern.SetValue($task.prompt)
+        } else {
+            $editor.SetFocus()
+            [Windows.Forms.Clipboard]::SetText($task.prompt)
+            [Windows.Forms.SendKeys]::SendWait('^v')
         }
-        $sessionEvidence = Get-SessionEvidence
-        $report.session = $sessionEvidence
-        if ($sessionEvidence.status -eq 'pending') { continue }
-        if ($sessionEvidence.status -ne 'passed') { throw $sessionEvidence.error }
-        $report.passed = $true
-        break
-    } until ([DateTime]::UtcNow -ge $deadline)
+        Invoke-Control (Wait-Control -Names @('Start task'))
+        $report.submitted = $true
+        if (-not $deadline) { $deadline = [DateTime]::UtcNow.AddSeconds(300) }
+        Wait-CoworkVmReady -Deadline $deadline -IsReady {
+            Test-CoworkVmReady -LogPath $vmLog -Offset $vmCheckpoint.offset -PrefixHash $vmCheckpoint.prefixHash
+        }
+        $report.vmReady = $true
+        # Desktop may ask before a connector tool's first use; the prompt label is not pinned.
+        $toolPermissionLabels = @('Allow once', 'Allow for this task', 'Allow for this chat', 'Always allow')
+        $retry = $false
+        do {
+            Start-Sleep -Seconds 3
+            if ($task.capability -eq 'mcp') {
+                $allow = Find-Control -Names $toolPermissionLabels
+                if ($allow) {
+                    $report.toolPermission = $allow.Current.Name
+                    Invoke-Control $allow
+                }
+            }
+            $sessionEvidence = Get-SessionEvidence
+            $report.session = $sessionEvidence
+            if ($sessionEvidence.status -eq 'pending') { continue }
+            if ($sessionEvidence.status -ne 'passed') {
+                $remaining = ($deadline - [DateTime]::UtcNow).TotalSeconds
+                if ($sessionEvidence.connectorAttached -eq $false -and $attempt -lt $maxAttempts -and
+                    $remaining -ge $retryMinimumSeconds) {
+                    $retry = $true
+                    break
+                }
+                throw $sessionEvidence.error
+            }
+            $report.passed = $true
+            break
+        } until ([DateTime]::UtcNow -ge $deadline)
+        if (-not $retry) { break }
+        $report.connectorNotAttachedSession = $sessionEvidence
+        try {
+            $text = Get-Content $sessionEvidence.transcript -Raw
+            Protect-DiagnosticText $text | Set-Content (Join-Path $evidence "session-attempt$attempt.jsonl")
+        } catch { $report.captureError = $_.Exception.Message }
+        $task.excludeTranscripts = @($sessionEvidence.transcript)
+        $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
+        $report.session = $null
+    }
     Save-UI 'result-ui'
     if (-not $report.passed) { throw 'No completed native task with successful tool evidence within 300 seconds' }
 } catch {
