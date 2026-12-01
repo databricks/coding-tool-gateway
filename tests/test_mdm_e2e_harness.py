@@ -7,9 +7,14 @@ import time
 
 import pytest
 
-pytest.importorskip("pwd", reason="The MDM E2E harness runs only on Linux and macOS")
+try:
+    from tests.e2e_mdm import conftest as harness
+except ImportError:
+    # The harness module imports pwd, which Windows lacks; keep the file collectable
+    # so its tests are counted as skipped and the unit shard coverage stays complete.
+    harness = None
 
-from tests.e2e_mdm import conftest as harness  # noqa: E402
+pytestmark = pytest.mark.skipif(harness is None, reason="Runs only on Linux and macOS")
 
 
 def test_timeout_failure_masks_registered_credentials(monkeypatch):
