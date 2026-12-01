@@ -424,6 +424,40 @@ def test_isolated_sessions_disable_agent_updates(tmp_path, monkeypatch, name, va
     assert clean_environment(tmp_path)[name] == value
 
 
+def test_isolated_sessions_share_npm_download_cache_without_inheriting_npm_settings(
+    tmp_path, monkeypatch
+):
+    cache = str(tmp_path / "public-npm-cache")
+    monkeypatch.setenv("NPM_CONFIG_CACHE", "agent-installer-cache")
+    monkeypatch.setenv("UG_INTEGRATION_NPM_CACHE", cache)
+    monkeypatch.setenv("NPM_CONFIG_USERCONFIG", str(tmp_path / "private.npmrc"))
+    monkeypatch.setenv("NPM_TOKEN", "do-not-forward")
+
+    env = clean_environment(tmp_path / "home")
+
+    assert env["NPM_CONFIG_CACHE"] == cache
+    assert "UG_INTEGRATION_NPM_CACHE" not in env
+    assert "NPM_CONFIG_USERCONFIG" not in env
+    assert "NPM_TOKEN" not in env
+    assert env["HOME"] == str(tmp_path / "home")
+
+
+@pytest.mark.parametrize("caller", ["launch", "live", "managed"])
+def test_opencode_dependency_caches_save_only_from_trusted_main(caller):
+    source = {
+        "launch": _workflow("ci.yml"),
+        "live": LIVE_STEPS.read_text(),
+        "managed": _workflow("integration-advisory.yml").split("\n  managed-opencode:\n", 1)[1],
+    }[caller]
+    save = source.split("name: Save public OpenCode npm downloads\n", 1)[1]
+    condition = save.split("if: ", 1)[1].splitlines()[0]
+    assert "github.event_name == 'push'" in condition
+    assert "github.ref == 'refs/heads/main'" in condition
+    assert "||" not in condition
+    if caller != "launch":
+        assert "inputs.ref == ''" in condition
+
+
 def test_claude_launch_smoke_does_not_inherit_repo_instructions(tmp_path, monkeypatch):
     from tests import test_e2e
     from ucode.agents import claude
@@ -561,7 +595,7 @@ def test_managed_smart_overlap_keeps_model_guard_and_required_rollup():
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-macos"])
     assert "if: ${{ !cancelled() && " in jobs["managed-smart"]
     assert "if: ${{ !cancelled() && " in jobs["codex-desktop-macos"]
-    assert "needs: codex-desktop-macos" in jobs["codex-desktop-windows"]
+    assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-windows"])
     assert "max-parallel: 1" not in jobs["managed"]
     assert "managed-smart" in re.search(r"(?m)^    needs: (.*)$", jobs["cujs"]).group(1)
     assert "UG_MODEL_LEDGER: smart" in jobs["managed-smart"]
@@ -2003,6 +2037,34 @@ def test_security_gate_supports_anonymous_and_authenticated_requests(monkeypatch
     assert code == 0
 
 
+def test_security_gate_logs_each_scan_observation(monkeypatch, capsys):
+    code, _ = _run_security_gate(monkeypatch, [[{"status": "queued", "conclusion": None}], [{}]])
+    assert code == 0
+    output = capsys.readouterr().out
+    assert "Scan poll: queued" in output and "Scan poll: completed" in output
+
+
+def test_security_gate_waits_through_anonymous_server_error_without_quota_headers(monkeypatch):
+    error = urllib.error.HTTPError("https://api.github.com", 503, "failure", {}, None)
+    observed = {}
+    code, _ = _run_security_gate(
+        monkeypatch, [[{}]], authenticated=False, api_errors={1: error}, observed=observed
+    )
+    assert code == 0 and observed["sleeps"] == [10]
+
+
+def test_security_gate_explains_anonymous_primary_rate_limit(monkeypatch):
+    error = urllib.error.HTTPError(
+        "https://api.github.com",
+        403,
+        "rate limited",
+        {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1794605000"},
+        None,
+    )
+    code, _ = _run_security_gate(monkeypatch, [[{}]], authenticated=False, api_error=error)
+    assert "60 requests/hour per IP" in str(code)
+
+
 @pytest.mark.parametrize(
     "error",
     [
@@ -2863,14 +2925,19 @@ def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners
     ],
 )
 @pytest.mark.parametrize("gate_result", ["success", "failure", "skipped", "cancelled"])
-def test_required_e2e_enforces_integration_result(event, integration_result, passes, gate_result):
+def test_required_e2e_enforces_integration_result(
+    tmp_path, event, integration_result, passes, gate_result
+):
     required = _workflow("ci.yml").split("\n  required-e2e:\n", 1)[1]
-    script = required.split("        run: ", 1)[1].split("\n      - ", 1)[0].strip()
+    script = textwrap.dedent(required.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
     result = subprocess.run(
         ["/bin/bash", "-c", script],
         env={
             **os.environ,
             "EVENT_NAME": event,
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_ENV": str(tmp_path / "env"),
+            "BUDGET_PYTHON": sys.executable,
             "GATE_RESULT": gate_result,
             "RESULT": "success",
             "INTEGRATION_RESULT": integration_result,
@@ -2940,7 +3007,7 @@ def test_latest_harness_drives_the_newest_vscode_and_copilot():
     ],
 )
 @pytest.mark.parametrize("bad", ["failure", "skipped", "cancelled"])
-def test_required_tests_enforces_lint_result(failing, bad):
+def test_required_tests_enforces_lint_result(tmp_path, failing, bad):
     required = (
         _workflow("ci.yml").split("\n  required-tests:\n", 1)[1].split("\n  required-e2e:\n")[0]
     )
@@ -2961,6 +3028,9 @@ def test_required_tests_enforces_lint_result(failing, bad):
         **os.environ,
         **dict.fromkeys(names, "success"),
         "COVERAGE_RESULT": "success",
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_ENV": str(tmp_path / "env"),
+        "BUDGET_PYTHON": sys.executable,
     }
     if failing:
         env[failing] = bad
@@ -3237,6 +3307,7 @@ LIVE_SHARD_LANES = (
     ("full", "full-claude", "claude", "windows-latest"),
     ("full", "full-claude", "claude", "ubuntu-22.04"),
     ("full-codex-windows", "full-codex", "codex", "windows-latest"),
+    ("full", "full-codex", "codex", "ubuntu-22.04"),
     ("anthropic-mps", "anthropic-mps-claude", "claude", "windows-latest"),
     ("managed-smart", "managed-smart", "codex", "ubuntu-22.04"),
 )
@@ -3308,6 +3379,7 @@ def test_live_shard_matrix_matches_the_recorded_shard_count(job_name, lane, agen
             for leg in jobs[job_name].split("          - os: ")[1:]
             if leg.startswith(f"{os_value}\n")
             and (job_name == "anthropic-mps" or f"            agent: {agent}\n" in leg)
+            and "            smart_routing: true\n" not in leg
         )
     )
     legs = re.findall(r'(?m)^            shard: "(\d+)/(\d+)"$', matrix)
@@ -3317,7 +3389,10 @@ def test_live_shard_matrix_matches_the_recorded_shard_count(job_name, lane, agen
     ]
     # Sharded lanes feed the spec to the shared runner step; every leg uploads its own artifact.
     assert "LIVE_SHARD: ${{ matrix.shard || '' }}" in jobs[job_name]
-    assert f"LIVE_SHARD_LANE: {lane}" in jobs[job_name]
+    if job_name == "full":
+        assert "LIVE_SHARD_LANE: full-${{ matrix.agent }}" in jobs[job_name]
+    else:
+        assert f"LIVE_SHARD_LANE: {lane}" in jobs[job_name]
     assert "${{ matrix.shard && '-shard' || '' }}${{ matrix.shard_index || '' }}" in jobs[job_name]
 
 
@@ -3499,8 +3574,11 @@ def test_cuj_shards_deselect_through_a_real_pytest_run(tmp_path):
     # Drive the real collection hooks: each shard keeps only its cases, writes its report, and
     # the shards together keep every case exactly once.
     skip = {"UCODE_TEST_WORKSPACE", "UG_TEST_SHARD", "UG_TEST_SHARD_REPORT", "PYTEST_ADDOPTS"}
+    from tests import live_shard
+
+    total = live_shard.lane_times("cuj-test_cuj4_smart_routing.py", "Linux")["shards"]
     shards = []
-    for index in (1, 2, 3):
+    for index in range(1, total + 1):
         report = tmp_path / f"shard-{index}.json"
         result = subprocess.run(
             [
@@ -3517,7 +3595,7 @@ def test_cuj_shards_deselect_through_a_real_pytest_run(tmp_path):
             cwd=Path(__file__).parent.parent,
             env={
                 **{key: value for key, value in os.environ.items() if key not in skip},
-                "UG_LIVE_SHARD": f"{index}/3",
+                "UG_LIVE_SHARD": f"{index}/{total}",
                 "UG_LIVE_SHARD_LANE": "cuj-test_cuj4_smart_routing.py",
                 "UG_LIVE_SHARD_REPORT": str(report),
             },
@@ -3529,7 +3607,7 @@ def test_cuj_shards_deselect_through_a_real_pytest_run(tmp_path):
         kept = {line for line in result.stdout.splitlines() if line.startswith("test_")}
         assert kept
         written = json.loads(report.read_text())
-        assert written["shard"] == f"{index}/3"
+        assert written["shard"] == f"{index}/{total}"
         assert written["expected"]["test_cuj4_smart_routing.py"] == len(kept)
         shards.append(kept)
     assert len(set().union(*shards)) == sum(len(kept) for kept in shards)
@@ -3586,7 +3664,7 @@ def test_live_shard_coverage_gate_downloads_every_shard_artifact():
     job = _workflow_job("live-shard-times", "cujs")
     for pattern in (
         "integration-full-*-windows-latest-shard*",
-        "integration-full-claude-ubuntu-22.04-shard*",
+        "integration-full-*-ubuntu-22.04*shard*",
         "integration-anthropic-mps-claude-windows-latest-shard*",
         "e2e-cujs-*shard*",
         "integration-managed-codex-smart-routing-shard*",
@@ -3783,7 +3861,7 @@ def test_checks_run_exactly_the_just_lint_commands():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="required-tests runs on Linux")
 @pytest.mark.parametrize("coverage", ["success", "skipped", "failure"])
-def test_required_tests_requires_unit_shard_coverage(coverage):
+def test_required_tests_requires_unit_shard_coverage(tmp_path, coverage):
     required = (
         _workflow("ci.yml").split("\n  required-tests:\n", 1)[1].split("\n  required-e2e:\n")[0]
     )
@@ -3800,6 +3878,9 @@ def test_required_tests_requires_unit_shard_coverage(coverage):
         **os.environ,
         **dict.fromkeys(names, "success"),
         "COVERAGE_RESULT": coverage,
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_ENV": str(tmp_path / "env"),
+        "BUDGET_PYTHON": sys.executable,
     }
     result = subprocess.run(
         ["/bin/bash", "-c", textwrap.dedent(script)],
@@ -3812,10 +3893,10 @@ def test_required_tests_requires_unit_shard_coverage(coverage):
     assert (result.returncode == 0) is (coverage == "success"), result.stderr
 
 
-def test_desktop_chain_is_serial_and_basic_lanes_are_independent():
+def test_desktop_and_basic_lanes_run_independently():
     jobs = _integration_jobs()
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-macos"])
-    assert "\n    needs: codex-desktop-macos\n" in jobs["codex-desktop-windows"]
+    assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-windows"])
     for name in ("codex-desktop-macos", "codex-desktop-windows", "managed-smart"):
         assert "    if: ${{ !cancelled() && " in jobs[name]
     assert "      max-parallel: 1\n" not in jobs["managed"]
@@ -4014,9 +4095,9 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
             "        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && "
             f"matrix.check == '{capability}' }}}}\n"
         ) in step
-        assert f"--capability {capability}'" in step
+        assert f"--capability {capability}\n" in step
         assert "timeout-minutes: 19" in step
-    assert job.count("scripts/cowork-inference/macos/terminal.py'") == 1
+    assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 1
     assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" in job
     assert "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}\n" in job
 
@@ -4052,7 +4133,8 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
         1
     ].split("      - name: ", 1)[0]
     assert (
-        "uv export --frozen --no-dev --no-emit-project --no-hashes "
+        '"$RUNNER_TEMP/macos-desktop-runtime/bin/uv" export '
+        "--frozen --no-dev --no-emit-project --no-hashes "
         '-o "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
     )
     assert '-r "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
@@ -4061,6 +4143,54 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     ).read_text()
     assert "/usr/bin/codesign --verify --deep --strict" in desktop
     assert "/usr/sbin/spctl --assess" in desktop
+
+
+def test_macos_cowork_setup_reuses_exact_trusted_caches():
+    job = _integration_jobs()["cowork-inference-macos"]
+    assert job.index("Restore pinned Node") < job.index("Discard partial Node")
+    assert job.index("Discard partial Node") < job.index("actions/setup-node@")
+    assert "steps.cowork-node-cache.outputs.cache-matched-key != ''" in job
+    assert "key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0" in job
+    assert "${{ runner.tool_cache }}/node/22.19.0" in job
+    node_save = job.split("      - name: Save pinned Node\n", 1)[1].split("      - name: ", 1)[0]
+    assert "github.event_name == 'push'" in node_save
+    assert "github.ref == 'refs/heads/main'" in node_save
+    assert "inputs.ref == ''" in node_save
+    assert job.count("pip install --disable-pip-version-check uv==0.13.5") == 1
+    assert job.index("Restore legacy desktop runtime") < job.index(
+        "Install desktop runtime dependencies"
+    )
+    assert "steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true'" in job
+    assert (
+        "LEGACY_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit }}"
+        in job
+    )
+    assert job.index("Discard partial desktop runtime") < job.index(
+        "Restore legacy desktop runtime"
+    )
+    assert job.index("Discard partial legacy runtime") < job.index(
+        "Install desktop runtime dependencies"
+    )
+    assert "steps.cowork-runtime-cache.outputs.cache-matched-key != ''" in job
+    assert "steps.cowork-runtime-legacy-cache.outputs.cache-matched-key != ''" in job
+    assert job.index("Restore verified Claude app") < job.index("Discard partial Claude app")
+    assert job.index("Discard partial Claude app") < job.index("Cache the pinned Claude app")
+    assert "steps.cowork-app-cache.outputs.cache-matched-key != ''" in job
+    assert "steps.cowork-app-cache.outputs.cache-hit != 'true'" in job
+    assert job.index("Install and verify Claude Desktop") < job.index("Save verified Claude app")
+    app_save = job.split("      - name: Save verified Claude app\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "github.event_name == 'push'" in app_save
+    assert "github.ref == 'refs/heads/main'" in app_save
+    assert "inputs.ref == ''" in app_save
+    assert "env.CLAUDE_DESKTOP_MACOS_SHA256" in app_save
+    assert "hashFiles('scripts/cowork-inference/macos/install-desktop.sh')" in app_save
+    dependencies = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-dependencies.sh"
+    ).read_text()
+    assert "--require-hashes" in dependencies
+    assert "pip install --disable-pip-version-check uv==0.13.5" not in dependencies
 
 
 @pytest.mark.parametrize(

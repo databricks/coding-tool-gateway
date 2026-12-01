@@ -51,7 +51,10 @@ def test_every_ci_job_checks_a_budget():
             assert "budget-start" in job or "Start the budget clock" in job, (workflow, job_id)
             # Live lanes mark setup done inside the shared action.
             assert (
-                "budget-setup-done" in job or "Mark setup done" in job or live_steps_use in job
+                "budget-setup-done" in job
+                or "Mark setup done" in job
+                or live_steps_use in job
+                or ("BUDGET_RUN_STARTED=" in job and "BUDGET_RUN_ENDED=" in job)
             ), (workflow, job_id)
             assert "budget-check" in job or "Check this job's time budget" in job, (
                 workflow,
@@ -95,7 +98,7 @@ def test_job_over_budget_fails(tmp_path):
     assert "over budget" in result.stdout.lower()
 
 
-def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget(tmp_path):
+def test_live_shard_setup_summary_shows_download_stalls_outside_test_budget(tmp_path):
     source = (WORKFLOWS / "integration.yml").read_text(encoding="utf-8")
     job = source.split("\n  live-shard-times:\n", 1)[1].split("\n  cujs:\n", 1)[0]
     steps = (
@@ -104,8 +107,8 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
         "Mark live-shard checkout complete",
         "pattern: integration-full-*-windows-latest-shard*",
         "Mark full-shard download complete",
-        "pattern: integration-full-claude-ubuntu-22.04-shard*",
-        "Mark Linux-claude-shard download complete",
+        "pattern: integration-full-*-ubuntu-22.04*shard*",
+        "Mark Linux-full-shard download complete",
         "pattern: integration-anthropic-mps-claude-windows-latest-shard*",
         "Mark MPS-shard download complete",
         "pattern: e2e-cujs-*shard*",
@@ -127,7 +130,7 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
         "BUDGET_JOB_STARTED": "100",
         "BUDGET_COVERAGE_CHECKOUT_DONE": "104",
         "BUDGET_COVERAGE_FULL_DONE": "234",
-        "BUDGET_COVERAGE_LINUX_CLAUDE_DONE": "235",
+        "BUDGET_COVERAGE_LINUX_FULL_DONE": "235",
         "BUDGET_COVERAGE_MPS_DONE": "236",
         "BUDGET_COVERAGE_CUJ_DONE": "237",
         "BUDGET_COVERAGE_MANAGED_SMART_DONE": "238",
@@ -140,7 +143,7 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
     for row in (
         "| Checkout and clock start | 4 |",
         "| Full-shard artifacts | 130 |",
-        "| Linux-claude-shard artifacts | 1 |",
+        "| Linux-full-shard artifacts | 1 |",
         "| MPS-shard artifacts | 1 |",
         "| CUJ-shard artifacts | 1 |",
         "| Managed-smart-shard artifacts | 1 |",
@@ -176,8 +179,8 @@ def test_live_shard_setup_summary_shows_download_stalls_without_weakening_budget
         capture_output=True,
         check=False,
     )
-    assert result.returncode != 0
-    assert "setup 139s > 20s" in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "::notice::Setup over budget: 139s > 20s" in result.stdout
 
 
 def test_job_within_budget_passes(tmp_path):
@@ -316,12 +319,11 @@ def test_blocking_jobs_do_not_suppress_budget_failures():
 @pytest.mark.parametrize(
     ("budget", "phase"),
     [
-        ({"setup": 9, "run": 20, "total": 100}, "setup"),
         ({"setup": 10, "run": 19, "total": 100}, "run"),
-        ({"setup": 10, "run": 20, "total": 29}, "total"),
+        ({"setup": 10, "run": 20, "total": 19}, "total"),
     ],
 )
-def test_each_phase_independently_fails_when_over_budget(tmp_path, budget, phase):
+def test_each_work_phase_independently_fails_when_over_budget(tmp_path, budget, phase):
     budgets = tmp_path / "budgets.json"
     budgets.write_text(json.dumps({"ci": {"sample": {"sample": budget}}}))
     result = subprocess.run(
@@ -761,11 +763,12 @@ def test_trusted_user_journey_reports_missing_budget(tmp_path):
 def test_trusted_gate_accounts_for_budget_checkout_in_setup():
     workflow = (WORKFLOWS / "user-journey-test-required.yml").read_text(encoding="utf-8")
     assert workflow.index("name: Read the PR's time budget") < workflow.index(
-        "name: Mark setup done"
-    )
-    assert workflow.index("name: Mark setup done") < workflow.index(
         "name: Require meaningful user-journey coverage"
     )
+    assert workflow.index("name: Require meaningful user-journey coverage") < workflow.index(
+        'echo "BUDGET_RUN_STARTED='
+    )
+    assert workflow.count('echo "BUDGET_RUN_STARTED=') == 1
 
 
 def test_shards_share_one_budget_per_operating_system():
@@ -903,7 +906,7 @@ def test_pi_windows_budget_covers_observed_successful_test_run():
     assert result.returncode == 0, result.stdout + result.stderr
     assert "setup: 221s /" in result.stdout
     assert "run: 286s /" in result.stdout
-    assert "total: 507s /" in result.stdout
+    assert "total: 286s /" in result.stdout
 
 
 def test_artifact_audit_budget_allows_observed_download_latency():
@@ -931,3 +934,275 @@ def test_artifact_audit_budget_allows_observed_download_latency():
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(("run_seconds", "exit_code"), [(19, 0), (21, 1)])
+def test_test_work_budget_excludes_setup_upload_and_runner_stalls(tmp_path, run_seconds, exit_code):
+    budgets = tmp_path / "budgets.json"
+    budgets.write_text(
+        json.dumps({"ci": {"sample": {"sample": {"setup": 10, "run": 20, "total": 30}}}})
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(budgets),
+            "--workflow",
+            "ci",
+            "--job",
+            "sample",
+            "--name",
+            "sample",
+            "--started",
+            "100",
+            "--run-started",
+            "342",
+            "--ended",
+            "999",
+            "--run-seconds",
+            str(run_seconds),
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    assert "setup: 242s / 10s" in result.stdout
+    assert f"run: {run_seconds}s / 20s" in result.stdout
+    assert f"total: {run_seconds}s / 30s" in result.stdout
+    assert "::notice::" in result.stdout
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+@pytest.mark.parametrize("event", ["pull_request", "issue_comment", "merge_group"])
+def test_step_clock_accumulates_only_pr_work_and_preserves_failure(tmp_path, exit_code, event):
+    bash = shutil.which("bash")
+    assert bash is not None
+    source = (WORKFLOWS / "ci.yml").read_text()
+    step = source.split("name: Run every check and list each failure\n", 1)[1]
+    body = step.split("        run: |\n", 1)[1].split("      - ", 1)[0]
+    prefix = textwrap.dedent(body).split("failed=()", 1)[0]
+    output = tmp_path / "env"
+    result = subprocess.run(
+        [bash, "-eo", "pipefail", "-c", prefix + f"echo executed\nexit {exit_code}\n"],
+        cwd=ROOT if event == "pull_request" else tmp_path,
+        env={
+            **os.environ,
+            "GITHUB_ENV": str(output),
+            "GITHUB_EVENT_NAME": event,
+            "BUDGET_RUN_SECONDS": "12.5",
+            "BUDGET_PYTHON": sys.executable,
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == exit_code, result.stderr
+    assert result.stdout.strip() == "executed"
+    if event == "pull_request":
+        key, value = output.read_text().strip().split("=")
+        assert key == "BUDGET_RUN_SECONDS"
+        assert float(value) >= 12.5
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize("event", ["pull_request", "issue_comment", "merge_group"])
+@pytest.mark.parametrize("failure", ["exit", "native", "throw"])
+def test_powershell_clock_preserves_native_exit_and_error_semantics(tmp_path, event, failure):
+    pwsh = shutil.which("pwsh")
+    assert pwsh is not None
+    source = (WORKFLOWS / "ci.yml").read_text()
+    step = source.split("name: Windows provisioning helpers (PowerShell 7)\n", 1)[1]
+    body = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+    command = {
+        "exit": "exit 7",
+        "native": '& $env:CLOCK_CHILD -c "import sys; sys.exit(7)"',
+        "throw": 'throw "expected failure"',
+    }[failure]
+    body = body.replace("./tests/mdm/windows-provision.Tests.ps1", command)
+    # These are the runner's native PowerShell preamble and exit-code suffix.
+    body = "$ErrorActionPreference = 'stop'\n" + body
+    body += "\nif (Test-Path variable:LASTEXITCODE) { exit $LASTEXITCODE }"
+    output = tmp_path / "env"
+    result = subprocess.run(
+        [pwsh, "-NoLogo", "-NoProfile", "-Command", body],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CLOCK_CHILD": sys.executable,
+            "GITHUB_ENV": str(output),
+            "GITHUB_EVENT_NAME": event,
+            "BUDGET_RUN_SECONDS": "12.5",
+            "BUDGET_PYTHON": sys.executable,
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == (1 if failure == "throw" else 7), result.stdout + result.stderr
+    if event == "pull_request":
+        key, value = output.read_text(encoding="utf-8-sig").strip().split("=")
+        assert key == "BUDGET_RUN_SECONDS"
+        assert float(value) >= 12.5
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize(("seconds", "exit_code"), [(136.05, 0), (141, 1)])
+def test_junit_clock_excludes_nested_setup_and_upload(tmp_path, seconds, exit_code):
+    report = tmp_path / "junit.xml"
+    report.write_text(f'<testsuites><testsuite time="{seconds}"/></testsuites>')
+    budgets = tmp_path / "budgets.json"
+    budgets.write_text(
+        json.dumps({"ci": {"sample": {"sample": {"setup": 65, "run": 140, "total": 195}}}})
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(budgets),
+            "--workflow",
+            "ci",
+            "--job",
+            "sample",
+            "--name",
+            "sample",
+            "--started",
+            "100",
+            "--run-started",
+            "136",
+            "--ended",
+            "1000",
+            "--run-seconds",
+            "0",
+            "--junit",
+            str(report),
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    assert f"run: {seconds:g}s / 140s" in result.stdout
+
+
+@pytest.mark.parametrize("empty_report", [False, True])
+def test_measured_job_without_test_work_evidence_fails(tmp_path, empty_report):
+    report_args = []
+    if empty_report:
+        report = tmp_path / "junit.xml"
+        report.write_text("<testsuites/>")
+        report_args = ["--junit", str(report)]
+    budgets = tmp_path / "budgets.json"
+    budgets.write_text(
+        json.dumps({"ci": {"sample": {"sample": {"setup": 10, "run": 20, "total": 30}}}})
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(budgets),
+            "--workflow",
+            "ci",
+            "--job",
+            "sample",
+            "--name",
+            "sample",
+            "--started",
+            "100",
+            "--run-started",
+            "110",
+            "--ended",
+            "999",
+            "--run-seconds",
+            "0",
+            *report_args,
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "::error::No test-work timing evidence" in result.stdout
+
+
+def test_trusted_user_journey_reports_a_skipped_test_clock(tmp_path):
+    source = (WORKFLOWS / "user-journey-test-required.yml").read_text()
+    check = source.split("      - name: Check this job's time budget\n", 1)[1]
+    script = textwrap.dedent(check.split("        run: |\n", 1)[1])
+    folder = tmp_path / "budget-source/.github"
+    folder.mkdir(parents=True)
+    (folder / "ci-time-budgets.json").write_text(
+        json.dumps(
+            {
+                "user-journey-test-required": {
+                    "require-user-journey-test": {
+                        "User Journey Test Required": {"setup": 10, "run": 20, "total": 30}
+                    }
+                }
+            }
+        )
+    )
+    result = subprocess.run(
+        [shutil.which("bash"), "-eu", "-c", script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "BUDGET_JOB_STARTED": "100",
+            "BUDGET_RUN_STARTED": "",
+            "BUDGET_RUN_ENDED": "",
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 1
+    assert "::error::User-journey test clock is missing" in result.stdout
+    assert "Traceback" not in result.stderr
+
+
+def test_post_pytest_assertions_count_toward_the_work_limit(tmp_path):
+    junit = tmp_path / "junit.xml"
+    junit.write_text('<testsuites><testsuite time="40"/></testsuites>')
+    report = tmp_path / "versions.json"
+    report.write_text(json.dumps({"post_test_seconds": 20}))
+    budgets = tmp_path / "budgets.json"
+    budgets.write_text(
+        json.dumps({"ci": {"sample": {"sample": {"setup": 100, "run": 50, "total": 80}}}})
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(budgets),
+            "--workflow",
+            "ci",
+            "--job",
+            "sample",
+            "--name",
+            "sample",
+            "--started",
+            "100",
+            "--run-started",
+            "200",
+            "--ended",
+            "1000",
+            "--run-seconds",
+            "0",
+            "--junit",
+            str(junit),
+            "--integration-report",
+            str(report),
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "run: 60s / 50s" in result.stdout
+    assert "run 60s > 50s" in result.stdout
+
+
+def test_claude_mod_budget_uses_junit_outside_uv_setup():
+    source = (WORKFLOWS / "ci.yml").read_text()
+    job = source.split("\n  claude-mod:\n", 1)[1].split("\n  vscode-extension:\n", 1)[0]
+    assert '--junitxml="$RUNNER_TEMP/junit.xml"' in job
+    assert "budget_clock=" not in job

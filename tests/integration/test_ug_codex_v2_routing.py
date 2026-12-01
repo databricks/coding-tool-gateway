@@ -158,6 +158,26 @@ def test_ug_codex_native_v2_plain_assignment_routing(
             launch_args = ["--enable-smart-routing", "--", *model_args]
         session.record("launch-model.json", {"model": start_model, "args": launch_args})
         request_checkpoint = recorder.checkpoint()
+
+        def completed_assignment():
+            sessions = agent_sessions(session, "codex")
+            parents = [
+                records
+                for path, records in sessions.items()
+                if not is_child_session("codex", path, records)
+            ]
+            parent_turns = {
+                row["payload"]["turn_id"]
+                for records in parents
+                for row in records
+                if row.get("type") == "turn_context" and row.get("payload", {}).get("turn_id")
+            }
+            return any(codex.assistant_answers(records) for records in parents) and any(
+                codex.completed_file_read_turns(records, task.filename, task.value) - parent_turns
+                for path, records in sessions.items()
+                if is_child_session("codex", path, records)
+            )
+
         with AgentTerminal(
             session,
             "codex",
@@ -166,7 +186,12 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         ) as tui:
             tui.boot()
             tui.submit(prompt)
-            tui.wait_for_task(task, timeout=300)
+            tui.wait_for_task(
+                task,
+                timeout=300,
+                completion=completed_assignment,
+                description="a completed parent answer and child file read",
+            )
             tui.exit_normally()
 
         hooks = read_jsonl(session.home / ".codex/native-pre-tool-use.jsonl")
@@ -306,7 +331,7 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     assert parent_contexts and child_contexts
     assert all(r.get("multi_agent_version") == "v2" for r in parent_contexts + child_contexts)
     parent_models = [
-        (metadata["id"], codex.completed_task_models(records, task.value))
+        (metadata["id"], codex.completed_task_models(records, None))
         for records, metadata in matching_parents
     ]
     assert parent_models and all(models == {start_model} for _, models in parent_models), (
@@ -328,16 +353,15 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         )
         if not received_assignment:
             continue
-        task_complete = any(
-            row.get("type") == "event_msg"
-            and row["payload"].get("type") == "task_complete"
-            and row["payload"].get("turn_id") not in parent_turns
-            and task.value in (row["payload"].get("last_agent_message") or "")
-            for row in records
-        )
-        assert task_complete, child_path
         child_paths.append(child_path)
         child_ids.add(metadata["id"])
     assert child_paths, "No native child received the complete assignment"
     assert all(path == f"/root/{task_name}__sr_on" for path in child_paths)
-    assert_subagent_routed(session, "codex", task, decision_ids=decision_ids, child_ids=child_ids)
+    assert_subagent_routed(
+        session,
+        "codex",
+        task,
+        decision_ids=decision_ids,
+        child_ids=child_ids,
+        file_read_evidence=True,
+    )

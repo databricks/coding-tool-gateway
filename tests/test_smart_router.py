@@ -170,8 +170,12 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
 
     with monkeypatch.context() as denied:
         # Inject filesystem failures at the raw and wrapped atomic-write boundaries.
-        target = {"mkstemp": config_io.tempfile, "mkdir": Path, "replace": config_io.os}[write_step]
-        original = getattr(target, write_step)
+        target, attribute = {
+            "mkstemp": (config_io.tempfile, "mkstemp"),
+            "mkdir": (Path, "mkdir"),
+            "replace": (config_io, "replace_file"),
+        }[write_step]
+        original = getattr(target, attribute)
 
         def fail_session_write(*args, **kwargs):
             path = (
@@ -183,7 +187,7 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
                 raise OSError(error_number, os.strerror(error_number))
             return original(*args, **kwargs)
 
-        denied.setattr(target, write_step, fail_session_write)
+        denied.setattr(target, attribute, fail_session_write)
         for flag in ("--disable-smart-routing", "--enable-smart-routing"):
             current = (
                 {}
