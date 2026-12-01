@@ -3232,6 +3232,8 @@ def test_unit_test_times_rejects_incomplete_shard_runs(defect, tmp_path):
         assert "Windows: no unit shard artifacts" in result.stderr
 
 
+WINDOWS_SHARD_TEST_LOAD_BUDGET_SECONDS = 190
+
 LIVE_SHARD_LANES = (
     # (job, lane, agent, matrix os) for the integration lanes CI splits by test file and case.
     ("full", "full-claude", "claude", "windows-latest"),
@@ -3294,7 +3296,7 @@ def test_live_shard_loads_stay_balanced(lane, os_value):
     assert max(weights) - min(weights) <= max(times["slow"].values()), weights
     if (lane, system) == ("full-claude", "Windows"):
         # Reserve 80 seconds of the 4.5-minute target for measured Windows setup.
-        assert max(weights) <= 190, weights
+        assert max(weights) <= WINDOWS_SHARD_TEST_LOAD_BUDGET_SECONDS, weights
 
 
 @pytest.mark.parametrize(("job_name", "lane", "agent", "os_value"), LIVE_SHARD_LANES)
@@ -3386,7 +3388,7 @@ def test_e2e_launch_shard_loads_stay_balanced():
         weights.append(load)
     assert max(weights) - min(weights) <= max(times["slow"].values()), weights
     # The three sampled runs spend up to 67 seconds outside these test cases.
-    assert max(weights) <= 190, weights
+    assert max(weights) <= WINDOWS_SHARD_TEST_LOAD_BUDGET_SECONDS, weights
 
 
 def test_e2e_launch_shard_matrix_matches_the_recorded_shard_count():
