@@ -459,8 +459,8 @@ async def _handle_tui(
                     for inj in sess.on_engine_frame(frame):
                         await tui.send(json.dumps(inj))
 
-        if picker is not None and startup_verdict is not None and not startup_verdict.done():
-            watch = asyncio.create_task(picker.watch_startup(startup_verdict))
+        if picker is not None and picker.checking:
+            watch = asyncio.create_task(picker.watch_startup())
             tool_tasks.add(watch)
             watch.add_done_callback(tool_done)
 

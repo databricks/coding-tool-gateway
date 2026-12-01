@@ -77,11 +77,14 @@ class CodexAutoPicker:
         self.checks: set[asyncio.Task] = set()
         # The session's verdict, kept in memory so picks reuse it without another check.
         done = startup is not None and startup.done()
+        self.startup = startup
         self.checking = startup is not None and not done
         self.verdict: dict | None = startup.result() if done else None
 
-    async def watch_startup(self, startup: Future[dict]) -> None:
-        self.verdict = await asyncio.wrap_future(startup)
+    async def watch_startup(self) -> None:
+        # Shield the shared startup future, so cancelling this connection's watcher cannot cancel it.
+        assert self.startup is not None
+        self.verdict = await asyncio.shield(asyncio.wrap_future(self.startup))
         self.checking = False
         if self.verdict["routing_disabled"]:
             await self._disable_routing()
