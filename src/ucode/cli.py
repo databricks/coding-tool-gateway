@@ -5841,12 +5841,23 @@ def configure(
             "configuration (the JSON `ug export` writes) produces, instead of the published one.",
         ),
     ] = None,
+    config: Annotated[
+        str | None,
+        typer.Option(
+            "--config",
+            help="Unity Catalog agent configuration to apply (`<catalog>.<schema>.<name>`). "
+            "Defaults to `system.ai.productivity_agents`.",
+        ),
+    ] = None,
 ) -> None:
     """Configure workspace URL and Unity Gateway."""
     if ctx.invoked_subcommand is not None:
         return
     if verbose not in ("normal", "low"):
         print_err("--verbose must be one of: normal, low.")
+        raise typer.Exit(2)
+    if config is not None and not is_valid_catalog_schema_name(config):
+        print_err("--config must be <catalog>.<schema>.<name>, e.g. system.ai.productivity_agents.")
         raise typer.Exit(2)
     set_dry_run(dry_run)
     set_verbosity(verbose)
@@ -5855,6 +5866,65 @@ def configure(
     if from_file is not None and not (global_scope and dry_run):
         print_err("--from-file previews a draft, so it requires --global --dry-run.")
         raise typer.Exit(2)
+    from ucode.managed_config import set_selected_uc_config_fqn
+
+    set_selected_uc_config_fqn(config)
+    try:
+        _run_configure_inner(
+            dry_run=dry_run,
+            agent=agent,
+            agents=agents,
+            workspace=workspace,
+            workspaces=workspaces,
+            profile=profile,
+            profiles=profiles,
+            use_pat=use_pat,
+            client_id=client_id,
+            redirect_url=redirect_url,
+            scopes=scopes,
+            enable_databricks_ai_tools=enable_databricks_ai_tools,
+            enable_server_side_web_search=enable_server_side_web_search,
+            provider=provider,
+            model_location=model_location,
+            no_vscode=no_vscode,
+            vscode_code=vscode_code,
+            mcp=mcp,
+            global_scope=global_scope,
+            user_scope=user_scope,
+            mdm=mdm,
+            from_file=from_file,
+            config=config,
+        )
+    finally:
+        set_selected_uc_config_fqn(None)
+
+
+def _run_configure_inner(
+    *,
+    dry_run: bool,
+    agent: str | None,
+    agents: str | None,
+    workspace: str | None,
+    workspaces: str | None,
+    profile: str | None,
+    profiles: str | None,
+    use_pat: bool,
+    client_id: str | None,
+    redirect_url: str | None,
+    scopes: str | None,
+    enable_databricks_ai_tools: bool | None,
+    enable_server_side_web_search: bool | None,
+    provider: str | None,
+    model_location: str | None,
+    no_vscode: bool,
+    vscode_code: str | None,
+    mcp: str | None,
+    global_scope: bool,
+    user_scope: bool,
+    mdm: bool,
+    from_file: str | None,
+    config: str | None,
+) -> None:
     if global_scope and not user_scope:
         # Raises typer.Exit when the workspace publishes an agent configuration; otherwise the
         # merge below runs as before.
@@ -5866,6 +5936,7 @@ def configure(
             agent=agent,
             agents=agents,
             mdm=mdm,
+            config_fqn=config,
             conflicting={
                 "--use-pat": use_pat,
                 "--client-id": client_id is not None,
@@ -6134,6 +6205,7 @@ def _configure_global_from_agent_config(
     agents: str | None,
     mdm: bool,
     conflicting: dict[str, bool],
+    config_fqn: str | None = None,
 ) -> None:
     """A managed run: ``ug configure --global`` on a workspace that publishes an agent configuration.
 
@@ -6210,7 +6282,7 @@ def _configure_global_from_agent_config(
             try:
                 raw = published_agent_config.fetch_published(host, token)
             except published_agent_config.ManagedRunError as exc:
-                if published_agent_config_used():
+                if published_agent_config_used() or config_fqn is not None:
                     raise
                 # Before the first managed run, keep the merge working through a failed read; the
                 # next successful run rebuilds the files.

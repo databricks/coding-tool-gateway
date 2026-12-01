@@ -3073,6 +3073,50 @@ def discover_model_services(
 # The workspace-admin authors a CodingAgentConfig via the Unity Gateway; developers read it
 # (non-admin) through the List endpoint and apply it locally.
 _CODING_AGENT_CONFIGS_API_PATH = "/api/ai-gateway/v2/coding-agent-configs"
+_UC_AGENT_CONFIGS_API_PATH = "/api/2.1/unity-catalog/agent-configs"
+_UC_FILES_API_PATH = "/api/2.0/fs/files"
+DEFAULT_UC_AGENT_CONFIG_FQN = "system.ai.productivity_agents"
+
+
+def fetch_resolved_uc_agent_config(
+    workspace: str,
+    token: str,
+    config_fqn: str = DEFAULT_UC_AGENT_CONFIG_FQN,
+) -> tuple[dict | None, str | None]:
+    """Fetch the caller-resolved Unity Catalog ``AGENT_CONFIG`` via ``ResolveAgentConfig``."""
+    encoded_fqn = quote(config_fqn, safe="")
+    url = f"{workspace_origin(workspace)}{_UC_AGENT_CONFIGS_API_PATH}/{encoded_fqn}/resolved"
+    payload, reason = _http_get_json(
+        url, token, timeout=30, headers={"User-Agent": _managed_config_user_agent()}
+    )
+    if reason is not None:
+        return None, reason
+    if not isinstance(payload, dict):
+        return None, "unity-catalog agent-configs resolved endpoint returned an unexpected shape"
+    return payload, None
+
+
+def download_uc_volume_file(
+    workspace: str,
+    token: str,
+    volume_path: str,
+    *,
+    max_bytes: int = 1024 * 1024,
+) -> tuple[bytes | None, str | None]:
+    """Download a UC Volume file via the Databricks Files API under the caller's identity."""
+    encoded_path = quote(volume_path, safe="/")
+    url = f"{workspace_origin(workspace)}{_UC_FILES_API_PATH}{encoded_path}"
+    body, reason = _http_get_bytes(
+        url,
+        token,
+        timeout=30,
+        headers={"User-Agent": _managed_config_user_agent()},
+    )
+    if body is None:
+        return None, reason
+    if len(body) > max_bytes:
+        return None, f"file exceeds {max_bytes} bytes"
+    return body, None
 
 
 def _managed_config_user_agent() -> str:

@@ -39,8 +39,10 @@ from typing import NamedTuple, cast
 import ucode.config_io as config_io
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
 from ucode.databricks import (
+    DEFAULT_UC_AGENT_CONFIG_FQN,
     fetch_managed_coding_agent_configs,
     fetch_model_recommendation,
+    fetch_resolved_uc_agent_config,
     get_databricks_token,
 )
 from ucode.managed_files import (
@@ -99,6 +101,27 @@ AGENT_NAME_TO_TOOL: dict[str, str] = {
 # The newest managed-config ``spec_version`` this build reads. The server stamps 2 on a config that
 # uses ``mcp_servers.sources``, so builds that can't read ``sources`` refuse it and keep their cache.
 MAX_SPEC_VERSION = 2
+
+# Supported major version for Unity Catalog ``AGENT_CONFIG`` ``schema_version`` (e.g. ``"1.0"``).
+# A higher major version (e.g. ``"2.0"``) is refused before modifying local settings.
+MAX_UC_SCHEMA_VERSION_MAJOR = 1
+_SCHEMA_VERSION_RE = re.compile(r"^(\d+)\.(\d+)$")
+
+_selected_uc_config_fqn: str | None = None
+
+
+def set_selected_uc_config_fqn(config_fqn: str | None) -> None:
+    """Select an explicit Unity Catalog ``AGENT_CONFIG`` FQN for the current ``ug configure`` run."""
+    global _selected_uc_config_fqn
+    _selected_uc_config_fqn = (
+        config_fqn.strip() if isinstance(config_fqn, str) and config_fqn.strip() else None
+    )
+
+
+def get_selected_uc_config_fqn() -> str | None:
+    """Return the explicitly selected Unity Catalog ``AGENT_CONFIG`` FQN, or None for default."""
+    return _selected_uc_config_fqn
+
 
 # AgentConfig's `agent_native_config` field, an `AgentNativeConfig` message whose `agent` oneof
 # holds one variant per agent, by proto field name. The normalized agent entry keeps each variant
@@ -397,30 +420,64 @@ class CodingAgentConfig:
 
     @classmethod
     def from_wire(cls, raw: object) -> CodingAgentConfig:
-        """Parse wire format CodingAgentConfig."""
+        """Parse wire format CodingAgentConfig (legacy proto or UC v1.0 resolved shape)."""
         raw_dict = _as_dict(raw)
 
         name = _str(raw_dict.get("name"))
-        default_agent = _resolve_agent_tool(raw_dict.get("default_agent"))
         update_time = _str(raw_dict.get("update_time"))
 
-        # enabled_agents is a repeated list of {agent, config} on the wire (proto EnabledAgent).
+        # Unwrap UC ResolveAgentConfigResponse envelope if present.
+        body = raw_dict
+        resolved_cfg = raw_dict.get("resolved_config")
+        resolved_json = raw_dict.get("resolved_config_json")
+        if isinstance(resolved_cfg, dict):
+            body = _as_dict(resolved_cfg)
+        elif isinstance(resolved_json, str):
+            try:
+                parsed = json.loads(resolved_json)
+            except json.JSONDecodeError:
+                parsed = {}
+            if isinstance(parsed, dict):
+                body = parsed
+
+        default_agent = _resolve_agent_tool(body.get("default_agent"))
+
+        # Legacy wire shape: enabled_agents is a list of {agent, config} dicts.
+        # UC v1.0 resolved shape: enabled_agents is a list of agent name strings paired with
+        # agent_configs: {agent_name: config_dict}.
         enabled_agents_dict: dict[str, AgentConfig] = {}
-        raw_agents = raw_dict.get("enabled_agents")
+        raw_agents = body.get("enabled_agents")
+        raw_agent_configs = _as_dict(body.get("agent_configs"))
+        agent_configs_by_tool: dict[str, object] = {}
+        for cfg_key, cfg_val in raw_agent_configs.items():
+            cfg_tool = _resolve_agent_tool(cfg_key)
+            if cfg_tool is not None:
+                agent_configs_by_tool[cfg_tool] = cfg_val
+
         if isinstance(raw_agents, list):
             for entry in raw_agents:
-                entry_dict = _as_dict(entry)
-                tool = _resolve_agent_tool(entry_dict.get("agent"))
-                if tool is not None:
-                    enabled_agents_dict[tool] = AgentConfig.from_wire(entry_dict.get("config"))
+                if isinstance(entry, str):
+                    tool = _resolve_agent_tool(entry)
+                    if tool is not None:
+                        enabled_agents_dict[tool] = AgentConfig.from_wire(
+                            agent_configs_by_tool.get(tool)
+                        )
+                else:
+                    entry_dict = _as_dict(entry)
+                    tool = _resolve_agent_tool(entry_dict.get("agent"))
+                    if tool is not None:
+                        enabled_agents_dict[tool] = AgentConfig.from_wire(entry_dict.get("config"))
+        elif raw_agents is None and agent_configs_by_tool:
+            for tool, cfg_val in agent_configs_by_tool.items():
+                enabled_agents_dict[tool] = AgentConfig.from_wire(cfg_val)
 
-        mcp_servers = NamesOrLocation.from_wire(raw_dict.get("mcp_servers"), allow_sources=True)
-        skills = NamesOrLocation.from_wire(raw_dict.get("skills"))
+        mcp_servers = NamesOrLocation.from_wire(body.get("mcp_servers"), allow_sources=True)
+        skills = NamesOrLocation.from_wire(body.get("skills"))
 
         # ``smart_defaults`` is the current wire key. A config read or cached by an older ug may
         # still carry ``spend_tiers``; use it only when the current key is absent, so an explicit
         # empty/null current value cannot resurrect the old policy.
-        smart_defaults_value = raw_dict.get("smart_defaults", raw_dict.get("spend_tiers"))
+        smart_defaults_value = body.get("smart_defaults", body.get("spend_tiers"))
         smart_defaults = SmartDefaults.from_wire(smart_defaults_value)
 
         return cls(
@@ -616,33 +673,58 @@ class _StubUnset:
 _STUB_UNSET = _StubUnset()
 
 
-def get_managed_config(workspace: str, token: str) -> FetchedManagedConfig:
+def _is_empty_uc_resolved_config(raw: dict) -> bool:
+    """True when a UC ResolveAgentConfigResponse carries an empty resolved config object."""
+    if isinstance(raw.get("resolved_config"), dict):
+        return len(raw["resolved_config"]) == 0
+    if isinstance(raw.get("resolved_config_json"), str):
+        try:
+            parsed = json.loads(raw["resolved_config_json"])
+        except json.JSONDecodeError:
+            return False
+        return isinstance(parsed, dict) and len(parsed) == 0
+    return False
+
+
+def get_managed_config(
+    workspace: str,
+    token: str,
+    *,
+    config_fqn: str | None = None,
+) -> FetchedManagedConfig:
     """Fetch and normalize the workspace's managed config.
 
-    Returns a :class:`FetchedManagedConfig`:
-    - ``manifest`` set, ``reason`` None — the normalized manifest for the workspace's single config;
-    - both None — the workspace definitively has no managed config (not an error);
-    - ``manifest`` None, ``reason`` set — the read didn't settle the question; ``reason`` says why.
-
-    The distinction matters to callers that cache: only "both None" is authoritative enough to clear
-    a previously stored config. "No config defined" arrives two ways depending on the backend — an
-    empty listing (HTTP 200 with no configs) or a NOT_FOUND — and both collapse to "both None".
-    Anything else, including a PERMISSION_DENIED, leaves the question unanswered and is surfaced as a
-    failure: an admin may have published a config the developer can't read, which they need to know
-    about rather than silently launch without.
-
-    v0 stores at most one config per workspace, so the first entry is the workspace's config.
-
-    ``UCODE_MANAGED_CONFIG_STUB`` short-circuits the HTTP read: when it names a readable JSON file,
-    that file's single CodingAgentConfig is used verbatim, or an explicit ``null`` stands in for a
-    workspace with no managed config. It exists so this client can be exercised against the
-    managed-config shape before the server emits it (AIGTWY-4572); unset in normal use.
+    Reads Unity Catalog ``AGENT_CONFIG`` via ``ResolveAgentConfig`` first (defaulting to
+    ``system.ai.productivity_agents``, or ``config_fqn`` / ``--config`` when explicitly provided).
+    When no explicit ``config_fqn`` is set and UC returns not-found, feature-disabled, or an empty
+    default placeholder, falls back to the legacy workspace ``coding-agent-configs`` endpoint.
     """
     stub = _stub_config()
     if not isinstance(stub, _StubUnset):
         if stub is None:
             return FetchedManagedConfig(None, None)
         return _gate_config(stub)
+
+    explicit_fqn = config_fqn or get_selected_uc_config_fqn()
+    target_fqn = explicit_fqn or DEFAULT_UC_AGENT_CONFIG_FQN
+    uc_payload, uc_reason = fetch_resolved_uc_agent_config(workspace, token, target_fqn)
+    if uc_reason is None and uc_payload is not None:
+        gated = _gate_config(uc_payload)
+        if gated.reason is not None:
+            return gated
+        if explicit_fqn is not None or not _is_empty_uc_resolved_config(uc_payload):
+            return gated
+        # Default system.ai.productivity_agents is an empty placeholder; check legacy workspace config.
+    elif uc_reason is not None:
+        if explicit_fqn is not None:
+            if _is_not_found(uc_reason):
+                return FetchedManagedConfig(
+                    None, f"Unity Catalog agent config '{explicit_fqn}' was not found."
+                )
+            return FetchedManagedConfig(None, uc_reason)
+        if _is_permission_denied(uc_reason):
+            return FetchedManagedConfig(None, uc_reason)
+
     configs, reason = fetch_managed_coding_agent_configs(workspace, token)
     if reason is not None:
         if _is_feature_disabled(reason):
@@ -675,14 +757,53 @@ def _stub_config() -> dict | None | _StubUnset:
 
 
 def _gate_config(raw: dict) -> FetchedManagedConfig:
-    """Apply the ``spec_version`` forward-compat gate and return the raw config unchanged.
+    """Apply ``schema_version`` (UC) and ``spec_version`` (legacy) forward-compat gates.
 
-    A config declaring a ``spec_version`` newer than this build understands is refused as an
-    unresolved read (``reason`` set), so the launch path falls back to the last-known-good cache and
-    never blocks — the same treatment as any read this build can't act on. On a clean read the raw
-    config is returned verbatim; normalization happens later, at the read/return boundaries, so the
-    persisted file stays byte-identical to what the gateway returned.
+    A config declaring a newer schema or spec version than this build understands is refused as an
+    unresolved read (``reason`` set) before any local settings are modified. On a clean read the
+    raw config is returned verbatim so the persisted file stays byte-identical to what the server
+    returned.
     """
+    schema_version = raw.get("schema_version")
+    if schema_version is not None:
+        if not isinstance(schema_version, str):
+            return FetchedManagedConfig(
+                None,
+                f"Your managed configuration has an unrecognized schema_version ({schema_version!r}); "
+                "update Unity Gateway with `ug upgrade`.",
+            )
+        match = _SCHEMA_VERSION_RE.fullmatch(schema_version.strip())
+        if match is None:
+            return FetchedManagedConfig(
+                None,
+                f"Your managed configuration has an unrecognized schema_version ({schema_version!r}); "
+                "update Unity Gateway with `ug upgrade`.",
+            )
+        major = int(match.group(1))
+        if major > MAX_UC_SCHEMA_VERSION_MAJOR:
+            return FetchedManagedConfig(
+                None,
+                f"Your managed configuration needs a newer Unity Gateway "
+                f"(schema_version {schema_version!r}; this build supports major version "
+                f"{MAX_UC_SCHEMA_VERSION_MAJOR}.x). Run `ug upgrade`.",
+            )
+    if "resolved_config_json" in raw:
+        resolved_raw = raw.get("resolved_config_json")
+        if not isinstance(resolved_raw, str):
+            return FetchedManagedConfig(
+                None, "Managed configuration resolved_config_json must be a JSON string."
+            )
+        try:
+            parsed = json.loads(resolved_raw)
+        except json.JSONDecodeError as exc:
+            return FetchedManagedConfig(
+                None, f"Managed configuration resolved_config_json is invalid JSON ({exc.msg})."
+            )
+        if not isinstance(parsed, dict):
+            return FetchedManagedConfig(
+                None, "Managed configuration resolved_config_json must decode to a JSON object."
+            )
+
     spec = raw.get("spec_version")
     if spec is not None:
         if isinstance(spec, bool) or not isinstance(spec, int):
@@ -721,12 +842,14 @@ def _is_permission_denied(reason: str) -> bool:
 
 
 def _is_unsupported_spec(reason: str) -> bool:
-    """True when the read failed because the config's ``spec_version`` is newer than this build.
+    """True when the read failed because the config's ``spec_version`` or ``schema_version`` is newer
+    than this build.
 
     Unlike a transient read failure, this is proof a policy exists, so it is surfaced even with no
     cached config to fall back on.
     """
-    return "spec_version" in reason.lower()
+    lowered = reason.lower()
+    return "spec_version" in lowered or "schema_version" in lowered
 
 
 def _policy_content(config: dict) -> dict:

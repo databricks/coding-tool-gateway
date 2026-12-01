@@ -286,6 +286,15 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(
         managed_config_mod, "USER_MANAGED_CONFIG_PATH", state_dir / "managed-config.json"
     )
+    monkeypatch.setattr(managed_config_mod, "_selected_uc_config_fqn", None)
+    monkeypatch.setattr(
+        managed_config_mod,
+        "fetch_resolved_uc_agent_config",
+        lambda workspace, token, config_fqn=managed_config_mod.DEFAULT_UC_AGENT_CONFIG_FQN: (
+            None,
+            "HTTP 404 Not Found: NOT_FOUND",
+        ),
+    )
 
     def install_test_policy(path, desired_text, *, interactive=False, allow_sudo=True):
         if path != managed_config_mod.MANAGED_CONFIG_PATH or not path.is_relative_to(tmp_path):

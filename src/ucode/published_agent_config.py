@@ -784,6 +784,7 @@ def run(
     written unless every file could be built.
     """
     from ucode import mcp
+    from ucode.native_config_files import resolve_native_config_files
 
     host = split_workspace_key(key)[0]
     manifest = normalize_managed_config(raw)
@@ -807,6 +808,21 @@ def run(
             )
             agents = list(MANAGED_AGENTS)
 
+    enabled = manifest.get("enabled_agents") or {}
+    try:
+        manifest = resolve_native_config_files(
+            manifest,
+            host,
+            agents=[a for a in agents if a in enabled],
+            token=token,
+            source=source,
+        )
+    except ValueError as exc:
+        raise ManagedRunError(EXIT_USAGE, f"Invalid native config file: {exc}") from exc
+    except OSError as exc:
+        raise ManagedRunError(
+            EXIT_FETCH, f"Could not read native config file from Unity Catalog Volume: {exc}"
+        ) from exc
     enabled = manifest.get("enabled_agents") or {}
     if token is not None:
         _reject_relayed_services(manifest, [a for a in agents if a in enabled], host, token)
