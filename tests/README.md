@@ -23,8 +23,9 @@ delayed by 11 seconds verifies routing beyond the old ten-second deadline. Failu
 notices preserve delegation, omit backend contents, and remain silent after off. `test_cowork_session_evidence.py`
 rejects native false passes from silent model fallback, missing child reads, mismatched
 assignments and absent decisions. These component tests do not establish native execution.
-Windows Desktop and the macOS hosted-model file leg include routing-on/off hidden-file
-tasks requiring actual classifier decisions, completed child Read calls and model identity.
+Windows Desktop and the macOS hosted-model file leg run one routing-on then routing-off
+journey with hidden-file tasks requiring actual classifier decisions, completed child Read
+calls and model identity. Desktop restarts between phases; each keeps its own evidence.
 The macOS task harness uses installed CLI controls and retains parent/child transcripts
 and decision logs; component checks cover preparation failures and evidence isolation.
 

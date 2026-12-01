@@ -133,11 +133,13 @@ the skill fixture from `task-fixture.json`. File-path comparisons remain case-se
 
 ## Smart Routing
 
-The hosted Windows lane runs `test-task.ps1 -Capability routing` and its
-`-RoutingDisabled` control. The hosted macOS file leg runs
-`macos/terminal.py --capability routing-on` and `routing-off`. Both select
+Each platform runs one Smart Routing journey: enable routing, complete a delegated
+file read, disable routing, and complete another delegated file read. Windows uses
+`test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; the macOS file
+leg uses `macos/terminal.py --capability routing-on`, followed by `routing-off`. Both select
 Sonnet 4.6 as the parent through the native model picker and toggle routing through
-installed `ug cowork-smart-routing` commands.
+installed `ug cowork-smart-routing` commands. Each phase restarts Desktop and retains
+its own evidence directory; this journey does not test toggling within a running session.
 
 Each task delegates a hidden-file read. Enabled evidence must correlate every
 classifier decision's assignment digest and tool-use ID with a completed native
