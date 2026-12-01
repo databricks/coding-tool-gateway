@@ -49,8 +49,7 @@ assert Item is tomlkit.items.Item
 assert ParseError is tomlkit.exceptions.ParseError
 for module, expected in [(codex_config, {'tomlkit': tomlkit, 'Item': Item}),
                          (codex, {'tomlkit': tomlkit, 'ParseError': ParseError})]:
-    namespace = {}
-    exec(f'from {module.__name__} import *', namespace)
+    namespace = {name: getattr(module, name) for name in module.__all__}
     for name, value in expected.items():
         assert namespace[name] is value
 """
