@@ -19,10 +19,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import Any
 
-from ucode.codex_config import provider_http_headers
 from ucode.config_io import APP_DIR
 from ucode.constants import AGENT_CODEX
-from ucode.smart_routing import orchestrator, route_validation, routing, session_log
+from ucode.smart_routing import orchestrator, routing, session_log
 from ucode.smart_routing.routing import RoutingDecision
 
 ROUTER_NAME = routing.ROUTER_NAME
@@ -62,6 +61,9 @@ def validate_codex_model_list(
     provider: str | None = None,
 ) -> dict[str, Any]:
     """Return the shared route validation verdict for the Codex model list."""
+    # Hooks that only record sessions import this module; validation loads the Databricks client.
+    from ucode.smart_routing import route_validation
+
     return route_validation.validate(
         workspace,
         token,
@@ -84,6 +86,8 @@ def request_routing_decision(
     provider: str | None = None,
 ) -> tuple[RoutingDecision | None, str | None]:
     """Ask the router for a servable Codex model."""
+    from ucode.codex_config import provider_http_headers
+
     route_options = codex_route_options(available_models)
     if not route_options:
         return None, "no cached model services are available"
@@ -126,6 +130,8 @@ def route_pre_tool_use(
     show_notice: bool = True,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
+    from ucode.codex_config import provider_http_headers
+
     record = None
     attribution = routing.attribution_headers(
         "codex",

@@ -30,7 +30,6 @@ from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
 from ucode.smart_routing.rationale import format_rationale
 from ucode.telemetry import ucode_user_agent, ug_version
 from ucode.ug_headers import parse_header_line, ug_headers
-from ucode.workspace import workspace_headers
 
 ROUTER_NAME = "stable"
 ROUTER_NAME_ENV_VAR = "SMART_ROUTER_NAME"
@@ -488,6 +487,9 @@ def select_route(
         "task": {"prompt": task},
         "route_selector": {"router_name": router_name},
     }
+    # Hooks that only record sessions import this module; workspace selection loads the UI module.
+    from ucode.workspace import workspace_headers
+
     request = urllib.request.Request(
         workspace.rstrip("/") + ROUTING_PATH,
         data=json.dumps(body).encode("utf-8"),

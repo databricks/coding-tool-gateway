@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 from ucode import cli
 from ucode.constants import SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import codex_interposer, session_env, session_log
+from ucode.smart_routing import codex_interposer, hook_commands, session_env, session_log
 from ucode.smart_routing.codex_metadata import (
     ROUTING_STATE_KEY,
     RoutingMetadata,
@@ -54,7 +54,7 @@ def test_real_hook_stamps_latest_shared_state_without_routing_when_disabled(
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
     token = Mock(return_value=None)
     route = Mock(side_effect=AssertionError("No token should mean no routing call"))
-    monkeypatch.setattr(cli, "_router_hook_token", token)
+    monkeypatch.setattr(hook_commands, "_router_hook_token", token)
     monkeypatch.setattr("ucode.smart_routing.codex_routing.route_pre_tool_use", route)
     result = CliRunner().invoke(
         cli.app,
@@ -90,7 +90,7 @@ def test_hook_controls_failure_never_stamps_inherited_launch_state(tmp_path, mon
     read = Mock(side_effect=errors[failure])
     monkeypatch.setattr(session_env, "_read", read)
     token = Mock(side_effect=AssertionError("Unknown or off controls must not route"))
-    monkeypatch.setattr(cli, "_router_hook_token", token)
+    monkeypatch.setattr(hook_commands, "_router_hook_token", token)
     result = CliRunner().invoke(
         cli.app,
         ["codex-router-hook", "route-subagent", "--host", "https://example.com"],
