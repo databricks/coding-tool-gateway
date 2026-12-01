@@ -1,24 +1,24 @@
-"""Readers that do not prevent atomic file replacement on Windows."""
+"""Atomic file replacement and snapshot readers across platforms."""
 
 from __future__ import annotations
 
 import os
 import sys
+from functools import cache
 from pathlib import Path
 from typing import TextIO
 
 
-def _open_shared_read(path: str, flags: int) -> int:
+@cache
+def _windows_api():
     if sys.platform != "win32":
-        return os.open(path, flags)
+        raise OSError("Windows file APIs are unavailable")
 
     import ctypes
-    import msvcrt
     from ctypes import wintypes
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    create_file = kernel32.CreateFileW
-    create_file.argtypes = (
+    kernel32.CreateFileW.argtypes = (
         wintypes.LPCWSTR,
         wintypes.DWORD,
         wintypes.DWORD,
@@ -27,15 +27,31 @@ def _open_shared_read(path: str, flags: int) -> int:
         wintypes.DWORD,
         wintypes.HANDLE,
     )
-    create_file.restype = wintypes.HANDLE
-    generic_read = 0x80000000
-    share_read_write_delete = 0x00000007
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.SetFileInformationByHandle.argtypes = (
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    )
+    kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+    return kernel32
+
+
+def _open_windows_file(path: str | Path, access: int) -> int:
+    if sys.platform != "win32":
+        raise OSError("Windows file APIs are unavailable")
+
+    import ctypes
+
+    share_read_write_delete = 0x7
     open_existing = 3
     file_attribute_normal = 0x80
-    # Python's ordinary open() omits FILE_SHARE_DELETE, blocking os.replace while reading.
-    handle = create_file(
-        path,
-        generic_read,
+    handle = _windows_api().CreateFileW(
+        os.fspath(path),
+        access,
         share_read_write_delete,
         None,
         open_existing,
@@ -43,15 +59,59 @@ def _open_shared_read(path: str, flags: int) -> int:
         None,
     )
     if handle == ctypes.c_void_p(-1).value:
-        raise ctypes.WinError()
+        raise ctypes.WinError(ctypes.get_last_error())
+    return handle
+
+
+def _open_shared_read(path: str | Path, flags: int) -> int:
+    if sys.platform != "win32":
+        return os.open(path, flags)
+
+    import msvcrt
+
+    # Ordinary Python open() omits FILE_SHARE_DELETE and prevents replacing a live snapshot.
+    handle = _open_windows_file(path, 0x80000000)  # GENERIC_READ
     try:
         return msvcrt.open_osfhandle(handle, flags | os.O_BINARY)
     except OSError:
-        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        kernel32.CloseHandle(handle)
+        _windows_api().CloseHandle(handle)
         raise
 
 
 def open_text_read_shared(path: Path) -> TextIO:
     """Read a UTF-8 snapshot while allowing writers to replace the path."""
     return open(path, encoding="utf-8", opener=_open_shared_read)
+
+
+def replace_file(source: str, destination: Path) -> None:
+    """Atomically replace a path, including an open shared-delete Windows snapshot."""
+    if sys.platform != "win32":
+        os.replace(source, destination)
+        return
+
+    import ctypes
+
+    class RenameInfo(ctypes.Structure):
+        _fields_ = [
+            ("Flags", ctypes.c_uint32),
+            ("RootDirectory", ctypes.c_void_p),
+            ("FileNameLength", ctypes.c_uint32),
+            ("FileName", ctypes.c_uint16 * 1),
+        ]
+
+    name = str(destination.absolute()).encode("utf-16-le")
+    buffer = ctypes.create_string_buffer(RenameInfo.FileName.offset + len(name))
+    info = ctypes.cast(buffer, ctypes.POINTER(RenameInfo)).contents
+    # MoveFileEx (os.replace) cannot replace an open destination, even with delete sharing.
+    info.Flags = 0x1 | 0x2  # FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS
+    info.FileNameLength = len(name)
+    ctypes.memmove(ctypes.addressof(buffer) + RenameInfo.FileName.offset, name, len(name))
+    kernel32 = _windows_api()
+    handle = _open_windows_file(source, 0x00010000)  # DELETE
+    try:
+        if not kernel32.SetFileInformationByHandle(
+            handle, 22, buffer, len(buffer)
+        ):  # FileRenameInfoEx
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(handle)

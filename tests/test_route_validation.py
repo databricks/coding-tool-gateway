@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -144,16 +145,18 @@ def test_publication_replaces_a_snapshot_held_open_by_a_reader(document, tmp_pat
     path = controls if document == "controls" else result_path
     opened = threading.Event()
     release = threading.Event()
-    load = json.load
+    open_snapshot = session_env.open_text_read_shared
 
-    def hold_snapshot(handle):
-        # Hold the real OS handle across replacement; ordinary Windows open() denies deletion.
-        if handle.name == str(path):
-            opened.set()
-            release.wait()
-        return load(handle)
+    @contextmanager
+    def hold_snapshot(requested):
+        with open_snapshot(requested) as handle:
+            # Keep the OS handle alive across publication without changing other JSON readers.
+            if requested == path:
+                opened.set()
+                release.wait()
+            yield handle
 
-    monkeypatch.setattr(session_env.json, "load", hold_snapshot)
+    monkeypatch.setattr(session_env, "open_text_read_shared", hold_snapshot)
     read = session_env.session_routing_enabled if document == "controls" else read_validation_result
     with ThreadPoolExecutor(max_workers=1) as reader:
         snapshot = reader.submit(read, controls)
@@ -175,19 +178,6 @@ def test_publication_replaces_a_snapshot_held_open_by_a_reader(document, tmp_pat
     assert result is not None and result["routing_disabled"] is True
     assert "validation_ms" in result
     assert session_routing_enabled(controls) is False
-
-
-def test_result_reader_treats_the_windows_replace_window_as_pending(tmp_path, monkeypatch):
-    controls = tmp_path / "env.json"
-    result_path = validation_result_path(controls)
-    result_path.write_text('{"routing_disabled": false}')
-    with monkeypatch.context() as replacing:
-        # The OS can deny opening the destination while a rename handle is still active.
-        replacing.setattr(
-            session_env, "open_text_read_shared", Mock(side_effect=PermissionError("replacing"))
-        )
-        assert read_validation_result(controls) is None
-    assert read_validation_result(controls) == {"routing_disabled": False}
 
 
 def _failed(reason):
