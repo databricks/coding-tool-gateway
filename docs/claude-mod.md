@@ -221,8 +221,9 @@ with the model the session would have used. Claude resolves that model itself: `
 `ANTHROPIC_MODEL`, or else the Default family alias (Opus). Depending on the Claude version it
 keeps or drops a `[1m]` context hint, which the gateway strips.
 The mod reads it once, at session start, so a later `/model` switch does not change it; a report
-that is empty then leaves the field out. Under static Auto the session reports UG's synthetic
-picker alias rather than a real model, so the field is skipped there too.
+that is empty then leaves the field out. Auto launches send no `default_model`: the session
+reports UG's synthetic picker alias, and the real model behind it — the session's main model —
+is known to the routing mod alone, so the recipe mod skips the field rather than guess.
 The field stays off by default: a gateway that predates `default_model` rejects the request with
 HTTP 400 (`default_model: Extra inputs are not permitted`), so enable it only once every gateway
 accepts it. The managed mod files change, so run `ug configure` again to install them.

@@ -1213,8 +1213,9 @@ def _codex_routing_catalog(
 def _codex_config_model(tool_args: list[str]) -> str | None:
     """The last ``-c``/``--config`` ``model=`` entry: Codex applies the later entry.
 
-    The split and ``--config=`` inline forms are both accepted, and values decode as TOML
-    with a bare-string fallback, as in Codex itself.
+    Every attached form Codex accepts is parsed — ``-c model=x``, ``-cmodel=x``, ``-c=model=x``,
+    ``--config model=x`` and ``--config=model=x`` — and values decode as TOML with a
+    bare-string fallback, as in Codex itself.
     """
     model: str | None = None
     index = 0
@@ -1228,6 +1229,9 @@ def _codex_config_model(tool_args: list[str]) -> str | None:
             entry = tool_args[index]
         elif arg.startswith("--config="):
             entry = arg.partition("=")[2]
+        elif arg.startswith("-c") and len(arg) > 2:
+            # Attached short form; Codex drops one leading "=" from the attached value.
+            entry = arg[2:].removeprefix("=")
         if entry is not None:
             key, _, value = entry.partition("=")
             if key.strip() == "model":

@@ -208,6 +208,55 @@ def test_default_model_follows_a_pinned_anthropic_model(native_binary, tmp_path)
     assert launched["body"]["default_model"] == "system.ai.claude-haiku-9-9"
 
 
+def test_default_model_reaches_the_gateway_request_body(native_binary, tmp_path):
+    """The gate does not just write the environment: the launch model rides the request body
+    the gateway receives, beside the recipe.
+
+    An empty managed policy keeps a host's own managed Claude settings (a gateway base URL and
+    auth helper) from overriding this loopback recorder, so the wire stays the test's own.
+    """
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            is_message = self.path.split("?")[0] == "/v1/messages"
+            if is_message:
+                requests.append(request)
+            body = _STREAM if is_message else b'{"input_tokens":100}'
+            self.send_response(200)
+            self.send_header(
+                "Content-Type", "text/event-stream" if is_message else "application/json"
+            )
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with Session(
+            native_binary,
+            tmp_path / "wire",
+            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
+            api=f"http://127.0.0.1:{server.server_port}",
+            model="system.ai.claude-sonnet-9-9",
+            extra_process_env={"UG_CLAUDE_SEND_DEFAULT_MODEL": "1"},
+            managed_settings={},
+        ) as session:
+            session.send("Reply with OK.")
+        assert requests[-1]["default_model"] == "system.ai.claude-sonnet-9-9"
+        assert requests[-1]["smart_router_recipe_name"] == "task_v3"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path):
     """Native and CLI toggles update request guidance without changing the Agent schema.
 

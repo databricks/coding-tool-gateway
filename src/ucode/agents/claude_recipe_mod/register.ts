@@ -14,18 +14,17 @@ import { isRoutingEnabled } from './routing-state.ts';
 // managed: every other request field is preserved, and a session ug did not route is left untouched.
 // The launch model lets the gateway compare routed spend with the model the session would have used.
 
-// The launch model is read once, at session start, before the recipe logic below can return
-// early: a session that starts with routing off must still record it, or a later
-// `/smart-router on` would have no model to report. It is session-level, so a later `/model`
-// switch must not change it, and a report that is empty then leaves the field out. Claude
-// resolves `--model` and a pinned `ANTHROPIC_MODEL` itself; under static Auto it reports UG's
-// synthetic picker alias instead, which is no model the gateway could compare against.
+// The launch model is read once, at session start — even with routing off, so a later
+// `/smart-router on` still has a model — and never re-read, so a later `/model` cannot
+// change it.
 interface LaunchModel { value?: string; read?: boolean }
 
 async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Promise<void> {
   if (launch.read) return;
   launch.read = true;
   const model = await $.session.model();
+  // An Auto session reports UG's picker alias, whose real target — the session's main model —
+  // is held by the routing mod, not by anything this mod can read, so the field is skipped.
   if (typeof model === 'string' && model && !isAutoModel(model)) launch.value = model;
 }
 

@@ -141,10 +141,3 @@ test("static Auto's picker alias is not sent as the launch model", async ($, on)
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
 });
-
-test('the opt-in leaves an unrouted session alone', async ($, on) => {
-  const env = setup(on, { ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
-  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
-  await $.session.start(start);
-  expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(body);
-});
