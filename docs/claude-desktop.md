@@ -449,10 +449,12 @@ New native-module Windows and Apple Silicon validation remain pending.
 UG uses an admin's static model list when supplied. Otherwise it obtains the
 Anthropic-compatible gateway catalog, scoped to the same provider service or
 Unity Catalog location when applicable. UG encodes every selected model locally as
-`anthropic-aigw-v2-<numeric checksum>-<numeric UTF-8 payload>`. This hides vendor names
-throughout the ID, including custom catalog/schema names. Canonical and legacy discovery
-IDs produce the same Desktop-safe ID. Static allowlists preserve their selected models,
-order and duplicates. Backend discovery and Claude Code's model list stay unchanged.
+`anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`. Each UTF-8 byte becomes
+three decimal digits, with dots preserved between components. Provider targets can have a
+different number of components. No version or checksum field is added; the numeric pattern
+is reserved for aliases. This hides vendor names throughout the ID, including custom
+catalog/schema names. Canonical and legacy discovery IDs produce the same Desktop-safe ID.
+Static allowlists preserve their selected models, order and duplicates. Backend discovery and Claude Code's model list stay unchanged.
 
 Deploy the backend's dual-format decoder before upgrading UG and reconfiguring Desktop.
 The existing coding-agent alias gate accepts both old and new IDs. No additional header or
@@ -652,7 +654,7 @@ orchestration; they do not prove GUI inference on every app version.
 - UG does not configure Desktop's default-model selection.
   Inheriting a particular Claude Code default needs further native evidence; UG
   does not guess a field or claim that list order selects the default.
-- Desktop rejects model IDs containing other vendors' names before inference. UG's v2 IDs
+- Desktop rejects model IDs containing other vendors' names before inference. UG's numeric IDs
   encode the entire original name while labels stay readable. Underlying services keep their
   names. Native OSS acceptance remains a rollout gate until the decoder reaches a workspace
   with working OSS routes.

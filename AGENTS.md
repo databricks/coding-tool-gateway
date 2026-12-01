@@ -395,8 +395,11 @@ Old random-ID and workspace-derived profiles are left untouched.
 Desktop setup is configure-only and best-effort. Writes retain atomic replacement,
 failure rollback, and the Desktop-only five-second lock timeout.
 Desktop encodes its fixed inventory locally as
-`anthropic-aigw-v2-<numeric checksum>-<numeric UTF-8 payload>`, including GPT/OSS models
-and custom catalog/schema names. Canonical and legacy catalog IDs produce the same v2 IDs.
+`anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`, including GPT/OSS
+models and custom catalog/schema names. Encode each UTF-8 byte as three decimal digits,
+keeping dots between components. Provider targets can have a different number of components.
+This numeric payload pattern is reserved for aliases; no version or checksum field is added.
+Canonical and legacy catalog IDs produce the same numeric IDs.
 Static allowlists preserve their model selection, order, and duplicates; configuration does
 not add catalog models to an allowlist. Deploy the backend's dual-format decoder before
 upgrading the client; no alias-version header or advertisement flag is used. Shared discovery

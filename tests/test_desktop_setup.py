@@ -72,13 +72,12 @@ def configured_profile(directory):
 
 
 def desktop_alias(model):
-    raw = model.encode("utf-8")
-    checksum = "".join(f"{byte:03d}" for byte in hashlib.sha256(raw).digest()[:4])
-    payload = "".join(f"{byte:03d}" for byte in raw)
-    return f"anthropic-aigw-v2-{checksum}-{payload}"
+    return "anthropic-aigw-" + ".".join(
+        "".join(f"{byte:03d}" for byte in part.encode("utf-8")) for part in model.split(".")
+    )
 
 
-@pytest.mark.parametrize("wire_format", ["canonical", "legacy", "v2"])
+@pytest.mark.parametrize("wire_format", ["canonical", "legacy", "numeric"])
 @pytest.mark.parametrize("source", ["discovery", "static", "schema", "provider"])
 def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, source, wire_format):
     models = ["system.ai.gpt-5", "system.ai.glm-5-2", "gpt_catalog.models.claude-sonnet-1"]
@@ -89,7 +88,7 @@ def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, so
             f"anthropic-aigw-{hashlib.sha256(model.encode()).hexdigest()[:8]}-{model}"
             for model in models
         ],
-        "v2": aliases,
+        "numeric": aliases,
     }[wire_format]
     calls = []
 
@@ -124,7 +123,7 @@ def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, so
         )
 
 
-@pytest.mark.parametrize("wire_format", ["legacy", "v2"])
+@pytest.mark.parametrize("wire_format", ["legacy", "numeric"])
 def test_encoded_catalog_ids_are_not_used_as_display_labels(desktop, monkeypatch, wire_format):
     entity = "system.ai.gpt-5"
     wire_id = (
