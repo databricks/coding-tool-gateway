@@ -198,7 +198,16 @@ end run"""
 
 
 def select_folder(desktop, task):
-    click_first(desktop, ("Project or folder", "Work in a folder", "Choose a folder", "Add folder"))
+    click_first(
+        desktop,
+        (
+            "Project or folder",
+            "Work in a folder",
+            "Choose a folder",
+            "Add folder",
+            "Add files, connectors, and more",
+        ),
+    )
     picker = desktop.wait_for(("Add folders to this session", "Add folder"))
     selected_recent_folder = False
     if not matches_labels(picker, "Add folders to this session"):

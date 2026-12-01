@@ -850,10 +850,11 @@ def test_routing_capture_retains_matching_parent_child_and_decision(harness, tas
     "recent, click_error",
     [(None, False), ("other", False), ("matching", False), ("matching", True)],
 )
+@pytest.mark.parametrize("entry", ["Project or folder", "Add files, connectors, and more"])
 def test_folder_selection_handles_recent_menu_before_native_picker(
-    harness, tasks, monkeypatch, recent, click_error
+    harness, tasks, monkeypatch, recent, click_error, entry
 ):
-    labels = ["Project or folder"]
+    labels = [entry]
     folder = str(harness.root / "Documents/CoworkProbe")
 
     def snapshot():
@@ -871,7 +872,7 @@ def test_folder_selection_handles_recent_menu_before_native_picker(
         assert operation == "click" and label in labels
         menu = ["Add folder", folder if recent == "matching" else "/Users/runner/Other"]
         labels[:] = {
-            "Project or folder": menu if recent else ["Add folders to this session"],
+            entry: menu if recent else ["Add folders to this session"],
             "Select Folder": ["Allow Claude to access “CoworkProbe”?", "Allow"],
             "Allow": ["CoworkProbe selected"],
         }[label]

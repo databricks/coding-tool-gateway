@@ -15,7 +15,8 @@ control in [run 46667318836](https://github.com/databricks/unity-gateway/actions
 but failed the visible model/reason assertion. Apple Silicon validation remains
 pending. Component navigation checks cover the observed unified New session home,
 including missing prompt, task button, heading and model picker; legacy task-screen
-requirements remain unchanged.
+requirements remain unchanged. Folder-selection component checks cover the visible
+attachment-menu entry while retaining the native picker and permission grant.
 
 The Windows Cowork hosted-model lane also runs `test-task.ps1 -Capability routing`
 and its `-RoutingDisabled` control, with Sonnet 4.6 selected through the native picker
