@@ -2085,7 +2085,11 @@ so one wave replaces the two; the replay estimated the lane's case time going fr
 to 185.34 s. The Full Claude legs remain fully parallel (Windows four shards, Linux two).
 The native-usage replay and its partial-coverage caveat
 are documented in the [test guide](../README.md).
-Cases share no workspace state, only inference capacity.
+Ordinary Full Codex Linux also runs two time-balanced shards using run 46561132535's
+per-case JUnit durations. Both Codex desktop lanes run independently: managed scenario inputs
+are injected locally, and homes, app data, saved CLI profiles and task files live on separate
+runners. Neither desktop journey updates shared workspace configuration; both retain their
+model-ledger guards. Cases share no workspace state, only inference capacity.
 They share that capacity with each other, the concurrently running agent e2e shards,
 and other PRs, so rate limits remain possible.
 No test retries or assertion changes

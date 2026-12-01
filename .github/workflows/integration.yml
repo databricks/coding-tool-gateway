@@ -1185,12 +1185,18 @@ jobs:
     strategy:
       fail-fast: false
       # Native Codex routing needs a newer binary; other journeys retain the baseline.
-      # Claude shards are balanced from recorded case times (tests/live_shard.py).
+      # Linux and Claude Windows shards use recorded case times (tests/live_shard.py).
       # Ordinary Codex Windows has its own queue below; other lanes remain fully parallel.
       matrix:
         include:
           - os: ubuntu-22.04
             agent: codex
+            shard: "1/2"
+            shard_index: 1
+          - os: ubuntu-22.04
+            agent: codex
+            shard: "2/2"
+            shard_index: 2
           - os: ubuntu-22.04
             agent: claude
             shard: "1/2"
@@ -1234,7 +1240,7 @@ jobs:
       TEST_MARKER: live and ${{ matrix.agent }} and not soft_fail and not smoke and not anthropic_mps and not codex_relay and ${{ matrix.smart_routing && 'codex_smart_routing' || 'not codex_smart_routing' }}
       ARTIFACT_NAME: integration-full-${{ matrix.agent }}-${{ matrix.os }}${{ matrix.smart_routing && '-smart-routing' || '' }}${{ matrix.shard && '-shard' || '' }}${{ matrix.shard_index || '' }}
       LIVE_SHARD: ${{ matrix.shard || '' }}
-      LIVE_SHARD_LANE: full-claude
+      LIVE_SHARD_LANE: full-${{ matrix.agent }}
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -1641,11 +1647,11 @@ jobs:
         run: echo "BUDGET_COVERAGE_FULL_DONE=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          pattern: integration-full-claude-ubuntu-22.04-shard*
+          pattern: integration-full-*-ubuntu-22.04*shard*
           path: ${{ runner.temp }}/shards
-      - name: Mark Linux-claude-shard download complete
+      - name: Mark Linux-full-shard download complete
         if: ${{ github.event_name == 'pull_request' }}
-        run: echo "BUDGET_COVERAGE_LINUX_CLAUDE_DONE=$(date +%s)" >> "$GITHUB_ENV"
+        run: echo "BUDGET_COVERAGE_LINUX_FULL_DONE=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: integration-anthropic-mps-claude-windows-latest-shard*
@@ -1678,8 +1684,8 @@ jobs:
             echo '| --- | ---: |'
             printf '| Checkout and clock start | %s |\n' "$((BUDGET_COVERAGE_CHECKOUT_DONE - BUDGET_JOB_STARTED))"
             printf '| Full-shard artifacts | %s |\n' "$((BUDGET_COVERAGE_FULL_DONE - BUDGET_COVERAGE_CHECKOUT_DONE))"
-            printf '| Linux-claude-shard artifacts | %s |\n' "$((BUDGET_COVERAGE_LINUX_CLAUDE_DONE - BUDGET_COVERAGE_FULL_DONE))"
-            printf '| MPS-shard artifacts | %s |\n' "$((BUDGET_COVERAGE_MPS_DONE - BUDGET_COVERAGE_LINUX_CLAUDE_DONE))"
+            printf '| Linux-full-shard artifacts | %s |\n' "$((BUDGET_COVERAGE_LINUX_FULL_DONE - BUDGET_COVERAGE_FULL_DONE))"
+            printf '| MPS-shard artifacts | %s |\n' "$((BUDGET_COVERAGE_MPS_DONE - BUDGET_COVERAGE_LINUX_FULL_DONE))"
             printf '| CUJ-shard artifacts | %s |\n' "$((BUDGET_COVERAGE_CUJ_DONE - BUDGET_COVERAGE_MPS_DONE))"
             printf '| Managed-smart-shard artifacts | %s |\n' "$((BUDGET_COVERAGE_MANAGED_SMART_DONE - BUDGET_COVERAGE_CUJ_DONE))"
             printf '| Other setup | %s |\n' "$((BUDGET_RUN_STARTED - BUDGET_COVERAGE_MANAGED_SMART_DONE))"
@@ -1832,8 +1838,7 @@ jobs:
 
   codex-desktop-windows:
     name: Codex desktop inference · Windows
-    # Both desktop lanes use the same model and workspace, so keep them serialized.
-    needs: codex-desktop-macos
+    # Separate runners isolate app/config state; only inference quota is shared (ITPM 1.5M).
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-latest
     timeout-minutes: 30

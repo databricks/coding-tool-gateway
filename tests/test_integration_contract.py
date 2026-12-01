@@ -561,7 +561,7 @@ def test_managed_smart_overlap_keeps_model_guard_and_required_rollup():
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-macos"])
     assert "if: ${{ !cancelled() && " in jobs["managed-smart"]
     assert "if: ${{ !cancelled() && " in jobs["codex-desktop-macos"]
-    assert "needs: codex-desktop-macos" in jobs["codex-desktop-windows"]
+    assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-windows"])
     assert "max-parallel: 1" not in jobs["managed"]
     assert "managed-smart" in re.search(r"(?m)^    needs: (.*)$", jobs["cujs"]).group(1)
     assert "UG_MODEL_LEDGER: smart" in jobs["managed-smart"]
@@ -3245,6 +3245,7 @@ LIVE_SHARD_LANES = (
     ("full", "full-claude", "claude", "windows-latest"),
     ("full", "full-claude", "claude", "ubuntu-22.04"),
     ("full-codex-windows", "full-codex", "codex", "windows-latest"),
+    ("full", "full-codex", "codex", "ubuntu-22.04"),
     ("anthropic-mps", "anthropic-mps-claude", "claude", "windows-latest"),
     ("managed-smart", "managed-smart", "codex", "ubuntu-22.04"),
 )
@@ -3316,6 +3317,7 @@ def test_live_shard_matrix_matches_the_recorded_shard_count(job_name, lane, agen
             for leg in jobs[job_name].split("          - os: ")[1:]
             if leg.startswith(f"{os_value}\n")
             and (job_name == "anthropic-mps" or f"            agent: {agent}\n" in leg)
+            and "            smart_routing: true\n" not in leg
         )
     )
     legs = re.findall(r'(?m)^            shard: "(\d+)/(\d+)"$', matrix)
@@ -3325,7 +3327,10 @@ def test_live_shard_matrix_matches_the_recorded_shard_count(job_name, lane, agen
     ]
     # Sharded lanes feed the spec to the shared runner step; every leg uploads its own artifact.
     assert "LIVE_SHARD: ${{ matrix.shard || '' }}" in jobs[job_name]
-    assert f"LIVE_SHARD_LANE: {lane}" in jobs[job_name]
+    if job_name == "full":
+        assert "LIVE_SHARD_LANE: full-${{ matrix.agent }}" in jobs[job_name]
+    else:
+        assert f"LIVE_SHARD_LANE: {lane}" in jobs[job_name]
     assert "${{ matrix.shard && '-shard' || '' }}${{ matrix.shard_index || '' }}" in jobs[job_name]
 
 
@@ -3507,8 +3512,11 @@ def test_cuj_shards_deselect_through_a_real_pytest_run(tmp_path):
     # Drive the real collection hooks: each shard keeps only its cases, writes its report, and
     # the shards together keep every case exactly once.
     skip = {"UCODE_TEST_WORKSPACE", "UG_TEST_SHARD", "UG_TEST_SHARD_REPORT", "PYTEST_ADDOPTS"}
+    from tests import live_shard
+
+    total = live_shard.lane_times("cuj-test_cuj4_smart_routing.py", "Linux")["shards"]
     shards = []
-    for index in (1, 2, 3):
+    for index in range(1, total + 1):
         report = tmp_path / f"shard-{index}.json"
         result = subprocess.run(
             [
@@ -3525,7 +3533,7 @@ def test_cuj_shards_deselect_through_a_real_pytest_run(tmp_path):
             cwd=Path(__file__).parent.parent,
             env={
                 **{key: value for key, value in os.environ.items() if key not in skip},
-                "UG_LIVE_SHARD": f"{index}/3",
+                "UG_LIVE_SHARD": f"{index}/{total}",
                 "UG_LIVE_SHARD_LANE": "cuj-test_cuj4_smart_routing.py",
                 "UG_LIVE_SHARD_REPORT": str(report),
             },
@@ -3537,7 +3545,7 @@ def test_cuj_shards_deselect_through_a_real_pytest_run(tmp_path):
         kept = {line for line in result.stdout.splitlines() if line.startswith("test_")}
         assert kept
         written = json.loads(report.read_text())
-        assert written["shard"] == f"{index}/3"
+        assert written["shard"] == f"{index}/{total}"
         assert written["expected"]["test_cuj4_smart_routing.py"] == len(kept)
         shards.append(kept)
     assert len(set().union(*shards)) == sum(len(kept) for kept in shards)
@@ -3594,7 +3602,7 @@ def test_live_shard_coverage_gate_downloads_every_shard_artifact():
     job = _workflow_job("live-shard-times", "cujs")
     for pattern in (
         "integration-full-*-windows-latest-shard*",
-        "integration-full-claude-ubuntu-22.04-shard*",
+        "integration-full-*-ubuntu-22.04*shard*",
         "integration-anthropic-mps-claude-windows-latest-shard*",
         "e2e-cujs-*shard*",
         "integration-managed-codex-smart-routing-shard*",
@@ -3823,10 +3831,10 @@ def test_required_tests_requires_unit_shard_coverage(tmp_path, coverage):
     assert (result.returncode == 0) is (coverage == "success"), result.stderr
 
 
-def test_desktop_chain_is_serial_and_basic_lanes_are_independent():
+def test_desktop_and_basic_lanes_run_independently():
     jobs = _integration_jobs()
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-macos"])
-    assert "\n    needs: codex-desktop-macos\n" in jobs["codex-desktop-windows"]
+    assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-windows"])
     for name in ("codex-desktop-macos", "codex-desktop-windows", "managed-smart"):
         assert "    if: ${{ !cancelled() && " in jobs[name]
     assert "      max-parallel: 1\n" not in jobs["managed"]
