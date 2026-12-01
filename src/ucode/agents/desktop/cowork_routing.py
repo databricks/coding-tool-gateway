@@ -24,7 +24,8 @@ ENABLED_STATE_KEY = "cowork_smart_routing_enabled"
 CONFIG_FILENAME = "cowork-routing.json"
 HOOK_COMMAND = "cowork-router-hook"
 PLUGIN_NAME = "ug"
-ROUTE_TIMEOUT_SECONDS = 10.0
+ROUTE_TIMEOUT_SECONDS = routing.REQUEST_TIMEOUT_S
+HOOK_TIMEOUT_SECONDS = 60
 MAX_VALIDATION_SESSIONS = 128
 AGENT_PROMPT = (
     "Complete the delegated assignment using the available tools. Follow the user's "
@@ -100,7 +101,9 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
     command += f' --config "${{CLAUDE_PLUGIN_ROOT}}/{CONFIG_FILENAME}"'
     groups = (hooks or {}).setdefault("hooks", {})
     for event in ("SessionStart", "PreToolUse"):
-        group: dict[str, Any] = {"hooks": [{"type": "command", "command": command, "timeout": 45}]}
+        group: dict[str, Any] = {
+            "hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECONDS}]
+        }
         if event == "PreToolUse":
             group["matcher"] = "^(Agent|Task)$"
         groups.setdefault(event, []).append(group)
@@ -176,6 +179,20 @@ def clear_session_cache(workspace: str | None = None, workspace_id: str | None =
         shutil.rmtree(directory)
 
 
+def _selection_failure(reason: str | None) -> dict:
+    if status := re.match(r"router returned HTTP \d{3}\b", reason or ""):
+        detail = "the " + status.group()
+    elif re.search(r"timed out|timeout", reason or "", re.IGNORECASE):
+        detail = f"the router request timed out after {ROUTE_TIMEOUT_SECONDS:g} seconds"
+    elif (reason or "").startswith("router request failed:"):
+        detail = "the router could not be reached"
+    else:
+        detail = "the router returned no usable model selection"
+    message = f"Cowork Smart Routing skipped: {detail}. Continuing with normal delegation."
+    logging.getLogger(__name__).warning(message)
+    return {"systemMessage": message}
+
+
 def hook_output(payload: object, config: dict) -> dict:
     if not isinstance(payload, dict) or not _enabled(config):
         return {}
@@ -214,10 +231,11 @@ def hook_output(payload: object, config: dict) -> dict:
         agent_id=payload.get("agent_id"),
         harness_headers=config["headers"],
     )
-    route = routing.resolve_spawn_route(
-        payload,
-        is_spawn_agent=claude_routing.is_spawn_agent_tool,
-        decision_fn=lambda task: routing.select_route(
+    selection_error: str | None = None
+
+    def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
+        nonlocal selection_error
+        decision, selection_error = routing.select_route(
             config["workspace"],
             token,
             task,
@@ -226,11 +244,19 @@ def hook_output(payload: object, config: dict) -> dict:
             provider=_provider(config),
             timeout=ROUTE_TIMEOUT_SECONDS,
             attribution_headers=attribution,
-        ),
+        )
+        return decision, selection_error
+
+    route = routing.resolve_spawn_route(
+        payload,
+        is_spawn_agent=claude_routing.is_spawn_agent_tool,
+        decision_fn=select_child_route,
         model_id_mapper=lambda model: model,
     )
-    if route is None or not _enabled(config):
+    if not _enabled(config):
         return {}
+    if route is None:
+        return _selection_failure(selection_error)
     session_log.append_decision(
         "cowork",
         payload,
@@ -272,6 +298,9 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
             return {}
         return hook_output(payload, config)
     except Exception as exc:  # noqa: BLE001 -- Routing hooks preserve normal delegation on failure.
-        logging.getLogger(__name__).debug("Cowork routing unavailable: %s", type(exc).__name__)
+        logging.getLogger(__name__).warning(
+            "Cowork Smart Routing hook failed (%s). Continuing with normal delegation.",
+            type(exc).__name__,
+        )
         metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
         return {}

@@ -370,7 +370,12 @@ so turning it off stops new routing decisions immediately. Restart Desktop after
 to remove the routing agents from its loaded plugin. Reconfiguration refreshes the
 generated agents alongside the workspace's existing skills and connectors.
 
-Routing failures preserve normal delegation. Startup validates the configured
+Routing failures preserve normal delegation. Classifier requests use the shared
+30-second router deadline; the native hook allows 60 seconds for authentication,
+validation, and selection. Selection failures report a safe timeout, HTTP status,
+or connectivity notice while preserving the original delegation. Hook stderr also
+records selection failures and the exception type of unexpected hook failures,
+without tokens or backend response bodies. Startup validates the configured
 candidate list; an unsupported list or failed validation disables routing for that
 session. Decision logs live in `~/.ucode/smart-router/sessions/cowork-<session>.jsonl`.
 This initial integration uses the user marketplace plugin; organization-plugin/MDM
