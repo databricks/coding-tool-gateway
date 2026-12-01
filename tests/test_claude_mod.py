@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import config, routing, v2
+from ucode.smart_routing import config, route_validation, routing, v2
 
 
 def test_plugin_contains_mod_entry_point(tmp_path):
@@ -56,6 +56,15 @@ def test_the_mods_default_recipe_matches_the_launch_default():
     ).read_text(encoding="utf-8")
     match = re.search(r"export const DEFAULT_RECIPE = '([^']+)'", constants)
     assert match and match.group(1) == routing.ROUTER_NAME
+
+
+def test_the_mods_timeout_reason_matches_route_validation():
+    """The mod records a startup check with no result like the Python timeout."""
+    constants = (
+        Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "constants.ts"
+    ).read_text(encoding="utf-8")
+    match = re.search(r'export const VALIDATION_TIMED_OUT_REASON = "([^"]+)"', constants)
+    assert match and match.group(1) == route_validation.TIMED_OUT_FAILURE_REASON
 
 
 def test_native_subagent_statusline_command(tmp_path):

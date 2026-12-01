@@ -30,6 +30,8 @@ without the unsupported warning (Claude's band and hint row, Codex's footer). Th
 back-on TUI journeys in `test_ug_smart_routing_hooks.py` also check the validate request that
 turning routing on sends:
 exactly one, answered with HTTP 200 and `is_supported: true`.
+CUJ 4's Claude Auto preset journey checks the same startup request and response, and that
+switching to a manual model and choosing Auto again sends no second validate request.
 No live unsupported or classifier journey is claimed.
 
 The Codex footer has offline protocol, process-isolation, and launcher coverage in
