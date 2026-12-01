@@ -1380,8 +1380,6 @@ child; the child completes on the routed model while the parent stays pinned.
 The saved-model and `--model VALUE` variants cover native TUI launch;
 the explicit variant enables routing through the CLI and overrides the saved root model.
 The managed variant covers `--model=VALUE` with an offered model, only in the managed CI lane.
-Both catalogs offer GPT 6 Luna and GPT 6.1 Sol so M8 route validation has two eligible models,
-while preserving GPT 5.6 Terra as the saved start model.
 Launcher tests retain split, equals, and short option syntax coverage.
 The audit's SHA-256 digest and character count identify that exact assignment without
 persisting its text. The request recorder correlates each routing request with its
