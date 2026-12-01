@@ -775,6 +775,23 @@ def installed(monkeypatch):
 
 
 @pytest.fixture
+def copilot_surfaces(monkeypatch):
+    """Whether VS Code and the GitHub Copilot app are installed; neither by default."""
+    from ucode.agents import vscode
+    from ucode.agents.desktop import setup as desktop_setup
+
+    def set_surfaces(*, vscode: bool = False, app: bool = False) -> None:
+        monkeypatch.setattr(
+            vscode_mod, "find_code", lambda: Path("/usr/bin/code") if vscode else None
+        )
+        monkeypatch.setattr(desktop_setup, "copilot_app_installed", lambda: app)
+
+    vscode_mod = vscode
+    set_surfaces()
+    return set_surfaces
+
+
+@pytest.fixture
 def global_cli(monkeypatch, writes, installed):
     """`ug configure --global` on Linux with the Desktop step and agent installs recorded."""
     from ucode.agents.desktop import setup as desktop_setup
@@ -878,18 +895,77 @@ class TestGlobalCli:
         assert result.exit_code == 0, result.output
         assert installed == [("claude", {"strict": False})]
 
-    @pytest.mark.parametrize("agents", [["--agents", "claude,codex"], ["--agent", "claude"], []])
-    def test_installs_an_enabled_copilot_cli_for_every_user(
-        self, monkeypatch, writes, global_cli, installed, agents
+    @pytest.mark.parametrize(
+        ("agents", "expected"),
+        [
+            ([], ["claude", "copilot"]),
+            (["--agents", "claude,codex,copilot"], ["claude", "copilot"]),
+            (["--agent", "copilot"], ["copilot"]),
+            (["--agents", "claude,codex"], ["claude"]),
+            (["--agent", "claude"], ["claude"]),
+        ],
+    )
+    def test_copilot_follows_the_agent_selection(
+        self, monkeypatch, writes, global_cli, installed, copilot_surfaces, agents, expected
     ):
+        written, saved = writes
         raw = _raw_config(claude_config={}, copilot_config={})
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
         result = _configure(*agents)
         assert result.exit_code == 0, result.output
-        assert installed == [("claude", {"strict": False}), ("copilot", {"strict": False})]
+        assert [tool for tool, _ in installed] == expected
+        assert all(kwargs == {"strict": False} for _, kwargs in installed)
+        # Copilot launches read the saved policy, so even a Copilot-only run saves it.
+        assert saved
+        assert (claude.managed_settings_path() in written) == ("claude" in expected)
+
+    def test_copilot_is_skipped_when_the_configuration_doesnt_enable_it(
+        self, monkeypatch, writes, global_cli, installed, copilot_surfaces
+    ):
+        raw = _raw_config(claude_config={})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        result = _configure("--agents", "claude,copilot")
+        assert result.exit_code == 0, result.output
+        assert installed == [("claude", {"strict": False})]
+        assert "GitHub Copilot:" not in result.output
+
+    @pytest.mark.parametrize(
+        ("vscode", "app", "vscode_integration", "expected"),
+        [
+            (True, True, None, "VS Code and the GitHub Copilot app need per-user setup"),
+            (True, False, False, None),
+            (False, True, None, "the GitHub Copilot app need per-user setup"),
+            (False, False, None, None),
+        ],
+    )
+    def test_vscode_and_the_app_warn_without_failing(
+        self,
+        monkeypatch,
+        writes,
+        global_cli,
+        installed,
+        copilot_surfaces,
+        vscode,
+        app,
+        vscode_integration,
+        expected,
+    ):
+        copilot = {} if vscode_integration is None else {"vscode_integration": {"enabled": False}}
+        raw = _raw_config(copilot_config=copilot)
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        copilot_surfaces(vscode=vscode, app=app)
+        result = _configure("--agent", "copilot")
+        output = " ".join(result.output.split())
+        assert result.exit_code == 0, result.output
+        assert "GitHub Copilot: CLI installed" in output
+        if expected is None:
+            assert "per-user setup" not in output
+        else:
+            assert expected in output
+            assert "UG_SKIP_OS_SETTINGS=1 ug configure --agent copilot" in output
 
     def test_a_failed_copilot_install_warns_and_still_writes_the_files(
-        self, monkeypatch, writes, global_cli
+        self, monkeypatch, writes, global_cli, copilot_surfaces
     ):
         written, _ = writes
         raw = _raw_config(claude_config={}, copilot_config={})
@@ -901,15 +977,17 @@ class TestGlobalCli:
             return True
 
         monkeypatch.setattr(cli_mod, "install_tool_binary", install)
-        result = _configure("--agents", "claude,codex")
+        result = _configure("--agents", "claude,codex,copilot")
+        output = " ".join(result.output.split())
         assert result.exit_code == 0, result.output
-        assert "GitHub Copilot CLI 1.0.1 is too old." in result.output
+        assert "GitHub Copilot CLI 1.0.1 is too old." in output
+        assert "GitHub Copilot: CLI not installed" in output
         assert claude.managed_settings_path() in written
 
     def test_dry_run_installs_nothing(self, monkeypatch, writes, global_cli, installed):
         raw = _raw_config(claude_config={}, codex_config={}, copilot_config={})
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
-        result = _configure("--dry-run", "--agents", "claude,codex")
+        result = _configure("--dry-run", "--agents", "claude,codex,copilot")
         assert result.exit_code == 0, result.output
         assert installed == []
 

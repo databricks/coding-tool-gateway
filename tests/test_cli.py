@@ -7468,7 +7468,8 @@ class TestConfigureScopeFlags:
         [
             (["--agents", "claude,gemini,cursor"], ((), {"selected_tools": ["claude"]})),
             (["--agents", "Gemini,vscode"], None),
-            (["--agent", "copilot"], None),
+            (["--agent", "copilot"], (("copilot",), {})),
+            (["--agents", "claude,copilot"], ((), {"selected_tools": ["claude", "copilot"]})),
             (["--agent", "codex"], (("codex",), {})),
         ],
     )
@@ -7484,7 +7485,42 @@ class TestConfigureScopeFlags:
             assert mock_cfg.call_args.args == expected_args
             for key, value in expected_kwargs.items():
                 assert mock_cfg.call_args.kwargs[key] == value
-        assert ("writes only machine-wide settings" in output) == (extra[1] != "codex")
+        skips = extra[1] not in ("codex", "copilot", "claude,copilot")
+        assert ("writes only machine-wide settings" in output) == skips
+
+    @pytest.mark.parametrize(
+        ("selected", "installs"),
+        [(["copilot"], ["copilot"]), (["claude", "copilot"], ["copilot"]), (["claude"], [])],
+    )
+    def test_global_flag_installs_a_named_copilot_without_agent_config(self, selected, installs):
+        managed_files.set_machine_wide_only(True)
+        with (
+            patch(
+                "ucode.cli._configure_shared_workspace_states",
+                return_value=[{"workspace": "https://first.databricks.com"}],
+            ),
+            patch("ucode.cli.save_state"),
+            patch("ucode.cli.refresh_managed_config", return_value=(None, None)),
+            patch("ucode.cli.check_gateway_endpoint", return_value=True),
+            patch("ucode.cli.install_tool_binary", return_value=True) as mock_install,
+            patch(
+                "ucode.cli.configure_selected_tools",
+                side_effect=lambda state, picked, **_kw: {
+                    "workspace": "w",
+                    "last_configured_tools": picked,
+                },
+            ) as cfg,
+            patch("ucode.agents.vscode.find_code", return_value=None),
+            patch("ucode.agents.desktop.setup.copilot_app_installed", return_value=False),
+        ):
+            cli_mod._configure_workspace_command(
+                selected_tools=selected, workspaces=[("https://first.databricks.com", None)]
+            )
+        assert [c.args[0] for c in mock_install.call_args_list if c.args[0] == "copilot"] == (
+            installs
+        )
+        # Copilot is never configured per user under --global.
+        assert all("copilot" not in c.args[1] for c in cfg.call_args_list)
 
     @pytest.mark.parametrize(
         ("enabled", "installs"), [(["gemini"], []), (["gemini", "copilot"], ["copilot"])]
@@ -7504,6 +7540,8 @@ class TestConfigureScopeFlags:
             patch("ucode.cli.install_tool_binary", return_value=True) as mock_install,
             patch("ucode.cli.configure_selected_tools") as mock_selected,
             patch("ucode.cli._configure_managed_mcp_servers") as mock_mcp,
+            patch("ucode.agents.vscode.find_code", return_value=None),
+            patch("ucode.agents.desktop.setup.copilot_app_installed", return_value=False),
         ):
             assert (
                 cli_mod._configure_workspace_command(
