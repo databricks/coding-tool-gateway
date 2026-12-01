@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+import ucode.agent_helpers as helpers_mod
 import ucode.cli as cli_mod
 import ucode.config_io as config_io_mod
 import ucode.databricks as databricks_mod
@@ -1320,11 +1321,11 @@ class TestAuthTokenUsesSavedChoices:
 
     def _invoke(self, monkeypatch, state: dict, host: str, *, marker: bool = True) -> list:
         calls: list = []
-        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
-        monkeypatch.setattr(cli_mod, "published_agent_config_used", lambda: marker)
-        monkeypatch.setattr(cli_mod, "ensure_pat_bearer", lambda profile: True)
+        monkeypatch.setattr(helpers_mod, "load_saved_state", lambda: state)
+        monkeypatch.setattr(helpers_mod, "published_agent_config_used", lambda: marker)
+        monkeypatch.setattr(helpers_mod, "ensure_pat_bearer", lambda profile: True)
         monkeypatch.setattr(
-            cli_mod,
+            helpers_mod,
             "get_databricks_token",
             lambda workspace, profile, **_k: calls.append(("token", profile)) or "t",
         )
