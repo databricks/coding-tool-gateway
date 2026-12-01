@@ -35,6 +35,15 @@ def test_windows_mdm_lane_uses_real_script_and_workspace_credentials():
     assert "actions/checkout" in lane and "persist-credentials: false" in lane
 
 
+def test_windows_mdm_lane_accepts_workflow_default_versions():
+    source = WORKFLOW.read_text()
+    lane = jobs()["mdm-provision-windows"]
+    for name in ("ug_version", "claude_version", "codex_version"):
+        definition = re.search(rf"(?ms)^      {name}:\n(.*?)(?=^      \w+:|^permissions:)", source)
+        default = re.search(r"(?m)^        default: (.+)$", definition.group(1)).group(1)
+        assert f"inputs.{name} == '{default}'" in lane
+
+
 def test_windows_mdm_is_required_except_for_explicit_version_runs():
     entries = jobs()
     lane = entries["mdm-provision-windows"]

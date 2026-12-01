@@ -1346,7 +1346,7 @@ jobs:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: MDM provisioning · Windows SYSTEM to standard user
     # Like the Mac/Linux MDM lane, exercise the checkout and the script's own agent versions.
-    if: ${{ (inputs.ug_version == '' || inputs.ug_version == 'checkout') && (inputs.claude_version == '' || inputs.claude_version == '2.1.290') && (inputs.codex_version == '' || inputs.codex_version == '0.154.0') && inputs.dependency == '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ (inputs.ug_version == '' || inputs.ug_version == 'checkout') && (inputs.claude_version == '' || inputs.claude_version == '2.1.290') && (inputs.codex_version == '' || inputs.codex_version == '0.156.0') && inputs.dependency == '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-latest
     timeout-minutes: 50
     steps:
@@ -1590,7 +1590,7 @@ jobs:
       - name: Require every integration job to pass
         env:
           RESULTS: ${{ toJSON(needs) }}
-          WINDOWS_MDM_PINNED: ${{ !((inputs.ug_version == '' || inputs.ug_version == 'checkout') && (inputs.claude_version == '' || inputs.claude_version == '2.1.290') && (inputs.codex_version == '' || inputs.codex_version == '0.154.0') && inputs.dependency == '') }}
+          WINDOWS_MDM_PINNED: ${{ !((inputs.ug_version == '' || inputs.ug_version == 'checkout') && (inputs.claude_version == '' || inputs.claude_version == '2.1.290') && (inputs.codex_version == '' || inputs.codex_version == '0.156.0') && inputs.dependency == '') }}
         run: |
           python3 - <<'PY'
           import json
