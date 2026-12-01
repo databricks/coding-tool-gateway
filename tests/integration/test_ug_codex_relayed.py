@@ -4,7 +4,7 @@ import json
 
 import pytest
 from utils.constants import CODEX_RELAYED_MODEL
-from utils.evidence import FileTask, assert_subagent_routed, fresh_id
+from utils.evidence import SubagentCalculation, assert_subagent_routed, fresh_id
 from utils.request_recorder import TuiRequestRecorder
 from utils.terminal import AgentTerminal
 
@@ -91,28 +91,24 @@ def test_ug_codex_relayed_completes_inference_through_the_relay(
 
 @pytest.mark.codex_smart_routing
 @pytest.mark.tui
-def test_ug_codex_relayed_smart_routing_routes_a_delegated_task(
+def test_ug_codex_relayed_smart_routing_routes_a_delegated_reply(
     live_session, workspace, codex_relayed_provider, codex_access_token
 ):
     """Scenario: sign in with a ChatGPT access token and launch smart-routed Codex on the
-    relay provider, then delegate a hidden-file task to one native child.
+    relay provider, then delegate a uniquely tagged calculation to one native child that
+    needs no tools.
 
-    Expected: the routed session runs inside the relay proxy's lifetime, every routing
-    request offers the relay provider's models with harness codex and selects one of them,
-    the routed child and its parent return the hidden value, inference completes with real
-    HTTP 200 responses through the loopback relay proxy, and the native TUI exits normally.
+    Expected: the routed session runs inside the relay proxy's lifetime, the routing hook
+    selects one of the relay provider's models for the child, every route selection returns
+    200 and stays within the offered catalog, the routed child and its parent reply with
+    the tagged value, inference completes with real HTTP 200 responses, the loopback relay
+    proxy forwards /v1/responses traffic, and the native TUI exits normally.
     """
     session = live_session
     _login_with_access_token(session, codex_access_token)
     session.env["ENABLE_SMART_ROUTING_V2"] = "1"
     session.env["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] = "1"
-    task = FileTask(session)
-    prompt = (
-        f'Delegate to one native child with task_name "ug_relayed_file". '
-        "Set message to exactly the assignment between BEGIN and END, preserving the newline.\n"
-        f"BEGIN\n{task.prompt}\nEND\n"
-        "Do not read the file yourself. Wait for the child and return only its file value."
-    )
+    task = SubagentCalculation("17 * 23", "391")
 
     with TuiRequestRecorder(workspace) as recorder:
         checkpoint = recorder.checkpoint()
@@ -130,7 +126,7 @@ def test_ug_codex_relayed_smart_routing_routes_a_delegated_task(
             "codex-relayed-smart-routing",
         ) as tui:
             tui.boot()
-            tui.submit(prompt)
+            tui.submit(task.prompt)
             tui.wait_for_task(task, timeout=300)
             tui.exit_normally()
 
@@ -141,11 +137,9 @@ def test_ug_codex_relayed_smart_routing_routes_a_delegated_task(
         routes = [
             request
             for request in requests
-            if request.method == "POST"
-            and request.path.endswith("/routes:select")
-            and task.filename in request.payload.get("task", {}).get("prompt", "")
+            if request.method == "POST" and request.path.endswith("/routes:select")
         ]
-        assert routes, "No real routing request for the relayed task"
+        assert routes, "No real routing request for the delegated task"
         for route in routes:
             options = route.payload["route_options"]
             assert options, route.payload

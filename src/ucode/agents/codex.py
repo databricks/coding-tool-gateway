@@ -23,7 +23,7 @@ from xml.sax.saxutils import escape
 import tomlkit
 from tomlkit.exceptions import ParseError
 
-from ucode import agents, gateway_proxy, metrics
+from ucode import agents, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
     catalog_slugs,
@@ -1885,6 +1885,10 @@ def _launch_codex_with_otel_proxy(
     exec-replacing this process; mirrors Claude's relayed launch. Each binds an
     OS-assigned port and everything is torn down when Codex exits (or fails to spawn).
     """
+    # Lazy: a top-level import would load httpx into every ucode.cli startup
+    # (tests/test_startup_imports.py).
+    from ucode import gateway_proxy
+
     proxies = [relay] if relay else []
     otel_args: list[str] = []
     try:
@@ -2119,6 +2123,10 @@ def launch(
     relay = None
     if relayed and workspace and not updating:
         _ensure_chatgpt_login(binary)
+        # Lazy: a top-level import would load httpx into every ucode.cli startup
+        # (tests/test_startup_imports.py).
+        from ucode import gateway_proxy
+
         relay = gateway_proxy.start_relay_proxy(
             workspace,
             lambda force: _launch_token(state, workspace, force_refresh=force),

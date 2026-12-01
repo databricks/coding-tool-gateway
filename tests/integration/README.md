@@ -1579,8 +1579,9 @@ The relayed smart-routing case signs in the same way, then launches the real Cod
 `ENABLE_SMART_ROUTING_V2`/`ENABLE_SMART_ROUTING_SUBAGENT_ONLY` and the relay provider. The
 routed session must run inside the relay proxy's lifetime: every routing request offers the
 relay provider's models with harness codex, each selection stays within the offered options,
-the routed child and its parent both return a hidden file's value, inference completes with
-HTTP 200, and the loopback proxy records forwarded `/v1/responses` traffic with 200s.
+the routed child and its parent both reply with a delegated calculation's tagged value
+(no tools: the lane's protected runner cannot run Codex's sandbox), inference completes
+with HTTP 200, and the loopback proxy records forwarded `/v1/responses` traffic with 200s.
 
 This deliberately covers only token login, relay inference, and relayed routing. File-tool
 execution beyond the delegated task, desktop configure/revert, desktop inference,
