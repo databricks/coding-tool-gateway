@@ -1,5 +1,10 @@
 # Test suites and user journeys
 
+Cowork native stream display prototype has component coverage for two independent children,
+permission-review guards, denied calls, failed selections, preserved prompts and spawn
+permissions. The macOS probe additionally requires visible model and rationale matching
+every classifier decision; live results are recorded separately.
+
 `test_cowork_routing.py` covers the real Cowork hook/generator with controlled external
 auth and HTTP transport: offered-model selection, preserved assignments, immediate off,
 specialized/resumed/encrypted-task exclusions, UTF-8 assignments through Windows stdin,

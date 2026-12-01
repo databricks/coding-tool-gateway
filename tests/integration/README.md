@@ -1,5 +1,10 @@
 # Integration tests
 
+Cowork native stream display prototype has component coverage for two independent children,
+permission-review guards, denied calls, failed selections, preserved prompts and spawn
+permissions. The macOS probe additionally requires visible model and rationale matching
+every classifier decision; live results are recorded separately.
+
 The Windows Cowork hosted-model lane also runs `test-task.ps1 -Capability routing`
 and its `-RoutingDisabled` control, with Sonnet 4.6 selected through the native picker
 as the parent for both tasks. The picker scrolls offscreen model options into view

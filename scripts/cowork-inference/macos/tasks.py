@@ -369,6 +369,8 @@ def run_task(desktop, task, report):
         desktop.save("response-ui.json", desktop.ui("snapshot"))
         if task["capability"] == "routing" and task["routingEnabled"]:
             capture_routing_activity(desktop, result)
+            assert_routing_display(desktop, result)
+            report["routingDisplayVerified"] = True
         return
     raise RuntimeError("No completed native task with successful tool evidence within 300 seconds")
 
@@ -473,3 +475,29 @@ def capture_routing_activity(desktop, result):
             )
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             desktop.save(f"agent-detail-{index}-error.txt", str(exc))
+
+
+def assert_routing_display(desktop, result):
+    snapshots = [
+        desktop.EVIDENCE / "response-ui.json",
+        desktop.EVIDENCE / "agent-activity-ui.json",
+        *desktop.EVIDENCE.glob("agent*-ui.json"),
+    ]
+    fields = [
+        field
+        for path in snapshots
+        if path.exists()
+        for row in json.loads(path.read_text())
+        for field in row[1:5]
+    ]
+    for decision in result["routingDecisions"]:
+        model = decision["selected_model"]
+        reason = " ".join((decision.get("rationale") or "No reason returned by router.").split())[
+            :1200
+        ]
+        if not any(
+            "Smart Router" in field and model in field and reason in field for field in fields
+        ):
+            raise RuntimeError(
+                f"Native activity did not display selected model and routing reason for {decision['tool_use_id']}"
+            )

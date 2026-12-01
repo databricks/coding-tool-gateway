@@ -103,12 +103,12 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
         encoding="utf-8",
     )
     config_io.atomic_write_json(
-        plugin_root / "hooks/cowork-display.json", {"logDirectory": str(session_log.LOG_DIR)}
+        plugin_root / "hooks/cowork-display.json", {"routeCommand": hook_argv(config["workspace"])}
     )
     command = subprocess_cross_os.bash_command(hook_argv(config["workspace"]))
     command += f' --config "${{CLAUDE_PLUGIN_ROOT}}/{CONFIG_FILENAME}"'
     groups = (hooks or {}).setdefault("hooks", {})
-    for event in ("SessionStart", "PreToolUse"):
+    for event in ("SessionStart",):
         group: dict[str, Any] = {
             "hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECONDS}]
         }
@@ -207,9 +207,9 @@ def hook_output(payload: object, config: dict) -> dict:
     if not isinstance(payload, dict) or not _enabled(config):
         return {}
     event = payload.get("hook_event_name")
-    if event not in {"SessionStart", "PreToolUse"}:
+    if event not in {"SessionStart", "PreToolUse", "NativeRoute"}:
         return {}
-    if event == "PreToolUse" and not _eligible_spawn(payload, config):
+    if event != "SessionStart" and not _eligible_spawn(payload, config):
         return {}
     if config["use_pat"]:
         ensure_pat_bearer(config["profile"])
@@ -275,6 +275,8 @@ def hook_output(payload: object, config: dict) -> dict:
         route.routed_model,
         routing_ms=round((time.monotonic() - started) * 1000),
     )
+    if event == "NativeRoute":
+        return {"model": route.routed_model, "rationale": route.decision.rationale}
     updated = {key: value for key, value in route.tool_input.items() if key != "model"}
     updated["subagent_type"] = (
         f"{PLUGIN_NAME}:{claude_routing.routed_agent_slug(route.routed_model)}"
