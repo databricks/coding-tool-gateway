@@ -1092,8 +1092,9 @@ agents; component checks cover both single-agent and selected-agent configure pa
 
 Model-source component tests cover verified Desktop-safe v2 aliases for GPT, OSS, and custom
 services across fixed inventories, static allowlists, schemas, and providers on simulated
-macOS, Windows, and Linux. Static lists use only advertised aliases and cannot gain models
-outside the allowlist. Older backends retain the hosted non-Claude filter. Tests preserve
+macOS, Windows, and Linux. Canonical, legacy, and v2 catalog inputs produce the same locally encoded IDs without
+negotiation. Static lists cannot gain models outside the allowlist. The backend decoder must
+be deployed before the updated client. Tests preserve
 ordering, duplicates, labels, input lists, and disabled live discovery. Shared decoder tests
 pin the backend's wire format and reject invalid payloads/checksums. These checks do not
 establish native inference or prove which model backs a service.
@@ -1103,7 +1104,7 @@ It recognizes the provider's dotted numeric versions, such as `glm-5.3-flash`, w
 different versions and variants.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
-routing IDs and order/duplicates, and readable fallback labels for missing/empty names
+decoded model identity and order/duplicates, and readable fallback labels for missing/empty names
 or display names that echo the routing ID.
 Cases include Anthropic release IDs, Bedrock regional/global IDs, Mantle-style IDs,
 and Databricks/UC names. Distinct IDs with colliding labels show full IDs, including

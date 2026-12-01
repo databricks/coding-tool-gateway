@@ -78,15 +78,24 @@ def desktop_alias(model):
     return f"anthropic-aigw-v2-{checksum}-{payload}"
 
 
+@pytest.mark.parametrize("wire_format", ["canonical", "legacy", "v2"])
 @pytest.mark.parametrize("source", ["discovery", "static", "schema", "provider"])
-def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, source):
+def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, source, wire_format):
     models = ["system.ai.gpt-5", "system.ai.glm-5-2", "gpt_catalog.models.claude-sonnet-1"]
     aliases = [desktop_alias(model) for model in models]
+    wire_ids = {
+        "canonical": models,
+        "legacy": [
+            f"anthropic-aigw-{hashlib.sha256(model.encode()).hexdigest()[:8]}-{model}"
+            for model in models
+        ],
+        "v2": aliases,
+    }[wire_format]
     calls = []
 
     def catalog(workspace, token, **kwargs):
         calls.append(kwargs)
-        return AnthropicModelCatalog(aliases, dict(zip(aliases, models, strict=True)))
+        return AnthropicModelCatalog(wire_ids, dict(zip(wire_ids, models, strict=True)))
 
     monkeypatch.setattr(desktop_setup, "list_anthropic_model_catalog", catalog)
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
@@ -103,7 +112,7 @@ def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, so
     expected = aliases[:2] if source == "static" else aliases
     assert [model["name"] for model in profile["inferenceModels"]] == expected
     assert profile["modelDiscoveryEnabled"] is False
-    assert all(call["alias_version"] == "2" for call in calls)
+    assert all("alias_version" not in call for call in calls)
     if source == "schema":
         assert (
             profile["inferenceCustomHeaders"][MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.models"
@@ -113,6 +122,29 @@ def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, so
             profile["inferenceCustomHeaders"][MODEL_PROVIDER_SERVICE_HEADER]
             == "main.models.provider"
         )
+
+
+@pytest.mark.parametrize("wire_format", ["legacy", "v2"])
+def test_encoded_catalog_ids_are_not_used_as_display_labels(desktop, monkeypatch, wire_format):
+    entity = "system.ai.gpt-5"
+    wire_id = (
+        "anthropic-aigw-3a82a4ec-system.ai.gpt-5"
+        if wire_format == "legacy"
+        else desktop_alias(entity)
+    )
+    monkeypatch.setattr(
+        desktop_setup,
+        "list_anthropic_model_catalog",
+        lambda *args, **kwargs: AnthropicModelCatalog([wire_id], {wire_id: wire_id}),
+    )
+
+    desktop_setup.configure_claude_desktop(
+        {"workspace": "https://workspace.example", "profile": "chosen-profile"}
+    )
+
+    assert configured_profile(desktop)["inferenceModels"] == [
+        {"name": desktop_alias(entity), "labelOverride": "GPT 5"}
+    ]
 
 
 def test_configure_uses_claude_catalog_and_absolute_helper(desktop, tmp_path, capsys):
@@ -125,7 +157,10 @@ def test_configure_uses_claude_catalog_and_absolute_helper(desktop, tmp_path, ca
     ]
     profile = configured_profile(desktop)
     assert profile["inferenceModels"] == [
-        {"name": "system.ai.claude-haiku-4-5", "labelOverride": "Claude Haiku 4.5"},
+        {"name": desktop_alias("system.ai.claude-haiku-4-5"), "labelOverride": "Claude Haiku 4.5"},
+        {"name": desktop_alias("system.ai.oss-model"), "labelOverride": "Oss Model"},
+        {"name": desktop_alias("system.ai.gpt-5-6-luna"), "labelOverride": "GPT 5.6 Luna"},
+        {"name": desktop_alias("system.ai.gpt-5-6-sol"), "labelOverride": "GPT 5.6 Sol"},
     ]
     assert profile["inferenceGatewayBaseUrl"] == "https://workspace.example/ai-gateway/anthropic"
     assert profile["inferenceCredentialHelper"] == str(tmp_path / "venv with spaces" / "python")
@@ -379,7 +414,7 @@ def test_reconfigure_repairs_otel_helper_execute_permission(desktop):
 
 
 @pytest.mark.parametrize("source", ["discovery", "static"])
-def test_configure_filters_hosted_non_claude_models_and_preserves_custom_ids(
+def test_configure_encodes_all_models_and_preserves_order_and_duplicates(
     desktop, monkeypatch, source
 ):
     model_ids = [
@@ -407,13 +442,20 @@ def test_configure_filters_hosted_non_claude_models_and_preserves_custom_ids(
 
     desktop_setup.configure_claude_desktop(state)
 
-    assert [model["name"] for model in configured_profile(desktop)["inferenceModels"]] == [
+    entities = [
         "system.ai.claude-opus-5",
         "main.models.claude_haiku",
-        "anthropic-aigw-42886d28-main.models.custom",
+        "main.models.custom",
+        "system.ai.gpt-5-6-luna",
+        "system.ai.glm-5-3",
+        "system.ai.kimi-k3-1-pro",
+        "system.ai.gemini-4-argon",
         "main.models.claude-gpt-route",
         "main.models.claudecode",
         "main.models.claude_haiku",
+    ]
+    assert [model["name"] for model in configured_profile(desktop)["inferenceModels"]] == [
+        desktop_alias(entity) for entity in entities
     ]
     assert model_ids == original_ids
 
@@ -439,17 +481,16 @@ def test_custom_service_labels_use_entity_names(desktop, monkeypatch, source):
     desktop_setup.configure_claude_desktop(state)
 
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": model, "labelOverride": entity} for model, entity in services.items()
+        {"name": desktop_alias(entity), "labelOverride": entity} for entity in services.values()
     ]
 
 
-def test_static_custom_models_use_only_advertised_gateway_aliases(desktop, monkeypatch):
+def test_static_custom_models_encode_only_the_configured_allowlist(desktop, monkeypatch):
     models = ["main.models.custom", "main.models.other", "main.models.claude_haiku"]
     alias = "anthropic-aigw-42886d28-main.models.custom"
     calls = []
 
-    def catalog(workspace, token, *, provider=None, parent_schema=None, alias_version=None):
-        assert alias_version == "2"
+    def catalog(workspace, token, *, provider=None, parent_schema=None):
         calls.append((provider, parent_schema))
         if parent_schema == "main.models":
             return AnthropicModelCatalog(
@@ -466,15 +507,18 @@ def test_static_custom_models_use_only_advertised_gateway_aliases(desktop, monke
     desktop_setup.configure_claude_desktop(state)
 
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": alias, "labelOverride": "main.models.custom"},
-        {"name": "main.models.other", "labelOverride": "main.models.other"},
-        {"name": "main.models.claude_haiku", "labelOverride": "main.models.claude_haiku"},
+        {"name": desktop_alias("main.models.custom"), "labelOverride": "main.models.custom"},
+        {"name": desktop_alias("main.models.other"), "labelOverride": "main.models.other"},
+        {
+            "name": desktop_alias("main.models.claude_haiku"),
+            "labelOverride": "main.models.claude_haiku",
+        },
     ]
-    assert calls == [(None, None), (None, "main.models")]
+    assert calls == [(None, None)]
     assert state["claude_static_models"] == models
 
 
-def test_static_custom_models_keep_original_when_alias_unavailable(desktop, monkeypatch):
+def test_static_custom_models_encode_when_gateway_alias_unavailable(desktop, monkeypatch):
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
     desktop_setup.configure_claude_desktop(state)
     monkeypatch.setattr(
@@ -488,23 +532,18 @@ def test_static_custom_models_keep_original_when_alias_unavailable(desktop, monk
     )
 
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": "main.models.custom", "labelOverride": "main.models.custom"}
+        {"name": desktop_alias("main.models.custom"), "labelOverride": "main.models.custom"}
     ]
 
 
 @pytest.mark.parametrize("source", ["discovery", "static"])
 @pytest.mark.parametrize("existing", [False, True])
-def test_only_non_claude_hosted_models_preserve_desktop(
-    desktop, monkeypatch, capsys, source, existing
-):
+def test_non_claude_hosted_models_configure_desktop(desktop, monkeypatch, source, existing):
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
     if existing:
         desktop_setup.configure_claude_desktop(state)
-    before = {path.name: path.read_bytes() for path in desktop.iterdir()}
-    model_ids = [
-        "anthropic-aigw-2b40afe0-system.ai.gpt-5-6-luna",
-        "system.ai.glm-5-3",
-    ]
+    entities = ["system.ai.gpt-5-6-luna", "system.ai.glm-5-3"]
+    model_ids = ["anthropic-aigw-2b40afe0-system.ai.gpt-5-6-luna", entities[1]]
     if source == "static":
         state["claude_static_models"] = model_ids
     else:
@@ -513,14 +552,14 @@ def test_only_non_claude_hosted_models_preserve_desktop(
             "list_anthropic_model_catalog",
             lambda *args, **kwargs: AnthropicModelCatalog(model_ids, {}),
         )
-    capsys.readouterr()
 
     desktop_setup.configure_claude_desktop(state)
 
-    assert {path.name: path.read_bytes() for path in desktop.iterdir()} == before
-    output = " ".join(capsys.readouterr().out.split())
-    assert "No Claude models are available for Claude Desktop" in output
-    assert "gateway profile configured" not in output
+    profile = configured_profile(desktop)
+    assert [model["name"] for model in profile["inferenceModels"]] == [
+        desktop_alias(entity) for entity in entities
+    ]
+    assert profile["modelDiscoveryEnabled"] is False
 
 
 def test_reconfigure_refreshes_existing_profile_without_deletion(desktop, capsys, tmp_path):
@@ -553,7 +592,7 @@ def test_reconfigure_refreshes_existing_profile_without_deletion(desktop, capsys
     assert json.loads(metadata_path.read_text()) == original_metadata
     assert refreshed["inferenceModels"] == [
         {
-            "name": "main.models.claude-sonnet-5-desktop",
+            "name": desktop_alias("main.models.claude-sonnet-5-desktop"),
             "labelOverride": "main.models.claude-sonnet-5-desktop",
         }
     ]
@@ -630,18 +669,16 @@ def test_managed_static_catalog_keeps_models_missing_from_discovery(desktop, mon
         (
             "https://workspace.example",
             "component-token",
-            {"provider": None, "parent_schema": None, "alias_version": "2"},
-        ),
-        (
-            "https://workspace.example",
-            "component-token",
-            {"parent_schema": "main.models", "alias_version": "2"},
+            {"provider": None, "parent_schema": None},
         ),
     ]
     profile = configured_profile(desktop)
     assert profile["inferenceModels"] == [
-        {"name": haiku, "labelOverride": haiku},
-        {"name": "main.models.gpt-5-6-sol", "labelOverride": "main.models.gpt-5-6-sol"},
+        {"name": desktop_alias(haiku), "labelOverride": haiku},
+        {
+            "name": desktop_alias("main.models.gpt-5-6-sol"),
+            "labelOverride": "main.models.gpt-5-6-sol",
+        },
     ]
     assert profile["inferenceCustomHeaders"]["X-Admin"] == "configured"
 
@@ -665,7 +702,7 @@ def test_managed_static_catalog_keeps_ids_when_label_discovery_fails(desktop, mo
     )
 
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": haiku, "labelOverride": haiku}
+        {"name": desktop_alias(haiku), "labelOverride": haiku}
     ]
 
 
@@ -688,10 +725,11 @@ def test_configure_refreshes_model_labels_from_discovery(desktop, monkeypatch):
     desktop_setup.configure_claude_desktop(state)
 
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": sonnet, "labelOverride": "Claude Sonnet 5"},
-        {"name": opus, "labelOverride": "Claude Opus 5"},
-        {"name": haiku, "labelOverride": "Claude Haiku 4.5"},
-        {"name": sonnet, "labelOverride": "Claude Sonnet 5"},
+        {"name": desktop_alias(sonnet), "labelOverride": "Claude Sonnet 5"},
+        {"name": desktop_alias(gpt), "labelOverride": "GPT"},
+        {"name": desktop_alias(opus), "labelOverride": "Claude Opus 5"},
+        {"name": desktop_alias(haiku), "labelOverride": "Claude Haiku 4.5"},
+        {"name": desktop_alias(sonnet), "labelOverride": "Claude Sonnet 5"},
     ]
     assert model_ids == original_ids
     assert display_names == original_names
@@ -700,20 +738,22 @@ def test_configure_refreshes_model_labels_from_discovery(desktop, monkeypatch):
     display_names[opus] = "Claude Opus 5"
     desktop_setup.configure_claude_desktop(state)
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": sonnet, "labelOverride": "Sonnet — Updated label"},
-        {"name": opus, "labelOverride": "Claude Opus 5"},
-        {"name": haiku, "labelOverride": "Claude Haiku 4.5"},
-        {"name": sonnet, "labelOverride": "Sonnet — Updated label"},
+        {"name": desktop_alias(sonnet), "labelOverride": "Sonnet — Updated label"},
+        {"name": desktop_alias(gpt), "labelOverride": "GPT"},
+        {"name": desktop_alias(opus), "labelOverride": "Claude Opus 5"},
+        {"name": desktop_alias(haiku), "labelOverride": "Claude Haiku 4.5"},
+        {"name": desktop_alias(sonnet), "labelOverride": "Sonnet — Updated label"},
     ]
 
     del display_names[sonnet]
     display_names[opus] = ""
     desktop_setup.configure_claude_desktop(state)
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": sonnet, "labelOverride": "Claude Sonnet 5"},
-        {"name": opus, "labelOverride": "Claude Opus 5"},
-        {"name": haiku, "labelOverride": "Claude Haiku 4.5"},
-        {"name": sonnet, "labelOverride": "Claude Sonnet 5"},
+        {"name": desktop_alias(sonnet), "labelOverride": "Claude Sonnet 5"},
+        {"name": desktop_alias(gpt), "labelOverride": "GPT"},
+        {"name": desktop_alias(opus), "labelOverride": "Claude Opus 5"},
+        {"name": desktop_alias(haiku), "labelOverride": "Claude Haiku 4.5"},
+        {"name": desktop_alias(sonnet), "labelOverride": "Claude Sonnet 5"},
     ]
     assert model_ids == original_ids
 
@@ -754,7 +794,7 @@ def test_provider_models_get_readable_labels_when_discovery_names_are_missing_or
     )
 
     profile = configured_profile(desktop)
-    assert profile["inferenceModels"] == [{"name": model_id, "labelOverride": label}]
+    assert profile["inferenceModels"] == [{"name": desktop_alias(model_id), "labelOverride": label}]
     assert (
         profile["inferenceCustomHeaders"][MODEL_PROVIDER_SERVICE_HEADER] == "main.models.provider"
     )
@@ -782,10 +822,10 @@ def test_model_label_collisions_keep_distinct_routes_visible(desktop, monkeypatc
     )
 
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": us, "labelOverride": us},
-        {"name": haiku, "labelOverride": "Claude Haiku 4.5"},
-        {"name": eu, "labelOverride": eu},
-        {"name": us, "labelOverride": us},
+        {"name": desktop_alias(us), "labelOverride": us},
+        {"name": desktop_alias(haiku), "labelOverride": "Claude Haiku 4.5"},
+        {"name": desktop_alias(eu), "labelOverride": eu},
+        {"name": desktop_alias(us), "labelOverride": us},
     ]
 
 
@@ -816,7 +856,7 @@ def test_discovery_and_native_headers_use_same_source(desktop, monkeypatch, pare
         (
             "https://workspace.example",
             "component-token",
-            {"provider": expected_provider, "parent_schema": parent, "alias_version": "2"},
+            {"provider": expected_provider, "parent_schema": parent},
         )
     ]
     headers = configured_profile(desktop)["inferenceCustomHeaders"]
@@ -827,12 +867,12 @@ def test_discovery_and_native_headers_use_same_source(desktop, monkeypatch, pare
         assert headers[MODEL_PROVIDER_SERVICE_HEADER] == expected_provider
     assert configured_profile(desktop)["inferenceModels"] == [
         {
-            "name": "us.anthropic.claude-sonnet-4-5-v1:0",
+            "name": desktop_alias("us.anthropic.claude-sonnet-4-5-v1:0"),
             "labelOverride": "us.anthropic.claude-sonnet-4-5-v1:0"
             if parent
             else "Claude Sonnet 4.5",
         },
-        {"name": "provider-model", "labelOverride": "Provider Model"},
+        {"name": desktop_alias("provider-model"), "labelOverride": "Provider Model"},
     ]
 
 
@@ -1127,7 +1167,10 @@ def test_reconfigure_recreates_deleted_profile_with_fixed_id(desktop, capsys):
 
     assert json.loads(metadata_path.read_text()) == original_metadata
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": "system.ai.claude-haiku-4-5", "labelOverride": "Claude Haiku 4.5"},
+        {"name": desktop_alias("system.ai.claude-haiku-4-5"), "labelOverride": "Claude Haiku 4.5"},
+        {"name": desktop_alias("system.ai.oss-model"), "labelOverride": "Oss Model"},
+        {"name": desktop_alias("system.ai.gpt-5-6-luna"), "labelOverride": "GPT 5.6 Luna"},
+        {"name": desktop_alias("system.ai.gpt-5-6-sol"), "labelOverride": "GPT 5.6 Sol"},
     ]
     assert {path.name for path in desktop.glob("*.json")} == {
         "_meta.json",
@@ -1210,7 +1253,13 @@ def test_windows_configure_claude_desktop(desktop, installation, monkeypatch, ca
         profile = configured_profile(desktop)
         assert profile["inferenceProvider"] == "gateway"
         assert profile["inferenceModels"] == [
-            {"name": "system.ai.claude-haiku-4-5", "labelOverride": "Claude Haiku 4.5"},
+            {
+                "name": desktop_alias("system.ai.claude-haiku-4-5"),
+                "labelOverride": "Claude Haiku 4.5",
+            },
+            {"name": desktop_alias("system.ai.oss-model"), "labelOverride": "Oss Model"},
+            {"name": desktop_alias("system.ai.gpt-5-6-luna"), "labelOverride": "GPT 5.6 Luna"},
+            {"name": desktop_alias("system.ai.gpt-5-6-sol"), "labelOverride": "GPT 5.6 Sol"},
         ]
         return
     output = " ".join(capsys.readouterr().out.split())

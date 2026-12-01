@@ -25,6 +25,18 @@ def claude_discovery_model_id(model_id: str) -> str:
     return f"anthropic-aigw-{checksum}-{model_id}"
 
 
+def claude_desktop_model_id(model_id: str) -> str:
+    """Expected Desktop wire ID for canonical or legacy gateway catalog entries."""
+    if match := _CLAUDE_GATEWAY_ALIAS.fullmatch(model_id):
+        original = match.group("model")
+        assert claude_discovery_model_id(original) == model_id, model_id
+        model_id = original
+    raw = model_id.encode("utf-8")
+    checksum = "".join(f"{byte:03d}" for byte in hashlib.sha256(raw).digest()[:4])
+    payload = "".join(f"{byte:03d}" for byte in raw)
+    return f"anthropic-aigw-v2-{checksum}-{payload}"
+
+
 def claude_model_in_picker(screen: str, model_id: str, display_name: str | None) -> bool:
     """Return whether a Claude model appears in a numbered picker row.
 

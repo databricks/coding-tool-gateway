@@ -17,6 +17,7 @@ from tests.integration.utils.evidence import (
     assert_no_session_registry_left,
     fresh_id,
 )
+from tests.integration.utils.model_discovery import claude_desktop_model_id
 from ucode.config_io import parse_dotenv
 
 from .base import BaseCujTest
@@ -266,9 +267,12 @@ class TestCuj2Configuration(_Cuj2Base):
             f"model-provider-services/{claude_mps}"
         ).config.targets
         assert sorted(model["name"] for model in desktop_models) == sorted(
-            target.model for target in claude_targets
+            claude_desktop_model_id(target.model) for target in claude_targets
         ), desktop_models
-        assert {"name": claude_model, "labelOverride": "Claude Haiku 5.5"} in desktop_models
+        assert {
+            "name": claude_desktop_model_id(claude_model),
+            "labelOverride": "Claude Haiku 5.5",
+        } in desktop_models
         assert_claude_desktop_profile(
             session,
             config_library,

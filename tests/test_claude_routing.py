@@ -28,6 +28,20 @@ def test_claude_discovery_model_id(model, expected):
     assert routing.claude_discovery_model_id(model) == expected
 
 
+def test_desktop_model_id_matches_backend_wire_format():
+    assert routing.claude_desktop_model_id("system.ai.gpt-5") == (
+        "anthropic-aigw-v2-058130164236-115121115116101109046097105046103112116045053"
+    )
+
+
+@pytest.mark.parametrize("model", ["system.ai.gpt-5", "gpt_catalog.模型.claude[1m]"])
+def test_desktop_model_id_encodes_canonical_legacy_and_v2_ids_once(model):
+    alias = routing.claude_desktop_model_id(model)
+    assert routing.claude_desktop_model_id(routing.claude_discovery_model_id(model)) == alias
+    assert routing.claude_desktop_model_id(alias) == alias
+    assert routing.unwrap_anthropic_gateway_model(alias) == model
+
+
 @pytest.mark.parametrize("gateway_hash", ["c442a48", "bf79c578", "BF79C578"])
 def test_gateway_model_unwrap_preserves_model_and_context_hint(gateway_hash):
     model = "system.ai.gpt-6-1-sol[1m]"

@@ -10,6 +10,7 @@ import tomllib
 import pytest
 
 from tests.integration.utils.evidence import FileTask, fresh_id
+from tests.integration.utils.model_discovery import claude_desktop_model_id
 from tests.integration.utils.sql import query_count, resolve_trace_table, resolve_warehouse_id
 from tests.integration.utils.terminal import AgentTerminal
 
@@ -417,9 +418,11 @@ class TestCujManagedConfiguration(BaseCujTest):
             config_library,
             workspace.url,
             models=[
-                {"name": option["model"], "labelOverride": option["label"]}
+                {
+                    "name": claude_desktop_model_id(option["model"].removesuffix("[1m]")),
+                    "labelOverride": option["label"],
+                }
                 for option in CLAUDE_PICKER_OPTIONS
-                if option["model"] in CLAUDE_FAMILY_MODELS
             ],
             custom_headers={
                 "x-databricks-use-coding-agent-mode": "true",

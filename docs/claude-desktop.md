@@ -351,13 +351,15 @@ in Cowork scope; Claude Code's existing configuration is unchanged.
 
 UG uses an admin's static model list when supplied. Otherwise it obtains the
 Anthropic-compatible gateway catalog, scoped to the same provider service or
-Unity Catalog location when applicable. Desktop omits non-Claude Databricks-hosted models
-in `system.ai`, including their gateway aliases, so GPT/Gemini/Kimi/GLM entries do not
-trigger Desktop's rejected-model configuration warnings. Custom-service discovery IDs
-pass through unchanged. Static lists use Claude Code's
-`anthropic-aigw-<hash>-<id>` format when the gateway advertises that alias for the
-service's schema; otherwise UG retains the original ID. UG preserves model order
-and leaves custom-service name acceptance to Desktop. Claude Code retains its full model list.
+Unity Catalog location when applicable. UG encodes every selected model locally as
+`anthropic-aigw-v2-<numeric checksum>-<numeric UTF-8 payload>`. This hides vendor names
+throughout the ID, including custom catalog/schema names. Canonical and legacy discovery
+IDs produce the same Desktop-safe ID. Static allowlists preserve their selected models,
+order and duplicates. Backend discovery and Claude Code's model list stay unchanged.
+
+Deploy the backend's dual-format decoder before upgrading UG and reconfiguring Desktop.
+The existing coding-agent alias gate accepts both old and new IDs. No additional header or
+advertisement flag is required. Keep decoding enabled for existing profiles.
 
 Interactive custom-location selections and later configure runs reuse Claude Code's saved
 model location. An explicit location, provider service, or managed static model list takes
@@ -539,13 +541,10 @@ orchestration; they do not prove GUI inference on every app version.
 - UG does not configure Desktop's default-model selection.
   Inheriting a particular Claude Code default needs further native evidence; UG
   does not guess a field or claim that list order selects the default.
-- Inspected Desktop code rejects model IDs containing other vendors' model names,
-  including `glm` and `kimi`, before inference. Gateway protocol compatibility does
-  not remove this client restriction. UG passes discovery IDs through unchanged,
-  including OSS aliases, and lets Desktop accept or reject them. Static admin lists
-  use the same `anthropic-aigw-<hash>-<id>` alias as Claude Code discovery when the
-  gateway advertises that alias for the service's schema; otherwise the original ID
-  is retained. Underlying services are not renamed.
+- Desktop rejects model IDs containing other vendors' names before inference. UG's v2 IDs
+  encode the entire original name while labels stay readable. Underlying services keep their
+  names. Native OSS acceptance remains a rollout gate until the decoder reaches a workspace
+  with working OSS routes.
 - Custom OAuth/PAT profiles, Desktop Smart Routing, and native HTTP/OAuth connectors that
   bypass UG's MCP proxy are not implemented here. Native OTEL settings are generated, but native export and
   ingestion remain unverified; session auth limits are described above.
