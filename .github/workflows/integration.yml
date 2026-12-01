@@ -66,6 +66,8 @@ jobs:
           fail-on-cache-miss: true
       - name: Install and verify signed Desktop
         run: bash scripts/cowork-inference/macos/install-desktop.sh
+      - name: Inspect native display interfaces without modifying Desktop
+        run: python scripts/cowork-inference/macos/inspect-display-protocol.py
       - name: Restore trusted pinned CLI
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:

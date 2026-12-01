@@ -356,7 +356,7 @@ def run_task(desktop, task, report):
         )
         desktop.save("response-ui.json", desktop.ui("snapshot"))
         if task["capability"] == "routing" and task["routingEnabled"]:
-            capture_routing_activity(desktop)
+            capture_routing_activity(desktop, result)
         return
     raise RuntimeError("No completed native task with successful tool evidence within 300 seconds")
 
@@ -410,31 +410,33 @@ def capture_desktop_logs(desktop, started):
         desktop.save(f"desktop-log-{name}", data.decode("utf-8", errors="replace"))
 
 
-def capture_routing_activity(desktop):
+def capture_routing_activity(desktop, result):
     snapshot = desktop.ui("snapshot")
     groups = [
         row[1]
         for row in json.loads(snapshot)
         if row[0] == "AXButton" and row[1].startswith("Ran ") and "agent" in row[1]
     ]
-    if not groups:
-        raise RuntimeError("No native completed agent activity group")
-    desktop.ui("click", groups[0])
-    snapshot = desktop.ui("snapshot")
+    if groups:
+        desktop.ui("click", groups[0])
+        snapshot = desktop.ui("snapshot")
     desktop.save("agent-activity-ui.json", snapshot)
-    process.run(
-        ["/usr/sbin/screencapture", "-x", str(desktop.EVIDENCE / "agent-activity.png")], timeout=15
-    )
-    labels = [
-        row[1] or row[2]
-        for row in json.loads(snapshot)
-        if row[0] == "AXButton"
-        and any(term in " ".join(row[1:5]).lower() for term in ("read", "smart router", "agent"))
-    ]
-    for index, label in enumerate(dict.fromkeys(labels)):
+    labels = []
+    for line in Path(result["transcript"]).read_text().splitlines():
+        row = json.loads(line)
+        for block in (row.get("message") or {}).get("content") or []:
+            if isinstance(block, dict) and block.get("name") in ("Agent", "Task"):
+                label = (block.get("input") or {}).get("description")
+                if isinstance(label, str):
+                    labels.append(label)
+    labels = list(dict.fromkeys(labels))
+    if not labels:
+        raise RuntimeError("No native agent activity labels in completed transcript")
+    for index, label in enumerate(labels):
         try:
             desktop.ui("click", label, wait_until_enabled=False)
             desktop.save(f"agent-detail-{index}-ui.json", desktop.ui("snapshot"))
+            process.run(["/usr/bin/caffeinate", "-u", "-t", "2"], timeout=5)
             process.run(
                 [
                     "/usr/sbin/screencapture",
