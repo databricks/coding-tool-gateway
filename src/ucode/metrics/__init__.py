@@ -46,6 +46,7 @@ HTTP_REQUEST_DURATION_MS = "http_request_duration_ms"
 HTTP_RETRY_COUNT = "http_retry_count"
 UG_USAGE_DURATION_MS = "ug_usage_duration_ms"
 ROUTING_DECISION_DURATION_MS = "routing_decision_duration_ms"
+ROUTE_VALIDATION_DURATION_MS = "route_validation_duration_ms"
 PROXY_REQUEST_OPERATION = "proxy_request"
 PROXY_REQUEST_DURATION_MS = f"{PROXY_REQUEST_OPERATION}_duration_ms"
 PROXY_UPSTREAM_HEADERS_DURATION_MS = "proxy_upstream_headers_duration_ms"
@@ -70,6 +71,7 @@ DURATION_METRICS = frozenset(
         AGENT_CONFIGURATION_DURATION_MS,
         SKILLS_REFRESH_DURATION_MS,
         ROUTING_DECISION_DURATION_MS,
+        ROUTE_VALIDATION_DURATION_MS,
         UG_USAGE_DURATION_MS,
         HTTP_REQUEST_DURATION_MS,
         PROXY_UPSTREAM_HEADERS_DURATION_MS,
@@ -178,6 +180,9 @@ class Recorder:
         self.worker_lock = threading.Lock()
         self.stop = threading.Event()
         self.wake = threading.Event()
+        self.test_idle = (
+            threading.Event() if os.environ.get("UG_TEST_METRICS_DIAGNOSTICS") else None
+        )
         self.thread: threading.Thread | None = None
         self.reporter = None
         self.unsent = b""
@@ -351,8 +356,17 @@ class Recorder:
                         with self.lock:
                             self._handoff_locked()
                 if not self.stop.is_set():
+                    if (
+                        self.test_idle is not None
+                        and self.reporter is not None
+                        and not self.unsent
+                        and not self.wake.is_set()
+                    ):
+                        self.test_idle.set()
                     # Retry backpressure only in the daemon, never on a command thread.
                     self.wake.wait(1 if self.unsent else None)
+                    if self.test_idle is not None:
+                        self.test_idle.clear()
         finally:
             with self.lock:
                 if self.reporter is not None:
@@ -680,6 +694,7 @@ def api_operation(url: str) -> str:
         ("coding-agent-config", "coding_agent_config_fetch"),
         ("budget", "budget_spend_statuses"),
         ("routes:select", "routes_select"),
+        ("routes:validate", "routes_validate"),
         ("model-provider-services", "model_provider_services_list"),
         ("model-services", "model_services_list"),
         ("/messages", "messages"),

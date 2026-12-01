@@ -16,7 +16,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from .harness import process_group_options, stop_process
+from .harness import WindowsJob, process_group_options, stop_process
 
 FIRST_LAUNCH_TIMEOUT_S = 90
 STEP_TIMEOUT_S = 60
@@ -119,6 +119,7 @@ class VSCode:
         self.states: list[str] = []
         self.started = time.monotonic()
         self.copilot_session_ready = False
+        self.job: WindowsJob | None = None
 
     def __enter__(self):
         from playwright.sync_api import sync_playwright
@@ -135,7 +136,10 @@ class VSCode:
             app = session.which("code").resolve().parent.parent / (
                 "Code.exe" if os.name == "nt" else "code"
             )
-            self.code = subprocess.Popen(
+            if os.name == "nt":
+                self.job = WindowsJob()
+            start = self.job.popen if self.job else subprocess.Popen
+            self.code = start(
                 [
                     str(app),
                     "--no-sandbox",
@@ -204,6 +208,8 @@ class VSCode:
         for name in ("code", "display"):
             if proc := getattr(self, name, None):
                 stop_process(proc)
+        if job := getattr(self, "job", None):
+            job.close()
         if log := getattr(self, "log", None):
             log.close()
 
@@ -444,6 +450,8 @@ class VSCode:
                 STEP_TIMEOUT_S,
                 "the Copilot Chat notice to close",
             )
+        elif state == "dropdown blocking editor":
+            self._act("model picker: dismiss dropdown", lambda: page.keyboard.press("Escape"))
         elif state == "language models editor":
             self._wait(
                 self._close_models_editor(), STEP_TIMEOUT_S, "the Language Models editor to close"
@@ -487,29 +495,27 @@ class VSCode:
             raise UnknownScreen(f"Unknown screen while picking {label}: {screen}")
 
     def _close_models_editor(self):
-        """A check that is true once no Language Models editor is open, clicking Close on each.
-
-        "Add Models..." and ug's "Turn On Copilot Chat" each open one, so another can be there,
-        or open, right after one closes."""
+        """Close the current editor once and wait for it or an intervening dropdown to change."""
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-        # Its own close button: Escape only closes it while it has focus.
-        close = self.page.locator('.monaco-modal-editor-block:visible [aria-label^="Close"]').first
-        clicked = 0.0
-
-        def closed() -> bool:
-            nonlocal clicked
-            if not self.screen()["modelsEditor"]:
-                return True
-            if time.monotonic() - clicked >= SETTLE_S:
-                clicked = time.monotonic()
-                try:
-                    self._click("Language Models editor: Close", close)
-                except PlaywrightTimeoutError:
-                    self.actions.append("  (the Language Models editor closed before the click)")
-            return False
-
-        return closed
+        editor = (
+            self.page.locator(".monaco-modal-editor-block:visible")
+            .filter(has=self.page.locator(".models-widget"))
+            .first
+        )
+        try:
+            handle = editor.element_handle(timeout=CLICK_TIMEOUT_MS)
+            self._click(
+                "Language Models editor: Close", editor.locator('[aria-label^="Close"]').first
+            )
+        except PlaywrightTimeoutError:
+            current = self.screen()
+            if current["modelsEditor"] and not current["dropdown"]:
+                raise
+            observed = "dropdown appeared" if current["dropdown"] else "editor closed"
+            self.actions.append(f"  ({observed} before the click)")
+            return lambda: True
+        return lambda: not handle.is_visible() or self.screen()["dropdown"]
 
     def _search_picker(self, label: str) -> None:
         # Keys go to the search box itself, not to whatever has focus: a picker that closes
@@ -575,6 +581,7 @@ class VSCode:
                     "picker: signed out",
                     "dialog: trust folder",
                     "notice: Copilot Chat off",
+                    "dropdown blocking editor",
                     "language models editor",
                     "tour",
                 ):
@@ -600,6 +607,13 @@ class VSCode:
             self.code.wait(timeout=STEP_TIMEOUT_S)
         except subprocess.TimeoutExpired as error:
             raise AssertionError(f"VS Code did not exit after {key}") from error
+        # Its other processes can outlive the main one for a moment, still holding the user
+        # data folder; the window opened next shares that folder.
+        if self.job and not self.job.wait_until_empty(STEP_TIMEOUT_S):
+            self.actions.append(
+                f"  ({self.job.active_processes()} VS Code processes still ran"
+                f" {STEP_TIMEOUT_S}s later)"
+            )
 
     def _picker_state(self, screen: dict, label: str) -> str:
         if screen["onboarding"] is not None:
@@ -612,6 +626,8 @@ class VSCode:
             return "tour"
         if screen["copilotChatOffNotice"] and not screen["dropdown"]:
             return "notice: Copilot Chat off"
+        if screen["modelsEditor"] and screen["dropdown"]:
+            return "dropdown blocking editor"
         if screen["modelsEditor"]:
             return "language models editor"
         text = screen["picker"]

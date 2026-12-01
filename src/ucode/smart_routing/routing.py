@@ -35,6 +35,7 @@ from ucode.workspace import workspace_headers
 ROUTER_NAME = "stable"
 ROUTER_NAME_ENV_VAR = "SMART_ROUTER_NAME"
 ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
+VALIDATION_PATH = "/ai-gateway/routing/v1/routes:validate"
 MAX_ROUTE_OPTIONS = 128
 REQUEST_TIMEOUT_S = 30.0
 SUBAGENT_ROUTING_DISCLAIMER = (
@@ -155,6 +156,7 @@ class SubagentNoticeConfig:
     display_model_mapper: Callable[[str], str] | None = None
     leading_newline: bool = False
     name_suffix: str = ""
+    show_message: bool = True
 
     def name(self, tool_input: dict[str, Any]) -> str | None:
         return _nonempty_string(tool_input.get(self.name_field))
@@ -195,6 +197,14 @@ def _plaintext_string(value: Any) -> str | None:
     if text is None or _FERNET_TOKEN_RE.fullmatch(text):
         return None
     return text
+
+
+def claude_discovery_model_id(model_id: str) -> str:
+    """Match the reversible model IDs returned by Claude Code's gateway discovery."""
+    if "claude" in model_id.lower() or "anthropic" in model_id.lower():
+        return model_id
+    checksum = hashlib.sha256(model_id.encode("utf-8")).hexdigest()[:8]
+    return f"anthropic-aigw-{checksum}-{model_id}"
 
 
 def unwrap_anthropic_gateway_model(model: str) -> str:
@@ -604,7 +614,7 @@ def route_spawn_tool(
     notice_config: SubagentNoticeConfig,
     record_decision: Callable[[dict[str, Any], str, RoutingDecision, str], None] | None = None,
 ) -> dict[str, Any] | None:
-    """Route one subagent-spawn tool call, rewriting its ``model`` input."""
+    """Route one subagent-spawn call, omitting the notice when the config hides it."""
     route = resolve_spawn_route(
         payload,
         is_spawn_agent=is_spawn_agent,
@@ -615,19 +625,22 @@ def route_spawn_tool(
         return None
     if record_decision is not None:
         record_decision(payload, route.task, route.decision, route.routed_model)
-    # Include the same routing notice in both hook response fields.
-    routing_message = notice_config.message(
-        route.decision,
-        route.routed_model,
-        route.tool_input,
-    )
     output: dict[str, Any] = {
         "hookEventName": "PreToolUse",
         "permissionDecision": "allow",
         "updatedInput": {**route.tool_input, "model": route.routed_model},
-        "permissionDecisionReason": routing_message,
     }
-    return {"systemMessage": routing_message, "hookSpecificOutput": output}
+    result: dict[str, Any] = {"hookSpecificOutput": output}
+    if notice_config.show_message:
+        # Include the same routing notice in both hook response fields.
+        routing_message = notice_config.message(
+            route.decision,
+            route.routed_model,
+            route.tool_input,
+        )
+        output["permissionDecisionReason"] = routing_message
+        result["systemMessage"] = routing_message
+    return result
 
 
 def record_session_start(canary_path: Path, payload: dict[str, Any]) -> None:

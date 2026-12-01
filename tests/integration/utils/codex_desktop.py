@@ -36,19 +36,22 @@ def configure_databricks_token_profile(session, workspace: str) -> str:
     return profile
 
 
-def finish_windows_readiness_check(app, timeout: float = 60) -> None:
-    """Setup restarts the app-server; finish a failed readiness check before sending any task."""
+def finish_windows_readiness_check(app, timeout: float = 60) -> bool:
+    """Setup restarts the app-server; finish a failed readiness check before sending any task.
+
+    Returns whether it pressed Try again.
+    """
     error = "Couldn’t check Windows setup"
     tree = app.read_tree()
     if not any(row[0] == "ControlType.Text" and error in row[1:] for row in tree):
-        return
+        return False
     app.session.record("windows-readiness-recheck.json", {"tree": tree})
     app.click("ControlType.Button", "Try again")
     deadline = time.monotonic() + timeout
     while True:
         tree = app.read_tree()
         if not any(row[0] == "ControlType.Text" and error in row[1:] for row in tree):
-            return
+            return True
         if time.monotonic() >= deadline:
             app.session.record(
                 "chatgpt-tree.json", {"waiting_for": "Sandbox readiness", "tree": tree}
@@ -57,15 +60,45 @@ def finish_windows_readiness_check(app, timeout: float = 60) -> None:
         time.sleep(2)
 
 
+def _windows_sandbox_mode(home: Path) -> str | None:
+    try:
+        text = (home / ".codex/config.toml").read_text(encoding="utf-8")
+        return tomllib.loads(text).get("windows", {}).get("sandbox")
+    except (FileNotFoundError, tomllib.TOMLDecodeError):
+        return None
+
+
+def wait_for_windows_setup(app, timeout: float = 60) -> bool:
+    """The setup banner follows a readiness check that can transiently fail; finish one retry.
+
+    Returns whether the banner is showing; setup already saved as elevated is accepted without it.
+    """
+    banner = "Finish Windows setup to continue"
+    deadline = time.monotonic() + timeout
+    rechecked = False
+    while True:
+        # One Try again per screen: an error that returns must fail, not be clicked away.
+        rechecked = rechecked or finish_windows_readiness_check(
+            app, max(0, deadline - time.monotonic())
+        )
+        tree = app.read_tree()
+        if any(row[0] == "ControlType.Text" and banner in row[1:] for row in tree):
+            return True
+        if _windows_sandbox_mode(app.session.home) == "elevated":
+            return False
+        if time.monotonic() >= deadline:
+            app.session.record(
+                f"{app.name}-tree.json", {"waiting_for": ["ControlType.Text", banner], "tree": tree}
+            )
+            raise AssertionError(f"{app.name} never showed ControlType.Text {banner!r}")
+        time.sleep(2)
+
+
 def wait_for_windows_sandbox(app, timeout: float = 180) -> None:
     """The app saves this mode after successful setup; its success banner is transient."""
     deadline = time.monotonic() + timeout
-    path = app.session.home / ".codex/config.toml"
     while True:
-        try:
-            mode = tomllib.loads(path.read_text(encoding="utf-8")).get("windows", {}).get("sandbox")
-        except (FileNotFoundError, tomllib.TOMLDecodeError):
-            mode = None
+        mode = _windows_sandbox_mode(app.session.home)
         if mode == "elevated":
             app.session.record("windows-sandbox.json", {"mode": mode})
             return
@@ -85,7 +118,9 @@ def wait_for_skill_answer(
     deadline = time.monotonic() + timeout
     while True:
         tree = app.read_tree()
-        labels = [label for row in tree if row[0] == text_role for label in row[1:]]
+        # The app can title the chat with the token; only the conversation shows the answer.
+        start = next((i for i, row in enumerate(tree) if "Conversation" in row[1:]), len(tree))
+        labels = [label for row in tree[start:] if row[0] == text_role for label in row[1:]]
         approvals = [
             index
             for index, row in enumerate(tree)

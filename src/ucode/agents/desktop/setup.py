@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ucode.agents.copilot import CopilotModel, claude_model_name
-from ucode.agents.desktop import copilot_app, copilot_app_plugin
+from ucode.agents.desktop import copilot_app, copilot_app_plugin, copilot_app_tracing
 from ucode.agents.desktop.claude import (
     can_initialize_claude_desktop_directory,
     claude_desktop_directory,
@@ -28,16 +28,27 @@ from ucode.agents.desktop.claude import (
 )
 from ucode.agents.desktop.cowork import configure_code, configure_cowork, revert_code, revert_cowork
 from ucode.config_io import is_dry_run
-from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
+from ucode.constants import (
+    MODEL_PROVIDER_SERVICE_HEADER,
+    MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+)
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
-from ucode.env import env_bool
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
-from ucode.state import desktop_uses_claude_subscription_relay, get_provider_service
-from ucode.string_utils import model_picker_label
-from ucode.ui import print_note, print_success, print_warning
+from ucode.smart_routing.routing import (
+    claude_discovery_model_id,
+    unwrap_anthropic_gateway_model,
+)
+from ucode.state import (
+    desktop_uses_claude_subscription_relay,
+    get_model_location,
+    get_provider_service,
+)
+from ucode.string_utils import (
+    is_valid_catalog_schema_name,
+    model_picker_label,
+)
+from ucode.ui import print_kv, print_note, print_success, print_warning
 from ucode.workspace import workspace_headers, workspace_id_args
-
-_CLAUDE_MODEL_PATTERN = re.compile(r"\bclaude-", re.IGNORECASE)
 
 
 def configure_claude_desktop(state: dict, *, parent_schema: str | None = None) -> None:
@@ -193,6 +204,8 @@ def resolve_gateway_profile(
     static_models = (
         state.get("claude_static_models") if not provider and not parent_schema else None
     )
+    if not parent_schema and not provider and not static_models:
+        parent_schema = get_model_location(state, "claude")
     token = token if token is not None else get_databricks_token(workspace, profile)
     catalog = list_anthropic_model_catalog(
         workspace, token, provider=provider, parent_schema=parent_schema
@@ -204,22 +217,57 @@ def resolve_gateway_profile(
             raise RuntimeError(catalog.error_msg or "Gateway model discovery returned no models.")
         model_ids = catalog.model_ids
 
-    model_ids = [model_id for model_id in model_ids if _CLAUDE_MODEL_PATTERN.search(model_id)]
-    if not model_ids:
-        raise RuntimeError(
-            "No Claude-family models found for Desktop. "
-            "Add a Claude model to your model source and run ug configure again."
-        )
+    advertised_ids = set(catalog.model_ids)
+    catalog_display_names = dict(catalog.model_id_to_display_name)
+    queried_schemas: set[str] = set()
+    desktop_ids = []
+    for model_id in model_ids:
+        entity_name = unwrap_anthropic_gateway_model(model_id)
+        if (
+            not provider
+            and entity_name.startswith("system.ai.")
+            and not entity_name.startswith("system.ai.claude-")
+        ):
+            continue
+        candidate = claude_discovery_model_id(model_id) if static_models else model_id
+        if candidate != model_id:
+            if candidate not in advertised_ids and is_valid_catalog_schema_name(model_id):
+                schema = model_id.rsplit(".", 1)[0]
+                if schema not in queried_schemas:
+                    queried_schemas.add(schema)
+                    scoped_catalog = list_anthropic_model_catalog(
+                        workspace, token, parent_schema=schema
+                    )
+                    advertised_ids.update(scoped_catalog.model_ids)
+                    catalog_display_names.update(scoped_catalog.model_id_to_display_name)
+            if candidate not in advertised_ids:
+                candidate = model_id
+        desktop_ids.append(candidate)
+    if not desktop_ids:
+        raise RuntimeError("No Claude models are available for Claude Desktop")
+    model_ids = desktop_ids
 
     display_names = {}
+    custom_service_ids = set()
     for model_id in model_ids:
-        label = catalog.model_id_to_display_name.get(model_id)
+        entity_name = unwrap_anthropic_gateway_model(model_id)
+        if (
+            not provider
+            and is_valid_catalog_schema_name(entity_name)
+            and not entity_name.startswith("system.ai.")
+        ):
+            display_names[model_id] = entity_name
+            custom_service_ids.add(model_id)
+            continue
+        label = catalog_display_names.get(model_id)
         if not label or label == model_id:
             label = model_picker_label(claude_model_name(model_id))
         display_names[model_id] = label
     label_counts = Counter(display_names.values())
     display_names = {
-        model_id: model_id if label_counts[label] > 1 else label
+        model_id: model_id
+        if label_counts[label] > 1 and model_id not in custom_service_ids
+        else label
         for model_id, label in display_names.items()
     }
 
@@ -291,9 +339,9 @@ def revert_desktop() -> str:
     return "skipped" if "skipped" in results else "unchanged"
 
 
-COPILOT_APP_ENV = "UG_EXPERIMENTAL_COPILOT_APP"
-
-_COPILOT_APP_LINUX_BINARY = Path("/usr/bin/github")
+_COPILOT_APP_LINUX_BINARIES = (Path("/usr/bin/github"), Path("/opt/GitHub Copilot/github"))
+# The app writes this desktop entry at its first run; a user's own launcher entry names the app.
+_COPILOT_APP_LINUX_DESKTOP_FILE = "com.github.githubapp.desktop"
 _COPILOT_APP_WINDOWS_KEY = r"Software\GitHub Inc.\GitHub Copilot"
 # User-level telemetry keys the app's runtime rejects; it then ignores the whole settings file,
 # ug's plugin included.
@@ -306,10 +354,6 @@ _COPILOT_REJECTED_TELEMETRY_KEYS = (
 )
 _COPILOT_APP_DRY_RUN_NOTE = "Dry run: the GitHub Copilot app isn't changed."
 COPILOT_APP_DRY_RUN = "unchanged (dry run)"
-
-
-def copilot_app_enabled() -> bool:
-    return env_bool(COPILOT_APP_ENV)
 
 
 def _copilot_app_windows_registered() -> bool:
@@ -326,19 +370,73 @@ def _copilot_app_windows_registered() -> bool:
     return False
 
 
-def copilot_app_installed() -> bool:
-    """Whether the GitHub Copilot desktop app is installed for this user."""
+def _linux_desktop_entry_dirs() -> tuple[Path, ...]:
+    return (Path("/usr/share/applications"), Path.home() / ".local" / "share" / "applications")
+
+
+def _linux_appimage_dirs() -> tuple[Path, ...]:
+    return (Path.home() / "Applications", Path.home() / ".local" / "bin")
+
+
+def _copilot_app_desktop_entry(path: Path) -> bool:
+    """Whether a `.desktop` entry launches the GitHub Copilot app: the app's own file, or an entry
+    named after the app whose command is its `github` binary."""
+    if path.name == _COPILOT_APP_LINUX_DESKTOP_FILE:
+        return True
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    name = re.search(r"^Name=(.*)$", text, re.MULTILINE)
+    command = re.search(r"^Exec=(.*)$", text, re.MULTILINE)
+    if name is None or command is None or "github copilot" not in name.group(1).lower():
+        return False
+    return any(
+        token.strip("\"'") == "github" or token.strip("\"'").endswith("/github")
+        for token in command.group(1).split()
+    )
+
+
+def _copilot_app_linux_location() -> Path | None:
+    for binary in _COPILOT_APP_LINUX_BINARIES:
+        if binary.is_file():
+            return binary
+    for directory in _linux_desktop_entry_dirs():
+        for entry in sorted(directory.glob("*.desktop")):
+            if _copilot_app_desktop_entry(entry):
+                return entry
+    for directory in _linux_appimage_dirs():
+        for image in sorted(directory.glob("*")):
+            lowered = image.name.lower()
+            if lowered.endswith(".appimage") and "github" in lowered and "copilot" in lowered:
+                return image
+    return None
+
+
+def copilot_app_location() -> Path | None:
+    """Where the GitHub Copilot desktop app was found for this user, or None: its install
+    location for this OS, or its run directory while it is open somewhere else."""
     system = current_os()
     if system == OS.MACOS:
-        return any(
-            (root / "GitHub Copilot.app").is_dir()
-            for root in (Path("/Applications"), Path.home() / "Applications")
-        )
-    if system == OS.WINDOWS:
-        return _copilot_app_windows_registered()
-    if system == OS.LINUX:
-        return _COPILOT_APP_LINUX_BINARY.is_file()
-    return False
+        for root in (Path("/Applications"), Path.home() / "Applications"):
+            if (root / "GitHub Copilot.app").is_dir():
+                return root / "GitHub Copilot.app"
+    elif system == OS.WINDOWS:
+        if _copilot_app_windows_registered():
+            return Path(_COPILOT_APP_WINDOWS_KEY)
+    elif system == OS.LINUX:
+        if (found := _copilot_app_linux_location()) is not None:
+            return found
+    else:
+        return None
+    if copilot_app.app_running():
+        return copilot_app.copilot_home() / "run"
+    return None
+
+
+def copilot_app_installed() -> bool:
+    """Whether the GitHub Copilot desktop app is installed for this user."""
+    return copilot_app_location() is not None
 
 
 def copilot_app_state(state: dict) -> dict:
@@ -382,12 +480,14 @@ def _with_expanded_sources(state: dict) -> dict:
 
 
 def copilot_app_plugin_config(
-    state: dict, desired: copilot_app.DesiredProviders
+    state: dict, desired: copilot_app.DesiredProviders, *, seat_relay: str | None = None
 ) -> copilot_app_plugin.PluginConfig:
     """The plugin's config for ``desired``, with the headers ``ug copilot`` sends but its
-    User-Agent."""
+    User-Agent. ``seat_relay`` is the relayed Model Provider Service the app's own GitHub Copilot
+    calls go through."""
     from ucode.agents.copilot import proxy_headers
-    from ucode.databricks import databricks_cli_path, ug_binary
+    from ucode.databricks import databricks_cli_path, running_launcher, ug_binary, windows_ug_exe
+    from ucode.telemetry import ucode_user_agent, ug_version
     from ucode.workspace import selector_headers, workspace_headers
 
     workspace = state["workspace"]
@@ -403,6 +503,16 @@ def copilot_app_plugin_config(
     workspace_id = state.get("workspace_id")
     headers.update(selector_headers(workspace_id if isinstance(workspace_id, str) else None))
     ug_path = ug_binary()
+    if current_os() is OS.WINDOWS:
+        # The extension spawns ug without a shell, as the VS Code wrapper does.
+        exe = windows_ug_exe(ug_path, running_launcher())
+        if exe is None:
+            raise RuntimeError(
+                "ug's `ug.exe` wasn't found, and the GitHub Copilot app's plugin can only start "
+                "an `.exe` without a shell. Reinstall ug, then rerun `ug configure --agents "
+                "copilot`."
+            )
+        ug_path = exe
     cli = databricks_cli_path()
     path_dirs: list[str] = []
     for executable in (ug_path, cli):
@@ -422,6 +532,8 @@ def copilot_app_plugin_config(
         custom_oauth=custom_oauth if isinstance(custom_oauth, dict) else None,
         app_providers=desired.plugin_app,
         owned_provider_ids=copilot_app.OWNED_PROVIDER_IDS,
+        seat_relay=seat_relay,
+        user_agent=ucode_user_agent(ug_version()) if seat_relay else None,
     )
 
 
@@ -441,16 +553,18 @@ def copilot_settings_ignored_reason(path: Path | None = None) -> str | None:
     return None
 
 
-def copilot_app_seat_relay_note(provider: str) -> str:
+def _seat_relay_warning(provider: str) -> str:
     return (
-        f"{provider} uses a seat subscription, which the GitHub Copilot app doesn't support yet; "
-        "use `ug copilot` or VS Code for it."
+        f"The GitHub Copilot app isn't set up to route its GitHub Copilot models through "
+        f"{provider}. Run `ug configure --agents copilot` again."
     )
 
 
 def _uses_seat_relay(state: dict, provider: str) -> bool:
-    """Whether ``provider`` relays a GitHub Copilot seat. The relay's swap header needs a fresh
-    value per request, and the app's provider headers are fixed."""
+    """Whether ``provider`` relays a GitHub Copilot seat. The app's own GitHub Copilot models then
+    go through ug's relay in the plugin's extension, and the app gets no Databricks rows for it:
+    the relay's swap header needs a fresh value per request, and the app's provider headers are
+    fixed."""
     from ucode.agents.copilot import uses_seat_relay
 
     return uses_seat_relay(state, provider, tool="vscode")
@@ -480,20 +594,33 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
         print_note(_COPILOT_APP_DRY_RUN_NOTE)
         return
     _cleanup_copilot_app_leftover()
+    state.pop(_LEGACY_WINDOWS_TRACING_KEY, None)
+    remove_legacy_copilot_app_tracing()
     from ucode.agents.vscode import copilot_models
 
     try:
         state = _with_expanded_sources(copilot_app_state(state))
-        if provider and _uses_seat_relay(state, provider):
-            print_warning(copilot_app_seat_relay_note(provider))
-            return
-        catalog = copilot_models(state, provider, location, agent="the GitHub Copilot app")
+        relayed = bool(provider) and _uses_seat_relay(state, provider)
+        catalog = (
+            []
+            if relayed
+            else copilot_models(state, provider, location, agent="the GitHub Copilot app")
+        )
     except RuntimeError as exc:
         print_warning(f"Skipped the GitHub Copilot app: {exc}")
         return
-    desired = copilot_app.desired_providers(state["workspace"], catalog, provider_service=provider)
+    desired = copilot_app.desired_providers(
+        state["workspace"], catalog, provider_service=None if relayed else provider
+    )
     try:
-        copilot_app_plugin.install(copilot_app_plugin_config(state, desired))
+        plugin_config = copilot_app_plugin_config(
+            state, desired, seat_relay=provider if relayed else None
+        )
+    except RuntimeError as exc:
+        print_warning(f"Skipped the GitHub Copilot app: {exc}")
+        return
+    try:
+        copilot_app_plugin.install(plugin_config)
     except copilot_app_plugin.SettingsError as exc:
         print_warning(
             f"Skipped the GitHub Copilot app: {exc}, and ug doesn't rewrite a settings file it "
@@ -517,13 +644,38 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
             f"The GitHub Copilot app ignores its whole settings file while {reason}, so it won't "
             "load ug's plugin. Remove those keys."
         )
-    print_success("GitHub Copilot app: installed ug's plugin with the Databricks models.")
-    print_note("Open (or restart) the GitHub Copilot app to load the Databricks models.")
+    if relayed:
+        print_kv("GitHub Copilot app", f"installed ug's plugin, routing Copilot through {provider}")
+        print_note(
+            "In the GitHub Copilot app: open it (or restart it), then start a chat and pick a "
+            "GitHub Copilot model."
+        )
+        return
+    print_kv("GitHub Copilot app", f"installed ug's plugin with {len(catalog)} Databricks models")
+    print_note(
+        "In the GitHub Copilot app: open it (or restart it), then open the model picker and choose "
+        "a Databricks model."
+    )
     if name := _managed_default_display_name(state, catalog, desired):
         print_note(
             f"To start new chats on {name}, pick it in the GitHub Copilot app; Settings -> "
             "Sessions -> Default model makes it stick."
         )
+
+
+# Saved by earlier builds' `--copilot-app-windows-tracing`.
+_LEGACY_WINDOWS_TRACING_KEY = "copilot_app_windows_tracing"
+
+
+def remove_legacy_copilot_app_tracing() -> bool:
+    """Remove what earlier builds wrote for the app's own trace export. Problems only warn."""
+    if is_dry_run():
+        return False
+    try:
+        return copilot_app_tracing.remove_legacy()
+    except (copilot_app_plugin.SettingsError, OSError, RuntimeError) as exc:
+        print_warning(f"Could not remove ug's earlier GitHub Copilot app tracing setup: {exc}")
+        return False
 
 
 COPILOT_APP_REMOVAL_PENDING = (
@@ -537,6 +689,13 @@ def revert_copilot_app() -> str:
     if is_dry_run():
         print_note(_COPILOT_APP_DRY_RUN_NOTE)
         return COPILOT_APP_DRY_RUN
+    # First, so a settings file ug created is empty once the plugin's keys go too.
+    legacy_removed = remove_legacy_copilot_app_tracing()
+    result = _revert_copilot_app_plugin()
+    return "removed" if legacy_removed and result == "not set up" else result
+
+
+def _revert_copilot_app_plugin() -> str:
     _cleanup_copilot_app_leftover()
     had_plugin = copilot_app_plugin.plugin_root().exists()
     if not had_plugin and not copilot_app_installed():
@@ -590,6 +749,7 @@ class CopilotAppStatus:
 
     row: str
     warnings: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
 
 
 _COPILOT_PLUGIN_LABELS = {
@@ -615,8 +775,6 @@ _COPILOT_REGISTRATION_LABELS = {
 def copilot_app_unconfigured_status() -> str | None:
     """The app's row in ``ug status`` once Copilot is no longer configured: a revert with the app
     closed is still pending until the plugin's next start."""
-    if not copilot_app_enabled():
-        return None
     _cleanup_copilot_app_leftover()
     if copilot_app_plugin.status() == "removal_pending":
         return COPILOT_APP_REMOVAL_PENDING
@@ -628,10 +786,6 @@ def copilot_app_status(
 ) -> CopilotAppStatus | None:
     """The app's row in ``ug status`` for ``state`` (managed settings already layered on), or None
     when ug doesn't set the app up."""
-    if not copilot_app_enabled():
-        return None
-    if state.get("copilot_app_integration") is False:
-        return CopilotAppStatus("off (workspace-managed)")
     _cleanup_copilot_app_leftover()
     plugin_status = copilot_app_plugin.status()
     if plugin_status == "not_installed" and not copilot_app_installed():
@@ -639,10 +793,16 @@ def copilot_app_status(
     if plugin_status == "removal_pending":
         return CopilotAppStatus(COPILOT_APP_REMOVAL_PENDING)
     warnings: list[str] = []
+    notes: list[str] = []
     try:
         if provider and _uses_seat_relay(state, provider):
-            registration = "skipped (seat subscription)"
-            warnings.append(copilot_app_seat_relay_note(provider))
+            if copilot_app_plugin.seat_relay_provider() == provider:
+                registration = f"through {provider}"
+            else:
+                registration = "not through the seat relay"
+                warnings.append(_seat_relay_warning(provider))
+            if diagnostics := copilot_app_plugin.debug_log_path():
+                notes.append(f"Diagnostics: {diagnostics}")
         else:
             desired = copilot_app.state_providers(
                 _with_expanded_sources(state), provider=provider, location=location
@@ -653,6 +813,11 @@ def copilot_app_status(
     except RuntimeError:
         registration = "unknown (no models to compare)"
     plugin_label = _COPILOT_PLUGIN_LABELS[plugin_status]
+    if plugin_status == "installed" and (moved := copilot_app_plugin.missing_ug_path()):
+        warnings.append(
+            f"ug's plugin for the GitHub Copilot app runs ug from {moved}, which no longer exists, "
+            "so its turns fail. Run `ug configure --agents copilot` again."
+        )
     ignored = copilot_settings_ignored_reason() if plugin_status != "invalid_settings" else None
     if ignored:
         plugin_label += ", ignored"
@@ -673,4 +838,4 @@ def copilot_app_status(
             "`ug configure --agents copilot` again."
         )
     row = f"plugin {plugin_label}, models {_COPILOT_REGISTRATION_LABELS.get(registration, registration)}"
-    return CopilotAppStatus(row, tuple(warnings))
+    return CopilotAppStatus(row, tuple(warnings), tuple(notes))

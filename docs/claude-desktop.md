@@ -23,7 +23,7 @@ headers as Claude Code. There is no separate Desktop checkbox or managed field.
   `DATABRICKS_BEARER` and `DATABRICKS_BEARER_COMMAND` never reach UG's connector proxy.
   The proxy reads an OAuth login or the profile's PAT from disk instead. Custom OAuth
   profiles are not supported, and macOS MDM provisioning still requires OAuth profiles.
-- At least one Claude-named model in the configured static list or gateway catalog.
+- At least one model in the configured static list or gateway catalog that Desktop accepts.
 - For an Anthropic subscription relay, Claude Code installed and signed in on the
   same OS user account.
 
@@ -351,25 +351,35 @@ in Cowork scope; Claude Code's existing configuration is unchanged.
 
 UG uses an admin's static model list when supplied. Otherwise it obtains the
 Anthropic-compatible gateway catalog, scoped to the same provider service or
-Unity Catalog location when applicable. For Desktop only, either source is filtered
-with case-insensitive `\bclaude-`: IDs such as `system.ai.claude-sonnet-5`,
-`databricks-claude-opus-5`, and `us.anthropic.claude-3-7-sonnet-20250219-v1:0`
-are retained; GPT/OSS IDs and their `anthropic-aigw-*` aliases are excluded unless
-their names also match. Retained IDs and their order are unchanged. This is a name
-filter, not verification of the underlying model-service destinations.
+Unity Catalog location when applicable. Desktop omits non-Claude Databricks-hosted models
+in `system.ai`, including their gateway aliases, so GPT/Gemini/Kimi/GLM entries do not
+trigger Desktop's rejected-model configuration warnings. Custom-service discovery IDs
+pass through unchanged. Static lists use Claude Code's
+`anthropic-aigw-<hash>-<id>` format when the gateway advertises that alias for the
+service's schema; otherwise UG retains the original ID. UG preserves model order
+and leaves custom-service name acceptance to Desktop. Claude Code retains its full model list.
 
-The filtered list is written into the profile with Desktop's model discovery
-disabled. It refreshes when `ug configure` runs again, not when the app opens or
-on a timer. If no Claude-named models remain, setup warns without changing Desktop
-files. Shared discovery and Claude Code's model list are unchanged.
+Interactive custom-location selections and later configure runs reuse Claude Code's saved
+model location. An explicit location, provider service, or managed static model list takes
+precedence over a saved location.
 
-When the catalog provides a display name, UG writes it as
+The list is written into the profile with Desktop's model discovery disabled.
+It refreshes when `ug configure` runs again, not when the app opens or on a timer.
+If discovery returns no models, setup warns without changing Desktop files.
+Shared discovery and Claude Code's model list are unchanged.
+
+Custom Unity Catalog model services outside `system.ai` use their full entity names as
 [`labelOverride`](https://claude.com/docs/third-party/claude-desktop/configuration#models).
-For example, `system.ai.claude-sonnet-5` can appear as `Claude Sonnet 5` in the
-picker. The `name` field remains the exact model ID sent to the gateway. Missing
-or empty display names, or display names equal to the model ID, use UG's model-name formatter. For example,
+For example, `anthropic-aigw-67165bde-main.default.leelly` displays as
+`main.default.leelly`, regardless of its backing model's display name. The `name`
+field remains the exact model ID sent to the gateway.
+
+System models and model-provider-service targets use catalog display names, so
+`system.ai.claude-sonnet-5` can appear as `Claude Sonnet 5`. Missing or empty
+display names, or display names equal to the model ID, use UG's model-name formatter. For example,
 `us.anthropic.claude-sonnet-4-5-20250929-v1:0` becomes `Claude Sonnet 4.5`.
-Distinct model IDs with the same label show their full IDs to keep routes distinguishable.
+Distinct provider or system model IDs with the same label show their full IDs to keep
+routes distinguishable. Custom service labels retain their entity names.
 For admin static lists, UG fetches the catalog only to attach matching display names;
 fallback labels also work when discovery is unavailable. The admin's model IDs and
 order remain authoritative. Labels refresh on `ug configure` alongside the
@@ -531,9 +541,11 @@ orchestration; they do not prove GUI inference on every app version.
   does not guess a field or claim that list order selects the default.
 - Inspected Desktop code rejects model IDs containing other vendors' model names,
   including `glm` and `kimi`, before inference. Gateway protocol compatibility does
-  not remove this client restriction. UG filters Desktop's catalog to Claude-named
-  models without renaming them; that name filter does not reproduce every native
-  validation rule.
+  not remove this client restriction. UG passes discovery IDs through unchanged,
+  including OSS aliases, and lets Desktop accept or reject them. Static admin lists
+  use the same `anthropic-aigw-<hash>-<id>` alias as Claude Code discovery when the
+  gateway advertises that alias for the service's schema; otherwise the original ID
+  is retained. Underlying services are not renamed.
 - Custom OAuth/PAT profiles, Desktop Smart Routing, and native HTTP/OAuth connectors that
   bypass UG's MCP proxy are not implemented here. Native OTEL settings are generated, but native export and
   ingestion remain unverified; session auth limits are described above.
@@ -561,8 +573,8 @@ the body lists every configured connector and carries sign-in recovery instructi
 Service metadata is looked up when needed, without caching or a retry cooldown.
 Slow metadata discovery does not delay unrelated MCP responses.
 
-Two automated Desktop journeys run in the existing Linux/Windows Claude integration jobs:
-system.ai models and subscription-relay MPS. Each asserts the generated profile, executes its
+System.ai and subscription-relay Desktop journeys run in the Linux/Windows Claude integration
+jobs. Each asserts the generated profile, executes its
 credential helper, completes real Messages inference, installs Cowork through the Claude CLI,
 and discovers/calls web_search using the profile's stdio registration to find Databricks' official website.
 They also verify that the installed plugin contains no duplicate MCP declarations.
@@ -571,7 +583,10 @@ Both platforms invoke the Claude CLI's installed Cowork plugin and check registr
 the user source, a matching cached manifest, and no generated root organization plugin.
 All calls use the journey's existing model workspace. CUJ1 and CUJ2 compare complete Desktop
 profile/metadata JSON for system.ai models and non-relay Anthropic MPS. CUJ3's existing configure
-journey checks that its incompatible scoped aliases preserve all Desktop profile/metadata bytes.
+journey checks Desktop includes its scoped `claude_haiku` and `claude_sonnet` routes,
+includes gateway aliases for GPT/Kimi routes, and preserves unrelated profile data. A separate custom-service
+Desktop journey completes ordinary and streamed Messages requests using its generated profile
+and credential helper, then checks repeat configure and revert.
 These checks do not launch Desktop or validate native tool search, context savings, OAuth consent,
 skill use, or app reconnects. Native validation must confirm direct connectors appear once,
 a real connector call succeeds through tool search, and skills/hooks still execute.

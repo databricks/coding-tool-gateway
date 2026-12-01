@@ -2787,6 +2787,31 @@ class TestUgBinary:
         monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
         assert db_mod.ug_binary() == "ug"
 
+    @pytest.mark.parametrize("name", ["ug", "ucode"])
+    def test_without_ug_on_path_uses_the_running_launcher(self, monkeypatch, tmp_path, name):
+        launcher = tmp_path / "venv" / "bin" / name
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("")
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
+        monkeypatch.setattr("sys.argv", [str(launcher), "configure"])
+
+        assert db_mod.ug_binary() == str(launcher.absolute())
+
+    def test_finds_a_windows_launcher_named_without_exe(self, monkeypatch, tmp_path):
+        launcher = tmp_path / "Scripts" / "ug.exe"
+        launcher.parent.mkdir()
+        launcher.write_text("")
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "Scripts" / "ug")])
+
+        assert db_mod.ug_binary() == str(launcher.absolute())
+
+    def test_another_program_falls_back_to_the_bare_name(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "pytest")])
+
+        assert db_mod.ug_binary() == "ug"
+
 
 class TestBuildAuthTokenArgv:
     def test_basic_argv(self, monkeypatch):
@@ -3593,6 +3618,76 @@ class TestGetDatabricksToken:
             False,
         ]
         assert {attrs["token_source"] for attrs in labels} == {"cli"}
+
+    def test_untimed_fetch_duration_is_reported_once_by_timed_reuse(
+        self, monkeypatch, metrics_recorder
+    ):
+        """An untimed caller's real fetch is reported by the first timed reuse as the cache
+        miss with that fetch's duration; later reuses are plain cache hits."""
+        db_mod.clear_databricks_token_cache()
+
+        def fake_cli_run(cmd, **_kwargs):
+            time.sleep(0.1)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"access_token": "token", "expires_in": 3600}), ""
+            )
+
+        monkeypatch.setattr(db_mod, "run", fake_cli_run)
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        try:
+            assert fetch_databricks_token_untimed(WS, "spec") == "token"
+            memoized = db_mod._memoized_token(db_mod._token_memo_key(WS, "spec"))
+            assert memoized is not None and memoized.unreported_fetch_ms >= 100
+
+            assert get_databricks_token(WS, "spec") == "token"
+            assert get_databricks_token(WS, "spec") == "token"
+        finally:
+            db_mod.clear_databricks_token_cache()
+
+        observations = metric_observations(
+            metrics_recorder, metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS
+        )
+        assert len(observations) == 2
+        [(miss_ms, miss_labels), (hit_ms, hit_labels)] = observations
+        assert miss_labels["in_process_cache_hit"] is False
+        assert miss_labels["token_source"] == "cli"
+        assert miss_ms >= 100
+        assert hit_labels["in_process_cache_hit"] is True
+        assert "awaited_duration_ms" not in miss_labels
+        assert "awaited_duration_ms" not in hit_labels
+
+    def test_credential_failure_raises_login_required_and_transient_does_not(self, monkeypatch):
+        """A CLI-identified credential failure raises the login-required error best-effort
+        callers treat as an expected miss; unrecognized failures stay plain RuntimeErrors."""
+
+        def cli_run(stderr):
+            return lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 1, "", stderr)
+
+        monkeypatch.setattr(db_mod, "run", cli_run("no cached credentials"))
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        with pytest.raises(db_mod.DatabricksLoginRequiredError, match="auth login"):
+            fetch_databricks_token_untimed(WS, "spec")
+
+        monkeypatch.setattr(db_mod, "run", cli_run("connection reset by peer"))
+        with pytest.raises(RuntimeError, match="network connectivity") as excinfo:
+            fetch_databricks_token_untimed(WS, "spec")
+        assert not isinstance(excinfo.value, db_mod.DatabricksLoginRequiredError)
+
+    def test_memoized_failure_raises_login_required_for_the_speculation(self, monkeypatch):
+        """An untimed fetch reuse of an earlier fetch's memoized credential failure raises
+        the login-required error, so the speculation's join treats it as an expected miss
+        instead of reporting a hard token-fetch failure."""
+
+        def failing_cli_run(cmd, **_kwargs):
+            return subprocess.CompletedProcess(cmd, 1, "", "no cached credentials")
+
+        monkeypatch.setattr(db_mod, "run", failing_cli_run)
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        with pytest.raises(db_mod.DatabricksLoginRequiredError, match="auth login"):
+            get_databricks_token(WS, "spec")
+
+        with pytest.raises(db_mod.DatabricksLoginRequiredError, match="auth login"):
+            fetch_databricks_token_untimed(WS, "spec")
 
     def test_concurrent_same_key_misses_are_single_flight(self, monkeypatch):
         fetch_started = threading.Event()
@@ -7363,6 +7458,115 @@ class TestModelServicesNeedSubscriptionRelay:
             "main.default.sonnet[1m]",
             "main.default.oss",
         ]
+        assert db_mod.subscription_relay_candidates(models) == [
+            "main.default.sonnet[1m]",
+            "main.default.mps.claude-sonnet-5-5",
+            "main.default.oss",
+        ]
+
+    @pytest.mark.parametrize(
+        "relayed,provider_type,expected",
+        [
+            (True, "anthropic", db_mod.RelayLookup.RELAYED),
+            (False, "anthropic", db_mod.RelayLookup.NOT_RELAYED),
+            (True, "openai", db_mod.RelayLookup.NOT_RELAYED),
+        ],
+    )
+    def test_provider_qualified_target_uses_provider_auth(
+        self, monkeypatch, relayed, provider_type, expected
+    ):
+        calls = self._patch(
+            monkeypatch,
+            {},
+            {"main.default.mps"} if relayed else set(),
+            openai=frozenset({"main.default.mps"}) if provider_type == "openai" else frozenset(),
+        )
+        assert (
+            db_mod.model_service_relay_lookup(
+                "https://ws", "tok", "main.default.mps.claude-sonnet-4.6[1m]"
+            )
+            is expected
+        )
+        assert not calls, "Provider-qualified models must not be fetched as model services"
+
+    def test_provider_qualified_target_preserves_failed_lookup(self, monkeypatch):
+        monkeypatch.setattr(
+            db_mod, "get_model_provider_service", lambda *_a, timeout: (None, "timeout")
+        )
+        assert (
+            db_mod.model_service_relay_lookup(
+                "https://ws", "tok", "main.default.mps.claude-haiku-4-5"
+            )
+            is db_mod.RelayLookup.UNKNOWN
+        )
+
+    @pytest.mark.parametrize(
+        "relayed,provider_type,expected",
+        [
+            (True, "anthropic", db_mod.RelayLookup.RELAYED),
+            (False, "anthropic", db_mod.RelayLookup.NOT_RELAYED),
+            (True, "openai", db_mod.RelayLookup.NOT_RELAYED),
+        ],
+    )
+    def test_provider_targets_share_metadata_within_each_workspace(
+        self, monkeypatch, relayed, provider_type, expected
+    ):
+        provider = "main.default.mps"
+        get_provider = Mock(
+            return_value=(self._mps(provider, relayed=relayed, provider_type=provider_type), None)
+        )
+        monkeypatch.setattr(db_mod, "get_model_provider_service", get_provider)
+        for workspace in ("https://ws", "https://other-ws"):
+            for target in ("claude-haiku-5-5", "claude-sonnet-4.6[1m]"):
+                assert (
+                    db_mod.model_service_relay_lookup(workspace, "tok", f"{provider}.{target}")
+                    is expected
+                )
+        assert get_provider.call_count == 2
+        assert [call.args[:2] for call in get_provider.call_args_list] == [
+            (provider, "https://ws"),
+            (provider, "https://other-ws"),
+        ]
+
+    def test_provider_targets_share_failure_backoff_and_recovery(self, monkeypatch):
+        provider = "main.default.mps"
+        now = [1000.0]
+        monkeypatch.setattr(db_mod.time, "monotonic", lambda: now[0])
+        get_provider = Mock(
+            side_effect=[(None, "timeout"), (self._mps(provider, relayed=True), None)]
+        )
+        monkeypatch.setattr(db_mod, "get_model_provider_service", get_provider)
+        lookup = db_mod.model_service_relay_lookup
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-haiku-5-5")
+            is db_mod.RelayLookup.UNKNOWN
+        )
+        now[0] += db_mod._RELAY_LOOKUP_RETRY_AFTER_S - 1
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-sonnet-4.6[1m]")
+            is db_mod.RelayLookup.UNKNOWN
+        )
+        assert get_provider.call_count == 1
+        now[0] += 2
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-sonnet-4.6[1m]")
+            is db_mod.RelayLookup.RELAYED
+        )
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-haiku-5-5")
+            is db_mod.RelayLookup.RELAYED
+        )
+        assert get_provider.call_count == 2
+
+    def test_provider_and_model_service_cache_entries_stay_distinct(self, monkeypatch):
+        name = "main.default.shared"
+        self._patch(
+            monkeypatch, {name: self._service(name, self._hosted("system.ai.kimi"))}, {name}
+        )
+        lookup = db_mod.model_service_relay_lookup
+        assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
+        assert lookup("https://ws", "tok", f"{name}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
+        assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
 
 
 def test_model_service_backing_model_reads_the_first_live_foundation_model():
@@ -7575,3 +7779,11 @@ class TestPooledRedirectPolicies:
         assert raised.value.code == status
         assert raised.value.headers.get("Location") == "https://example.test/moved"
         assert len(sent) == 1
+
+
+class TestWindowsUgExe:
+    def test_prefers_an_exe_then_the_exe_launcher_and_refuses_shims(self):
+        assert db_mod.windows_ug_exe(r"C:\uv\bin\ug.exe", None) == r"C:\uv\bin\ug.exe"
+        assert db_mod.windows_ug_exe(r"C:\tools\ug.cmd", r"C:\uv\bin\UG.EXE") == r"C:\uv\bin\UG.EXE"
+        assert db_mod.windows_ug_exe("ug", r"C:\tools\ug.cmd") is None
+        assert db_mod.windows_ug_exe("ug", None) is None

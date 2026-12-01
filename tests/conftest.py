@@ -21,6 +21,141 @@ from ucode.ui import normalize_workspace_url
 collect_ignore = ["integration", "e2e_cuj", "native_claude", "connector_behavior"]
 
 
+def pytest_collection_modifyitems(config, items):
+    """Under UG_TEST_SHARD=<index>/<total>, keep only this CI shard's files and chunks."""
+    spec = os.environ.get("UG_TEST_SHARD")
+    if not spec:
+        _keep_launch_lane_shard(config, items)
+        return
+    from tests import shard
+
+    units = shard.units_for(spec)
+    slow = set(shard.load_times()["slow"])
+    owned = shard.owned_tests(units, [item.nodeid for item in items], slow)
+    keep = [item for item, mine in zip(items, owned, strict=True) if mine]
+    drop = [item for item, mine in zip(items, owned, strict=True) if not mine]
+    position = {}
+    for item in items:
+        path = shard.file_of(item.nodeid)
+        position[path] = position.get(path, -1) + 1
+    config.hook.pytest_deselected(items=drop)
+    items[:] = keep
+    report = os.environ.get("UG_TEST_SHARD_REPORT")
+    # Every xdist worker collects the same files; one report per shard is enough.
+    if report and getattr(config, "workerinput", {}).get("workerid", "gw0") == "gw0":
+        with open(report, "w", encoding="utf-8") as output:
+            json.dump(
+                {
+                    "shard": spec,
+                    "units": [list(unit) for unit in units],
+                    "collected": dict(
+                        sorted((path, index + 1) for path, index in position.items())
+                    ),
+                    "selected": len(keep),
+                },
+                output,
+            )
+
+
+# CI runs a slow Windows launch-test leg (tests/test_e2e.py) as several time-balanced
+# shards (tests/live_shard.py); each shard keeps only its cases so the shards together
+# run the lane's cases exactly once.
+_launch_shard_report: dict = {}
+
+
+def _keep_launch_lane_shard(config, items) -> None:
+    """Under UG_E2E_SHARD=<index>/<total>, keep only this shard of UG_E2E_SHARD_LANE."""
+    spec = os.environ.get("UG_E2E_SHARD")
+    if not spec:
+        return
+    from tests import live_shard
+
+    keep, drop, report = live_shard.plan_items(os.environ["UG_E2E_SHARD_LANE"], spec, list(items))
+    config.hook.pytest_deselected(items=drop)
+    items[:] = keep
+    # The leg's verify step compares these identities, not just per-file counts.
+    _launch_shard_report.update(report, owned=sorted(item.nodeid for item in keep))
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if _launch_shard_report and os.environ.get("UG_E2E_SHARD_REPORT"):
+        from tests import live_shard
+
+        live_shard.write_report(os.environ["UG_E2E_SHARD_REPORT"], _launch_shard_report, {})
+
+
+def pytest_xdist_auto_num_workers(config):
+    """Keep the live E2E suite serial: its shards share one workspace's model quota."""
+    if os.environ.get("UCODE_TEST_WORKSPACE") or any(
+        os.path.basename(arg.split("::")[0]) == "test_e2e.py" for arg in config.args
+    ):
+        return 0
+    return None
+
+
+@pytest.fixture(autouse=True)
+def _isolate_product_selectors(monkeypatch, request):
+    if request.node.path.name == "test_e2e.py":
+        return
+    for name in (
+        "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY",
+        "ENABLE_CUSTOM_OAUTH_FROM_CLI",
+        "ENABLE_PROMPT_CACHING_1H",
+        "ENABLE_SMART_ROUTER_AUTO_MODE",
+        "ENABLE_SMART_ROUTER_ORCHESTRATOR",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY",
+        "ENABLE_SMART_ROUTING_V2",
+        "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI",
+        "ENABLE_TOOL_SEARCH",
+        "ISAAC_LAUNCH_MODE",
+        "ISAAC_SMART_ROUTER_FEEDBACK",
+        "SMART_ROUTER_CONFIG_VERSION",
+        "SMART_ROUTER_NAME",
+        "UCODE_AGENT_LABELS_DIR",
+        "UCODE_CLAUDE_PTY_DEBUG",
+        "UCODE_CLAUDE_V2_SOCKET",
+        "UCODE_CLAUDE_WEB_SEARCH_PROVIDER",
+        "UCODE_DEBUG",
+        "UCODE_MANAGED_CONFIG_STUB",
+        "UCODE_RELAYED_PROXY_DIAGNOSTICS",
+        "UCODE_RELAYED_PROXY_DIAGNOSTICS_FILE",
+        "UCODE_RUNTIME_WRAPPER_PID",
+        "UCODE_SESSION_ENV_FILE",
+        "UCODE_SKILL_USAGE_REPORT",
+        "UCODE_SMART_ROUTER_PYTHON",
+        "UCODE_WEB_SEARCH_MODEL",
+        "UG_AUTO_UPGRADE_AGENT",
+        "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH",
+        "UG_CODEX_MODEL_PROVIDER_SERVICE",
+        "UG_CODEX_MODEL_SERVICE_PARENT_SCHEMA",
+        "UG_CODEX_REQUEST_TAGS",
+        "UG_CODEX_SMART_ROUTER_RECIPE",
+        "UG_ENABLE_METRICS_EXPORT",
+        "UG_HEADERS",
+        "UG_LAUNCH_WRITE_OS_SETTINGS",
+        "UG_NO_POOLED_HTTP",
+        "UG_ROUTE_VALIDATION",
+        "UG_SKIP_OS_SETTINGS",
+        "UG_TEST_METRICS_DIAGNOSTICS",
+        "UG_TLS_TRUST_STORE",
+        "UG_VSCODE_CODE",
+        "UG_WORKSPACE",
+        "UG_WORKSPACE_ID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_route_validation(monkeypatch):
+    from ucode.smart_routing import route_validation
+
+    monkeypatch.setattr(
+        route_validation,
+        "_http_post_json",
+        lambda *args, **kwargs: ({"is_supported": True}, None),
+    )
+
+
 @pytest.fixture(autouse=True)
 def _reset_selected_workspace(monkeypatch):
     """Start every test with no multi-workspace host selected, as a fresh process would."""
@@ -67,6 +202,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents.desktop import claude as desktop_mod
     from ucode.agents.desktop import copilot_app as copilot_app_mod
     from ucode.agents.desktop import copilot_app_plugin as copilot_app_plugin_mod
+    from ucode.agents.desktop import copilot_app_tracing as copilot_app_tracing_mod
     from ucode.agents.desktop import cowork as cowork_mod
     from ucode.agents.desktop import mdm as mdm_mod
     from ucode.agents.desktop import setup as desktop_setup_mod
@@ -89,10 +225,13 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(session_log_mod, "LOG_DIR", state_dir / "smart-router" / "sessions")
     monkeypatch.setattr(cowork_mod, "_code_config_root", lambda: tmp_path / ".claude")
     monkeypatch.setattr(agents_mod, "_vscode_with_copilot", True)
-    monkeypatch.setattr(agents_mod, "_copilot_app_with_copilot", True)
+    # Nor may any test touch the developer's shell profiles.
+    monkeypatch.setattr(copilot_app_tracing_mod, "_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(
+        copilot_app_tracing_mod, "_config_home", lambda: tmp_path / "home" / ".config"
+    )
     # No test may find the developer's GitHub Copilot app, change its settings or providers, or
     # write ug's plugin for it.
-    monkeypatch.delenv("UG_EXPERIMENTAL_COPILOT_APP", raising=False)
     monkeypatch.setattr(desktop_setup_mod, "copilot_app_installed", lambda: False)
     copilot_home = tmp_path / ".copilot"
     monkeypatch.setattr(
@@ -110,6 +249,8 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     )
     # No test may run the developer's `code` or look at their installed VS Code extensions.
     monkeypatch.setattr(vscode_mod, "find_code", lambda: None)
+    monkeypatch.setattr(vscode_mod, "find_install", lambda prefer_runtime=False: None)
+    monkeypatch.setattr(vscode_mod, "first_code_on_path", lambda: None)
     monkeypatch.setattr(vscode_mod, "_find_command", lambda command: None)
     monkeypatch.setattr(
         vscode_mod, "extensions_dir", lambda folder: tmp_path / folder / "extensions"
@@ -234,6 +375,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.delenv("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", raising=False)
     monkeypatch.delenv("UCODE_SESSION_ENV_FILE", raising=False)
     monkeypatch.delenv("UCODE_SMART_ROUTER_PYTHON", raising=False)
+    monkeypatch.delenv("ISAAC_LAUNCH_MODE", raising=False)
     # `ug --header` exports this to the agent, so an outer session's value would leak into launches.
     monkeypatch.delenv("UG_HEADERS", raising=False)
     # The routing hooks copy harness headers from these, so the developer's own values would leak.
@@ -249,6 +391,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.delenv("ENABLE_SMART_ROUTING_V2", raising=False)
     monkeypatch.delenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", raising=False)
     monkeypatch.delenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", raising=False)
+    monkeypatch.delenv("ENABLE_CODEX_ORCHESTRATOR_RUNTIME", raising=False)
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
     # On Windows, resolve_command swaps a bare program name for whatever `shutil.which`

@@ -47,7 +47,7 @@ from ucode.agents import (
     normalize_tool,
     refuse_user_scope_over_managed_config,
     refuse_user_scope_over_managed_files,
-    request_copilot_app_with_copilot,
+    request_vscode_code,
     request_vscode_with_copilot,
     resolve_gemini_provider_model,
     resolve_launch_model,
@@ -75,6 +75,8 @@ from ucode.constants import (
     AGENT_CODEX,
     AGENT_COPILOT,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
+    ISAAC_LAUNCH_MODE_ENV_VAR,
+    ISAAC_OMNI_LAUNCH_MODE,
     MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
     SMART_ROUTING_ENV_KEYS,
     UG_HEADERS_ENV_VAR,
@@ -229,8 +231,9 @@ from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
+    MOD_EVENTS,
     ROUTE_FIRST_PROMPT_EVENT,
-    ROUTE_SUBAGENT_MOD_EVENT,
+    ROUTE_VALIDATION_MOD_EVENT,
 )
 from ucode.smart_routing.session_env import (
     effective_environment,
@@ -376,20 +379,18 @@ def _print_managed_summary(
         return
     lines = [f"[bold]Workspace:[/bold] [cyan]{state.get('workspace', '?')}[/cyan]"]
     if tool is not None:
-        lines.append(f"[bold]Agent:[/bold] [green]{TOOL_SPECS[tool]['display']}[/green]")
+        lines.append(f"[bold]Agent:[/bold] [green]{_agent_label(tool)}[/green]")
     enabled = [t for t in (managed.get("enabled_agents") or {}) if t in TOOL_SPECS]
     failed: list[str] = []
     if configured_tools is not None:
         failed = [t for t in enabled if t not in configured_tools]
         enabled = [t for t in enabled if t in configured_tools]
     if enabled:
-        lines.append(
-            f"[bold]Coding Agents:[/bold] {', '.join(TOOL_SPECS[t]['display'] for t in enabled)}"
-        )
+        lines.append(f"[bold]Coding Agents:[/bold] {', '.join(_agent_label(t) for t in enabled)}")
     if failed:
         lines.append(
             f"[bold]Failed to configure:[/bold] "
-            f"[yellow]{', '.join(TOOL_SPECS[t]['display'] for t in failed)}[/yellow]"
+            f"[yellow]{', '.join(_agent_label(t) for t in failed)}[/yellow]"
         )
     if tool is not None:
         provider = managed_provider_service(managed, tool)
@@ -1762,7 +1763,7 @@ def _configure_workspace_command(
     if "claude" in configured_set and "claude" in picked:
         from ucode.agents.desktop.setup import configure_claude_desktop
 
-        configure_claude_desktop(state)
+        configure_claude_desktop(state, parent_schema=model_location)
         if not is_dry_run():
             _sync_claude_cowork_plugin(state)
     summary_lines = [f"[bold]Workspace:[/bold] [cyan]{state['workspace']}[/cyan]"]
@@ -1808,8 +1809,8 @@ def _fail_machine_wide_run(failed_tools: list[str]) -> None:
 def _agent_label(tool: str) -> str:
     """An agent's name where developers choose and review agents: the picker, status, list."""
     if tool == AGENT_COPILOT:
-        # Configuring copilot also sets up Copilot Chat in VS Code.
-        return "GitHub Copilot (CLI and VS Code)"
+        # Configuring copilot also sets up Copilot Chat in VS Code and the desktop app.
+        return "GitHub Copilot (CLI, VS Code and app)"
     return str(TOOL_SPECS[tool]["display"])
 
 
@@ -2074,6 +2075,8 @@ def status() -> int:
                 rows.append(("GitHub Copilot app", app_status.row))
                 for warning in app_status.warnings:
                     print_warning(warning)
+                for note in app_status.notes:
+                    print_note(note)
         if tool in MCP_CLIENTS:
             # High-level overview: just a count per agent. `ug mcp list` (see the note below) shows
             # the per-server detail and live connection status, so status stays scannable. The shared
@@ -2183,7 +2186,7 @@ def revert() -> int:
     from ucode.agents import vscode
 
     try:
-        vscode_result = vscode.revert()
+        vscode_result = vscode.revert(state)
     except Exception as exc:  # noqa: BLE001 -- Preserve other revert operations on failure
         # VS Code's revert looks at the installed extension, not ug state, so a later run still finds it.
         print_warning(f"Could not revert VS Code: {exc}. Fix it, then run ug revert again.")
@@ -3141,11 +3144,17 @@ def copilot_seat_runtime_cmd(
         str | None, typer.Option("--profile", help="The Databricks CLI profile configure used.")
     ] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+    code: Annotated[
+        str | None,
+        typer.Option("--code", help="VS Code's `code` command, to find its current runtime."),
+    ] = None,
 ) -> None:
     """Run VS Code's Copilot runtime with its Copilot API calls through the seat relay, only while
     ug is still configured for the workspace and profile VS Code was set up with."""
     import sys
     from contextlib import redirect_stdout
+
+    from ucode.agents import vscode as vscode_agent
 
     # The runtime talks to VS Code over this process's stdio.
     with redirect_stdout(sys.stderr):
@@ -3181,7 +3190,9 @@ def copilot_seat_runtime_cmd(
         if managed := load_managed_state(state_workspace_key(state)):
             state = resolve_state(managed, state, "copilot")
         apply_pat_environment(state)
-        returncode = copilot_agent.run_seat_runtime(state, provider, runtime, list(ctx.args))
+        returncode = copilot_agent.run_seat_runtime(
+            state, provider, vscode_agent.resolve_runtime(runtime, code), list(ctx.args)
+        )
     raise typer.Exit(returncode)
 
 
@@ -3538,6 +3549,7 @@ def codex_router_hook_cmd(
     except (OSError, UnicodeError, ValueError):
         return
     enabled = smart_routing_v2.smart_routing_enabled(environment, default=False, agent=AGENT_CODEX)
+    show_subagent_model = smart_routing_config.subagent_model_visible(environment)
 
     from ucode.smart_routing.codex_routing import (
         is_spawn_agent_tool,
@@ -3560,7 +3572,7 @@ def codex_router_hook_cmd(
     if event == "record-subagent":
         record = record_subagent_start(payload)
         matched = record.get("matches_router_decision")
-        if matched is True:
+        if matched is True and show_subagent_model:
             sys.stdout.write(
                 json.dumps(
                     {
@@ -3596,6 +3608,7 @@ def codex_router_hook_cmd(
                 token=token,
                 available_models=model or [],
                 audit_decision=True,
+                show_notice=show_subagent_model,
                 **({"provider": provider} if provider else {}),
             )
     output = stamp_spawn(payload, enabled=enabled, output=output)
@@ -3619,6 +3632,9 @@ def smart_router_logs_cmd(
     decision: Annotated[str | None, typer.Option("--decision")] = None,
     harness: Annotated[str, typer.Option("--harness")] = AGENT_CLAUDE,
     output_format: Annotated[str, typer.Option("--format")] = "json",
+    record_route_validation: Annotated[
+        Path | None, typer.Option("--record-route-validation")
+    ] = None,
 ) -> None:
     """Print a session's recorded smart-routing decisions as JSON, or a table with --format table."""
     from ucode.smart_routing import session_log
@@ -3636,8 +3652,23 @@ def smart_router_logs_cmd(
         raise fail(f"unknown harness {harness!r}; expected {AGENT_CLAUDE} or {AGENT_CODEX}")
     if output_format not in ("json", "table"):
         raise fail(f"unknown format {output_format!r}; expected json or table")
+    if record_route_validation is not None:
+        try:
+            text = (
+                sys.stdin.read()
+                if str(record_route_validation) == "-"
+                else record_route_validation.read_text(encoding="utf-8")
+            )
+            result = json.loads(text)
+            if not isinstance(result, dict):
+                raise ValueError("expected a JSON object")
+            session_log.append_route_validation(harness, session, result)
+        except (OSError, ValueError) as exc:
+            raise fail(f"cannot record route validation: {exc}") from exc
+        sys.stdout.write(json.dumps({"v": 1}) + "\n")
+        return
     try:
-        records = session_log.read_decisions(harness, session)
+        records = session_log.read_history(harness, session)
     except OSError as exc:
         raise fail(
             f"cannot read session log at "
@@ -3645,7 +3676,13 @@ def smart_router_logs_cmd(
         ) from exc
     if as_table and decision is not None:
         try:
-            output = session_log.render_detail(session_log.find_decision(records, decision))
+            record = session_log.find_decision(records, decision)
+            render = (
+                session_log.render_validation_detail
+                if record.get("type") == session_log.ROUTE_VALIDATION_TYPE
+                else session_log.render_detail
+            )
+            output = render(record)
         except (LookupError, ValueError) as exc:
             raise fail(str(exc)) from exc
         sys.stdout.write(output + "\n")
@@ -3655,7 +3692,22 @@ def smart_router_logs_cmd(
         return
     if decision is None:
         sys.stdout.write(
-            json.dumps({"v": 1, "decisions": [session_log.overview(r) for r in records]}) + "\n"
+            json.dumps(
+                {
+                    "v": 1,
+                    "decisions": [
+                        session_log.overview(r)
+                        for r in records
+                        if r.get("type") == session_log.DECISION_TYPE
+                    ],
+                    "route_validations": [
+                        {key: value for key, value in r.items() if key != "validation_diagnostics"}
+                        for r in records
+                        if r.get("type") == session_log.ROUTE_VALIDATION_TYPE
+                    ],
+                }
+            )
+            + "\n"
         )
         return
     record = next((r for r in records if r.get("decision_id") == decision), None)
@@ -3681,8 +3733,10 @@ def claude_router_hook_cmd(
     import json
     import sys
 
-    if not smart_routing_v2.smart_routing_enabled(
-        effective_environment(agent=AGENT_CLAUDE), default=False, agent=AGENT_CLAUDE
+    environment = effective_environment(agent=AGENT_CLAUDE)
+    # The toggle validates while the session controls still keep routing off.
+    if event != ROUTE_VALIDATION_MOD_EVENT and not smart_routing_v2.smart_routing_enabled(
+        environment, default=False, agent=AGENT_CLAUDE
     ):
         return
 
@@ -3724,7 +3778,7 @@ def claude_router_hook_cmd(
     if event == "record-subagent":
         record = record_subagent_start(payload)
         matched = record.get("matches_router_decision")
-        if matched is True:
+        if matched is True and smart_routing_config.subagent_model_visible(environment):
             sys.stdout.write(
                 json.dumps(
                     {
@@ -3742,10 +3796,19 @@ def claude_router_hook_cmd(
         # When matched is None the harness didn't report the subagent model —
         # routing already injected the selected model, so emit nothing.
         return
-    if event not in {"route-subagent", ROUTE_SUBAGENT_MOD_EVENT} or not host:
+    if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return
     token = _router_hook_token(host, profile, use_pat)
     if not token:
+        return
+    if event == ROUTE_VALIDATION_MOD_EVENT:
+        result = smart_routing_v2.validate_claude_model_list(
+            workspace=host,
+            token=token,
+            available_models=model or [],
+            provider=provider,
+        )
+        sys.stdout.write(json.dumps(result))
         return
     output = smart_routing_v2.route_claude_subagent(
         payload,
@@ -3830,7 +3893,13 @@ _SMART_ROUTER_STATE_REPLY = "Smart Router is {state} for this session"
 _SMART_ROUTER_UNCHANGED_REPLY = "Smart Router is already {state} for this session"
 
 
-def _toggle_current_smart_routing_session(enabled: bool | None, reason: str | None = None) -> bool:
+def _toggle_current_smart_routing_session(
+    enabled: bool | None,
+    reason: str | None = None,
+    *,
+    agent: str,
+    feedback_collected: bool = False,
+) -> bool:
     if enabled is None:
         return False
     try:
@@ -3848,6 +3917,18 @@ def _toggle_current_smart_routing_session(enabled: bool | None, reason: str | No
     if unchanged:
         print_success(_SMART_ROUTER_UNCHANGED_REPLY.format(state=state))
         return True
+    # Claude's mod checks this marker itself before it runs a plain off.
+    if (
+        agent == AGENT_CODEX
+        and not enabled
+        and not feedback_collected
+        and os.environ.get(ISAAC_LAUNCH_MODE_ENV_VAR) == ISAAC_OMNI_LAUNCH_MODE
+    ):
+        print_err(
+            "Smart Router is still on. To turn it off, open Omnigent's model menu in this "
+            "session's message composer and switch off Smart Routing."
+        )
+        raise typer.Exit(2)
     feedback_required = not enabled and smart_router_feedback_required()
     if feedback_required and len((reason or "").strip()) < 16:
         print_err(
@@ -5276,13 +5357,22 @@ def codex_cmd(
         str | None,
         typer.Option("--smart-router-feedback", hidden=True),
     ] = None,
+    feedback_collected: Annotated[
+        bool,
+        typer.Option("--feedback-collected", hidden=True),
+    ] = False,
 ) -> None:
     """Launch Codex via Databricks."""
     # Both flags cancel out: the launch behaves as if neither was passed.
     enable_smart_routing_flag = (
         None if enable_smart_routing == disable_smart_routing else enable_smart_routing
     )
-    if _toggle_current_smart_routing_session(enable_smart_routing_flag, smart_router_feedback):
+    if _toggle_current_smart_routing_session(
+        enable_smart_routing_flag,
+        smart_router_feedback,
+        agent=AGENT_CODEX,
+        feedback_collected=feedback_collected,
+    ):
         return
     try:
         custom_oauth = _custom_oauth_config(client_id, redirect_url, scopes)
@@ -5385,7 +5475,9 @@ def claude_cmd(
     ] = None,
 ) -> None:
     """Launch Claude Code via Databricks."""
-    if _toggle_current_smart_routing_session(enable_smart_routing_flag, smart_router_feedback):
+    if _toggle_current_smart_routing_session(
+        enable_smart_routing_flag, smart_router_feedback, agent=AGENT_CLAUDE
+    ):
         return
     try:
         custom_oauth = _custom_oauth_config(client_id, redirect_url, scopes)
@@ -5761,7 +5853,7 @@ def configure(
             "--model-location",
             help="Discover models from a Unity Catalog schema (`<catalog>.<schema>`, e.g. "
             "main.default) instead of system.ai. Applies with --agent or --agents for claude, "
-            "codex, or copilot (Copilot CLI and VS Code). Cannot be combined with --provider.",
+            "codex, or copilot (Copilot CLI, VS Code and app). Cannot be combined with --provider.",
         ),
     ] = None,
     no_vscode: Annotated[
@@ -5772,15 +5864,15 @@ def configure(
             "Copilot Chat in VS Code.",
         ),
     ] = False,
-    no_copilot_app: Annotated[
-        bool,
+    vscode_code: Annotated[
+        str | None,
         typer.Option(
-            "--no-copilot-app",
+            "--vscode-code",
             hidden=True,
-            help="Don't add the Databricks models to the GitHub Copilot desktop app. By default, "
-            "configuring copilot also sets up the app when it is installed.",
+            help="The desktop VS Code's `code` command to set up, when the one ug finds is "
+            "another product's. `UG_VSCODE_CODE` does the same for every run.",
         ),
-    ] = False,
+    ] = None,
     mcp: Annotated[
         str | None,
         typer.Option(
@@ -5873,6 +5965,7 @@ def configure(
             profile=profile if profile is not None else profiles,
             agent=agent,
             agents=agents,
+            mdm=mdm,
             conflicting={
                 "--use-pat": use_pat,
                 "--client-id": client_id is not None,
@@ -5906,7 +5999,7 @@ def configure(
             claude_agent.cleanup_auto_configuration()
         codex_agent.request_explicit_configure()
         request_vscode_with_copilot(not no_vscode)
-        request_copilot_app_with_copilot(not no_copilot_app)
+        request_vscode_code(vscode_code)
         custom_oauth = _custom_oauth_config(client_id, redirect_url, scopes)
         if custom_oauth is not None and use_pat:
             raise RuntimeError("--client-id cannot be combined with --use-pat.")
@@ -6139,6 +6232,7 @@ def _configure_global_from_agent_config(
     profile: str | None,
     agent: str | None,
     agents: str | None,
+    mdm: bool,
     conflicting: dict[str, bool],
 ) -> None:
     """A managed run: ``ug configure --global`` on a workspace that publishes an agent configuration.
@@ -6185,6 +6279,9 @@ def _configure_global_from_agent_config(
         # the marker file.
         set_config_scope("global")
         set_machine_wide_only(True)
+        if not dry_run:
+            # As in the merge: MDM_OS marks this run's requests, and the policy keeps it after.
+            request_mdm_os(mdm)
         token: str | None = None
         if from_file is not None:
             raw: dict | None = published_agent_config.load_draft(from_file)
@@ -6238,7 +6335,9 @@ def _configure_global_from_agent_config(
             )
         agent, agents = _drop_per_user_agents(agent, agents)
         if agent is None and agents == "":
-            # Every requested agent has only per-user settings: nothing to write.
+            # Every requested agent has only per-user settings: nothing to write but the mark.
+            if not dry_run:
+                save_requested_mdm_os()
             raise typer.Exit(published_agent_config.EXIT_OK)
         selected = published_agent_config.parse_agents(agents if agents is not None else agent)
         if not dry_run:
@@ -6277,6 +6376,8 @@ def _configure_global_from_agent_config(
             profile=profile,
             token=token,
         )
+        if not dry_run:
+            save_requested_mdm_os()
         if from_file is None and "claude" in selected:
             if "claude" in enabled:
                 # Best effort, as before: a Desktop failure warns without failing the run. A dry
@@ -6296,6 +6397,7 @@ def _configure_global_from_agent_config(
         raise typer.Exit(130) from None
     finally:
         set_machine_wide_only(False)
+        request_mdm_os(None)
     raise typer.Exit(published_agent_config.EXIT_OK)
 
 

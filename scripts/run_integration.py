@@ -745,6 +745,14 @@ def arguments(
         help="Also collect the journeys that drive the installed ChatGPT desktop app.",
     )
     parser.add_argument(
+        "--test-shard",
+        help="Run only this shard's cases of the selected lane, e.g. 1/4 (tests/integration/conftest.py).",
+    )
+    parser.add_argument(
+        "--shard-lane",
+        help="Lane key into tests/live_test_times.json that balances --test-shard, e.g. full-claude.",
+    )
+    parser.add_argument(
         "pytest_args", nargs=argparse.REMAINDER, help="After --, pass pytest filters."
     )
     args = parser.parse_args(argv)
@@ -771,6 +779,8 @@ def arguments(
         parser.error("--vscode-version requires --copilot-version.")
     if args.vscode_version and args.headless_only:
         parser.error("VS Code has no headless journey; drop --headless-only.")
+    if (args.test_shard is None) != (args.shard_lane is None):
+        parser.error("Pass --test-shard and --shard-lane together.")
     if not (
         args.claude_version
         or args.codex_version
@@ -814,6 +824,31 @@ def arguments(
     return args
 
 
+def isolated_base_environment(environment: Mapping[str, str]) -> dict[str, str]:
+    """Carry platform settings and explicitly selected test inputs into the runner."""
+    keep = (
+        "PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "LANG",
+        "LC_ALL",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
+        "UG_UIA_BASELINE_SAMPLE",
+        "UG_UIA_PROBE_ASSEMBLY",
+        "UG_MODEL_LEDGER",
+        "UG_INTEGRATION_OLD_CODEX_BIN_DIR",
+    )
+    return {key: environment[key] for key in keep if key in environment}
+
+
 def main() -> int:
     args = arguments()
     if os.name not in {"nt", "posix"}:
@@ -852,23 +887,7 @@ def main() -> int:
     build_log = output / "install.log"
     # Do not inherit project environments, resolver constraints, pytest options,
     # Python optimization, agent credentials, or npm settings from the caller.
-    keep = (
-        "PATH",
-        "SYSTEMROOT",
-        "WINDIR",
-        "COMSPEC",
-        "PATHEXT",
-        "LANG",
-        "LC_ALL",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "REQUESTS_CA_BUNDLE",
-        "NODE_EXTRA_CA_CERTS",
-        "HTTPS_PROXY",
-        "HTTP_PROXY",
-        "NO_PROXY",
-    )
-    base_env = {key: os.environ[key] for key in keep if key in os.environ}
+    base_env = isolated_base_environment(os.environ)
     build_home = output / "build-home"
     build_home.mkdir()
     if os.name == "nt":
@@ -939,6 +958,8 @@ def main() -> int:
         return stdout.strip()
 
     report = {
+        "shard": args.test_shard or "",
+        "shard_lane": args.shard_lane or "",
         "requested": {
             "ug": str(args.ug_wheel) if args.ug_wheel else args.ug_version,
             "entry_point": args.entry_point,
@@ -1327,10 +1348,19 @@ def main() -> int:
                 "UCODE_TEST_CODEX_ROUTING_FIXTURE": os.environ.get(
                     "UCODE_TEST_CODEX_ROUTING_FIXTURE", ""
                 ),
+                # The macOS desktop job pins the ChatGPT app by SHA; its journey asserts it
+                # drives exactly that build. Unset for harness-latest, which installs the
+                # newest appcast build instead.
+                "CHATGPT_APP_VERSION": os.environ.get("CHATGPT_APP_VERSION", ""),
                 "DATABRICKS_BEARER": bearer,
                 "UCODE_TEST_SECOND_WORKSPACE": args.second_workspace or "",
                 "DATABRICKS_SECOND_BEARER": second_bearer,
                 "UG_INTEGRATION_WAREHOUSE_ID": args.warehouse_id or "",
+                # CI splits one lane into balanced shards; the suite's conftest keeps only this
+                # shard's cases and writes the report the coverage proof reads.
+                "UG_LIVE_SHARD": args.test_shard or "",
+                "UG_LIVE_SHARD_LANE": args.shard_lane or "",
+                "UG_LIVE_SHARD_REPORT": str(output / "shard-report.json"),
             }
         )
         for agent in agents:

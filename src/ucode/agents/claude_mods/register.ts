@@ -1,23 +1,37 @@
 import type { EngineInterface, On, PluginOptions, PromptOrigin } from 'claude-code';
-import { endStatusBandTurn, registerStatusBand, showStatusBand } from './smart-routing-status.ts';
-import { routeAgentStream, endSubagentRoutingTurn, registerSubagentRouting, routedDisplays, routedModels, savedRoutedDisplay } from './subagent-routing.ts';
+import {
+  endStatusBandTurn,
+  holdStatusBand,
+  markModelListUnsupported,
+  registerStatusBand,
+  settleStartupValidation,
+  showStatusBand,
+  skipStartupValidation,
+  startStartupValidation,
+  warnUnsupportedModelList,
+  warnValidationFailed,
+} from './smart-routing-status.ts';
+import { endSubagentRoutingTurn, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
   MODEL_KEPT_PREFIX,
   CLI_MODULE,
   DISABLE_ROUTING_FLAG,
-  DISABLED_RECIPE,
   ENABLE_ROUTING_FLAG,
   envBool,
-  RECIPE_FIELD,
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
+  OMNI_LAUNCH_MODE,
+  UNSUPPORTED_MODEL_LIST_WARNING,
+  VALIDATION_FAILED_WARNING,
+  VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { mergeExtraBody } from './extra-body.ts';
 import { createIsaacFeedbackState, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 import {
+  AUTO_RETRY_HINT,
+  LOGS_COMMAND_TIMEOUT_MS,
   ROUTING_LOGS_PANE,
   applyRoutingLogsRead,
   logsReaderCommand,
@@ -93,7 +107,9 @@ async function initStaticVariant($: EngineInterface, auto: AutoPicker): Promise<
   auto.variant = auto.models.find(row => row.model === saved)?.model ?? auto.mainModel;
 }
 
-type RoutingSyncState = {model?: string; failedModel?: string};
+type RouteVerdict = 'pending' | 'supported' | 'unsupported' | 'failed';
+// Auto routes unless the route validation rejects or fails; the verdict is kept for later Auto picks.
+type RoutingSyncState = {model?: string; failedModel?: string; verdict: RouteVerdict; queue?: Promise<void>};
 type ManualOffRequest = {autoModel: string; manualModel: string; phase: 'restoring' | 'feedback' | 'committing'};
 type AutoSaveRequest = {
   model: string;
@@ -102,24 +118,57 @@ type AutoSaveRequest = {
   confirmation?: 'accepted' | 'cancelled';
   finish: () => Promise<void>;
 };
-async function syncAutoRouting($: EngineInterface, options: PluginOptions, auto: AutoPicker, state: RoutingSyncState): Promise<void> {
-  const model = await selectedModel($, auto);
-  if (model === state.failedModel) return;
+// `picked` is a person choosing Auto again; `validated` is a new route validation verdict.
+// Syncs run one at a time, so an older sync can never write after a newer one.
+function syncAutoRouting(
+  $: EngineInterface,
+  options: PluginOptions,
+  auto: AutoPicker,
+  state: RoutingSyncState,
+  change?: 'picked' | 'validated',
+): Promise<void> {
+  const sync = (state.queue ?? Promise.resolve()).then(() => applyAutoRouting($, options, auto, state, change));
+  state.queue = sync.catch(() => {});
+  return sync;
+}
+
+async function applyAutoRouting(
+  $: EngineInterface,
+  options: PluginOptions,
+  auto: AutoPicker,
+  state: RoutingSyncState,
+  change?: 'picked' | 'validated',
+): Promise<void> {
+  let model: string | undefined;
   try {
-    const enabled = await autoSelected($, auto);
+    model = await selectedModel($, auto);
+    // A new verdict or Auto pick retries an update that failed for this model.
+    if (model === state.failedModel && !change) return;
+    const selected = await autoSelected($, auto);
+    const picked = selected && (change === 'picked' || model !== state.model);
+    // Choosing Auto is the retry for a failed check, which routes like a pending one.
+    const command = options.validateCommand as string[] | undefined;
+    const rerun = picked && state.verdict === 'failed' && !!command?.length;
+    const enabled = selected && (rerun || state.verdict === 'supported' || state.verdict === 'pending');
     const current = isRoutingEnabled(await readSessionEnvironment($));
     // Fresh Auto controls start OFF. Initialize the process too, even when
     // the control file already agrees with a native manual-model selection.
     if (state.model === undefined || current !== enabled) await setRouting($, options, enabled, true);
-    if (model !== state.model || current !== enabled) {
+    const retried = change === 'picked' && selected && state.verdict !== 'supported';
+    if (change === 'validated' || retried || model !== state.model || current !== enabled) {
       showStatusBand();
+      if (selected && state.verdict === 'unsupported') warnUnsupportedModelList();
+      if (selected && state.verdict === 'failed' && change === 'validated') warnValidationFailed();
       $.ui.invalidate('ui.render');
     }
     state.model = model;
     state.failedModel = undefined;
+    // Starts after this sync's writes, so a fast verdict is never overwritten.
+    if (rerun) void revalidateAutoRouting($, options, auto, state, command!)
+      .catch(() => settleAutoValidation($, options, auto, state, 'failed'));
   } catch (error) {
     state.failedModel = model;
-    $.ui.toast(`Could not update Smart Routing: ${String(error)}. Restart ug claude to retry.`);
+    $.ui.toast(`Could not update Smart Routing: ${String(error)}. ${AUTO_RETRY_HINT}`);
   }
 }
 
@@ -139,7 +188,8 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
     ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
     ENABLE_SMART_ROUTER_ORCHESTRATOR: await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR'),
     ENABLE_SMART_ROUTER_AUTO_MODE: await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE'),
-    CLAUDE_CODE_EXTRA_BODY: await $.env.get('CLAUDE_CODE_EXTRA_BODY'),
+    ENABLE_CODEX_ORCHESTRATOR_RUNTIME: await $.env.get('ENABLE_CODEX_ORCHESTRATOR_RUNTIME'),
+    ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
   };
 }
 
@@ -154,6 +204,8 @@ async function readSessionEnvironment($: EngineInterface): Promise<Environment> 
         'ENABLE_SMART_ROUTING_SUBAGENT_ONLY',
         'ENABLE_SMART_ROUTER_ORCHESTRATOR',
         'ENABLE_SMART_ROUTER_AUTO_MODE',
+        'ENABLE_CODEX_ORCHESTRATOR_RUNTIME',
+        'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
       ]) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }
@@ -183,7 +235,7 @@ async function refreshRoutingLogsPane($: EngineInterface, options: PluginOptions
   try {
     const command = logsReaderCommand(options);
     const session = await $.session.id();
-    const result = await $.process.run([...command, '--session', session], { timeoutMs: 10000 });
+    const result = await $.process.run([...command, '--session', session], { timeoutMs: LOGS_COMMAND_TIMEOUT_MS });
     note = applyRoutingLogsRead(result.stdout,
       result.exitCode !== 0 || result.isStdoutTruncated
         ? `logs command exited ${result.exitCode} or truncated output`
@@ -207,7 +259,10 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   await $.env.set('ENABLE_SMART_ROUTING_SUBAGENT_ONLY', env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
   await $.env.set('ENABLE_SMART_ROUTER_ORCHESTRATOR', env.ENABLE_SMART_ROUTER_ORCHESTRATOR);
   await $.env.set('ENABLE_SMART_ROUTER_AUTO_MODE', env.ENABLE_SMART_ROUTER_AUTO_MODE);
-  await $.env.set('CLAUDE_CODE_EXTRA_BODY', env.CLAUDE_CODE_EXTRA_BODY);
+  await $.env.set('ENABLE_CODEX_ORCHESTRATOR_RUNTIME', env.ENABLE_CODEX_ORCHESTRATOR_RUNTIME);
+  await $.env.set('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', env.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI);
+  // `CLAUDE_CODE_EXTRA_BODY` is never written here: the guard denies that variable to the user
+  // tier, and ug's managed recipe mod owns it at the policy tier instead.
 }
 
 // The session-control file stays Python's to write: the CLI validates it and replaces it
@@ -241,18 +296,13 @@ async function setRouting(
   const original = (key: string): string | undefined =>
     (options.unset as readonly string[]).includes(key) ? undefined : options[key] as string;
   const previous = await readEnvironment($);
-  const recipe = enabled ? options.recipe : DISABLED_RECIPE;
-  if (typeof recipe !== 'string' || /[\r\n]/.test(recipe)) {
-    throw new Error('Smart Router recipe must be a single-line string.');
-  }
   const environment = {
     ENABLE_SMART_ROUTING_V2: enabled ? original('ENABLE_SMART_ROUTING_V2') : '0',
     ENABLE_SMART_ROUTING_SUBAGENT_ONLY: enabled ? original('ENABLE_SMART_ROUTING_SUBAGENT_ONLY') : '0',
     ENABLE_SMART_ROUTER_ORCHESTRATOR: enabled ? original('ENABLE_SMART_ROUTER_ORCHESTRATOR') : '0',
     ENABLE_SMART_ROUTER_AUTO_MODE: original('ENABLE_SMART_ROUTER_AUTO_MODE'),
-    CLAUDE_CODE_EXTRA_BODY: mergeExtraBody(previous.CLAUDE_CODE_EXTRA_BODY, {
-      [RECIPE_FIELD]: recipe,
-    }),
+    ENABLE_CODEX_ORCHESTRATOR_RUNTIME: enabled ? original('ENABLE_CODEX_ORCHESTRATOR_RUNTIME') : '0',
+    ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: enabled ? original('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI') : '0',
   };
   try {
     await writeEnvironment($, environment);
@@ -269,6 +319,157 @@ async function setRouting(
   }
 }
 
+const VALIDATION_POLL_MS = 100;
+// Longer than the Python check's 10 s deadline, which always publishes its result first.
+const VALIDATION_WAIT_MS = 11000;
+const VALIDATE_COMMAND_TIMEOUT_MS = 16000;
+// The logs row for a startup check whose result never arrived, recorded like a Python timeout.
+const TIMED_OUT_VALIDATION = JSON.stringify({
+  routing_disabled: true,
+  validation_failed: true,
+  validation_failure_reason: VALIDATION_TIMED_OUT_REASON,
+  eligible_route_options: [],
+  ineligible_route_options: [],
+  available_route_options: [],
+  validation_ms: VALIDATION_WAIT_MS,
+});
+
+// Persists the unsupported or failed result as a Smart Router logs row; the warning band is transient.
+// A resultPath of '-' reads the result from stdin.
+async function recordRouteValidation($: EngineInterface, options: PluginOptions, resultPath: string, stdin?: string): Promise<void> {
+  const result = await $.process.run(
+    [...logsReaderCommand(options), '--session', await $.session.id(), '--record-route-validation', resultPath],
+    { timeoutMs: LOGS_COMMAND_TIMEOUT_MS, ...(stdin === undefined ? {} : { stdin }) },
+  );
+  if (result.exitCode !== 0) $.ui.log(`Smart Router logs: route validation not recorded (exit ${result.exitCode})`, { to: 'debug' });
+}
+
+interface ToggleVerdict { disabled: boolean; failed: boolean; record?: string }
+
+// An unreadable verdict fails closed without a logs row.
+async function validateToggle($: EngineInterface, command: string[]): Promise<ToggleVerdict> {
+  try {
+    const result = await $.process.run(command, {
+      stdin: JSON.stringify({ session_id: await $.session.id() }),
+      timeoutMs: VALIDATE_COMMAND_TIMEOUT_MS,
+    });
+    const stdout = result.stdout.trim();
+    const verdict = result.exitCode === 0 && stdout ? JSON.parse(stdout) : undefined;
+    if (typeof verdict?.routing_disabled === 'boolean') {
+      return { disabled: verdict.routing_disabled, failed: verdict.validation_failed === true, record: verdict.routing_disabled ? stdout : undefined };
+    }
+  } catch {}
+  return { disabled: true, failed: true };
+}
+
+function toVerdict({ disabled, failed }: Pick<ToggleVerdict, 'disabled' | 'failed'>): RouteVerdict {
+  return !disabled ? 'supported' : failed ? 'failed' : 'unsupported';
+}
+
+async function settleAutoValidation(
+  $: EngineInterface,
+  options: PluginOptions,
+  auto: AutoPicker,
+  state: RoutingSyncState,
+  verdict: RouteVerdict,
+): Promise<void> {
+  state.verdict = verdict;
+  if (verdict === 'unsupported') markModelListUnsupported();
+  settleStartupValidation();
+  await syncAutoRouting($, options, auto, state, 'validated');
+}
+
+async function revalidateAutoRouting(
+  $: EngineInterface,
+  options: PluginOptions,
+  auto: AutoPicker,
+  state: RoutingSyncState,
+  command: string[],
+): Promise<void> {
+  state.verdict = 'pending';
+  holdStatusBand();
+  $.ui.invalidate('ui.render');
+  const verdict = await validateToggle($, command);
+  if (verdict.record) void recordRouteValidation($, options, '-', verdict.record).catch(() => {});
+  await settleAutoValidation($, options, auto, state, toVerdict(verdict));
+}
+
+// Auto applies every verdict through the routing sync, so a pick or switch before the
+// result follows it, and a missing result fails closed.
+async function watchStartupValidation(
+  $: EngineInterface,
+  options: PluginOptions,
+  auto: AutoPicker | undefined,
+  state: RoutingSyncState,
+): Promise<void> {
+  if (!startStartupValidation()) return;
+  const settle = async (verdict: RouteVerdict): Promise<void> => {
+    if (auto) await settleAutoValidation($, options, auto, state, verdict);
+    else settleStartupValidation();
+  };
+  try {
+    const controls = await $.env.get('UCODE_SESSION_ENV_FILE');
+    if (typeof controls !== 'string' || !controls.endsWith('.json')) {
+      await settle('supported');
+      $.ui.invalidate('ui.render');
+      return;
+    }
+    const resultPath = controls.replace(/\.json$/, '.validation.json');
+    let complete = false;
+    let waited = 0;
+    let poll: { cancel: () => void } | undefined;
+    const finish = async (verdict: RouteVerdict): Promise<void> => {
+      complete = true;
+      poll?.cancel();
+      await settle(verdict);
+      $.ui.invalidate('ui.render');
+    };
+    const check = async (): Promise<void> => {
+      if (complete) return;
+      let result: any;
+      try {
+        result = JSON.parse(await $.fs.read(resultPath));
+      } catch {}
+      if (complete) return;
+      if (!result || !('routing_disabled' in result)) {
+        if (waited < VALIDATION_WAIT_MS) return;
+        complete = true;
+        if (auto) void recordRouteValidation($, options, '-', TIMED_OUT_VALIDATION).catch(() => {});
+        await finish(auto ? 'failed' : 'supported');
+        return;
+      }
+      complete = true;
+      const disabled = result.routing_disabled === true;
+      const failed = disabled && result.validation_failed === true;
+      if (disabled) {
+        // Auto shows the warning only while Auto is selected.
+        if (!auto) {
+          if (failed) warnValidationFailed();
+          else warnUnsupportedModelList();
+        }
+        void recordRouteValidation($, options, resultPath).catch(() => {});
+        try {
+          await setRouting($, options, false, false);
+        } catch {}
+        if (await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE) {
+          $.ui.log(SMART_ROUTER_OFF_REPLY);
+          $.ui.log(failed ? VALIDATION_FAILED_WARNING : UNSUPPORTED_MODEL_LIST_WARNING);
+        }
+      }
+      await finish(toVerdict({ disabled, failed }));
+    };
+    await check();
+    if (!complete) {
+      poll = $.clock.every(VALIDATION_POLL_MS, () => {
+        waited += VALIDATION_POLL_MS;
+        return check();
+      });
+    }
+  } catch {
+    await settle('supported');
+  }
+}
+
 async function runInternalModel($: EngineInterface, internalModels: string[], model: string) {
   internalModels.push(model);
   try {
@@ -282,7 +483,7 @@ async function runInternalModel($: EngineInterface, internalModels: string[], mo
 
 export function register(on: On, options: PluginOptions): void {
   const auto: AutoPicker | undefined = options.ENABLE_SMART_ROUTER_AUTO_MODE === '1' && options.autoPicker ? JSON.parse(options.autoPicker as string) : undefined;
-  const routingSync: RoutingSyncState = {};
+  const routingSync: RoutingSyncState = {verdict: options.startupValidation === '1' ? 'pending' : 'supported'};
   type MainModelChooser = {
     key: string;
     options?: {value:string; label:string}[];
@@ -303,6 +504,7 @@ export function register(on: On, options: PluginOptions): void {
   let pendingSelection: { cancel: () => void } | undefined;
   const feedback = createIsaacFeedbackState();
   const launchedEnabled = isRoutingEnabled(options);
+  if (options.startupValidation !== '1') skipStartupValidation();
   let orchestratorActive = Boolean(options.orchestratorInstructions);
 
   function clearAutoSave(): void {
@@ -326,7 +528,7 @@ export function register(on: On, options: PluginOptions): void {
       // Only smart-routed launches save display files.
       routedDisplays.root = root;
       const directory = `${root}/${encodeURIComponent(session_id)}`;
-      if (root && await $.fs.exists(directory)) for (const entry of await $.fs.list(directory)) {
+      if (options.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0' && root && await $.fs.exists(directory)) for (const entry of await $.fs.list(directory)) {
         if (entry.kind !== 'file' || entry.isLink || !entry.name.startsWith('agent-') || !entry.name.endsWith('.json')) continue;
         try {
           const saved = savedRoutedDisplay(JSON.parse(await $.fs.read(`${directory}/${entry.name}`)), session_id);
@@ -342,15 +544,20 @@ export function register(on: On, options: PluginOptions): void {
     }
     $.ui.invalidate('ui.render');
     sessionActive = true;
-    if (auto) {
-      await $.command.register({ name: 'auto', description: 'Customize main agent model', immediate: true });
-      if (auto.staticModel) await initStaticVariant($, auto);
-      await customAutoRow($, auto, await mainModel($, auto));
-      await syncAutoRouting($, options, auto, routingSync);
-    }
-    if (launchedEnabled) {
-      const current = await readEnvironment($);
-      await setRouting($, options, isRoutingEnabled(current), false);
+    try {
+      if (auto) {
+        await $.command.register({ name: 'auto', description: 'Customize main agent model', immediate: true });
+        if (auto.staticModel) await initStaticVariant($, auto);
+        await customAutoRow($, auto, await mainModel($, auto));
+        await syncAutoRouting($, options, auto, routingSync);
+      }
+      if (launchedEnabled) {
+        const current = await readEnvironment($);
+        await setRouting($, options, isRoutingEnabled(current), false);
+      }
+    } finally {
+      // After the launch write, so a disabling result cannot be overwritten by it.
+      await watchStartupValidation($, options, auto, routingSync);
     }
     return next(e);
   });
@@ -382,6 +589,11 @@ export function register(on: On, options: PluginOptions): void {
       session: {id: () => $.session.id(), model: () => $.session.model()},
       // A server-side auto-mode verdict covers the call as the model wrote it.
       serverReview: async () => await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER') === '1',
+      // Claude's local auto-mode fallback check is off when any of these is set, mirroring its
+      // own CT(): any non-empty value for the first two, 1/true/yes/on for DO_NOT_TRACK.
+      fallbackOff: async () => Boolean(await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'))
+        || Boolean(await $.env.get('DISABLE_TELEMETRY'))
+        || ['1', 'true', 'yes', 'on'].includes(`${await $.env.get('DO_NOT_TRACK') ?? ''}`.toLowerCase().trim()),
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
@@ -480,7 +692,7 @@ export function register(on: On, options: PluginOptions): void {
               }
               await $.store.set(auto.storeKey, selected.model);
               if (autoSave !== request) return;
-              await syncAutoRouting($, options, auto, routingSync);
+              await syncAutoRouting($, options, auto, routingSync, 'picked');
               if (autoSave !== request) return;
               $.ui.invalidate('ui.render');
               await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => {
@@ -701,6 +913,8 @@ export function register(on: On, options: PluginOptions): void {
         await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
         await $.ui.close({id:'auto-main'}).catch(() => undefined);
         if (setModel && !request) await syncAutoRouting($, options, auto, routingSync);
+        // Reselecting Auto keeps the model; it still retries a failed check.
+        else if (keptModel && await autoSelected($, auto)) await syncAutoRouting($, options, auto, routingSync, 'picked');
       }
       const echo = MODEL_COMMAND_ECHO.exec(text);
       const echoModel = echo ? resolveAutoModel(auto, echo[2]) : undefined;
@@ -817,7 +1031,7 @@ export function register(on: On, options: PluginOptions): void {
       if (internalSwitch || dismiss) return result;
       if (setModel && awaitingModelChoice) {
         awaitingModelChoice = false;
-        await syncAutoRouting($, options, auto, routingSync);
+        await syncAutoRouting($, options, auto, routingSync, 'picked');
         $.ui.invalidate('ui.render');
         if (await autoSelected($, auto)) await reopenChooser?.();
       }
@@ -843,7 +1057,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   // The installed smart-router skill already supplies the slash command.
-  registerRoutingLogs(on, options, launchedEnabled);
+  registerRoutingLogs(on, options, launchedEnabled, Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
   // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
@@ -864,14 +1078,24 @@ export function register(on: On, options: PluginOptions): void {
   // External integrations match the "smart-router" command name exactly.
   on('command.run', {command: 'smart-router'}, async ($, e) => {
     const action = parseSmartRouterCommand(e.args)?.action;
+    const validateCommand = options.validateCommand as string[] | undefined;
+    let enabled = action === 'on';
     try {
-      await setRouting($, options, action === 'on', true);
+      const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
+      enabled &&= !verdict?.disabled;
+      await setRouting($, options, enabled, true);
       showStatusBand();
+      if (verdict?.disabled) {
+        if (verdict.failed) warnValidationFailed();
+        else warnUnsupportedModelList();
+        if (verdict.record) void recordRouteValidation($, options, '-', verdict.record).catch(() => {});
+        if (await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE) $.ui.log(verdict.failed ? VALIDATION_FAILED_WARNING : UNSUPPORTED_MODEL_LIST_WARNING);
+      }
       $.ui.invalidate('ui.render');
     } catch {
-      return {text: 'Could not update Smart Router. Check the recipe, CLAUDE_CODE_EXTRA_BODY, and environment permissions; retry or restart through UG.'};
+      return {text: 'Could not update Smart Router. Check the environment permissions; retry or restart through UG.'};
     }
-    return {text: action === 'on' ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY};
+    return {text: enabled ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY};
   });
   registerStatusBand(on, auto);
   registerSubagentRouting(on, options, auto?.models.map(row => row.autoModel));

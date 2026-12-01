@@ -10,6 +10,24 @@ import pytest
 from ucode.smart_routing import claude_routing, routing
 
 
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("main.models.custom", "anthropic-aigw-42886d28-main.models.custom"),
+        ("system.ai.glm-5-2", "anthropic-aigw-73ea02b2-system.ai.glm-5-2"),
+        ("main.models.custom_39887", "anthropic-aigw-abab0fe9-main.models.custom_39887"),
+        ("main.models.claude_haiku", "main.models.claude_haiku"),
+        ("main.models.ANTHROPIC_ROUTE", "main.models.ANTHROPIC_ROUTE"),
+        (
+            "anthropic-aigw-42886d28-main.models.custom",
+            "anthropic-aigw-42886d28-main.models.custom",
+        ),
+    ],
+)
+def test_claude_discovery_model_id(model, expected):
+    assert routing.claude_discovery_model_id(model) == expected
+
+
 @pytest.mark.parametrize("gateway_hash", ["c442a48", "bf79c578", "BF79C578"])
 def test_gateway_model_unwrap_preserves_model_and_context_hint(gateway_hash):
     model = "system.ai.gpt-6-1-sol[1m]"

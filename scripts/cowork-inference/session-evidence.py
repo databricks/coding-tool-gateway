@@ -7,7 +7,7 @@ import posixpath
 import re
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote_plus, urlparse
 
 DATABRICKS_HOSTS = {"databricks.com", "www.databricks.com"}
 
@@ -29,16 +29,22 @@ def content_text(content):
 
 
 def databricks_urls(text):
-    """Official Databricks URLs in text, ignoring surrounding Markdown and trailing slashes."""
+    """Official Databricks URLs without Markdown, trailing slashes, or search attribution."""
     urls = set()
     for url in re.findall(r"https?://[^\s)<>\]`*\"']+", text):
         url = url.rstrip(".,;:/")
         try:
-            hostname = urlparse(url).hostname
+            parsed = urlparse(url)
+            hostname = parsed.hostname
         except ValueError:  # e.g. an unclosed IPv6 bracket in search text
             continue
         if hostname in DATABRICKS_HOSTS:
-            urls.add(url)
+            query = "&".join(
+                part
+                for part in parsed.query.split("&")
+                if unquote_plus(part.partition("=")[0]).lower() != "utm_source"
+            )
+            urls.add(parsed._replace(path=parsed.path.rstrip("/"), query=query).geturl())
     return urls
 
 
@@ -80,6 +86,16 @@ def evaluate_mcp(answer, calls, results, task):
     }
 
 
+def matches_task_prompt(records, task):
+    return any(
+        isinstance(record, dict)
+        and isinstance(message := record.get("message"), dict)
+        and message.get("role") == "user"
+        and task["prompt"] in content_text(message.get("content", []))
+        for record in records
+    )
+
+
 def evaluate(records, task):
     paths = posixpath if task.get("platform") == "macos" else ntpath
     messages = [
@@ -87,10 +103,7 @@ def evaluate(records, task):
         for record in records
         if isinstance(record, dict) and isinstance(record.get("message"), dict)
     ]
-    if not any(
-        message.get("role") == "user" and task["prompt"] in content_text(message.get("content", []))
-        for message in messages
-    ):
+    if not matches_task_prompt(records, task):
         return {"status": "pending"}
     answers = [
         content_text(message.get("content", []))
@@ -169,6 +182,7 @@ def inspect_sessions(root, task):
             continue
         if modified >= started:
             paths.append((modified, path))
+    pending = {"status": "pending"}
     for _, path in sorted(paths, reverse=True):
         try:
             text = path.read_text(encoding="utf-8-sig")
@@ -183,7 +197,9 @@ def inspect_sessions(root, task):
         result = evaluate(records, task)
         if result["status"] != "pending":
             return {**result, "transcript": str(path)}
-    return {"status": "pending"}
+        if "transcript" not in pending and matches_task_prompt(records, task):
+            pending["transcript"] = str(path)
+    return pending
 
 
 if __name__ == "__main__":
