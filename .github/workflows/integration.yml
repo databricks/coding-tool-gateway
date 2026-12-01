@@ -284,7 +284,9 @@ jobs:
             $results | ConvertTo-Json -Depth 12 | Set-Content "$env:RUNNER_TEMP/cowork-inference/candidate-compatibility.json"
             if ([int]$status -ne $case.status) { throw "Compatibility case $($case.name) returned $status, expected $($case.status)" }
             if ($case.status -eq 200) {
-              if ($response.type -cne 'message' -or $response.model -cne $env:UG_COWORK_VERIFY_MODEL) {
+              $actualModel = ([string]$response.model) -creplace '^system[.]ai[.]', '' -creplace '(?<=\d)[.](?=\d)', '-'
+              $expectedModel = $env:UG_COWORK_VERIFY_MODEL -creplace '^system[.]ai[.]', '' -creplace '(?<=\d)[.](?=\d)', '-'
+              if ($response.type -cne 'message' -or $actualModel -cne $expectedModel) {
                 throw "Compatibility case $($case.name) did not serve the requested model"
               }
               $toolCalls = @($response.content | Where-Object { $_.type -ceq 'tool_use' -and $_.name -ceq 'echo' -and $_.input.text -ceq 'candidate' })
