@@ -222,6 +222,11 @@ def test_configure_reads_profile_from_current_home(harness, monkeypatch):
         ("sidebar-cowork", None),
         ("sidebar-claude", None),
         ("sidebar-auto-opens", None),
+        ("unified-home", None),
+        ("unified-home", "New session"),
+        ("unified-home", "Write your prompt to Claude"),
+        ("unified-home", "Start task"),
+        ("unified-home", "Model: Claude Haiku 4.5"),
         ("claude-tab", "Scheduled"),
         ("claude-tab", "Write your prompt to Claude"),
         ("claude-tab", "Start task"),
@@ -236,9 +241,14 @@ def test_cowork_navigation_requires_complete_task_screen(
         ["AXTextArea", "", "Write your prompt to Claude", "\n", "", "1", "0"],
         ["AXButton", "", "Start task", "", "", "0", "0"],
     ]
+    if layout == "unified-home":
+        task_rows = [row for row in task_rows if row[1] != "Scheduled"] + [
+            ["AXHeading", "New session", "", "2", "", "1", "0"],
+            ["AXPopUpButton", "Model: Claude Haiku 4.5", "", "", "", "1", "0"],
+        ]
     task_snapshot = json.dumps([row for row in task_rows if missing_control not in row])
     cowork_tab = json.dumps([["AXButton", "", "Cowork", "", "", "1", "0"]])
-    snapshot = task_snapshot if layout == "claude-tab" else cowork_tab
+    snapshot = task_snapshot if layout in {"claude-tab", "unified-home"} else cowork_tab
     if layout.startswith("sidebar-"):
         snapshot = json.dumps([["AXButton", "", "Show sidebar", "", "", "1", "0"]])
     now = 0
@@ -278,7 +288,7 @@ def test_cowork_navigation_requires_complete_task_screen(
         assert harness.probe.open_cowork() == task_snapshot
         assert now == 0
         navigation = (harness.root / "macos-cowork-evidence/navigation-ui.json").read_text()
-        assert matches_labels(navigation, ("Cowork", "Scheduled"), enabled=True)
+        assert matches_labels(navigation, ("Cowork", "Scheduled", "New session"), enabled=True)
 
 
 @pytest.mark.parametrize("recovers", [True, False])

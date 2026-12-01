@@ -50,13 +50,15 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     return result.stdout
 
 
-def wait_for(label, timeout=60, require_all=False, enabled=False):
+def wait_for(label, timeout=60, require_all=False, enabled=False, predicate=None):
     deadline = time.monotonic() + timeout
     last = ""
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             last = ui("snapshot", timeout=min(45, remaining))
-            if matches_labels(last, label, require_all=require_all, enabled=enabled):
+            if matches_labels(last, label, require_all=require_all, enabled=enabled) and (
+                predicate is None or predicate(last)
+            ):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
@@ -66,7 +68,7 @@ def wait_for(label, timeout=60, require_all=False, enabled=False):
 
 
 def open_cowork():
-    navigation_labels = ("Cowork", "Scheduled")
+    navigation_labels = ("Cowork", "Scheduled", "New session")
     navigation = wait_for((*navigation_labels, "Show sidebar"), enabled=True)
     if not matches_labels(navigation, navigation_labels, enabled=True):
         try:
@@ -78,6 +80,12 @@ def open_cowork():
     save("navigation-ui.json", navigation)
     if matches_labels(navigation, "Cowork", enabled=True):
         ui("click", "Cowork")
+    if matches_labels(navigation, "New session", enabled=True):
+        return wait_for(
+            ("New session", "Write your prompt to Claude", "Start task"),
+            require_all=True,
+            predicate=lambda snapshot: first_label_with_prefix(snapshot, "Model: ") is not None,
+        )
     return wait_for(("Scheduled", "Write your prompt to Claude", "Start task"), require_all=True)
 
 

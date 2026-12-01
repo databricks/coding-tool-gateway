@@ -10,7 +10,12 @@ label, ignoring trailing punctuation that Desktop removes. This is additional to
 strict child-model, hidden-file and disabled-control assertions. Native display
 validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
 [run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
-Windows and Apple Silicon validation of this new native-module path remain pending.
+Desktop 7.37095.0 / agent 2.1.331 on Intel verified routing and the disabled
+control in [run 46667318836](https://github.com/databricks/unity-gateway/actions/runs/46667318836),
+but failed the visible model/reason assertion. Apple Silicon validation remains
+pending. Component navigation checks cover the observed unified New session home,
+including missing prompt, task button, heading and model picker; legacy task-screen
+requirements remain unchanged.
 
 The Windows Cowork hosted-model lane also runs `test-task.ps1 -Capability routing`
 and its `-RoutingDisabled` control, with Sonnet 4.6 selected through the native picker
