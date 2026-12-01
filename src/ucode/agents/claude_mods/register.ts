@@ -193,7 +193,10 @@ async function applyAutoRouting(
       .catch(() => settleAutoValidation($, options, auto, state, 'failed'));
   } catch (error) {
     state.failedModel = model;
-    $.ui.toast(`Could not update Smart Routing: ${String(error)}. ${AUTO_RETRY_HINT}`);
+    const guidance = state.verdict === 'unsupported' || state.verdict === 'failed'
+      ? 'Restart ug claude to retry.'
+      : AUTO_RETRY_HINT;
+    $.ui.toast(`Could not update Smart Routing: ${String(error)}. ${guidance}`);
   }
 }
 
@@ -485,15 +488,16 @@ async function watchStartupValidation(
       }
       await finish(toVerdict({ disabled, failed }));
     };
-    await check();
+    const fail = () => finish(auto ? 'failed' : 'supported');
+    await check().catch(fail);
     if (!complete) {
       poll = $.clock.every(VALIDATION_POLL_MS, () => {
         waited += VALIDATION_POLL_MS;
-        return check();
+        return check().catch(fail);
       });
     }
   } catch {
-    await settle('supported');
+    await settle(auto ? 'failed' : 'supported');
   }
 }
 

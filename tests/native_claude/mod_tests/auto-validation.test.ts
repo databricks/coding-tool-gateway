@@ -101,7 +101,9 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
   const native: {
     confirmModel?: (model: string) => Promise<void>;
     placePane?: (id: string) => boolean;
-  } = {};
+    offError?: string;
+    offAttempts: number;
+  } = {offAttempts:0};
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => {
     env[e.name] = e.value;
@@ -120,6 +122,8 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
   });
   on('process.run', async ($, e) => {
     if (e.argv.includes('--disable-smart-routing')) {
+      native.offAttempts++;
+      if (native.offError) return {value:{exitCode:1, stderr:native.offError, stdout:''}};
       const feedbackRequired = (e.init?.env?.ISAAC_SMART_ROUTER_FEEDBACK ?? env.ISAAC_SMART_ROUTER_FEEDBACK) === '1';
       const reasonIndex = e.argv.indexOf('--smart-router-feedback');
       const reason = reasonIndex < 0 ? '' : e.argv[reasonIndex + 1] ?? '';
@@ -423,6 +427,52 @@ for (const { name, validateCommand } of [
       "Smart Router couldn't be reached. Switching to Sonnet 5.", `Set model to ${MAIN}`,
     ]);
     await ui.unmount();
+  });
+}
+
+test('a failed OFF save reports an error without retrying or switching models', {options:OPTIONS}, async ($, on) => {
+  const session = autoSession($, on, AUTO_ALIAS);
+  await $.session.start(START);
+  session.native.offError = 'Session controls could not be saved';
+  await session.publish(FAILED);
+  await session.clock.advance(0);
+  await session.complete();
+  await session.complete();
+  expect(session.native.offAttempts).toBe(1);
+  expect(session.selected()).toBe(AUTO_ALIAS);
+  expect(session.commands).toEqual([]);
+  expect(session.transcript).toEqual([]);
+  expect(session.toasts).toHaveLength(1);
+  expect(session.toasts[0]).toContain(session.native.offError);
+  expect(session.toasts[0]).toContain('Restart ug claude');
+});
+
+for (const {initial, delayed} of [
+  {initial:AUTO_ALIAS, delayed:false},
+  {initial:AUTO_ALIAS, delayed:true},
+  {initial:MANUAL, delayed:false},
+]) {
+  test(`a validation watcher error ${delayed ? 'during polling' : 'at startup'} fails closed on ${initial === AUTO_ALIAS ? 'Auto' : 'a manual model'}`, {options:OPTIONS}, async ($, on) => {
+    const clock = queuedClock(on);
+    const session = autoSession($, on, initial, clock);
+    if (!delayed) session.files[RESULT_PATH] = '1';
+    await $.session.start(START);
+    if (delayed) {
+      session.files[RESULT_PATH] = '1';
+      await clock.advance(100);
+    }
+    await clock.drain();
+    expect(session.routed()).toBe(false);
+    expect(session.selected()).toBe(initial === AUTO_ALIAS ? MAIN : MANUAL);
+    expect(session.commands).toEqual(initial === AUTO_ALIAS ? [MAIN] : []);
+    expect(session.transcript).toEqual(initial === AUTO_ALIAS ? [
+      "Smart Router couldn't be reached. Switching to Sonnet 5.", `Set model to ${MAIN}`,
+    ] : []);
+    session.setSelected(AUTO_ALIAS);
+    await confirmModel($, AUTO_ALIAS);
+    await flush();
+    expect(session.validator.runs).toBe(1);
+    expect(session.routed()).toBe(true);
   });
 }
 
