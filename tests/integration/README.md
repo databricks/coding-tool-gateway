@@ -2070,7 +2070,9 @@ except ordinary Codex Windows: its own job balances all cases across three runne
 once. That requires managed-workspace GPT-6 Sol/Luna ITPM of at least 1M: the replayed
 3-shard Luna peak is 492,113 tokens per 60 s. Each shard has about 185 s of recorded tests,
 so one wave replaces the two; the replay estimated the lane's case time going from 368.75 s
-to 185.34 s. The Full Claude legs remain fully parallel (Windows four shards, Linux two).
+to 185.34 s. The Full Claude legs remain fully parallel (Windows six shards, Linux two).
+Windows weights use each of the 36 cases' maximum duration across runs 46576959447,
+46581021523 and 46581303711; six shards keep recorded work at 168–174 s before setup.
 The native-usage replay and its partial-coverage caveat
 are documented in the [test guide](../README.md).
 Cases share no workspace state, only inference capacity.

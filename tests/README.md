@@ -1894,7 +1894,7 @@ so the fable ping-pong itself is covered by unit tests.
 The existing e2e workflow runs seven parallel shards: gateway checks plus one for
 each of Claude, Codex, Gemini, OpenCode, Copilot, and Pi. Each agent shard installs
 its own CLI. Configure-subset checks run in the Claude shard because configuration
-invokes the Claude CLI. The Windows OpenCode leg runs as two time-balanced shards
+invokes the Claude CLI. The Windows OpenCode leg runs as four time-balanced shards
 (`launch-opencode` in `tests/live_test_times.json`, planned by `tests/live_shard.py`
 from recorded case times): each leg collects only `TestOpencodeLaunch`, keeps the
 cases its shard owns, verifies its JUnit ran exactly that slice
@@ -1904,6 +1904,10 @@ together ran every case once and uploads fresh times as `live-test-times-launch`
 (`scripts/live_shard_times.py --launch`). The proof runs there, not in `Live shard
 coverage`, because the Integration workflow can't wait on CI's shards and
 fork-integration.yml never runs them.
+Windows OpenCode and Full Claude weights use each case's maximum duration across
+runs 46576959447, 46581021523 and 46581303711 (12 and 36 cases respectively).
+The existing balancer caps recorded work at 188 s for OpenCode and 174 s for Claude;
+contracts reserve 80 s of the 4.5-minute target for setup. Live CI measures the actual total.
 Copilot's per-model greeting smoke uses Anthropic Messages for Claude, Responses for
 GPT-5+, and Chat Completions for other models. Existing
 Codex-specific, and Grok exclusions remain. `test_agent_copilot.py` covers API
@@ -1918,7 +1922,7 @@ settings — except a file recorded with several shards in `tests/live_test_time
 (`CUJ 4` runs three), which runs that many runners, each keeping only its cases.
 The slowest blocking live lanes shard the same way, balanced by `tests/live_shard.py`
 from per-case times in `tests/live_test_times.json` (measured on hosted runners, like
-the unit shards): `Full journeys · Claude · Windows` runs four shards,
+the unit shards): `Full journeys · Claude · Windows` runs six shards,
 `Full journeys · Claude · Linux` two (its 40 recorded cases total 470 s, run
 45863967776, balanced at about 235 s per shard), `Full journeys · Codex · Windows`
 three, and `Anthropic MPS ... · Claude · Windows`

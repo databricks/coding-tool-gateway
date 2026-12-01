@@ -364,8 +364,8 @@ def test_every_dynamic_ci_shard_has_a_budget():
     shard_job = jobs["e2e-shards"]
     groups = re.search(r"group: \[([^\]]+)\]", shard_job).group(1).split(", ")
     names = re.findall(r"(?m)^            name: (.+)$", shard_job)
-    # The Windows OpenCode leg runs as two shards of the same name, so only that name
-    # repeats; both shard legs report the one shared budget entry.
+    # The Windows OpenCode leg runs as four shards of the same name, so only that name
+    # repeats; all shard legs report the one shared budget entry.
     assert len(set(names)) == len(groups)
     repeated = {name for name in names if names.count(name) > 1}
     assert repeated == {"Agent launch tests · OpenCode"}

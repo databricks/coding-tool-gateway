@@ -172,70 +172,71 @@
   "Windows": {
    "files": {
     "test_ug_claude_commands.py": [
-     112.96,
+     132.12,
      4
     ],
     "test_ug_claude_headless.py": [
-     350.9,
+     352.51,
      12
     ],
     "test_ug_claude_model_discovery.py": [
-     66.54,
+     64.48,
      3
     ],
     "test_ug_claude_relayed.py": [
-     15.58,
-     1
+     71.28,
+     2
     ],
     "test_ug_configure_claude.py": [
-     165.71,
+     160.1,
      4
     ],
     "test_ug_configure_claude_desktop.py": [
-     84.76,
-     2
+     104.13,
+     3
     ],
     "test_ug_configure_claude_lifecycle.py": [
-     72.29,
+     75.81,
      2
     ],
     "test_ug_smart_routing_hooks.py": [
-     89.07,
+     59.99,
      6
     ]
    },
-   "shards": 4,
+   "shards": 6,
    "slow": {
-    "test_ug_claude_commands.py::test_ug_claude_auth_help[routing-off]": 36.5,
-    "test_ug_claude_commands.py::test_ug_claude_auth_help[routing-on]": 26.31,
-    "test_ug_claude_commands.py::test_ug_claude_mcp_help[routing-off]": 25.12,
-    "test_ug_claude_commands.py::test_ug_claude_mcp_help[routing-on]": 25.04,
-    "test_ug_claude_headless.py::test_ug_claude_fresh_foundry_mps": 7.5,
-    "test_ug_claude_headless.py::test_ug_claude_headless_allow_all_bedrock_provider": 30.07,
-    "test_ug_claude_headless.py::test_ug_claude_headless_bedrock_runtime_opus": 32.42,
-    "test_ug_claude_headless.py::test_ug_claude_headless_explicit_model_bypasses_routing[claude-equals]": 34.87,
-    "test_ug_claude_headless.py::test_ug_claude_headless_explicit_model_bypasses_routing[claude-separate]": 35.43,
-    "test_ug_claude_headless.py::test_ug_claude_headless_explicit_model_bypasses_routing[ug-equals]": 34.9,
-    "test_ug_claude_headless.py::test_ug_claude_headless_explicit_model_bypasses_routing[ug-separate]": 35.16,
-    "test_ug_claude_headless.py::test_ug_claude_headless_fresh_workspace": 8.66,
-    "test_ug_claude_headless.py::test_ug_claude_headless_prompt_after_separator": 35.74,
-    "test_ug_claude_headless.py::test_ug_claude_headless_prompt_stdin": 35.34,
-    "test_ug_claude_headless.py::test_ug_claude_preserves_caller_settings_and_hook": 34.72,
-    "test_ug_claude_headless.py::test_ug_claude_reports_unsupported_short_model_option": 26.09,
-    "test_ug_claude_model_discovery.py::test_case_09_fresh_claude_discovers_system_models": 15.02,
-    "test_ug_claude_model_discovery.py::test_case_13_configured_claude_model_location_overrides_saved_setup": 36.86,
-    "test_ug_claude_model_discovery.py::test_case_13_fresh_claude_model_location_discovers_parent_models": 14.67,
-    "test_ug_claude_relayed.py::test_ug_claude_relayed_serves_subscription_and_databricks_models": 15.58,
-    "test_ug_configure_claude.py::test_ug_configure_claude_bedrock_mantle_mps": 55.22,
-    "test_ug_configure_claude.py::test_ug_configure_claude_bedrock_mps": 36.05,
-    "test_ug_configure_claude.py::test_ug_configure_claude_custom_foundry_mps": 35.34,
-    "test_ug_configure_claude.py::test_ug_configure_claude_foundry_mps": 39.1,
-    "test_ug_configure_claude_desktop.py::test_ug_configure_claude_desktop_profile_lifecycle": 25.73,
-    "test_ug_configure_claude_desktop.py::test_ug_configure_claude_desktop_subscription_relay": 59.03,
-    "test_ug_configure_claude_lifecycle.py::test_ug_configure_claude_repeat_and_revert": 71.05,
-    "test_ug_smart_routing_hooks.py::test_smart_router_claude_resumes_same_subagent_with_send_message": 78.84,
-    "test_ug_smart_routing_hooks.py::test_smart_routing_claude_route_subagent_hook[first_prompt_and_subagent_no_orch_v0]": 2.06,
-    "test_ug_smart_routing_hooks.py::test_smart_routing_claude_route_subagent_hook[legacy-env]": 2.42
+    "test_ug_claude_commands.py::test_ug_claude_auth_help[routing-off]": 37.11,
+    "test_ug_claude_commands.py::test_ug_claude_auth_help[routing-on]": 29.73,
+    "test_ug_claude_commands.py::test_ug_claude_mcp_help[routing-off]": 36.83,
+    "test_ug_claude_commands.py::test_ug_claude_mcp_help[routing-on]": 28.45,
+    "test_ug_claude_headless.py::test_ug_claude_fresh_foundry_mps": 8.76,
+    "test_ug_claude_headless.py::test_ug_claude_headless_allow_all_bedrock_provider": 26.84,
+    "test_ug_claude_headless.py::test_ug_claude_headless_bedrock_runtime_opus": 32.91,
+    "test_ug_claude_headless.py::test_ug_claude_headless_explicit_model_bypasses_routing[claude-equals]": 37.73,
+    "test_ug_claude_headless.py::test_ug_claude_headless_explicit_model_bypasses_routing[claude-separate]": 30.95,
+    "test_ug_claude_headless.py::test_ug_claude_headless_explicit_model_bypasses_routing[ug-equals]": 45.21,
+    "test_ug_claude_headless.py::test_ug_claude_headless_explicit_model_bypasses_routing[ug-separate]": 37.29,
+    "test_ug_claude_headless.py::test_ug_claude_headless_fresh_workspace": 9.83,
+    "test_ug_claude_headless.py::test_ug_claude_headless_prompt_after_separator": 36.88,
+    "test_ug_claude_headless.py::test_ug_claude_headless_prompt_stdin": 36.38,
+    "test_ug_claude_headless.py::test_ug_claude_preserves_caller_settings_and_hook": 33.46,
+    "test_ug_claude_headless.py::test_ug_claude_reports_unsupported_short_model_option": 16.26,
+    "test_ug_claude_model_discovery.py::test_case_09_fresh_claude_discovers_system_models": 14.92,
+    "test_ug_claude_model_discovery.py::test_case_13_configured_claude_model_location_overrides_saved_setup": 34.27,
+    "test_ug_claude_model_discovery.py::test_case_13_fresh_claude_model_location_discovers_parent_models": 15.29,
+    "test_ug_claude_relayed.py::test_ug_claude_relayed_picker_and_smart_routing": 56.47,
+    "test_ug_claude_relayed.py::test_ug_claude_relayed_serves_subscription_and_databricks_models": 14.81,
+    "test_ug_configure_claude.py::test_ug_configure_claude_bedrock_mantle_mps": 56.51,
+    "test_ug_configure_claude.py::test_ug_configure_claude_bedrock_mps": 33.58,
+    "test_ug_configure_claude.py::test_ug_configure_claude_custom_foundry_mps": 33.32,
+    "test_ug_configure_claude.py::test_ug_configure_claude_foundry_mps": 36.69,
+    "test_ug_configure_claude_desktop.py::test_ug_configure_claude_desktop_custom_model": 23.24,
+    "test_ug_configure_claude_desktop.py::test_ug_configure_claude_desktop_profile_lifecycle": 24.72,
+    "test_ug_configure_claude_desktop.py::test_ug_configure_claude_desktop_subscription_relay": 56.16,
+    "test_ug_configure_claude_lifecycle.py::test_ug_configure_claude_repeat_and_revert": 74.84,
+    "test_ug_smart_routing_hooks.py::test_smart_router_claude_resumes_same_subagent_with_send_message": 50.85,
+    "test_ug_smart_routing_hooks.py::test_smart_routing_claude_route_subagent_hook[subagent_orch_v0]": 2.12
    }
   }
  },
@@ -326,23 +327,23 @@
   "Windows": {
    "files": {
     "tests/test_e2e.py": [
-     486.85,
+     724.48,
      12
     ]
    },
-   "shards": 2,
+   "shards": 4,
    "slow": {
-    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[anthropic-system.ai.claude-haiku-5-5]": 37.6,
-    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[anthropic-system.ai.claude-opus-5-5]": 48.73,
-    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[anthropic-system.ai.claude-sonnet-5-5]": 41.62,
-    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-3-5-flash]": 37.67,
-    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-3-6-flash]": 49.68,
-    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-3-8-flash]": 40.4,
-    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-4-argon]": 43.67,
-    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-4-carbon]": 56.93,
-    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-4-hydrogen]": 38.77,
-    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-4-neon]": 39.1,
-    "tests/test_e2e.py::TestOpencodeLaunch::test_recovers_from_rejected_initial_token": 52.3
+    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[anthropic-system.ai.claude-haiku-5-5]": 50.96,
+    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[anthropic-system.ai.claude-opus-5-5]": 135.71,
+    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[anthropic-system.ai.claude-sonnet-5-5]": 45.77,
+    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-3-5-flash]": 44.23,
+    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-3-6-flash]": 45.19,
+    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-3-8-flash]": 38.61,
+    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-4-argon]": 140.65,
+    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-4-carbon]": 77.85,
+    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-4-hydrogen]": 49.19,
+    "tests/test_e2e.py::TestOpencodeLaunch::test_launch_opencode_per_model[gemini-system.ai.gemini-4-neon]": 43.83,
+    "tests/test_e2e.py::TestOpencodeLaunch::test_recovers_from_rejected_initial_token": 52.22
    }
   }
  },
