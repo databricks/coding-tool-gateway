@@ -54,7 +54,9 @@ auto-mode check per routed launch. When the fallback check is off — any of tho
 set, with Claude's own read: any non-empty value for the first two, 1/true/yes/on for
 `DO_NOT_TRACK` — or `CLAUDE_CODE_AUTO_MODE_SERVER=1` keeps the server's verdict, the stream
 passes through untouched and routing happens at `tool.call` instead, never changing an input
-auto mode has reviewed. The selected model is applied at `agent.spawn` on both paths, and
+auto mode has reviewed. With routing off, an Explore or general-purpose spawn with no model or `inherit` is pinned to `haiku` at
+`agent.spawn`, matching the org PreToolUse hook. The pin runs after the permission decision, so the reviewed
+input is not rewritten and auto mode does not rerun its classifier. The selected model is applied at `agent.spawn` on both paths, and
 parallel calls route as the host dispatches them. The spawn sets the task's description to
 the routed label — spawn runs after the permission decision, so the reviewed call is never
 mutated — which is what tasks, `/tasks` and completion notices show as, in every mode

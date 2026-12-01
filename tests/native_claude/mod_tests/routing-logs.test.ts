@@ -624,6 +624,7 @@ test('the open pane refreshes on turn completions and new spawns, a closed one s
   let resume: () => void = () => {};
   const reader = new Promise<void>((resolve) => { resume = resolve; });
   on('session.id', () => ({ value: 'session-one' }));
+  on('env.get', () => ({ value: undefined }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('ui.panes', () => ({ value: open }));
   on('agent.spawn', ($, e) => e.name === 'denied' ? { deny: 'Permission denied' } : { agentId: 'child', model: 'claude-sonnet-5' });

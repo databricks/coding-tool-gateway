@@ -128,6 +128,14 @@ export function parseRoutingExplanation(
   return { selectedModel, summary, taskUnderstanding: taskUnderstanding as string[], models, formula }
 }
 
+// Mirrors the org PreToolUse hook for unrouted sessions. Pinning at spawn keeps the reviewed
+// input unchanged, so auto mode does not rerun its classifier.
+const UNROUTED_SUBAGENT_MODELS = new Map([['Explore', 'haiku'], ['general-purpose', 'haiku']])
+const routingOn = async ($: any): Promise<boolean> => isRoutingEnabled({
+  ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
+  ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+})
+
 const children = new Map<string, RoutingRecord>()
 export const routedModels = {
   started(record: RoutingRecord) { children.set(record.spawned!.agentId, record) },
@@ -472,10 +480,7 @@ export const registerSubagentRouting = (
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
     await routeCall({
       session: { id: () => $.session.id(), model: () => $.session.model() },
-      routingEnabled: async () => isRoutingEnabled({
-        ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-        ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
-      }),
+      routingEnabled: () => routingOn($),
       process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
       clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick) },
       ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
@@ -502,7 +507,11 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}) } : e)
+    const pinnedModel = UNROUTED_SUBAGENT_MODELS.get(e.subagentType)
+    const spawn = route ? { ...e, model: route.model, ...(label ? { description: label } : {}) }
+      : pinnedModel && !e.resume && (!e.model || e.model === 'inherit') && !await routingOn($)
+        ? { ...e, model: pinnedModel } : e
+    const result = await next(spawn)
     if (route && result.agentId && !result.deny) {
       route.spawned = { agentId: result.agentId, model: result.model || undefined, background: e.background }
       routedModels.started(route)

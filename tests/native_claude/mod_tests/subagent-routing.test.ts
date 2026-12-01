@@ -256,8 +256,8 @@ test('routing changes the matching spawn model while preserving the task and its
       parentAgentId: 'parent', cwd: '/workspace',
     };
     const result = await $.agent.spawn(spawn);
-    // A routed spawn carries the label the task will show; an unrouted one is untouched.
-    expect(forwarded[forwarded.length - 1]).toEqual(id === 'unrouted' ? spawn
+    // A routed spawn carries the label the task will show; an unrouted Explore spawn with routing off is pinned to haiku.
+    expect(forwarded[forwarded.length - 1]).toEqual(id === 'unrouted' ? { ...spawn, model: 'haiku' }
       : { ...spawn, model: routedModel, description: `${shown.get(id)} · gpt-5-6-sol · inspect the parser` });
     expect(result).toEqual(id === 'denied' ? { deny: 'Permission denied' }
       : { model: 'claude-sonnet-5', agentId: `child-${id}` });
@@ -1401,3 +1401,23 @@ test('a consumer that stops reading closes the reply stream beneath', async ($, 
   await stream.return(undefined);
   expect(closed).toBe(true);
 });
+
+for (const [subagentType, model, routing, expected] of [
+  ['Explore', undefined, '0', 'haiku'],
+  ['general-purpose', 'inherit', '0', 'haiku'],
+  ['Explore', 'sonnet', '0', 'sonnet'],
+  ['Plan', undefined, '0', undefined],
+  ['Explore', undefined, '1', undefined],
+] as const) {
+  test(`unrouted ${subagentType} with model ${model ?? 'unset'} and routing ${routing} spawns with ${expected ?? 'no pinned model'}`, async ($, on) => {
+    const spawns: any[] = [];
+    on('env.get', ($, e) => ({ value: e.name === 'ENABLE_SMART_ROUTING_V2' ? routing : undefined }));
+    on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: 'child-unrouted', model: '' }; });
+    await $.agent.spawn({
+      tool_use_id: 'unrouted', prompt: 'inspect the parser', description: 'Inspect parser', subagentType, model,
+      parentModel: 'ug-auto-test', provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+      name: 'unrouted', permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+    });
+    expect(spawns[0].model).toBe(expected);
+  });
+}
