@@ -1,8 +1,9 @@
 # Cowork desktop tests
 
-The `cowork-inference-windows` and `cowork-inference-macos` jobs in `.github/workflows/integration.yml` exercise real
+The `cowork-inference-windows`, `cowork-inference-staging`, and `cowork-inference-macos` jobs in `.github/workflows/integration.yml` exercise real
 Claude Desktop inference, local file reads, and native skill execution through Unity Gateway
-on disposable Windows and macOS runners. All three tasks run sequentially in each blocking job.
+on disposable Windows and macOS runners. All three tasks run sequentially in each blocking job;
+the staging lane splits them across parallel matrix legs on one runner each.
 It runs after lint for same-repository PRs, main pushes, scheduled CI, and manual
 CI dispatches. It skips merge-group runs and fork PRs, which lack the required
 credentials. Authorized fork-integration runs test the pinned commit.
@@ -33,15 +34,25 @@ Every step below runs once per Claude model source on each OS:
 | Source | `ug configure` | Target model | Windows lane | macOS lane |
 |--------|----------------|--------------|--------------|------------|
 | Databricks Hosted | no `--provider` | `system.ai.claude-haiku-4-5` | `cowork-inference-windows` | `cowork-inference-macos` |
-| Anthropic MPS | `--provider main.ucode.dont_delete_ci_company_anthropic_mps` (staging) | `claude-haiku-4-5-20251001` | `anthropic-mps`, Windows Claude row | — |
+| Anthropic MPS | `--provider main.ucode.dont_delete_ci_company_anthropic_mps` (staging) | `claude-haiku-4-5-20251001` | `cowork-inference-staging` | — |
 | Anthropic MPS (legacy) | `--provider main.ucode.ci_e2e_anthropic_nonrelay_mps` | `claude-haiku-4-5-20251001` | — | `cowork-inference-macos` |
 | Anthropic relay MPS | `--provider main.ucode.ci_e2e_anthropic_relay_mps` | `claude-haiku-4-5-20251001` | `cowork-inference-windows` | `cowork-inference-macos` |
 
 The non-relay service lives in the staging workspace that the CLI `anthropic-mps` tests use.
-Staging rejects GitHub-hosted runners, so the Windows Desktop tasks run as extra steps of that
-lane's Windows Claude row on `databricks-protected-runner-group`. These steps are in the
-shared live steps but run only where the job sets `UG_COWORK_DESKTOP`, and they skip
-merge-group runs like the other Desktop lanes. That runner reaches packages only through the
+Staging rejects GitHub-hosted runners, so the Windows Desktop tasks run in their own
+`cowork-inference-staging` job on `databricks-protected-runner-group`, beside that lane's CLI
+shards instead of after them. The job splits the four checks into three parallel legs —
+inference with the skill task, the file read, and the MCP web search — because the provider
+service serves the lane's concurrent Claude shards already, reports no configured rate
+limits, and each check issues only a handful of tiny requests. Each leg completes Desktop's
+first-launch gateway onboarding. The skill leg also runs the full inference check, because
+its plugin commands reuse the inference task's Cowork account directory on the same runner.
+The file and MCP legs each assert their own completed task without repeating that baseline
+inference assertion. The Databricks CLI is installed and exposed on PATH before the checks, as in the
+CLI lanes: Desktop's credential helper and the connector proxy resolve the `desktop-ci` PAT
+profile through `databricks auth profiles`, and this lane carries no `DATABRICKS_BEARER` to
+short-circuit that resolution. It skips merge-group
+runs like the other Desktop lanes. The protected runner reaches packages only through the
 internal PyPI and npm proxies; the Claude installer still downloads directly. Desktop's
 credential helper authenticates with the lane's `ug-ci-sp` service principal through
 `DATABRICKS_BEARER_COMMAND`, which reruns `bearer-token.py` to mint a fresh M2M token on each
@@ -95,7 +106,7 @@ After inference, three fresh Cowork tasks run through the same native UI:
    not asserted; Desktop's native web search cannot satisfy it. Desktop asks before the connector's
    first use; the task approves it (**Allow for this task** on Windows 2.42304.2, **Allow once** on macOS
    4.23118.0) and records the label. This runs in every Desktop job, including the staging
-   `anthropic-mps` lane.
+   `cowork-inference-staging` lane.
    UG writes the connector's absolute command from the `ug` on `PATH`, so both install scripts
    add the test runtime to `PATH`, as an installed `ug` would be.
    Desktop starts connectors with a near-empty environment, so the job's `DATABRICKS_BEARER`
@@ -136,7 +147,10 @@ installs Python dependencies at the versions and hashes in `uv.lock`. These publ
 package sources are approved for this CI job. Python 3.12 is selected explicitly;
 Claude Code's native binary selection requires its npm postinstall script.
 Package installation needs no JFrog credentials or GitHub OIDC permission. The staging lane installs the same
-versions through the internal PyPI and npm proxies its CLI tests already use.
+versions through the internal PyPI and npm proxies its CLI tests already use. It restores a pinned CLI and
+a dependency-only Python runtime cache exported from `uv.lock`, saved only on main pushes before the
+checkout is installed. Each run installs its own checkout (`--no-deps`, so the cached dependencies stay
+lock-pinned), concurrently with the verified Desktop installation; explicit-ref runs bypass the caches.
 
 Desktop and CLI versions are upgraded deliberately. For Desktop, update the official
 URL and SHA256 together, keep signature/version checks, and run the native job on each
@@ -169,6 +183,9 @@ The macOS installer is Claude Desktop 4.23118.0, downloaded from Anthropic's off
 universal ZIP. `macos/install-desktop.sh` pins its URL and SHA256, verifies its
 code signature and Anthropic team ID, runs Gatekeeper assessment, and checks the
 installed version. Dependencies use the same approved public npm/PyPI path as Windows.
+The macOS CLI and Python dependency caches are saved only by main, before installing the
+checkout or exposing credentials; explicit-ref fork runs do not use them. The cached runtime
+holds exactly the `uv.lock` dependency set. Every run installs its own checkout into the runtime.
 
 `macos/ui.swift` drives the installed app through native macOS Accessibility APIs.
 The Python harness runs through Terminal to inherit the hosted image's existing

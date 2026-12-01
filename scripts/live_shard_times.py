@@ -1,6 +1,10 @@
 """Record per-case live-shard times from a run's artifacts, and prove the shards covered the lane.
 
-usage: live_shard_times.py <directory of downloaded shard artifacts> <output json>
+usage: live_shard_times.py [--launch] <directory of downloaded shard artifacts> <output json>
+
+The Integration workflow proves its own lanes; ``--launch`` instead proves the CI workflow's
+agent-launch-test lanes (``launch-*``, tests/test_e2e.py), whose shards run in a job graph the
+Integration workflow can't wait on (and fork-integration.yml never runs).
 
 Each artifact holds one shard's JUnit XML and the report tests/integration/conftest.py (or
 tests/e2e_cuj/conftest.py) wrote: its units, the lane's collected files, the cases this shard
@@ -20,16 +24,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tests import live_shard, shard  # noqa: E402
 
 
-def nodeid(case: ElementTree.Element) -> str:
-    """JUnit classname ``test_x.TestY`` (or ``tests.test_x.TestY``) and name -> ``test_x.py::TestY::name``."""
-    parts = case.get("classname", "").split(".")
-    parts = parts[1:] if parts and parts[0] == "tests" else parts
-    module, *classes = parts or [""]
-    return "::".join([f"{module}.py", *classes, case.get("name", "")])
-
-
 def main() -> None:
-    artifacts, output = Path(sys.argv[1]), Path(sys.argv[2])
+    args = sys.argv[1:]
+    launch = args[:1] == ["--launch"]
+    artifacts, output = (Path(arg) for arg in args[int(launch) :])
     lanes: dict[tuple[str, str], list[tuple]] = {}
     problems = []
     # download-artifact makes one directory per artifact; dot-directories are harness noise.
@@ -46,7 +44,11 @@ def main() -> None:
         lanes.setdefault((report["lane"], report["os"]), []).append((report, cases))
     # The downloads fail open (an unmatched pattern downloads nothing), so the recorded shard
     # counts define the lanes this proof must see; a missing or renamed artifact fails it.
-    expected = live_shard.expected_shards()
+    expected = {
+        (lane, system): shards
+        for (lane, system), shards in live_shard.expected_shards().items()
+        if lane.startswith(live_shard.LAUNCH_LANE_PREFIX) == launch
+    }
     for (lane, system), total in sorted(expected.items()):
         shard_reports = lanes.get((lane, system))
         if not shard_reports:
@@ -79,10 +81,13 @@ def main() -> None:
         for report, cases in sorted(
             shard_reports, key=lambda entry: shard.parse(entry[0]["shard"])
         ):
-            expected_by_file = report["expected"]
+            owned_by_file = report["expected"]
             ran = Counter()
-            for case in cases:
-                test = nodeid(case)
+            attempts = [(live_shard.junit_nodeid(case, report["files"]), case) for case in cases]
+            # Launch jobs permit reruns; integration jobs require every case to run once.
+            if launch:
+                attempts = list(dict(attempts).items())
+            for test, case in attempts:
                 path = shard.file_of(test)
                 ran[path] += 1
                 by_case[test] += 1
@@ -91,7 +96,7 @@ def main() -> None:
                 entry = by_file.setdefault(path, [0.0, 0])
                 entry[0] += seconds
                 entry[1] += 1
-            for path, owned in expected_by_file.items():
+            for path, owned in owned_by_file.items():
                 marker_dropped = report["marker_deselected"].get(path, 0)
                 if ran[path] != owned - marker_dropped:
                     problems.append(
@@ -99,7 +104,7 @@ def main() -> None:
                         f"{owned - marker_dropped} owned, marker-deselected cases"
                     )
             for path in ran:
-                if path not in expected_by_file:
+                if path not in owned_by_file:
                     problems.append(f"{label} shard {report['shard']}: ran foreign file {path}")
         owned = Counter()
         for report, _ in shard_reports:

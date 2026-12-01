@@ -226,7 +226,21 @@ def test_restart_experiment_requires_post_setup_start_connected_and_model_list()
         {"event": "model/list"},
     ]
     app.timings = []
-    app.wait_for_setup_restart(3, time.monotonic() + 1)
+    app.wait_for_setup_restart(time.monotonic() + 1)
+    assert app.timings[-1]["phase"] == "restart-experiment-gate-open"
+
+
+def test_restart_experiment_accepts_setup_the_app_started_before_any_click():
+    # The order a failed CI journey recorded before its first onboarding click.
+    order = (
+        "start_process stdio-transport-spawn connected readiness model/list setupStart readiness "
+        "stop_process start_process stdio-transport-spawn connected readiness model/list model/list"
+    )
+    app = object.__new__(windows_app.WindowsApp)
+    app.setup_condition = threading.Condition()
+    app.setup_events = [{"event": kind, "error_code": "null"} for kind in order.split()]
+    app.timings = []
+    app.wait_for_setup_restart(time.monotonic())
     assert app.timings[-1]["phase"] == "restart-experiment-gate-open"
 
 
@@ -244,7 +258,7 @@ def test_restart_experiment_rejects_stale_or_out_of_order_responses():
     ]
     app.timings = []
     with pytest.raises(AssertionError, match="post-setup restart"):
-        app.wait_for_setup_restart(0, time.monotonic())
+        app.wait_for_setup_restart(time.monotonic())
 
 
 def test_runtime_install_wait_accepts_already_recorded_outcome():
@@ -905,7 +919,7 @@ def test_gui_approves_only_the_requested_search(monkeypatch, text_role, button_r
 
     def click(role, label):
         clicks.append((role, label))
-        tree[:] = [[text_role, "", MARKER]]
+        tree[:] = [["Group", "Conversation", ""], [text_role, "", MARKER]]
 
     app = SimpleNamespace(
         read_tree=lambda: tree,
@@ -920,6 +934,18 @@ def test_gui_approves_only_the_requested_search(monkeypatch, text_role, button_r
     else:
         codex_desktop.wait_for_skill_answer(app, QUERY, MARKER, text_role, button_role, 1)
         assert clicks == [(button_role, "Allow once")]
+
+
+def test_gui_skill_answer_ignores_a_chat_title_equal_to_the_token(monkeypatch):
+    # A failed Windows journey: the app titled the chat with the token before asking for approval.
+    tree = [["ControlType.Text", MARKER, ""], ["ControlType.Group", "Conversation", ""]]
+    app = SimpleNamespace(read_tree=lambda: tree, session=SimpleNamespace(record=lambda *a: None))
+    monkeypatch.setattr(codex_desktop.time, "sleep", lambda seconds: None)
+    args = (app, QUERY, MARKER, "ControlType.Text", "ControlType.Button")
+    with pytest.raises(AssertionError, match="never displayed the completed skill answer"):
+        codex_desktop.wait_for_skill_answer(*args, 0)
+    tree.append(["ControlType.Text", MARKER, ""])
+    codex_desktop.wait_for_skill_answer(*args, 0)
 
 
 @pytest.mark.parametrize(

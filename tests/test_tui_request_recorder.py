@@ -4,6 +4,7 @@ import json
 import socket
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -89,13 +90,61 @@ def test_records_request_and_response(recorder):
     assert_response(recorder.response_for(request))
 
 
+def test_records_stream_timing_in_protocol_evidence(protocol_session):
+    first_received = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", "18")
+            self.end_headers()
+            time.sleep(0.08)
+            self.wfile.write(b"data: a\n\n")
+            self.wfile.flush()
+            first_received.wait(5)
+            time.sleep(0.08)
+            self.wfile.write(b"data: b\n\n")
+            self.wfile.flush()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        upstream = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with request_recorder.record_claude_response_protocol(
+                protocol_session, upstream
+            ) as proxy:
+                with httpx.stream("POST", proxy.url + _MESSAGES_PATH, json={}) as response:
+                    chunks = response.iter_raw()
+                    first = next(chunks)
+                    first_received.set()
+                    assert first + b"".join(chunks) == b"data: a\n\ndata: b\n\n"
+        finally:
+            server.shutdown()
+            thread.join()
+
+    evidence = json.loads((protocol_session.artifacts / "stream-timings.json").read_text())
+    assert evidence[0]["time_to_first_byte_ms"] >= 60
+    assert evidence[0]["max_inter_chunk_gap_ms"] >= 60
+    assert evidence[0]["chunk_count"] >= 2
+    assert evidence[0]["complete"] is True
+    assert evidence[0]["is_sse"] is True
+
+
 def test_validation_forwarding_records_safe_upstream_timings(recorder):
     path = request_recorder.ROUTE_VALIDATION_PATH
+    started = time.monotonic()
     response = httpx.post(
         f"{recorder.url}{path}",
         headers={"Authorization": "Bearer synthetic-secret"},
         json={"prompt": "private-prompt"},
     )
+    elapsed_ms = (time.monotonic() - started) * 1000
     assert response.status_code == 200
     [row] = recorder.validation_timings()
     assert row["status_code"] == 200
@@ -109,7 +158,10 @@ def test_validation_forwarding_records_safe_upstream_timings(recorder):
         "connection.connect_tcp.complete",
         "http11.receive_response_headers.complete",
     } <= names
-    assert all(isinstance(event["elapsed_ms"], int) for event in row["events"])
+    assert all(
+        isinstance(event["elapsed_ms"], int) and 0 <= event["elapsed_ms"] <= elapsed_ms
+        for event in row["events"]
+    )
     assert "private-prompt" not in json.dumps(row)
     assert "synthetic-secret" not in json.dumps(row)
 
@@ -786,6 +838,7 @@ def test_claude_protocol_context_preserves_failure_when_record_write_fails(proto
             raise failure
     assert caught.value is failure
     assert failure.__notes__ == ["Claude response protocol evidence could not be recorded."]
+    assert json.loads((protocol_session.artifacts / "stream-timings.json").read_text()) == []
     assert caught.tb.tb_next is None
     assert (
         caught.tb.tb_frame.f_code.co_name
