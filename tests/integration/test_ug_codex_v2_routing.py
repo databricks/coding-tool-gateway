@@ -166,7 +166,16 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         ) as tui:
             tui.boot()
             tui.submit(prompt)
-            tui.wait_for_task(task, timeout=300)
+            tui.wait_for_task(
+                task,
+                timeout=300,
+                completion=lambda: any(
+                    codex.assistant_answers(records)
+                    for path, records in agent_sessions(session, "codex").items()
+                    if not is_child_session("codex", path, records)
+                ),
+                description="a completed parent answer",
+            )
             tui.exit_normally()
 
         hooks = read_jsonl(session.home / ".codex/native-pre-tool-use.jsonl")
@@ -306,7 +315,7 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     assert parent_contexts and child_contexts
     assert all(r.get("multi_agent_version") == "v2" for r in parent_contexts + child_contexts)
     parent_models = [
-        (metadata["id"], codex.completed_task_models(records, task.value))
+        (metadata["id"], codex.completed_task_models(records, None))
         for records, metadata in matching_parents
     ]
     assert parent_models and all(models == {start_model} for _, models in parent_models), (
@@ -328,16 +337,17 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         )
         if not received_assignment:
             continue
-        task_complete = any(
-            row.get("type") == "event_msg"
-            and row["payload"].get("type") == "task_complete"
-            and row["payload"].get("turn_id") not in parent_turns
-            and task.value in (row["payload"].get("last_agent_message") or "")
-            for row in records
-        )
-        assert task_complete, child_path
+        completed_reads = codex.completed_file_read_turns(records, task.filename, task.value)
+        assert completed_reads - parent_turns, child_path
         child_paths.append(child_path)
         child_ids.add(metadata["id"])
     assert child_paths, "No native child received the complete assignment"
     assert all(path == f"/root/{task_name}__sr_on" for path in child_paths)
-    assert_subagent_routed(session, "codex", task, decision_ids=decision_ids, child_ids=child_ids)
+    assert_subagent_routed(
+        session,
+        "codex",
+        task,
+        decision_ids=decision_ids,
+        child_ids=child_ids,
+        file_read_evidence=True,
+    )

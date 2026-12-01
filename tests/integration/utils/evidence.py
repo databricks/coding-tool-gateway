@@ -367,6 +367,7 @@ def assert_subagent_routed(
     *,
     decision_ids: set[str] | None = None,
     child_ids: set[str] | None = None,
+    file_read_evidence: bool = False,
 ) -> None:
     """Require a real gateway decision correlated with an actual child start."""
     root = session.home / ".ucode"
@@ -399,6 +400,11 @@ def assert_subagent_routed(
             parent_id = source.get("subagent", {}).get("thread_spawn", {}).get("parent_thread_id")
             if not parent_id:
                 continue
+            file_read_turns = (
+                codex.completed_file_read_turns(records, task.filename, task.value)
+                if file_read_evidence and isinstance(task, FileTask)
+                else set()
+            )
             # A child rollout starts with inherited parent history. Exclude
             # those turn IDs so a parent's answer/model cannot satisfy this check.
             parent_turn_ids = set()
@@ -429,7 +435,11 @@ def assert_subagent_routed(
                         row.get("type") == "event_msg"
                         and payload.get("type") == "task_complete"
                         and payload.get("turn_id") in routed_turn_ids
-                        and task.value in (payload.get("last_agent_message") or "")
+                        and (
+                            payload.get("turn_id") in file_read_turns
+                            if file_read_evidence
+                            else task.value in (payload.get("last_agent_message") or "")
+                        )
                     ):
                         linked.append(
                             {

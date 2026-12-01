@@ -587,6 +587,66 @@ def test_codex_routing_requires_the_assignment_child_model(tmp_path, assignment_
         evidence.assert_subagent_routed(session, "codex", task, child_ids={"assignment-child"})
 
 
+def test_codex_routing_file_read_must_use_selected_child_turn(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    parent = [
+        {"type": "session_meta", "payload": {"id": "parent", "source": "cli"}},
+        {"type": "turn_context", "payload": {"turn_id": "parent-turn", "model": "parent-model"}},
+    ]
+    child = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "child",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "parent"}}},
+            },
+        },
+        {"type": "turn_context", "payload": {"turn_id": "child-turn", "model": "routed-model"}},
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "turn_id": "child-turn",
+                "item": {
+                    "type": "CommandExecution",
+                    "status": "completed",
+                    "exit_code": 0,
+                    "command": ["cat", task.filename],
+                    "aggregated_output": task.value + "\n",
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "child-turn",
+                "last_agent_message": "done",
+            },
+        },
+    ]
+    session = _transcript_session(tmp_path, "codex", {"parent.jsonl": parent, "child.jsonl": child})
+    directory = tmp_path / ".ucode"
+    directory.mkdir(exist_ok=True)
+    decision = {
+        "decision_id": "decision",
+        "session_id": "parent",
+        "requested_model": "routed-model",
+        "router_model": "routed-model",
+    }
+    path = directory / "codex-smart-routing-decisions.jsonl"
+    path.write_text(json.dumps(decision) + "\n")
+    evidence.assert_subagent_routed(
+        session, "codex", task, child_ids={"child"}, file_read_evidence=True
+    )
+    decision["requested_model"] = "wrong-model"
+    path.write_text(json.dumps(decision) + "\n")
+    with pytest.raises(AssertionError, match="No routed native child"):
+        evidence.assert_subagent_routed(
+            session, "codex", task, child_ids={"child"}, file_read_evidence=True
+        )
+
+
 def _claude_child_handback(value):
     return {
         "type": "assistant",
@@ -1185,6 +1245,36 @@ def test_completed_task_models_excludes_child_only_and_conflicting_child_evidenc
     session = _transcript_session(tmp_path, agent, sessions)
     expected = {"parent-model"} if parent_answer == "value" else set()
     assert evidence.completed_task_models(session, agent, "value") == expected
+
+
+def test_codex_completed_models_without_echo_and_file_read_share_turn():
+    records = [
+        {"type": "turn_context", "payload": {"turn_id": "child", "model": "routed"}},
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "turn_id": "child",
+                "item": {
+                    "type": "CommandExecution",
+                    "status": "completed",
+                    "exit_code": 0,
+                    "command": ["cat", "input.txt"],
+                    "aggregated_output": "99127e\n",
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "turn_id": "child", "last_agent_message": "99127"},
+        },
+    ]
+    assert codex.completed_task_models(records, None) == {"routed"}
+    assert codex.completed_file_read_turns(records, "input.txt", "99127e") == {"child"}
+    assert not codex.completed_file_read_turns(records, "wrong.txt", "99127e")
+    assert not codex.completed_file_read_turns(records, "input.txt", "99127")
+    records[-1]["payload"]["turn_id"] = "other"
+    assert not codex.completed_file_read_turns(records, "input.txt", "99127e")
 
 
 def test_codex_completed_task_models_requires_context_in_same_session(tmp_path):
