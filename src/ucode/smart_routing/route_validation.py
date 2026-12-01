@@ -385,6 +385,8 @@ def start(
         _publish(validation_result_path(session_controls), result)
         verdict.set_result(result)
 
-    with suppress(Exception):
+    try:
         threading.Thread(target=check, daemon=True).start()
+    except RuntimeError:
+        verdict.set_result(check_failed(router_name, time.monotonic()))
     return verdict

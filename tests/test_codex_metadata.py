@@ -1052,7 +1052,7 @@ async def register_auto_picker(upstream, tui, *, base_effort="medium", real_effo
     return thread_id, settings
 
 
-async def open_auto_selection(upstream, tui, thread_id, model, effort=None):
+async def open_auto_selection(upstream, tui, thread_id, model, effort=None, main="gpt-one"):
     message = {
         "id": "pick",
         "method": "thread/settings/update",
@@ -1060,7 +1060,7 @@ async def open_auto_selection(upstream, tui, thread_id, model, effort=None):
     }
     tui.incoming.put_nowait(message)
     forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
-    assert forwarded["params"] == {"threadId": thread_id, "model": "gpt-one"}
+    assert forwarded["params"] == {"threadId": thread_id, "model": main}
     upstream.incoming.put_nowait({"id": "pick", "result": {}})
     assert await asyncio.wait_for(tui.outgoing.get(), 2) == {"id": "pick", "result": {}}
     prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
@@ -1678,8 +1678,8 @@ def finish_startup_check(startup, controls, verdict):
     startup.set_result(verdict)
 
 
-async def pick_auto(upstream, tui, thread_id):
-    prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL)
+async def pick_auto(upstream, tui, thread_id, main="gpt-one"):
+    prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL, main=main)
     await answer_auto_prompt(upstream, tui, prompt, ["gpt-two"])
     prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
     await answer_auto_prompt(upstream, tui, prompt, ["high"])
@@ -2145,6 +2145,36 @@ def test_recheck_routing_off_survives_a_tui_disconnect(running_interposer):
                     break
                 await asyncio.sleep(0.05)
             assert json.loads(controls.read_text()) == zeros
+
+    asyncio.run(run())
+
+
+def test_second_auto_pick_during_a_recheck_does_not_start_another_check(running_interposer):
+    startup = Future()
+    release, called, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def validate():
+        called.set()
+        release.wait(2)
+        finished.set()
+        return PASSED
+
+    validate_mock = Mock(side_effect=validate)
+
+    async def run():
+        async with running_interposer(
+            auto_picker=True, validate_model_list=validate_mock, startup_verdict=startup
+        ) as (_, upstream, tui, controls):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            finish_startup_check(startup, controls, LATE_FAILED)
+            await asyncio.wait_for(tui.outgoing.get(), 2)
+            await pick_auto(upstream, tui, thread_id)
+            assert await asyncio.to_thread(called.wait, 2)
+            await pick_auto(upstream, tui, thread_id, main="gpt-two")
+            assert json.loads(controls.read_text()) == {}
+            validate_mock.assert_called_once_with()
+            release.set()
+            assert await asyncio.to_thread(finished.wait, 2)
 
     asyncio.run(run())
 

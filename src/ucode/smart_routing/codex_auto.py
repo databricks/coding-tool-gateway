@@ -141,9 +141,7 @@ class CodexAutoPicker:
         """Return the verdict that gates this Auto pick and whether a rerun must follow it."""
         if self.checking:
             return PASSED_VERDICT, False
-        if self.verdict is None:
-            assert self.thread_id is not None
-            self.verdict = await asyncio.to_thread(self.router.check_model_list, self.thread_id)
+        assert self.verdict is not None
         if self.verdict.get("validation_failed"):
             return PASSED_VERDICT, True
         return self.verdict, False
@@ -156,6 +154,11 @@ class CodexAutoPicker:
             # The routing write above survives a disconnect; only the TUI resync needs a connection.
             with suppress(ConnectionClosed, OSError, RuntimeError):
                 await self.resync()
+
+    def _finish_check(self, task: asyncio.Task) -> None:
+        self.checks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logging.getLogger(__name__).warning("Smart Router recheck failed: %s", task.exception())
 
     async def ui_enabled(self) -> bool:
         try:
@@ -618,8 +621,8 @@ class CodexAutoPicker:
             )
         finally:
             self.busy = False
-            if recheck:
+            if recheck and not self.checks:
                 task = asyncio.create_task(self._recheck())
                 self.checks.add(task)
-                task.add_done_callback(self.checks.discard)
+                task.add_done_callback(self._finish_check)
             await self.resync()
