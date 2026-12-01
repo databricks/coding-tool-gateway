@@ -21,6 +21,9 @@ from pathlib import Path
 from tests import shard as balance
 
 TIMES = Path(__file__).with_name("live_test_times.json")
+# Lanes the CI workflow's agent-launch tests (tests/test_e2e.py) shard; the CI workflow proves
+# them, and the Integration workflow proves the rest.
+LAUNCH_LANE_PREFIX = "launch-"
 
 
 def lane_times(lane: str, system: str | None = None) -> dict:
@@ -37,10 +40,10 @@ def lane_times(lane: str, system: str | None = None) -> dict:
         ) from None
 
 
-def expected_shards() -> dict[str, tuple[str, int]]:
-    """``{lane: (os, shards)}`` for every lane CI splits, from the committed weights."""
+def expected_shards() -> dict[tuple[str, str], int]:
+    """``{(lane, os): shards}`` for every lane-and-OS pair CI splits, from the weights."""
     return {
-        lane: (system, times["shards"])
+        (lane, system): times["shards"]
         for lane, oses in json.loads(TIMES.read_text(encoding="utf-8")).items()
         for system, times in oses.items()
         if times.get("shards", 1) > 1
@@ -94,3 +97,57 @@ def write_report(path: str, report: dict, marker_deselected: dict) -> None:
         + "\n",
         encoding="utf-8",
     )
+
+
+def junit_nodeid(case, files: dict | None = None) -> str:
+    """JUnit classname ``test_x.TestY`` (or ``tests.test_x.TestY``) and name -> ``test_x.py::TestY::name``.
+
+    ``files`` is the lane's collected files (from the shard report). A suite that runs from
+    the repository root (``tests/test_e2e.py``) collects that path, while tests/integration
+    and tests/e2e_cuj collect without the ``tests/`` prefix, so the nodeid follows the lane.
+    """
+    parts = case.get("classname", "").split(".")
+    candidates = []
+    if parts and parts[0] == "tests":
+        module, *classes = parts[1:]
+        candidates.append("::".join([f"tests/{module}.py", *classes, case.get("name", "")]))
+        parts = parts[1:]
+    module, *classes = parts or [""]
+    candidates.append("::".join([f"{module}.py", *classes, case.get("name", "")]))
+    for candidate in candidates:
+        if files and candidate.split("::", 1)[0] in files:
+            return candidate
+    return candidates[-1]
+
+
+def verify_shard(report_path: str, junit_path: str) -> None:
+    """Fail unless one shard's JUnit ran exactly the cases its shard report owns.
+
+    CI runs this in every launch-shard leg: the report exists only when the collection
+    hook planned the lane, and its ``owned`` nodeids are this shard's slice, so a leg
+    that ran another shard's case, lost one, or never sharded at all fails here. The
+    ``All agent tests`` proof (scripts/live_shard_times.py --launch) then checks the
+    shards together ran every case once. Reruns write duplicate JUnit cases, so each
+    case counts once.
+    """
+    import xml.etree.ElementTree as ElementTree
+
+    report = json.loads(Path(report_path).read_text(encoding="utf-8"))
+    ran = {
+        junit_nodeid(case, report["files"])
+        for case in ElementTree.parse(junit_path).getroot().iter("testcase")
+    }
+    owned = set(report["owned"])
+    problems = [f"did not run owned case {test}" for test in sorted(owned - ran)]
+    problems += [f"ran case it does not own {test}" for test in sorted(ran - owned)]
+    if problems:
+        raise SystemExit("::error::Shard ran the wrong cases:\n" + "\n".join(problems))
+
+
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] and sys.argv[1] == "verify" and len(sys.argv) == 4:
+        verify_shard(sys.argv[2], sys.argv[3])
+    else:
+        raise SystemExit("usage: python -m tests.live_shard verify <shard-report> <junit>")

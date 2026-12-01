@@ -14,7 +14,7 @@ const band = { isVisible: true, isHideArmed: false, isUnsupported: false, isVali
 let validationWatchStarted = false
 // Claude draws before session.start, so the band starts held until the route validation settles;
 // an unsupported model list turns routing off and must never flash ON.
-const validation = { isPending: true }
+const validation = { isPending: true, isModelListUnsupported: false }
 
 export function skipStartupValidation(): void {
   validationWatchStarted = true
@@ -79,6 +79,16 @@ export function settleStartupValidation(): void {
   validation.isPending = false
 }
 
+// Holds the band while an Auto pick reruns the route validation.
+export function holdStatusBand(): void {
+  validation.isPending = true
+}
+
+// Auto can never route an unsupported model list, so its OFF band drops the reenable hint.
+export function markModelListUnsupported(): void {
+  validation.isModelListUnsupported = true
+}
+
 export function warnUnsupportedModelList(): void {
   band.isUnsupported = true
 }
@@ -135,6 +145,9 @@ export const registerStatusBand = (on: On, auto?: AutoPicker): void => {
     const pill = enabled
       ? Text({ bold: true, color: 'black', backgroundColor: 'green', children: [' ON '] })
       : Text({ bold: true, color: 'black', backgroundColor: warning ? 'yellow' : 'gray', children: [' OFF '] })
+    const reenable = auto && validation.isModelListUnsupported
+      ? undefined
+      : Text({ dimColor: true, children: [auto ? "— Reenable with Auto in '/model'" : "— Reenable with '/smart-router on'"] })
     const trailer = warning
       ? Text({ color: 'yellow', children: [`${warning} ${LOGS_DETAILS_HINT}`] })
       : enabled
@@ -143,12 +156,12 @@ export const registerStatusBand = (on: On, auto?: AutoPicker): void => {
           italic: true,
           children: ['— ' + (firstPrompt ? 'routing first prompt + subagents' : 'routing subagents')],
         })
-      : Text({ dimColor: true, children: [auto ? "— Reenable with Auto in '/model'" : "— Reenable with '/smart-router on'"] })
+      : reenable
 
     const line = Box({
       flexDirection: 'row',
       columnGap: 1,
-      children: [Text({ bold: true, children: [BANNER] }), pill, trailer],
+      children: [Text({ bold: true, children: [BANNER] }), pill, ...(trailer ? [trailer] : [])],
     })
     const children = [line]
     if (theirs) children.push(theirs)

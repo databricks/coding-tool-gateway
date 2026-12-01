@@ -25,6 +25,9 @@ from ucode.smart_routing.session_env import (
     set_session_environment,
 )
 
+# The synthetic Auto row's placeholder effort; no user gesture sends another value.
+PLACEHOLDER_EFFORT = "medium"
+
 
 class CodexAutoPicker:
     def __init__(
@@ -101,7 +104,9 @@ class CodexAutoPicker:
             if isinstance(model, str) and self.main_model and not self.busy:
                 if model == AUTO_MODEL or model in self.models:
                     self.busy = True
-                    self.selections[request_id] = (model, params.get("effort"))
+                    # Auto's effort is only the synthetic row's placeholder.
+                    effort = None if model == AUTO_MODEL else params.get("effort")
+                    self.selections[request_id] = (model, effort)
                     # Accept the native menu action before opening a prompt: the TUI awaits this RPC.
                     params["model"] = self.main_model
                     params.pop("effort", None)
@@ -128,6 +133,21 @@ class CodexAutoPicker:
             settings = collaboration.get("settings")
             if isinstance(settings, dict) and settings.get("model") == AUTO_MODEL:
                 settings["model"] = self.main_model
+                if (
+                    method == "thread/settings/update"
+                    and params.get("threadId") == self.thread_id
+                    and params.get("model") is None
+                    and params.get("effort") == PLACEHOLDER_EFFORT
+                    and not self.busy
+                ):
+                    # Reselecting Auto applies the row's placeholder; forward the real effort.
+                    effort = self.settings.get("effort")
+                    if effort is None:
+                        params.pop("effort", None)  # null effort is "no change", never a clear
+                        settings["reasoning_effort"] = None
+                    else:
+                        params["effort"] = effort
+                        settings["reasoning_effort"] = effort
         # Native /model also saves defaults. Never persist the synthetic menu ID.
         edits = params.get("edits", []) if method == "config/batchWrite" else []
         if method == "config/value/write":
@@ -142,7 +162,7 @@ class CodexAutoPicker:
                     and self.main_model
                 ):
                     self.busy = True
-                    self.selections[request_id] = (AUTO_MODEL, self.settings.get("effort"))
+                    self.selections[request_id] = (AUTO_MODEL, None)
                 if edit.get("keyPath") == "model_reasoning_effort" and self.default_selection:
                     self.selections[request_id] = (self.default_selection, edit.get("value"))
                     self.default_selection = None
@@ -151,6 +171,7 @@ class CodexAutoPicker:
                 ):
                     edit["value"] = self.main_model
                 if edit.get("keyPath") == "model_reasoning_effort" and self.busy:
+                    # The settings hold the real effort; the placeholder never landed.
                     edit["value"] = self.settings.get("effort")
         return False
 
@@ -195,8 +216,9 @@ class CodexAutoPicker:
                             "displayName": "Auto",
                             "description": "Choose your main model; smart-route subagents.",
                             "isDefault": False,
+                            # Codex uses this for an empty list; max/ultra would open its effort popup.
                             "supportedReasoningEfforts": [],
-                            "defaultReasoningEffort": base["defaultReasoningEffort"],
+                            "defaultReasoningEffort": PLACEHOLDER_EFFORT,
                         },
                         *rows,
                     ]
@@ -243,6 +265,7 @@ class CodexAutoPicker:
                 )
         choice = self.selections.pop(request_id, None) if is_reply else None
         if choice and "error" in message:
+            # The placeholder never reached Codex, so a failed save leaves nothing to undo.
             self.busy = False
             self.default_selection = None
             choice = None
@@ -294,6 +317,7 @@ class CodexAutoPicker:
         try:
             old_controls = json.loads(await asyncio.to_thread(self.router.controls.read_text))
             if not isinstance(old_controls, dict):
+                old_controls = None
                 raise ValueError("Invalid Smart Router session controls.")
             model = selection
             if selection == AUTO_MODEL:

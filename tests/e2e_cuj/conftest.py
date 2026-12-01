@@ -51,26 +51,33 @@ def cuj(request, setup_workspace, tmp_path_factory):
     print(f"CUJ artifacts: {artifacts}")
     with tempfile.TemporaryDirectory(prefix="ug-cuj-", dir="/tmp") as temporary:
         workspace = Workspace(request.cls.workspace)
-        with TuiRequestRecorder(workspace.url) as recorder:
-            session = UserSession(
-                Path(temporary), Path(shutil.which("ug")), artifacts, class_bearer
-            )
-            try:
-                published = workspace.config()
+        recorder = TuiRequestRecorder(workspace.url)
+        session = UserSession(Path(temporary), Path(shutil.which("ug")), artifacts, class_bearer)
+        failure = None
+        try:
+            with recorder:
                 try:
-                    yield session, workspace, recorder
-                finally:
+                    published = workspace.config()
                     try:
-                        workspace.assert_unchanged(published)
+                        yield session, workspace, recorder
                     finally:
                         try:
-                            session.revert_machine_wide(
-                                "cleanup-revert", "CUJ teardown left machine-wide agent settings"
-                            )
+                            workspace.assert_unchanged(published)
                         finally:
-                            record_machine_wide_leak(request)
-            except DatabricksError as error:
-                raise _scrubbed(error) from None
+                            try:
+                                session.revert_machine_wide(
+                                    "cleanup-revert",
+                                    "CUJ teardown left machine-wide agent settings",
+                                )
+                            finally:
+                                record_machine_wide_leak(request)
+                except DatabricksError as error:
+                    raise _scrubbed(error) from None
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            recorder.record_evidence(session, failure)
 
 
 @pytest.fixture(autouse=True)
