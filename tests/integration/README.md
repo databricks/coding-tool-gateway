@@ -796,8 +796,8 @@ cases use `UG_CUJ_SP_CLIENT_ID` / `UG_CUJ_SP_CLIENT_SECRET`; the below-tier case
   above the tier on budget `25c4ce5c-fcd6-4d00-8266-69030cc1a236` in
   `https://dbc-497adeef-62c0.cloud.databricks.com`, and nothing else spends as that principal there.
   The daily [`cuj5-spend-seed`](../../.github/workflows/cuj5-spend-seed.yml) workflow restores it.
-- **Fix:** run `gh workflow run cuj5-spend-seed.yml --repo databricks/unity-gateway`, wait for the
-  spend to register (it can take a few hours), then re-run CUJ 5. Don't change the assertions or
+- **Fix:** run `gh workflow run cuj5-spend-seed.yml --repo databricks/unity-gateway`, wait until
+  `recommendModel` returns Codex/Luna (usually within minutes), then re-run CUJ 5. Don't change the assertions or
   treat it as a code regression.
 - If `current_spend` is at or above the tier and the backend still recommends Claude, it is a real
   backend or recommendation regression: investigate it normally.

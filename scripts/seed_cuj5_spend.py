@@ -27,6 +27,8 @@ INPUT_PRICE = Decimal("3") / 1_000_000
 OUTPUT_PRICE = Decimal("15") / 1_000_000
 # Overshoot the gap because the estimate can undercount what the budget records.
 SAFETY_FACTOR = Decimal("1.5")
+# Used when neither the recommendation nor the budget status reports a threshold yet.
+BOOTSTRAP_TARGET = Decimal("0.15")
 PROMPT = "Write a detailed, multi-paragraph history of lighthouses."
 
 
@@ -75,6 +77,39 @@ def _recommendation(token):
     return _request("POST", "/api/ai-gateway/v2/coding-agent-configs:recommendModel", token, {})
 
 
+def _monthly_limit(token):
+    """The fixed budget's monthly per-user status, or None if it has no counter yet."""
+    seen, page_token = set(), None
+    for _ in range(100):
+        params = {"page_size": "100", **({"page_token": page_token} if page_token else {})}
+        path = "/api/ai-gateway/v2/budget-spend-statuses?" + urllib.parse.urlencode(params)
+        result = _request("GET", path, token)
+        for budget in result.get("budget_spend_statuses", []):
+            if budget["name"].rsplit("/", 1)[-1] != BUDGET_ID:
+                continue
+            for status in budget.get("alert_spend_statuses", []):
+                if (
+                    status.get("scope_type") == "ALERT_CONFIGURATION_SCOPE_TYPE_PER_USER"
+                    and status.get("time_period") == "MONTH"
+                ):
+                    return status
+        page_token = result.get("next_page_token")
+        if not page_token or page_token in seen:
+            return None
+        seen.add(page_token)
+    return None
+
+
+def with_budget_status(recommendation, status):
+    """Fill the recommendation's optional spend figures from the budget's own status."""
+    filled = dict(recommendation)
+    if status:
+        for field, source in (("effective_threshold", "threshold"), ("current_spend", "spend")):
+            if filled.get(field) is None and status.get(source) is not None:
+                filled[field] = status[source]
+    return filled
+
+
 def above_tier(recommendation):
     return (
         recommendation.get("recommended_agent") == CODEX
@@ -82,8 +117,15 @@ def above_tier(recommendation):
     )
 
 
+def spend_target(recommendation, tier_percentage):
+    """Dollars to send toward the tier; a fresh principal may omit its spend and threshold."""
+    if recommendation.get("effective_threshold") is None:
+        return BOOTSTRAP_TARGET
+    return spend_gap(recommendation, tier_percentage) * SAFETY_FACTOR
+
+
 def spend_gap(recommendation, tier_percentage):
-    """Dollars still needed to reach the tier; a fresh principal may omit its spend."""
+    """Dollars still needed to reach the tier."""
     threshold = Decimal(str(recommendation["effective_threshold"]))
     spend = Decimal(str(recommendation.get("current_spend") or 0))
     return max(threshold * tier_percentage - spend, Decimal("0"))
@@ -93,6 +135,16 @@ def estimated_cost(usage):
     return (
         usage.get("input_tokens", 0) * INPUT_PRICE + usage.get("output_tokens", 0) * OUTPUT_PRICE
     )
+
+
+def seed(send, target):
+    """Send requests until the estimated cost reaches ``target`` or the request cap."""
+    spent = Decimal("0")
+    sent = 0
+    while sent < MAX_REQUESTS and spent < target:
+        spent += estimated_cost(send().get("usage", {}))
+        sent += 1
+    return sent, spent
 
 
 def main() -> int:
@@ -114,7 +166,9 @@ def main() -> int:
     if above_tier(before):
         print("Already at or above the tier; sending no inference.")
         return 0
-    target = spend_gap(before, tier_percentage) * SAFETY_FACTOR
+    if before.get("effective_threshold") is None or before.get("current_spend") is None:
+        before = with_budget_status(before, _monthly_limit(token))
+    target = spend_target(before, tier_percentage)
     print(f"Estimated spend needed: ${target:.4f} (tier {tier_percentage:%})")
     if args.dry_run:
         return 0
@@ -124,22 +178,20 @@ def main() -> int:
         "max_tokens": MAX_TOKENS,
         "messages": [{"role": "user", "content": PROMPT}],
     }
-    spent = Decimal("0")
-    sent = 0
-    while sent < MAX_REQUESTS and spent < target:
-        response = _request(
+    sent, spent = seed(
+        lambda: _request(
             "POST",
             "/ai-gateway/anthropic/v1/messages",
             token,
             body,
             headers={"anthropic-version": "2023-06-01"},
-        )
-        sent += 1
-        spent += estimated_cost(response.get("usage", {}))
+        ),
+        target,
+    )
     print(f"Sent {sent} requests, estimated ${spent:.4f}")
     if spent < target:
         print(f"::warning::Hit the {MAX_REQUESTS}-request cap below the estimated target")
-    # Spend reaches the budget with a delay of up to a few hours, so this may not move yet.
+    # Spend usually registers within minutes, so this may not have moved yet.
     print(f"After: {json.dumps(_recommendation(token))}")
     return 0
 

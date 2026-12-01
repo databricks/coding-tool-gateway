@@ -3,8 +3,7 @@ name: cuj5-spend-seed
 # CUJ 5's above-tier tests need the shared CUJ service principal's monthly spend on the CUJ 5
 # budget at or above its tier, and budgets reset on the 1st. Nothing else spends as that principal
 # on the CUJ 5 workspace, so this seeds it. It runs daily just after 00:00 UTC so the 1st recovers
-# as early as possible (spend takes up to a few hours to register), and the script sends no
-# inference once the tier is reached.
+# as early as possible, and the script sends no inference once the tier is reached.
 on:
   schedule:
     - cron: '17 0 * * *'
