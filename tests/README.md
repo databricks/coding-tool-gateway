@@ -167,11 +167,17 @@ filtering (including implicit PATs without DEFAULT inheritance), tolerate unread
 local classification hints, and verify that the selected workspace still gets an
 authentication check. They do not establish live login or end-to-end startup latency.
 
-The Codex ChatGPT relay check in `integration/test_ug_codex_relayed.py` logs in with an
-access token and requests a short `gpt-6-luna` reply, asserting the completed answer and
-HTTP 200 through the relay. Its dedicated protected Linux CI job maps `CODEX_OAUTH_TOKEN`
-to `CODEX_ACCESS_TOKEN`; `test_cuj_session.py` covers credential redaction from evidence.
-File tools, desktop configure/revert, desktop inference, and browser sign-in are not covered.
+The Codex ChatGPT relay checks in `integration/test_ug_codex_relayed.py` log in with an
+access token. The headless case requests a short `gpt-6-luna` reply, asserting the completed
+answer and HTTP 200 through the relay; the smart-routing case launches the real TUI on the
+relay provider and requires routed child and parent file answers, harness-codex route
+options and in-catalog selections, and HTTP 200 inference through the relay proxy. Their
+dedicated protected Linux CI job maps `CODEX_OAUTH_TOKEN` to `CODEX_ACCESS_TOKEN` and pins a
+routing-capable Codex; `test_cuj_session.py` covers credential redaction from evidence.
+Relayed smart-routing launcher coverage is component-level in `test_agent_codex.py` (proxy
+lifetime, mixed provider catalog, fallback, and cleanup) and `test_codex_smart_routing_v2.py`
+(setup-error classification and app-server child spawn). File tools beyond the delegated
+task, desktop configure/revert, desktop inference, and browser sign-in are not covered.
 
 The shared integration redactor masks both original and stripped credentials, even after
 removal from the session environment. Component checks cover padded bearer and Codex tokens
@@ -1674,6 +1680,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_ug_claude_exports_trace_to_configured_table`, `test_ug_codex_exports_trace_to_configured_table` | Configure tracing, complete a headless task carrying a unique trace marker, then wait for ingestion | The configured trace table contains an agent span with the same trace-safe marker and requested model |
 | `test_ug_claude_headless_explicit_model_bypasses_routing` | Pass `--model VALUE` / `--model=VALUE` before and after ug's separator with smart routing enabled, without workspace policy | Real file task completes; JSON `modelUsage` reports the requested model with output tokens; no routing wrapper |
 | `test_ug_claude_relayed_picker_and_smart_routing` | Configure the relay MPS plus GLM from a checked-in managed fixture, open `/model`, and delegate a hidden-file task | Both models appear in native picker rows; every real router request offers the mixed catalog and selects one of its models; parent and child return the hidden value; inference receives nonempty HTTP 200 responses with subscription-relay auth evidence; normal TUI exit |
+| `test_ug_codex_relayed_smart_routing_routes_a_delegated_task` | Sign in with a ChatGPT access token, launch the real Codex TUI on the relay provider with smart routing, and delegate a hidden-file task to a native child | Every routing request offers the relay provider's models with harness codex and each selection stays within them; routed child and parent return the hidden value; inference completes with HTTP 200 through the loopback relay proxy; normal TUI exit |
 | `test_ug_codex_headless_explicit_model_bypasses_routing` | Pass `--model VALUE` / `--model=VALUE` / `-m VALUE` before ug's separator and within Codex `exec`, with smart routing enabled | Real file task completes; completed-turn model matches the selection; no routing wrapper |
 | `test_ug_claude_preserves_caller_settings_and_hook` | Pass a settings path containing spaces | Real SessionStart hook executes; caller file unchanged; file task completes |
 | `test_ug_claude_reports_unsupported_short_model_option` | Pass Claude's unsupported `-m` | Actual agent error and exit status preserved |

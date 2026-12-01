@@ -71,6 +71,7 @@ from ucode.databricks import (
     build_mcp_service_url,
     build_tool_base_url,
     get_model_provider_service,
+    provider_targets_for_tool,
     ug_binary,
 )
 from ucode.launcher import exec_or_spawn
@@ -1901,6 +1902,7 @@ def _launch_codex_with_otel_proxy(
         for server, cache, client in proxies:
             cache.stop()
             server.shutdown()
+            server.server_close()
             client.close()
     raise SystemExit(returncode)
 
@@ -1978,11 +1980,6 @@ def launch(
     options: LaunchOptions,
 ) -> None:
     relayed = bool(state.get("codex_relayed"))
-    if options.launch_smart_routing and relayed:
-        raise RuntimeError(
-            "Smart routing can't be used with a ChatGPT subscription relay. Re-run with "
-            "`--disable-smart-routing` or pick another provider."
-        )
     if options.launch_smart_routing and _app_server_needs_newer_codex(tool_args):
         print_warning_err(
             f"Smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} or newer; "
@@ -2013,7 +2010,9 @@ def launch(
     provider = transient_provider or (
         None if parent_schema else get_provider_service(state, "codex")
     )
-    if options.launch_smart_routing and not (provider or parent_schema):
+    # A relayed launch needs the proxy wiring below even without a provider, so it never
+    # takes the provider-less routing shortcut.
+    if options.launch_smart_routing and not relayed and not (provider or parent_schema):
         _launch_smart_routing(state, tool_args)
         return
     if workspace and (provider or parent_schema):
@@ -2105,37 +2104,83 @@ def launch(
                     slugs = prioritize_gpt_models(slugs)
                 if slugs:
                     profile_doc["model"] = slugs[0]
-    if options.launch_smart_routing:
-        routing_state = {**state, "_codex_launch_provider": provider}
-        _launch_smart_routing(
-            routing_state, tool_args, launch_config=profile_doc, available_models=source_models
-        )
-        return
+    if (
+        relayed
+        and options.launch_smart_routing
+        and workspace
+        and token
+        and provider
+        and not updating
+    ):
+        # A relayed catalog is provider metadata, not the gateway discovery skipped above:
+        # the subscription's declared targets plus the gateway GPT models the relay proxy
+        # re-authenticates together form the routed session's mixed catalog.
+        service, _reason = get_model_provider_service(provider, workspace, token)
+        targets = provider_targets_for_tool(AGENT_CODEX, service or {})
+        source_models = list(dict.fromkeys([*targets, *routing_models(state)]))
+        # Like a gateway MPS, the relay routes only its declared targets, so Codex's
+        # bundled default would 403 on the first request: pin one unless already chosen.
+        if (
+            source_models
+            and not profile_doc.get("model")
+            and not _tool_args_select_model(tool_args)
+        ):
+            profile_doc["model"] = prioritize_gpt_models(source_models)[0]
     relay = None
-    if relayed and workspace and not updating:
-        _ensure_chatgpt_login(binary)
-        # Only relayed launches need the proxy (and its `httpx` import).
-        from ucode import gateway_proxy
+    try:
+        if relayed and workspace and not updating:
+            _ensure_chatgpt_login(binary)
+            # Only relayed launches need the proxy (and its `httpx` import).
+            from ucode import gateway_proxy
 
-        relay = gateway_proxy.start_relay_proxy(
-            workspace,
-            lambda force: _launch_token(state, workspace, force_refresh=force),
-            0,
-            agent=AGENT_CODEX,
+            relay = gateway_proxy.start_relay_proxy(
+                workspace,
+                lambda force: _launch_token(state, workspace, force_refresh=force),
+                0,
+                agent=AGENT_CODEX,
+            )
+            threading.Thread(target=relay[0].serve_forever, daemon=True).start()
+            port = relay[0].server_address[1]
+            profile_doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]["base_url"] = (
+                f"http://{LOOPBACK_HOST}:{port}/v1"
+            )
+        if options.launch_smart_routing:
+            routing_state = {**state, "_codex_launch_provider": provider}
+            try:
+                # The routed session runs inside this proxy's lifetime; its launcher
+                # exits the process, and the finally below releases the proxy.
+                _launch_smart_routing(
+                    routing_state,
+                    tool_args,
+                    launch_config=profile_doc,
+                    available_models=source_models,
+                )
+            except smart_routing_v2.CodexRoutingSetupError:
+                # Setup failed before the routed session started, so keep the session on
+                # the normal relayed launch instead of failing it.
+                print_warning_err(
+                    "Codex smart routing could not start; launching normally on the ChatGPT relay."
+                )
+            else:
+                return
+        handoff, relay = relay, None
+        _run_codex(
+            state,
+            [binary, *codex_config_args(profile_doc)],
+            tool_args,
+            otel_tracing=otel_tracing,
+            workspace=workspace,
+            relay=handoff,
         )
-        threading.Thread(target=relay[0].serve_forever, daemon=True).start()
-        port = relay[0].server_address[1]
-        profile_doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]["base_url"] = (
-            f"http://{LOOPBACK_HOST}:{port}/v1"
-        )
-    _run_codex(
-        state,
-        [binary, *codex_config_args(profile_doc)],
-        tool_args,
-        otel_tracing=otel_tracing,
-        workspace=workspace,
-        relay=relay,
-    )
+    finally:
+        if relay is not None:
+            # The routing launcher exits the process itself; release the proxy that the
+            # normal launch path would have torn down through _run_codex.
+            server, cache, client = relay
+            cache.stop()
+            server.shutdown()
+            server.server_close()
+            client.close()
 
 
 def _launch_smart_routing(

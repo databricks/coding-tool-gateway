@@ -1925,14 +1925,125 @@ class TestCodexLaunch:
         codex._ensure_chatgpt_login("codex")
         assert run.call_args.args[0][1:] == ["login"]
 
-    def test_relayed_launch_rejects_smart_routing(self, tmp_path, monkeypatch):
-        self._patch(tmp_path, monkeypatch)
-        with pytest.raises(RuntimeError, match="Smart routing can't be used"):
+    @staticmethod
+    def _relay_patch(tmp_path, monkeypatch):
+        """The relayed-launch boundary stubs: a ready ChatGPT login, an owned relay proxy,
+        and a routed launcher whose native execution the test controls."""
+        TestCodexLaunch._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "agent_version", lambda binary: "0.171.0")
+        monkeypatch.setattr(codex, "_has_chatgpt_login", Mock(return_value=True))
+        monkeypatch.setattr(codex, "_smart_routing_config_model", lambda state: None)
+        server = Mock(server_address=("127.0.0.1", 54321))
+        cache, client = Mock(), Mock()
+        started = {}
+
+        def start_relay_proxy(workspace, token_provider, port, *, agent="claude"):
+            started.update(workspace=workspace, token=token_provider(False), agent=agent)
+            return server, cache, client
+
+        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start_relay_proxy)
+        return server, cache, client, started
+
+    def test_relayed_smart_routing_launches_inside_the_relay_proxy_lifetime(
+        self, tmp_path, monkeypatch
+    ):
+        server, cache, client, started = self._relay_patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            codex,
+            "get_model_provider_service",
+            lambda name, workspace, token: (
+                {
+                    "name": name,
+                    "provider_type": "openai",
+                    "targets": ["gpt-6-luna"],
+                    "target_api_types": {"gpt-6-luna": ["openai/v1/responses"]},
+                },
+                None,
+            ),
+        )
+        routed = Mock(side_effect=SystemExit(0))
+        monkeypatch.setattr(codex.smart_routing_v2, "launch_codex", routed)
+        spawn = Mock()
+        monkeypatch.setattr(codex.subprocess_cross_os, "popen", spawn)
+        monkeypatch.setattr(codex, "exec_or_spawn", Mock(side_effect=AssertionError("exec")))
+        state = {
+            "workspace": WS,
+            "codex_relayed": True,
+            "_codex_launch_provider": "cat.s.mps",
+            "codex_models": ["system.ai.gpt-6-luna"],
+        }
+
+        with pytest.raises(SystemExit) as exc:
+            codex.launch(state, [], options=LaunchOptions(launch_smart_routing=True))
+
+        assert exc.value.code == 0
+        assert started == {"workspace": WS, "token": "tok", "agent": "codex"}
+        routed.assert_called_once()
+        routing_state = routed.call_args.args[0]
+        assert routing_state["_codex_launch_provider"] == "cat.s.mps"
+        launch_config = routed.call_args.kwargs["launch_config"]
+        provider_block = launch_config["model_providers"]["Databricks"]
+        assert provider_block["base_url"] == "http://127.0.0.1:54321/v1"
+        assert launch_config["model"] == "gpt-6-luna"
+        assert routed.call_args.kwargs["available_models"] == [
+            "gpt-6-luna",
+            "system.ai.gpt-6-luna",
+        ]
+        spawn.assert_not_called()
+        for teardown in (cache.stop, server.shutdown, server.server_close, client.close):
+            teardown.assert_called_once_with()
+
+    def test_relayed_smart_routing_setup_failure_falls_back_to_the_relayed_launch(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        server, cache, client, started = self._relay_patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            codex.smart_routing_v2,
+            "launch_codex",
+            Mock(side_effect=codex.smart_routing_v2.CodexRoutingSetupError("setup failed")),
+        )
+        spawn = Mock(return_value=Mock(wait=Mock(return_value=0)))
+        monkeypatch.setattr(codex.subprocess_cross_os, "popen", spawn)
+        state = {"workspace": WS, "codex_relayed": True, "_codex_launch_provider": "cat.s.mps"}
+
+        with pytest.raises(SystemExit) as exc:
+            codex.launch(state, ["exec", "hi"], options=LaunchOptions(launch_smart_routing=True))
+
+        assert exc.value.code == 0
+        assert started == {"workspace": WS, "token": "tok", "agent": "codex"}
+        warning = " ".join(capsys.readouterr().err.split())
+        assert "launching normally on the ChatGPT relay" in warning
+        spawn.assert_called_once()
+        argv = spawn.call_args.args[0]
+        assert any("http://127.0.0.1:54321/v1" in arg for arg in argv)
+        assert argv[-2:] == ["exec", "hi"]
+        # The fallback hands the proxy to the normal launch path, which tears it down once.
+        for teardown in (cache.stop, server.shutdown, server.server_close, client.close):
+            teardown.assert_called_once_with()
+
+    def test_relayed_smart_routing_without_a_provider_still_wires_the_relay(
+        self, tmp_path, monkeypatch
+    ):
+        server, cache, client, started = self._relay_patch(tmp_path, monkeypatch)
+        routed = Mock(side_effect=SystemExit(0))
+        monkeypatch.setattr(codex.smart_routing_v2, "launch_codex", routed)
+
+        with pytest.raises(SystemExit) as exc:
             codex.launch(
                 {"workspace": WS, "codex_relayed": True},
                 [],
                 options=LaunchOptions(launch_smart_routing=True),
             )
+
+        assert exc.value.code == 0
+        assert started == {"workspace": WS, "token": "tok", "agent": "codex"}
+        launch_config = routed.call_args.kwargs["launch_config"]
+        assert (
+            launch_config["model_providers"]["Databricks"]["base_url"]
+            == "http://127.0.0.1:54321/v1"
+        )
+        cache.stop.assert_called_once_with()
+        server.shutdown.assert_called_once_with()
 
     def test_no_otel_config_when_tracing_disabled(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)

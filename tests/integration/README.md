@@ -1377,7 +1377,7 @@ test_ug_claude_headless.py              # script prompts, models, caller setting
 test_ug_claude_relayed.py               # relayed session: subscription + Databricks-hosted models
 test_ug_claude_tracing.py               # Claude OTLP export reaches the configured trace table
 test_ug_codex_headless.py               # script prompts and model arguments
-test_ug_codex_relayed.py                # access-token login and simple ChatGPT-relay inference
+test_ug_codex_relayed.py                # access-token login, ChatGPT-relay inference, and relayed smart routing
 test_ug_copilot_headless.py             # Copilot via the session proxy: Claude + GPT tasks, no token on disk
 test_ug_copilot_lifecycle.py            # Copilot refresh after revocation, sign-in expired, configure/revert, upgrade
 test_ug_copilot_models.py               # Copilot model registry: Claude then GPT, GLM/Kimi/DeepSeek, unknown model, TUI /model switch
@@ -1575,11 +1575,20 @@ The Codex relay check (`test_ug_codex_relayed.py`) uses a fresh home to run
 for a short random reply without tools. It requires a completed turn with exactly that answer
 and a forwarded `/v1/responses` request that completes with HTTP 200.
 
-This deliberately covers only token login and relay inference. File-tool execution, desktop
-configure/revert, desktop inference, managed-file conflict refusal, and browser sign-in are
-outside this check. CI runs it in the `codex-relay` job on protected Linux with allowlisted
-egress, separately from the full Linux/Windows journeys. Select it locally with
-`--codex-version 0.156.0 -- -m 'live and codex and codex_relay'`.
+The adjacent relayed smart-routing case signs in the same way, then launches the real
+Codex TUI with `ENABLE_SMART_ROUTING_V2`/`ENABLE_SMART_ROUTING_SUBAGENT_ONLY` and the relay
+provider. The routed session must run inside the relay proxy's lifetime: every routing request
+offers the relay provider's models with harness codex, each selection stays within the offered
+options, the routed child and its parent both return a hidden file's value, inference completes
+with HTTP 200, and the loopback proxy records forwarded `/v1/responses` traffic with 200s.
+
+This deliberately covers only token login, relay inference, and relayed routing. File-tool
+execution beyond the delegated task, desktop configure/revert, desktop inference,
+managed-file conflict refusal, and browser sign-in are outside these checks. CI runs them in
+the `codex-relay` job on protected Linux with allowlisted egress, separately from the full
+Linux/Windows journeys; the job pins Codex to a routing-capable version for the routed
+journey. Select the lane locally with `--codex-version 0.171.0 -- -m 'live and codex and
+codex_relay'`.
 
 MPS CUJs select preprovisioned services:
 

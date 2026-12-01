@@ -1399,6 +1399,38 @@ class TestSubcommandRouting:
         assert observed == [routed]
         assert any("one-time hook review" in note for note in notes) is routed
 
+    def test_managed_codex_smart_routing_stays_on_for_a_relayed_provider(self, monkeypatch):
+        monkeypatch.setattr(
+            cli_mod.codex_agent, "agent_version", lambda *_args, **_kwargs: "0.171.0"
+        )
+        managed = {
+            "enabled_agents": {
+                "codex": {
+                    "smart_routing_enabled": True,
+                    "model_config": {"model_provider_service": "main.default.chatgpt_relay"},
+                }
+            }
+        }
+        warnings: list[str] = []
+        monkeypatch.setattr(cli_mod, "print_warning", warnings.append)
+        observed = []
+
+        with _launch_policy_patches(managed) as calls:
+            calls["resolve_provider"].return_value = (None, None, True)
+            calls["launch"].side_effect = lambda *_args, options, **_kwargs: observed.append(
+                options.launch_smart_routing
+            )
+            result = runner.invoke(app, ["codex"])
+
+        assert result.exit_code == 0, result.output
+        resolve_args = calls["resolve_provider"].call_args.args
+        assert resolve_args[0] == "codex"
+        assert resolve_args[2] == "main.default.chatgpt_relay"
+        # A relayed provider now routes through its relay proxy; only a Codex version
+        # below the routing floor may leave a managed launch unrouted.
+        assert observed == [True]
+        assert not [w for w in warnings if "smart routing" in w.lower()]
+
     @pytest.mark.parametrize(
         "tool,model",
         [("claude", "claude-opus-5-5"), ("codex", "gpt-6.2-astra")],

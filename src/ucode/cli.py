@@ -4715,23 +4715,18 @@ def _launch_tool(
                     provider_models = authored
                     coding_agent_config_defaults = authored
         if tool == AGENT_CODEX and managed_smart_routing_applies:
-            if relayed:
-                routing_unavailable = (
-                    "Smart routing is unavailable with a ChatGPT subscription relay."
-                )
-            else:
-                try:
-                    routing_unavailable = codex_agent.minimum_version_error(
-                        smart_routing_enabled=True
+            # A relayed ChatGPT provider routes through its relay proxy like any other,
+            # so only the Codex version can keep a managed launch unrouted.
+            try:
+                routing_unavailable = codex_agent.minimum_version_error(smart_routing_enabled=True)
+                if routing_unavailable:
+                    ensure_minimum_version(
+                        "codex",
+                        lambda: codex_agent.minimum_version_error(smart_routing_enabled=True),
                     )
-                    if routing_unavailable:
-                        ensure_minimum_version(
-                            "codex",
-                            lambda: codex_agent.minimum_version_error(smart_routing_enabled=True),
-                        )
-                        routing_unavailable = None
-                except RuntimeError as exc:
-                    routing_unavailable = str(exc)
+                    routing_unavailable = None
+            except RuntimeError as exc:
+                routing_unavailable = str(exc)
             if routing_unavailable:
                 print_warning(f"{routing_unavailable} Running without smart routing.")
                 smart_routing_enabled = False
