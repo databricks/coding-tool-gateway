@@ -1575,11 +1575,19 @@ The Codex relay check (`test_ug_codex_relayed.py`) uses a fresh home to run
 for a short random reply without tools. It requires a completed turn with exactly that answer
 and a forwarded `/v1/responses` request that completes with HTTP 200.
 
-This deliberately covers only token login and relay inference. File-tool execution, desktop
-configure/revert, desktop inference, managed-file conflict refusal, and browser sign-in are
-outside this check. CI runs it in the `codex-relay` job on protected Linux with allowlisted
-egress, separately from the full Linux/Windows journeys. Select it locally with
-`--codex-version 0.156.0 -- -m 'live and codex and codex_relay'`.
+The relayed smart-routing case signs in the same way, then launches the real Codex TUI with
+`ENABLE_SMART_ROUTING_V2`/`ENABLE_SMART_ROUTING_SUBAGENT_ONLY` and the relay provider. The
+routed session must run inside the relay proxy's lifetime: every routing request offers the
+relay provider's models with harness codex, each selection stays within the offered options,
+the routed child and its parent both return a hidden file's value, inference completes with
+HTTP 200, and the loopback proxy records forwarded `/v1/responses` traffic with 200s.
+
+This deliberately covers only token login, relay inference, and relayed routing. File-tool
+execution beyond the delegated task, desktop configure/revert, desktop inference,
+managed-file conflict refusal, and browser sign-in are outside these checks. CI runs them in
+the `codex-relay` job on protected Linux with allowlisted egress, separately from the full
+Linux/Windows journeys; the job pins a routing-capable Codex for the routed journey. Select
+the lane locally with `--codex-version 0.171.0 -- -m 'live and codex and codex_relay'`.
 
 MPS CUJs select preprovisioned services:
 
