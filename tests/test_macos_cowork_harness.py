@@ -1214,6 +1214,41 @@ def test_connector_readiness_expired_deadline_reports_missing_connector(tmp_path
     assert "web_search connector did not connect within the task deadline" in result.stderr
 
 
+def test_connector_readiness_fails_fast_when_the_desktop_log_never_existed(tmp_path):
+    log = tmp_path / "main.log"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS.parent / "connector-readiness.py"), str(log), "0", "-", "5"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode != 0
+    assert f"Desktop log not found at {log}" in result.stderr
+    assert "cannot observe the web_search connector" in result.stderr
+
+
+def test_connector_readiness_sentinel_prefix_hash_matches_the_real_hash(tmp_path):
+    log = tmp_path / "main.log"
+    log.write_text("startup\n")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS.parent / "connector-readiness.py"),
+            str(log),
+            str(log.stat().st_size),
+            "-",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode != 0
+    assert "web_search connector did not connect within the task deadline" in result.stderr
+
+
 def test_connector_readiness_reports_proxy_connection_failure(tmp_path):
     log = tmp_path / "main.log"
     log.write_text(

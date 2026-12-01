@@ -22,6 +22,10 @@ def wait_for_connector(log, offset, prefix_hash, deadline):
     # Desktop parks a failed connect and retries it lazily (observed in a passing run:
     # connect failed at 22:07:10, lazy reconnect, connected again at 22:09:01), so a
     # failure line must not end the wait; only the deadline can.
+    if not log.exists() and not offset and not prefix_hash:
+        # An empty checkpoint means the log was already absent before the launch; Desktop
+        # logs startup well before its window opens, so it will never appear at this path.
+        raise RuntimeError(f"Desktop log not found at {log}; cannot observe the web_search connector")
     last_failure = ""
     while time.monotonic() < deadline:
         try:
@@ -51,7 +55,13 @@ def wait_for_connector(log, offset, prefix_hash, deadline):
 if __name__ == "__main__":
     try:
         wait_for_connector(
-            Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], time.monotonic() + float(sys.argv[4])
+            Path(sys.argv[1]),
+            int(sys.argv[2]),
+            # PowerShell drops empty native arguments, so the CLI maps a '-' sentinel
+            # to the empty prefix hash that Get-CoworkLogCheckpoint returns for a
+            # missing log.
+            "" if sys.argv[3] == "-" else sys.argv[3],
+            time.monotonic() + float(sys.argv[4]),
         )
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)

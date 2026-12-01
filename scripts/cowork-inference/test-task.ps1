@@ -234,8 +234,9 @@ try {
     Save-UI 'cowork-open'
     if ($Capability -eq 'mcp') {
         $deadline = [DateTime]::UtcNow.AddSeconds(300)
-        $remaining = [Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalSeconds)
-        $connection = & $python "$PSScriptRoot/connector-readiness.py" $desktopLog $desktopCheckpoint.offset $desktopCheckpoint.prefixHash $remaining 2>&1
+        # PowerShell drops empty native arguments, so a missing-log checkpoint passes a sentinel.
+        $prefixHash = if ($desktopCheckpoint.prefixHash) { $desktopCheckpoint.prefixHash } else { '-' }
+        $connection = & $python "$PSScriptRoot/connector-readiness.py" $desktopLog $desktopCheckpoint.offset $prefixHash 300 2>&1
         $connectionText = Protect-DiagnosticText ($connection -join "`n")
         if ($LASTEXITCODE -ne 0) { throw $connectionText }
         Write-Host $connectionText
