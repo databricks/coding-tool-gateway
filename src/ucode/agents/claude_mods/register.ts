@@ -118,6 +118,7 @@ type RoutingSyncState = {
   sessionActive: boolean;
   selectionGeneration: number;
   fallback?: number;
+  fallbackCommand?: {model: string; generation: number};
   internalModels: string[];
   dismissChooser: () => void;
 };
@@ -516,9 +517,15 @@ function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: Routi
       $.ui.log(state.verdict === 'unsupported'
         ? `Smart Routing is unavailable for this session's models. Switching to ${label}.`
         : `Smart Router couldn't be reached. Switching to ${label}.`);
-      await runInternalModel($, state.internalModels, model);
-      const current = await selectedModel($, auto);
-      if (state.sessionActive && state.selectionGeneration === generation) state.model = current;
+      const command = {model, generation};
+      state.fallbackCommand = command;
+      try {
+        await runInternalModel($, state.internalModels, model);
+        const current = await selectedModel($, auto);
+        if (state.sessionActive && state.selectionGeneration === generation) state.model = current;
+      } finally {
+        if (state.fallbackCommand === command) state.fallbackCommand = undefined;
+      }
     } catch (error) {
       $.ui.toast(`Could not leave Auto: ${String(error)}. Select a model in /model.`);
     }
@@ -628,6 +635,7 @@ export function register(on: On, options: PluginOptions): void {
     routingSync.sessionActive = false;
     routingSync.selectionGeneration++;
     routingSync.fallback = undefined;
+    routingSync.fallbackCommand = undefined;
     if (pendingChooser || awaitingModelChoice || autoSave) await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
     resetChooser();
     internalModels.length = 0;
@@ -966,7 +974,10 @@ export function register(on: On, options: PluginOptions): void {
       }
       const internalIndex = selected && e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router'
         ? internalModels.indexOf(selected) : -1;
-      const internalSwitch = Boolean(saving) || internalIndex >= 0;
+      const fallbackSwitch = setModel && e.origin.kind === 'engine' && routingSync.sessionActive
+        && routingSync.fallbackCommand?.model === selected
+        && routingSync.fallbackCommand.generation === routingSync.selectionGeneration;
+      const internalSwitch = Boolean(saving) || internalIndex >= 0 || fallbackSwitch;
       if (!internalSwitch && (setModel || keptModel)) {
         routingSync.selectionGeneration++;
         routingSync.fallback = undefined;
@@ -1001,6 +1012,10 @@ export function register(on: On, options: PluginOptions): void {
         if (setModel && !request) await syncAutoRouting($, options, auto, routingSync);
         // Reselecting Auto keeps the model; it still retries a failed check.
         else if (keptModel && await autoSelected($, auto)) await syncAutoRouting($, options, auto, routingSync, 'picked');
+        else if (keptModel) {
+          showStatusBand();
+          $.ui.invalidate('ui.render');
+        }
       }
       const echo = MODEL_COMMAND_ECHO.exec(text);
       const echoModel = echo ? resolveAutoModel(auto, echo[2]) : undefined;

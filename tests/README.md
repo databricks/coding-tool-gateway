@@ -444,7 +444,9 @@ keeps that chooser closed even when a managed native hook bypasses the selection
 HTTP 400 timing cases check that validation failure does not implicitly retry a pending Auto
 selection, and that a later native picker confirmation still synchronizes routing after rejection
 has closed the chooser. A failed explicit retry falls back immediately while idle, or when an
-active turn completes.
+active turn completes. Unsupported and failed validation warnings survive native fallback
+confirmations, including delayed confirmations. Explicit manual selection clears the band warning,
+including reselecting the current model.
 `mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto with a validate
 command adds the retry hint. These control the validation result and
 the validate command's reply; the live journeys use the real Gateway.

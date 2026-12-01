@@ -1,4 +1,4 @@
-import type { On } from 'claude-code';
+import type { On, PromptOrigin } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
 import {
   LOGS_DETAILS_HINT, UNSUPPORTED_MODEL_LIST_WARNING, UNSUPPORTED_ROUTER_STATE, VALIDATION_FAILED_WARNING,
@@ -49,11 +49,11 @@ const flush = async () => {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
-async function confirmModel($: any, model: string): Promise<void> {
+async function confirmModel($: any, model: string, kept = false, origin: PromptOrigin = {kind:'engine'}): Promise<void> {
   try {
     await $.session.append({
-      door:'command', origin:{kind:'engine'}, uuid:'model-confirmation',
-      message:{type:'system', content:[{type:'text', text:`<local-command-stdout>Set model to \`${model}\`</local-command-stdout>`}]},
+      door:'command', origin, uuid:'model-confirmation',
+      message:{type:'system', content:[{type:'text', text:`<local-command-stdout>${kept ? 'Kept model as' : 'Set model to'} \`${model}\`</local-command-stdout>`}]},
     });
   } catch (error) {
     if (!String(error).includes(NO_TRANSCRIPT_SINK)) throw error;
@@ -484,4 +484,33 @@ for (const activeTurn of [false, true]) {
     }
     expect(session.selected()).toBe(MAIN);
   });
+}
+
+for (const {name, result, warning} of [
+  {name:'unsupported', result:UNSUPPORTED, warning:UNSUPPORTED_MODEL_LIST_WARNING},
+  {name:'failed', result:FAILED, warning:VALIDATION_FAILED_WARNING},
+]) {
+  for (const origin of [{kind:'engine'}, {kind:'plugin', name:'ug-smart-router'}] satisfies PromptOrigin[]) {
+    test(`${name} warning survives ${origin.kind} fallback confirmation and clears on a manual ${origin.kind === 'engine' ? 'change' : 'reselection'}`, {options:OPTIONS}, async ($, on) => {
+      const session = autoSession($, on, AUTO_ALIAS);
+      const ui = await $.ui.mount(ABOVE_PROMPT);
+      await $.session.start(START);
+      session.native.confirmModel = model => confirmModel($, model, false, origin);
+      await session.publish(result);
+      await session.clock.advance(0);
+      await flush();
+      expect(session.selected()).toBe(MAIN);
+      await expectState(ui, session, warning, false);
+      await confirmModel($, MAIN);
+      await flush();
+      await expectState(ui, session, warning, false);
+      const target = origin.kind === 'engine' ? MANUAL : MAIN;
+      session.setSelected(target);
+      await confirmModel($, target, target === MAIN);
+      await flush();
+      await expectState(ui, session, undefined, false);
+      expect(await session.hint()).toBe(OFF_HINT);
+      await ui.unmount();
+    });
+  }
 }
