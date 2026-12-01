@@ -35,6 +35,7 @@ const UNSUPPORTED = { routing_disabled: true, routing_unsupported_reason: 'insuf
 const FAILED = {
   routing_disabled: true, validation_failed: true, validation_failure_reason: 'Smart Router returned an error (HTTP 503)', ...ROUTE_LISTS,
 };
+const FAILED_BAD_REQUEST = {...FAILED, validation_failure_reason:'Smart Router returned an error (HTTP 400)'};
 const RESULT_PATH = '/session/env.validation.json';
 const BAND = 'unity gateway smart router';
 const REENABLE = "Reenable with Auto in '/model'";
@@ -47,6 +48,17 @@ const ABOVE_PROMPT = { plugin: 'ug-smart-router', component: 'AbovePrompt', surf
 const flush = async () => {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 };
+
+async function confirmModel($: any, model: string): Promise<void> {
+  try {
+    await $.session.append({
+      door:'command', origin:{kind:'engine'}, uuid:'model-confirmation',
+      message:{type:'system', content:[{type:'text', text:`<local-command-stdout>Set model to \`${model}\`</local-command-stdout>`}]},
+    });
+  } catch (error) {
+    if (!String(error).includes(NO_TRANSCRIPT_SINK)) throw error;
+  }
+}
 
 // The engine beneath the mod. Python's result file stays pending until `publish`, and the
 // toggle validator answers `validator.stdout` once `validator.gate` resolves.
@@ -132,6 +144,7 @@ function autoSession($: any, on: On, initial: string) {
   return {
     env, files, validator, recorded, clock, transcript, commands, panes, opened, native,
     selected: () => selected,
+    setSelected: (model: string) => { selected = model; },
     routed: () => (JSON.parse(files['/session/env.json'] ?? '{}').ENABLE_SMART_ROUTING_SUBAGENT_ONLY ?? env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY) === '1',
     // A native model switch reaches the mod at the next main-agent step.
     async select(model: string) {
@@ -422,16 +435,7 @@ test('an unsupported Auto pick with a skipped native guard never opens its choos
   await $.session.start(START);
   await session.publish(UNSUPPORTED);
   await $.command.run({command:'model', args:''});
-  session.native.confirmModel = async model => {
-    try {
-      await $.session.append({
-        door:'command', origin:{kind:'engine'}, uuid:'model-confirmation',
-        message:{type:'system', content:[{type:'text', text:`<local-command-stdout>Set model to \`${model}\`</local-command-stdout>`}]},
-      });
-    } catch (error) {
-      if (!String(error).includes(NO_TRANSCRIPT_SINK)) throw error;
-    }
-  };
+  session.native.confirmModel = model => confirmModel($, model);
   await $.command.run({command:'model', args:'auto'});
   await $.command.run({command:'auto', args:''});
   await session.clock.advance(0);
@@ -440,3 +444,44 @@ test('an unsupported Auto pick with a skipped native guard never opens its choos
   expect(session.panes.has('auto-models')).toBe(false);
   expect(session.selected()).toBe(MAIN);
 });
+
+test('a failed startup verdict after a fast native Auto selection does not implicitly retry', {options:OPTIONS}, async ($, on) => {
+  const session = autoSession($, on, MANUAL);
+  await $.session.start(START);
+  session.validator.stdout = JSON.stringify(FAILED_BAD_REQUEST);
+  session.setSelected(AUTO_ALIAS);
+  await session.publish(FAILED_BAD_REQUEST);
+  expect(session.validator.runs).toBe(0);
+  expect(session.routed()).toBe(false);
+  await confirmModel($, AUTO_ALIAS);
+  await flush();
+  expect(session.validator.runs).toBe(0);
+  await session.clock.advance(0);
+  await flush();
+  expect(session.selected()).toBe(MAIN);
+});
+
+for (const activeTurn of [false, true]) {
+  test(`an Auto pick from a menu opened before a failed check falls back ${activeTurn ? 'after the turn' : 'while idle'}`, {options:OPTIONS}, async ($, on) => {
+    const session = autoSession($, on, MANUAL);
+    await $.session.start(START);
+    if (activeTurn) await session.select(MANUAL);
+    await $.command.run({command:'model', args:''});
+    session.validator.stdout = JSON.stringify(FAILED_BAD_REQUEST);
+    await session.publish(FAILED_BAD_REQUEST);
+    session.setSelected(AUTO_ALIAS);
+    await confirmModel($, AUTO_ALIAS);
+    await flush();
+    expect(session.validator.runs).toBe(1);
+    expect(session.routed()).toBe(false);
+    expect(session.panes.has('auto-models')).toBe(false);
+    if (activeTurn) {
+      expect(session.selected()).toBe(AUTO_ALIAS);
+      await session.complete();
+    } else {
+      await session.clock.advance(0);
+      await flush();
+    }
+    expect(session.selected()).toBe(MAIN);
+  });
+}

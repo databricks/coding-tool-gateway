@@ -159,7 +159,7 @@ async function applyAutoRouting(
     const picked = selected && (change === 'picked' || model !== state.model);
     // Choosing Auto is the retry for a failed check, which routes like a pending one.
     const command = options.validateCommand as string[] | undefined;
-    const rerun = picked && state.verdict === 'failed' && !!command?.length;
+    const rerun = change !== 'validated' && picked && state.verdict === 'failed' && !!command?.length;
     const enabled = selected && (rerun || state.verdict === 'supported' || state.verdict === 'pending');
     const current = isRoutingEnabled(await readSessionEnvironment($));
     // Fresh Auto controls start OFF. Initialize the process too, even when
@@ -517,6 +517,8 @@ function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: Routi
         ? `Smart Routing is unavailable for this session's models. Switching to ${label}.`
         : `Smart Router couldn't be reached. Switching to ${label}.`);
       await runInternalModel($, state.internalModels, model);
+      const current = await selectedModel($, auto);
+      if (state.sessionActive && state.selectionGeneration === generation) state.model = current;
     } catch (error) {
       $.ui.toast(`Could not leave Auto: ${String(error)}. Select a model in /model.`);
     }
@@ -1113,11 +1115,12 @@ export function register(on: On, options: PluginOptions): void {
       }
       if (dismiss && setModel) $.ui.invalidate('ui.render');
       if (internalSwitch || dismiss) return result;
-      if (setModel && awaitingModelChoice) {
+      if (setModel && await autoSelected($, auto)) {
+        const showChooser = awaitingModelChoice;
         awaitingModelChoice = false;
-        await syncAutoRouting($, options, auto, routingSync, 'picked');
+        await syncAutoRouting($, options, auto, routingSync);
         $.ui.invalidate('ui.render');
-        if (await autoSelected($, auto)) await reopenChooser?.();
+        if (showChooser && await autoSelected($, auto)) await reopenChooser?.();
       }
       return result;
     });

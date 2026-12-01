@@ -441,6 +441,10 @@ reruns (or stays off with no validate command), and explicit `/model auto` entry
 opening its main-model chooser (`mod_tests/auto-static.test.ts`). Rejected validation closes
 an open chooser and cancels its pending focus and save callbacks. A saved unsupported verdict
 keeps that chooser closed even when a managed native hook bypasses the selection refusal.
+HTTP 400 timing cases check that validation failure does not implicitly retry a pending Auto
+selection, and that a later native picker confirmation still synchronizes routing after rejection
+has closed the chooser. A failed explicit retry falls back immediately while idle, or when an
+active turn completes.
 `mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto with a validate
 command adds the retry hint. These control the validation result and
 the validate command's reply; the live journeys use the real Gateway.
