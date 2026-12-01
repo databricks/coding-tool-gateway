@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -22,7 +23,12 @@ from tests.conftest import metric_observations
 from ucode import databricks, metrics
 from ucode.constants import AGENT_CODEX, ROUTER_HARNESS_CLAUDE_CODE
 from ucode.smart_routing import route_validation as validation
-from ucode.smart_routing.session_env import session_routing_enabled, validation_result_path
+from ucode.smart_routing import session_env
+from ucode.smart_routing.session_env import (
+    read_validation_result,
+    session_routing_enabled,
+    validation_result_path,
+)
 from ucode.workspace import activate
 
 UNREACHABLE = "unreachable"
@@ -112,7 +118,7 @@ def _wait_for_result(path):
 def _run_check(workspace, tmp_path, available_harness=ROUTER_HARNESS_CLAUDE_CODE):
     controls = tmp_path / "env.json"
     controls.write_text("{}")
-    validation.start(
+    worker = validation.start(
         workspace,
         "test-token",
         [("custom.model", "claude")],
@@ -120,7 +126,68 @@ def _run_check(workspace, tmp_path, available_harness=ROUTER_HARNESS_CLAUDE_CODE
         session_controls=controls,
         available_harness=available_harness,
     )
+    assert worker is not None
+    worker.join()
     return controls, _wait_for_result(validation_result_path(controls))
+
+
+@pytest.mark.parametrize("document", ["controls", "result"])
+def test_publication_replaces_a_snapshot_held_open_by_a_reader(document, tmp_path, monkeypatch):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    result_path = validation_result_path(controls)
+    result_path.write_text('{"pending": true}')
+    # Keep publication and readers real; the HTTP verdict is irrelevant to file sharing.
+    monkeypatch.setattr(
+        validation, "_http_post_json", lambda *_args, **_kw: ({"is_supported": False}, None)
+    )
+    path = controls if document == "controls" else result_path
+    opened = threading.Event()
+    release = threading.Event()
+    load = json.load
+
+    def hold_snapshot(handle):
+        # Hold the real OS handle across replacement; ordinary Windows open() denies deletion.
+        if handle.name == str(path):
+            opened.set()
+            release.wait()
+        return load(handle)
+
+    monkeypatch.setattr(session_env.json, "load", hold_snapshot)
+    read = session_env.session_routing_enabled if document == "controls" else read_validation_result
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        snapshot = reader.submit(read, controls)
+        try:
+            assert opened.wait(3), "reader did not open its snapshot"
+            worker = validation.start(
+                "https://example.com",
+                "test-token",
+                [("m", "claude")],
+                router_name="stable",
+                session_controls=controls,
+            )
+            assert worker is not None
+            worker.join()
+        finally:
+            release.set()
+        assert snapshot.result() == (True if document == "controls" else {"pending": True})
+    result = read_validation_result(controls)
+    assert result is not None and result["routing_disabled"] is True
+    assert "validation_ms" in result
+    assert session_routing_enabled(controls) is False
+
+
+def test_result_reader_treats_the_windows_replace_window_as_pending(tmp_path, monkeypatch):
+    controls = tmp_path / "env.json"
+    result_path = validation_result_path(controls)
+    result_path.write_text('{"routing_disabled": false}')
+    with monkeypatch.context() as replacing:
+        # The OS can deny opening the destination while a rename handle is still active.
+        replacing.setattr(
+            session_env, "open_text_read_shared", Mock(side_effect=PermissionError("replacing"))
+        )
+        assert read_validation_result(controls) is None
+    assert read_validation_result(controls) == {"routing_disabled": False}
 
 
 def _failed(reason):
@@ -235,7 +302,7 @@ def test_failed_check_turns_routing_off_except_for_a_flag_off_404(
 def test_request_uses_existing_http_auth_and_workspace_selection(tmp_path, router):
     activate(router.url, "111")
     controls = tmp_path / "env.json"
-    validation.start(
+    worker = validation.start(
         f"{router.url}?w=111",
         "test-token",
         [("original.model", "claude")],
@@ -243,6 +310,8 @@ def test_request_uses_existing_http_auth_and_workspace_selection(tmp_path, route
         session_controls=controls,
         provider="main.default.mps",
     )
+    assert worker is not None
+    worker.join()
     assert _wait_for_result(validation_result_path(controls)) == {"routing_disabled": False}
     [(path, headers)] = router.requests
     assert path == "/ai-gateway/routing/v1/routes:validate"

@@ -362,7 +362,7 @@ def start(
     session_controls: Path,
     provider: str | None = None,
     available_harness: str = ROUTER_HARNESS_CLAUDE_CODE,
-) -> None:
+) -> threading.Thread | None:
     body = _request_body(route_options, router_name)
 
     def check() -> None:
@@ -379,4 +379,7 @@ def start(
         _publish(validation_result_path(session_controls), result)
 
     with suppress(Exception):
-        threading.Thread(target=check, daemon=True).start()
+        worker = threading.Thread(target=check, daemon=True)
+        worker.start()
+        return worker
+    return None
