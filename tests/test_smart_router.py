@@ -13,10 +13,39 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli, config_io, skills
+from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.skills import SMART_ROUTER_SKILL
-from ucode.smart_routing import session_env, v2
+from ucode.smart_routing import orchestrator, session_env, v2
 
 runner = CliRunner()
+
+
+@pytest.mark.parametrize(
+    ("frontmatter", "expected"),
+    [
+        ('---\nmetadata:\n  version: "2.3.4"\n---\n', "2.3.4"),
+        ("---\nmetadata:\n    version: '2.3.4'\n---\n", "2.3.4"),
+        ("---\nmetadata:\n  owner:\n    version: nested\n  version: actual\n---\n", "actual"),
+        ("---\nmetadata:\n  owner:\n    version: nested\n---\n", None),
+        ("---\nmetadata:\n  # Release version\n\n  version: actual\n---\n", "actual"),
+        ("---\nmetadata:\n  author: owner\nother:\n  version: unrelated\n---\n", None),
+    ],
+)
+def test_orchestrator_skill_version_reads_direct_metadata_child(
+    tmp_path, monkeypatch, frontmatter, expected
+):
+    (tmp_path / "SKILL.claude.md").write_text(frontmatter)
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: tmp_path)
+
+    assert orchestrator.skill_version(agent="claude") == expected
+
+
+def test_orchestrator_skill_version_selects_the_codex_entrypoint(tmp_path, monkeypatch):
+    (tmp_path / "SKILL.claude.md").write_text('---\nmetadata:\n  version: "1.0"\n---\n')
+    (tmp_path / "SKILL.codex.md").write_text('---\nmetadata:\n  version: "2.0"\n---\n')
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: tmp_path)
+
+    assert orchestrator.skill_version(agent="codex") == "2.0"
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -120,7 +149,7 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert f"Smart Router is {'off' if action == 'disable' else 'on'}" in result.stdout
-        expected = dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0") if action == "disable" else {}
+        expected = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if action == "disable" else {}
         assert json.loads(session_path.read_text()) == expected
 
 
@@ -129,7 +158,7 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
     [
         ("mkstemp", errno.EACCES),
         ("mkstemp", errno.EROFS),
-        ("mkdir", errno.EACCES),
+        ("replace", errno.EACCES),
         ("replace", errno.EPERM),
         ("replace", errno.EROFS),
         ("mkstemp", errno.ENOSPC),
@@ -172,7 +201,6 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
         # Inject filesystem failures at the raw and wrapped atomic-write boundaries.
         target, attribute = {
             "mkstemp": (config_io.tempfile, "mkstemp"),
-            "mkdir": (Path, "mkdir"),
             "replace": (config_io, "replace_file"),
         }[write_step]
         original = getattr(target, attribute)

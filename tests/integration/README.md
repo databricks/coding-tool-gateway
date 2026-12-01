@@ -1568,10 +1568,9 @@ selected model and rationale and matches the decision log. The native mod applie
 that model at spawn without rewriting the reviewed tool input. Native task-header
 rendering is outside that CLI-contract check.
 
-The unit/component `../test_smart_routing_config.py` includes a Cartesian oracle over
-both agents, the three legacy routing flags (`None`, `0`, `1`), all supported presets,
-and an absent selector. Separate no-op cases cover absent, blank, whitespace and
-unknown selectors. The oracle independently hardcodes preset values and asserts exact
+The unit/component `../test_smart_routing_config.py` checks unset, disabled, enabled, and
+conflicting routing, orchestration, runtime, display, and savings flags against the supported presets for both agents. It independently
+hardcodes preset values and asserts exact
 `resolve_environment` and `apply_config` settings, true-unset omission, unrelated-key and
 input preservation, valid-selector consumption, and environment restoration.
 Absent/unknown selectors are no-ops; CLI checks cover auth, revert, and launch dispatch.
@@ -2730,3 +2729,14 @@ refresh without workspace configuration, including the feature-disabled response
 assert discovered Claude models, removal of obsolete managed connectors/tracing/hooks,
 retained connectors for unrestricted managed configs, and preserved policy on fetch errors
 or explicit Claude exclusion. This additional coverage is not a native Windows UI run.
+
+## Smart Routing savings
+
+See the [component and native coverage](../README.md#smart-routing-savings).
+
+## CUJ2 request matching
+
+CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable task
+request before following a successful retry. Session-title traffic repeating the
+marker cannot satisfy model/provider checks. The shared matcher has component
+coverage in `test_cuj_evidence.py`; a live CUJ run is still required.

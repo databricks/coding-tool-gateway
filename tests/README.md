@@ -1548,10 +1548,9 @@ and matching prompt/compaction hook content for Claude and Codex. It also checks
 installed Codex discovery instruction requires both coverage and validation, and covers
 shared `SKILL.md` bundles. These are component checks, not live agent execution.
 
-`test_smart_routing_config.py` includes a 756-case Cartesian component oracle run for both
-agents: the three legacy routing flags take unset, `0`, and `1`, while the selector takes unset
-or one of the supported presets, including the customer first-prompt-and-subagent mode. It uses
-the named version constants but independently hardcodes each preset's settings and asserts exact
+`test_smart_routing_config.py` checks unset, disabled, enabled, and conflicting routing,
+orchestration, runtime, display, and savings flags against the supported presets for both agents. It uses the named
+version constants but independently hardcodes each preset's settings and asserts exact
 `resolve_environment` and `apply_config` settings, true-unset omission, unrelated-key and
 input preservation, valid-selector consumption, and environment restoration.
 Absent/unknown selectors are no-ops, and the runtime flag alone does not enable routing (a focused case checks
@@ -2428,3 +2427,42 @@ refresh without workspace configuration, including the feature-disabled response
 assert discovered Claude models, removal of obsolete managed connectors/tracing/hooks,
 retained connectors for unrestricted managed configs, and preserved policy on fetch errors
 or explicit Claude exclusion. This additional coverage is not a native Windows UI run.
+
+## Smart Routing savings
+
+Config tests preserve model blinding and legacy defaults,
+and cover the Claude-only Auto savings preset and explicit-version precedence.
+Launch tests check the reused token/model list, workspace-scoped per-launch prices,
+exit cleanup and durable per-session totals. Late price/validation results cannot
+recreate removed launch files. Snapshot tests cover 30-day inactivity retention,
+workspace isolation and write/cleanup failures. Windows read-denial cases preserve
+the validation result reader's three-second deadline and persistent-failure signal.
+These are component checks; they do not establish new live gateway or video evidence.
+
+Native savings fixtures cover per-model Auto aliases, saved static-catalog baselines,
+and changing the static main model away and back between requests. They also preserve
+OFF after an optional savings-flag write is denied, version-aware baseline flags on resume,
+and visible toggle confirmations and warnings over cached estimates. The malformed-count
+component matrix runs the real pricer entry point in-process; separate subprocess cases
+retain CLI and snapshot-preservation coverage. Native plugin checks use controlled responses,
+not live model calls. Snapshot loading preserves totals within the 30-day inactivity window
+and starts new accounting after expiry. Unreadable timestamps leave the snapshot untouched
+and hide savings. Real native exit/resume fixtures cover recent and expired files, including
+expiry after routing OFF. Pytest schedules every native mod test file as a separate case;
+each native invocation retains its 30-second deadline and full timeout diagnostics.
+The savings fixture also covers a routed child's first response finishing OFF, followed
+by snapshot restoration and native resume on a different model. It excludes the OFF
+usage and prevents attribution from leaking into another session. Launch component
+tests inject optional price-worker construction/start failures and verify preserved
+cache bytes and fallback telemetry. Snapshot checks distinguish durable pending work
+from malformed pending counts and incomplete pricing.
+The returned-usage matrix exercises the shared token validator; stored-snapshot
+cases cover rejection without overwriting saved totals. Clear, same-session resume,
+and cross-session resume each retain pending-save and pending-price coverage.
+
+## CUJ2 request matching
+
+CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable task
+request before following a successful retry. Session-title traffic repeating the
+marker cannot satisfy model/provider checks. The shared matcher has component
+coverage in `test_cuj_evidence.py`; a live CUJ run is still required.

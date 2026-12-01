@@ -34,7 +34,7 @@ from .helpers.constants import (
     WORKSPACE_POLICY_PATH,
 )
 from .helpers.desktop import PROFILE_ID, assert_claude_desktop_profile, enable_claude_desktop
-from .helpers.evidence import SessionEvidence, assert_served
+from .helpers.evidence import SessionEvidence, assert_served, task_inference_request
 from .helpers.mcp import registered_name
 from .helpers.poll import poll
 from .helpers.terminal import Terminal
@@ -206,12 +206,17 @@ def _served_marker_request(recorder, checkpoint: int, agent: str, marker: str):
     records a 502 for the first attempt), so the first marker request is not always the
     one that was served. With no 200, return the first so its failure is asserted.
     """
+    requests = recorder.requests_after(checkpoint)
+    task_request = task_inference_request(requests, agent, _agent_prompt(marker), after=checkpoint)
+    field = "messages" if agent == CLAUDE else "input"
+    # Session-title requests can repeat the marker without performing the task.
     candidates = [
         request
-        for request in recorder.requests_after(checkpoint)
+        for request in requests
         if request.method == "POST"
         and request.path == INFERENCE_PATHS[agent]
-        and marker.encode() in request.body
+        and request.payload.get(field) == task_request.payload.get(field)
+        and request.payload.get("tools") == task_request.payload.get("tools")
     ]
     assert candidates, f"No {agent} inference request carried marker {marker}"
     # Stop at the first success: later requests resend the history (and so the marker),
