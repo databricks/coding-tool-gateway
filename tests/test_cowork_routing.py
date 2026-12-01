@@ -426,7 +426,7 @@ def test_off_during_classifier_request_preserves_original_spawn(configured, stat
     assert session_log.read_decisions("cowork", "session") == []
 
 
-def test_routing_only_plugin_and_cli_controls(configured, tmp_path, monkeypatch):
+def test_cli_controls_without_workspace_skills_or_connectors(configured, tmp_path, monkeypatch):
     directory = tmp_path / "desktop/configLibrary"
     directory.mkdir(parents=True)
     monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
@@ -444,13 +444,17 @@ def test_routing_only_plugin_and_cli_controls(configured, tmp_path, monkeypatch)
     monkeypatch.setattr(cli, "load_managed_mcp_servers", lambda *args: [])
     monkeypatch.setattr(cowork, "_workspace_skill_records", lambda *args: [])
     runner = CliRunner()
-    result = runner.invoke(cli.app, ["cowork-smart-routing", "on", "--no-orchestrator"])
+    result = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
     assert result.exit_code == 0, result.output
     root = config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
-    assert len(list((root / "agents").glob("*.md"))) == 2
-    assert "UserPromptSubmit" not in json.loads((root / "hooks/hooks.json").read_text())["hooks"]
+    agents = {path.stem for path in (root / "agents").glob("*.md")}
+    assert agents == {
+        *(claude_routing.routed_agent_slug(model) for model in (HAIKU, SONNET)),
+        *orchestrator.role_names(),
+    }
+    assert "UserPromptSubmit" in json.loads((root / "hooks/hooks.json").read_text())["hooks"]
     result = runner.invoke(cli.app, ["cowork-smart-routing", "status"])
-    assert "Smart Router Orchestrator off" in result.output
+    assert "Smart Router Orchestrator on" in result.output
     result = runner.invoke(cli.app, ["cowork-smart-routing", "off"])
     assert result.exit_code == 0, result.output
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False

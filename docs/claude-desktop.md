@@ -368,8 +368,7 @@ As with the CLI's default `subagent_orch_v0` version, `on` also turns on Smart R
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and
 Agent guidance, so the parent delegates substantive work to the workflow's `ug:explorer`,
 `ug:researcher`, `ug:worker`, `ug:tester` and `ug:reviewer` role agents. Each role child gets a
-routed model, and the role's instructions stay unchanged. Use
-`ug cowork-smart-routing on --no-orchestrator` to route subagents without the workflow. The
+routed model, and the role's instructions stay unchanged. The
 hooks read the saved setting on every prompt: turning routing off tells the running session to
 stop delegating automatically.
 

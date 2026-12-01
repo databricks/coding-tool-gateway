@@ -27,7 +27,7 @@ from ucode.state_file import read_state_file
 from ucode.workspace import workspace_id_args, workspace_key
 
 ENABLED_STATE_KEY = "cowork_smart_routing_enabled"
-# As the CLI's default version does, routing turns orchestration on unless the user opts out.
+# Routing and orchestration turn on together, as in the CLI's default version.
 ORCHESTRATOR_STATE_KEY = "cowork_smart_router_orchestrator_enabled"
 ORCHESTRATOR_NOTE = (
     "In Claude Desktop, `ug cowork-smart-routing on` is this session's orchestration opt-in "
