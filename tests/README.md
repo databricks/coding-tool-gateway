@@ -375,7 +375,10 @@ TypeScript event-forwarding and launch-option tests in CI. Auto picker tests cov
 selecting the last model in a large catalog, silent saves, and restoring a kept per-model alias.
 `mod_tests/auto-validation.test.ts` covers Auto with the route validation: Auto routes while the
 startup check is pending and stops on an unsupported, failed or missing result (a missing result
-after 11 seconds records a timeout row). Off Auto, a failed result stays quiet and offers Auto
+after 11 seconds records a timeout row). Rejection switches to Auto's underlying model at main
+turn completion, or immediately while idle, with one reason-specific transcript warning before
+the native model change. Subagent completion does not trigger fallback, and a newer manual pick
+wins. A saved unsupported verdict refuses Auto without changing the model or checking again. Off Auto, a failed result stays quiet and offers Auto
 again, while an unsupported list shows a plain OFF band. A later Auto pick reuses the saved result,
 or routes until a pending check fails. Choosing Auto after a failed check routes while the check
 reruns (or stays off with no validate command), and reselecting Auto retries, as does saving a

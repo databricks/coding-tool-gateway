@@ -109,7 +109,17 @@ async function initStaticVariant($: EngineInterface, auto: AutoPicker): Promise<
 
 type RouteVerdict = 'pending' | 'supported' | 'unsupported' | 'failed';
 // Auto routes unless the route validation rejects or fails; the verdict is kept for later Auto picks.
-type RoutingSyncState = {model?: string; failedModel?: string; verdict: RouteVerdict; queue?: Promise<void>};
+type RoutingSyncState = {
+  model?: string;
+  failedModel?: string;
+  verdict: RouteVerdict;
+  queue?: Promise<void>;
+  turnActive: boolean;
+  sessionActive: boolean;
+  selectionGeneration: number;
+  fallback?: number;
+  internalModels: string[];
+};
 type ManualOffRequest = {autoModel: string; manualModel: string; phase: 'restoring' | 'feedback' | 'committing'};
 type AutoSaveRequest = {
   model: string;
@@ -163,6 +173,11 @@ async function applyAutoRouting(
     }
     state.model = model;
     state.failedModel = undefined;
+    if (enabled) state.fallback = undefined;
+    if (selected && !enabled && (state.verdict === 'unsupported' || state.verdict === 'failed')) {
+      state.fallback = state.selectionGeneration;
+      if (!state.turnActive) scheduleAutoFallback($, auto, state);
+    }
     // Starts after this sync's writes, so a fast verdict is never overwritten.
     if (rerun) void revalidateAutoRouting($, options, auto, state, command!)
       .catch(() => settleAutoValidation($, options, auto, state, 'failed'));
@@ -447,7 +462,7 @@ async function watchStartupValidation(
         try {
           await setRouting($, options, false, false);
         } catch {}
-        if (await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE) {
+        if (!auto && await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE) {
           $.ui.log(SMART_ROUTER_OFF_REPLY);
           $.ui.log(failed ? VALIDATION_FAILED_WARNING : UNSUPPORTED_MODEL_LIST_WARNING);
         }
@@ -477,9 +492,35 @@ async function runInternalModel($: EngineInterface, internalModels: string[], mo
   }
 }
 
+function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: RoutingSyncState): void {
+  $.clock.after(0, async () => {
+    try {
+      const generation = state.fallback;
+      if (generation === undefined || !state.sessionActive || state.turnActive
+        || (state.verdict !== 'unsupported' && state.verdict !== 'failed')) return;
+      const selected = await autoSelected($, auto);
+      const model = await mainModel($, auto);
+      if (state.fallback !== generation || state.selectionGeneration !== generation || !selected || !state.sessionActive || state.turnActive
+        || (state.verdict !== 'unsupported' && state.verdict !== 'failed')) return;
+      state.fallback = undefined;
+      const label = auto.models.find(row => row.model === model)?.label ?? model;
+      $.ui.log(state.verdict === 'unsupported'
+        ? `Smart Routing is unavailable for this session's models. Switching to ${label}.`
+        : `Smart Router couldn't be reached. Switching to ${label}.`);
+      await runInternalModel($, state.internalModels, model);
+    } catch (error) {
+      $.ui.toast(`Could not leave Auto: ${String(error)}. Select a model in /model.`);
+    }
+  });
+}
+
 export function register(on: On, options: PluginOptions): void {
   const auto: AutoPicker | undefined = options.ENABLE_SMART_ROUTER_AUTO_MODE === '1' && options.autoPicker ? JSON.parse(options.autoPicker as string) : undefined;
-  const routingSync: RoutingSyncState = {verdict: options.startupValidation === '1' ? 'pending' : 'supported'};
+  const internalModels: string[] = [];
+  const routingSync: RoutingSyncState = {
+    verdict: options.startupValidation === '1' ? 'pending' : 'supported',
+    turnActive: false, sessionActive: true, selectionGeneration: 0, internalModels,
+  };
   type MainModelChooser = {
     key: string;
     options?: {value:string; label:string}[];
@@ -490,7 +531,6 @@ export function register(on: On, options: PluginOptions): void {
   let reopenChooser: (() => Promise<void>) | undefined;
   let awaitingModelChoice = false;
   let switchingAuto = false;
-  const internalModels: string[] = [];
   let sessionActive = true;
   let manualOffRequest: ManualOffRequest | undefined;
   let autoSave: AutoSaveRequest | undefined;
@@ -540,6 +580,7 @@ export function register(on: On, options: PluginOptions): void {
     }
     $.ui.invalidate('ui.render');
     sessionActive = true;
+    routingSync.sessionActive = true;
     try {
       if (auto) {
         await $.command.register({ name: 'auto', description: 'Customize main agent model', immediate: true });
@@ -560,6 +601,9 @@ export function register(on: On, options: PluginOptions): void {
 
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
     sessionActive = false;
+    routingSync.sessionActive = false;
+    routingSync.selectionGeneration++;
+    routingSync.fallback = undefined;
     if (pendingChooser || awaitingModelChoice || autoSave) await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
     resetChooser();
     internalModels.length = 0;
@@ -568,6 +612,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('turn.step', async function* ($, e, next) {
+    if (auto && !e.agentId) routingSync.turnActive = true;
     if (auto && !e.agentId && !switchingAuto && !manualOffRequest) await syncAutoRouting($, options, auto, routingSync);
     const active = await readOrchestratorState($, options);
     if (active !== orchestratorActive) {
@@ -633,6 +678,7 @@ export function register(on: On, options: PluginOptions): void {
     });
     on('session.append', {door:'prompt'}, async ($, e, next) => {
       if (!e.agentId && !e.message.isMeta) {
+        routingSync.turnActive = true;
         if (pendingChooser || awaitingModelChoice || autoSave) await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
         resetChooser();
       }
@@ -642,6 +688,12 @@ export function register(on: On, options: PluginOptions): void {
       const result = await next(e);
       if (result.permissionDecision === 'deny' || result.permissionDecision === 'ask' || result.block || result.preventContinuation) return result;
       const to = resolveAutoModel(auto, e.to_model);
+      if (routingSync.verdict === 'unsupported' && auto.models.some(row => row.autoModel === to)) {
+        showStatusBand();
+        warnUnsupportedModelList();
+        $.ui.invalidate('ui.render');
+        return {...result, permissionDecision:'deny', reason:UNSUPPORTED_MODEL_LIST_WARNING};
+      }
       if (resolveAutoModel(auto, e.requested_model) !== to || !auto.models.some(row => row.autoModel === to)) return result;
       const settings = await $.settings.read();
       const usage = await $.session.usage();
@@ -881,6 +933,10 @@ export function register(on: On, options: PluginOptions): void {
       const internalIndex = selected && e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router'
         ? internalModels.indexOf(selected) : -1;
       const internalSwitch = Boolean(saving) || internalIndex >= 0;
+      if (!internalSwitch && (setModel || keptModel)) {
+        routingSync.selectionGeneration++;
+        routingSync.fallback = undefined;
+      }
       if (internalIndex >= 0) internalModels.splice(internalIndex, 1);
       if (setModel || keptModel || cancelledModel) {
         // A public selection of the static Auto row enters it with the main model
@@ -1097,9 +1153,11 @@ export function register(on: On, options: PluginOptions): void {
   registerSubagentRouting(on, options, auto?.models.map(row => row.autoModel));
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
+    if (auto && !e.agentId) routingSync.turnActive = false;
     endSubagentRoutingTurn(e.isAborted);
     if (endStatusBandTurn()) $.ui.invalidate('ui.render');
     const result = await next(e);
+    if (auto && !e.agentId && routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
     // Start the reader after turn completion, as the spawn hook does, so a slow read cannot
     // hold up completion or status cleanup.
     void refreshRoutingLogsPane($, options).catch(() => {});

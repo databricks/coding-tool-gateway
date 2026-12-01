@@ -61,6 +61,8 @@ function autoSession($: any, on: On, initial: string) {
   const validator: { stdout: string; runs: number; gate?: Promise<void> } = { stdout: JSON.stringify(SUPPORTED), runs: 0 };
   const recorded: unknown[] = [];
   const tails: unknown[] = [];
+  const transcript: string[] = [];
+  const commands: string[] = [];
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => {
     env[e.name] = e.value;
@@ -90,6 +92,17 @@ function autoSession($: any, on: On, initial: string) {
     return { value: { exitCode: 0, stderr: '', stdout: '' } };
   });
   on('command.register', () => ({ value: undefined }));
+  on('classic.PreModelSwitch', () => ({}));
+  on('command.run', ($, e) => {
+    if (e.args) {
+      commands.push(e.args);
+      selected = e.args;
+      transcript.push(`Set model to ${e.args}`);
+    }
+    return { value: { ref: 1, text: '' } };
+  });
+  on('ui.log', ($, e) => { transcript.push(e.text); return { value: undefined }; });
+  on('turn.complete', () => ({ text: '' }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('ui.close', () => ({ value: undefined }));
   on('agent.list', () => ({ value: [] }));
@@ -104,13 +117,25 @@ function autoSession($: any, on: On, initial: string) {
   });
   const clock = mock.clock(on);
   return {
-    env, files, validator, recorded, clock,
+    env, files, validator, recorded, clock, transcript, commands,
+    selected: () => selected,
     routed: () => env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '1',
     // A native model switch reaches the mod at the next main-agent step.
     async select(model: string) {
+      const decision = await $.classic.PreModelSwitch({
+        from_model: selected, to_model: model, requested_model: model,
+        source:'picker', context_tokens:0, prompt_cache_warm:false, cache_ttl:'5m',
+        estimated_cache_write_usd:0, pricing:'catalog',
+      });
+      if (decision.permissionDecision === 'deny') return;
       selected = model;
       const stream = $.turn.step({ turnId: 'turn', index: 0, messageCount: 1, model });
       for (let item = await stream.next(); !item.done; item = await stream.next()) {}
+      await flush();
+    },
+    async complete(agentId?: string) {
+      await $.turn.complete({ answer: 'done', isAborted: false, ...(agentId ? {agentId} : {}) });
+      await clock.advance(0);
       await flush();
     },
     async publish(result: object) {
@@ -155,6 +180,16 @@ for (const { name, result, warning, recorded } of [
     const session = autoSession($, on, AUTO_ALIAS);
     const ui = await $.ui.mount(ABOVE_PROMPT);
     await $.session.start(START);
+    if (result === UNSUPPORTED) {
+      try {
+        await $.session.append({
+          door:'prompt', origin:{kind:'person'}, uuid:'prompt',
+          message:{type:'user', content:[{type:'text', text:'Start the turn'}]},
+        });
+      } catch (error) {
+        if (!String(error).includes(NO_TRANSCRIPT_SINK)) throw error;
+      }
+    } else await session.select(AUTO_ALIAS);
     // Routing is on and the band stays held until the check settles.
     expect(session.routed()).toBe(true);
     expect(await drawn(ui)).not.toContain(BAND);
@@ -172,6 +207,26 @@ for (const { name, result, warning, recorded } of [
     await session.select(AUTO_ALIAS);
     expect(session.routed()).toBe(!warning);
     expect(session.validator.runs).toBe(0);
+    expect(session.commands).toEqual([]);
+    expect(session.transcript).toEqual([]);
+    await session.complete('child');
+    expect(session.commands).toEqual([]);
+    if (warning === UNSUPPORTED_MODEL_LIST_WARNING) {
+      await $.command.run({command:'model', args:''});
+    }
+    await session.complete();
+    if (warning) {
+      expect(session.selected()).toBe(MAIN);
+      expect(session.commands).toEqual([MAIN]);
+      expect(session.transcript).toEqual([
+        warning === UNSUPPORTED_MODEL_LIST_WARNING
+          ? "Smart Routing is unavailable for this session's models. Switching to Sonnet 5."
+          : "Smart Router couldn't be reached. Switching to Sonnet 5.",
+        `Set model to ${MAIN}`,
+      ]);
+      await session.complete();
+      expect(session.commands).toEqual([MAIN]);
+    } else expect(session.selected()).toBe(AUTO_ALIAS);
     await ui.unmount();
   });
 }
@@ -214,6 +269,10 @@ for (const { name, result, pending, warning } of [
       await session.publish(result);
     }
     await expectState(ui, session, warning, !warning);
+    if (result === UNSUPPORTED) {
+      expect(session.selected()).toBe(MANUAL);
+      expect(session.commands).toEqual([]);
+    }
     expect(session.validator.runs).toBe(0);
     await ui.unmount();
   });
@@ -242,6 +301,12 @@ for (const { name, validateCommand } of [
     }
     await expectState(ui, session, validateCommand ? VALIDATION_FAILED_WARNING : undefined, false);
     expect(session.recorded).toEqual(validateCommand ? [RESULT_PATH, FAILED] : [RESULT_PATH]);
+    expect(session.commands).toEqual([]);
+    await session.complete();
+    expect(session.commands).toEqual([MAIN]);
+    expect(session.transcript).toEqual([
+      "Smart Router couldn't be reached. Switching to Sonnet 5.", `Set model to ${MAIN}`,
+    ]);
     await ui.unmount();
   });
 }
@@ -249,6 +314,7 @@ for (const { name, validateCommand } of [
 test('reselecting Auto while it is selected retries a failed check', { options: OPTIONS }, async ($, on) => {
   const session = autoSession($, on, AUTO_ALIAS);
   await $.session.start(START);
+  await session.select(AUTO_ALIAS);
   await session.publish(FAILED);
   try {
     await $.session.append({
@@ -261,4 +327,48 @@ test('reselecting Auto while it is selected retries a failed check', { options: 
   await flush();
   expect(session.validator.runs).toBe(1);
   expect(session.routed()).toBe(true);
+  await session.complete();
+  expect(session.commands).toEqual([]);
+});
+
+for (const manualPick of [false, true]) {
+  test(`a rejected idle Auto ${manualPick ? 'preserves a newer manual pick' : 'switches immediately'}`, { options: OPTIONS }, async ($, on) => {
+    const session = autoSession($, on, AUTO_ALIAS);
+    await $.session.start(START);
+    if (manualPick) await session.select(AUTO_ALIAS);
+    await session.publish(UNSUPPORTED);
+    if (manualPick) {
+      await session.select(MANUAL);
+      await session.complete();
+      expect(session.selected()).toBe(MANUAL);
+      expect(session.commands).toEqual([]);
+      expect(session.transcript).toEqual([]);
+    } else {
+      await session.clock.advance(0);
+      await flush();
+      expect(session.selected()).toBe(MAIN);
+      expect(session.commands).toEqual([MAIN]);
+      expect(session.transcript).toEqual([
+        "Smart Routing is unavailable for this session's models. Switching to Sonnet 5.", `Set model to ${MAIN}`,
+      ]);
+    }
+  });
+}
+
+test('idle static Auto falls back to the held main model', {
+  options: { ...OPTIONS, autoPicker: JSON.stringify({
+    ...AUTO, staticModel:AUTO_ALIAS, mainModel:MANUAL,
+    models:[...AUTO.models, {model:MANUAL, label:'Opus 5', autoModel:'ug-auto-222222222222-claude-opus-5'}],
+  }) },
+}, async ($, on) => {
+  const session = autoSession($, on, AUTO_ALIAS);
+  await $.session.start(START);
+  await session.publish(UNSUPPORTED);
+  await session.clock.advance(0);
+  await flush();
+  expect(session.selected()).toBe(MANUAL);
+  expect(session.commands).toEqual([MANUAL]);
+  expect(session.transcript).toEqual([
+    "Smart Routing is unavailable for this session's models. Switching to Opus 5.", `Set model to ${MANUAL}`,
+  ]);
 });
