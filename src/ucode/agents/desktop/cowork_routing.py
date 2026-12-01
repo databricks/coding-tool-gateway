@@ -148,6 +148,27 @@ def _provider(config: dict) -> str | None:
     )
 
 
+def _validate_model_list(config: dict, token: str) -> dict:
+    return route_validation.validate(
+        config["workspace"],
+        token,
+        routing.route_options_for(config["models"], "claude"),
+        router_name=config["router_name"],
+        provider=_provider(config),
+    )
+
+
+def validate_for_enable(config: dict) -> None:
+    if config["use_pat"]:
+        ensure_pat_bearer(config["profile"])
+    token = get_databricks_token(config["workspace"], config["profile"])
+    verdict = _validate_model_list(config, token)
+    if verdict.get("routing_disabled") is not False:
+        raise RuntimeError(
+            f"Cannot enable Cowork Smart Routing: {session_log.validation_reason(verdict)}"
+        )
+
+
 def _validated(config: dict, payload: dict, token: str) -> bool:
     session = payload.get("session_id")
     if not isinstance(session, str) or not session:
@@ -158,13 +179,7 @@ def _validated(config: dict, payload: dict, token: str) -> bool:
     path = directory / f"{key}.json"
     verdict = config_io.read_json_safe(path)
     if not verdict:
-        verdict = route_validation.validate(
-            config["workspace"],
-            token,
-            routing.route_options_for(config["models"], "claude"),
-            router_name=config["router_name"],
-            provider=_provider(config),
-        )
+        verdict = _validate_model_list(config, token)
         config_io.atomic_write_json(path, verdict)
         _prune_cache(directory)
         if verdict.get("routing_disabled"):

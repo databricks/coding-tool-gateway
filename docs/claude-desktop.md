@@ -357,6 +357,12 @@ After configuring Claude Desktop and starting Cowork once, run:
 ug cowork-smart-routing on
 ```
 
+`on` authenticates with the configured profile and runs the CLI's shared Smart Router
+model-list validation before updating the plugin or saving the enabled setting. Unsupported
+lists report why routing cannot be enabled, including when fewer than two supported models
+are eligible. Validation and authentication failures leave the prior setting, profile and
+plugin intact. Startup validation still checks each new session independently.
+
 Quit and reopen Desktop to load the updated plugin. Smart Routing is off by default
 and saved per workspace. It selects a Claude model for each fresh general-purpose
 subagent using the existing Unity Gateway router; the parent keeps its selected
@@ -395,7 +401,8 @@ Server-side auto review keeps every reviewed argument except the display descrip
 and disabled local fallback checks keep all of them. No permission decision is overridden. After updating UG, quit Desktop and run
 `ug cowork-smart-routing on` again to regenerate and refresh the plugin, then reopen it.
 
-Use `ug cowork-smart-routing status` to check the saved setting, and
+Use `ug cowork-smart-routing status` to check the saved setting without authentication or
+model-list validation, and
 `ug cowork-smart-routing off` to stop routing. Existing hooks check that saved setting,
 so turning it off stops new routing decisions immediately. Restart Desktop afterward
 to remove the orchestration role agents from its loaded plugin. Reconfiguration refreshes

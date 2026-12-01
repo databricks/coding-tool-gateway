@@ -17,9 +17,11 @@ of this native-module path remain pending.
 `test_cowork_routing.py` covers the real Cowork hook/generator with controlled external
 auth and HTTP transport: offered-model selection, preserved assignments, immediate off,
 specialized/resumed/encrypted-task exclusions, UTF-8 assignments through Windows stdin,
-validation failures, source/workspace
-headers, routing-only plugin installation and cleanup. A real loopback HTTP response
-delayed by 11 seconds verifies routing beyond the old ten-second deadline. Failure
+validation failures, source/workspace headers, plugin installation and cleanup.
+Enable-time checks cover unsupported inventories, HTTP errors, timeouts, malformed responses,
+authentication failures and unchanged state/profile/plugin on failure. Supported lists and
+the CLI's HTTP 404 compatibility path enable routing; off and status need no validation.
+A real loopback HTTP response delayed by 11 seconds verifies routing beyond the old ten-second deadline. Failure
 notices preserve delegation, omit backend contents, and remain silent after off. `test_cowork_session_evidence.py`
 rejects native false passes from silent model fallback, missing child reads, mismatched
 assignments and absent decisions. These component tests do not establish native execution.

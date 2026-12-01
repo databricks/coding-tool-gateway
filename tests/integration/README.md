@@ -37,6 +37,10 @@ selection, the parent stayed on Sonnet 4.6, and disabled routing produced no dec
 The later 30-second deadline and safe fallback notices have component coverage in
 `../test_cowork_routing.py`, including an actual HTTP response after 11 seconds; the
 native run above predates that follow-up. Apple Silicon retesting remains pending.
+`on` now runs shared model-list validation before updating the plugin or saved preference.
+Component checks cover unsupported lists and request/authentication failures preserving
+the prior state, profile and plugin, successful validation, CLI-compatible HTTP 404, and
+off/status working without validation. These checks do not establish a new live Desktop run.
 
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,
