@@ -6,9 +6,9 @@ managed-policy directories and requires `UG_MDM_E2E=1`.
 
 ## Scenario and expected evidence
 
-1. Create a fresh local standard user. Grant only batch-logon rights so Task Scheduler can run it
-   without a password prompt; never add it to Administrators. First force a short worker timeout
-   and require its real grandchild process to be terminated as well.
+1. Create a fresh local standard user without adding it to Administrators or granting batch-logon
+   rights. Start its workers through a profiled Windows logon, without UAC or a password prompt.
+   First force a short worker timeout and require its real grandchild process to be terminated.
 2. Run the real `scripts/mdm/windows-provision.ps1` as **SYSTEM**, passing the checked-out commit
    through its public `-UgRef` parameter. No fake binaries, config stubs, or generated ug state.
 3. Require the shared npm agent installs, workspace policy, `mdm_os=Windows`, Claude managed
@@ -73,6 +73,13 @@ before sending a request. Neutral input environment variables are removed before
 script's named parameters, so raw SP credentials cannot select Databricks unified auth in npm/ug
 children. The user task receives only its inference bearer.
 
+Only SYSTEM workers use Task Scheduler. Standard-user workers use
+`CreateProcessWithLogonW(LOGON_WITH_PROFILE)` with a null environment block, so Windows creates
+that user's environment rather than inheriting controller credentials. Their profile lifetime is
+bound to the worker process, not Task Scheduler's password-logon cache. The password goes to the
+Windows API, never a process command line. The returned process/thread handles are closed, and
+the controller verifies that the pipe client is the user worker it started.
+
 The worker clears the inherited process environment, supplies the selected OS/network settings,
 closes stdin, captures stdout/stderr separately and bounds execution. The timeout self-test first
 allows up to 60 seconds for its grandchild PID receipt, then starts the unchanged five-second
@@ -81,10 +88,12 @@ kill-on-close Windows Job Object before spawning children. Ending or timing out 
 remaining descendants, including processes whose immediate parent has exited. Output is scrubbed
 for known credentials and JWT-shaped tokens; raw output, environments, user homes and secret-bearing
 request data are not uploaded as artifacts. The controller logs installed tool versions and removes
-its tasks, test user/profile, batch-logon right and staged code. It terminates the worker tree
-before stopping its scheduled task, waits for process exit, and reaps any remaining processes
-owned by the disposable user's SID before requiring the profile to unload. Provisioned machine files are left
-on the disposable host for the runner teardown; this is not a cleanup script for a developer laptop.
+its SYSTEM tasks, test user/profile and staged code. It terminates the worker tree before stopping
+any scheduled task, waits for process exit, and reaps remaining processes owned by the disposable
+user's SID before requiring the profile to unload. Authentication checks compare Windows executable
+paths case-insensitively and retain the required command and workspace checks; failures print
+redacted actual and expected values. Provisioned machine files are left on the disposable host for
+the runner teardown; this is not a cleanup script for a developer laptop.
 
 PowerShell transcription or script-block logging configured outside this harness can record runtime
 data; use only the disposable test environment and its approved test credentials. This test does

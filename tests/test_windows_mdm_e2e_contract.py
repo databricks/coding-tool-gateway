@@ -91,7 +91,7 @@ def test_worker_receives_credentials_through_a_restricted_pipe_not_task_argument
     assert "Remove-Item Env:UG_MDM_INPUT_WORKSPACE, Env:UG_MDM_INPUT_CLIENT_ID," in controller
     assert "-Workspace `$workspace -ClientId `$clientId -ClientSecret `$secret" in controller
     assert "DATABRICKS_CLIENT_SECRET =" not in controller
-    assert "[MdmWindows]::BatchLogon($machine.UserSid, $false)" in controller
+    assert "BatchLogon" not in controller
     assert "timeout = $Timeout; secrets = $script:Secrets" not in helpers
     worker = (ROOT / "tests/e2e_mdm_windows/task-worker.ps1").read_text()
     assert "EnvironmentVariables.Clear()" in worker
@@ -100,6 +100,21 @@ def test_worker_receives_credentials_through_a_restricted_pipe_not_task_argument
     assert "ReadToEndAsync()" in worker
     assert "[MdmProcessJob]::Attach()" in worker
     assert "limits.Basic.Flags = 0x2000" in worker
+
+
+def test_user_worker_gets_its_own_profile_and_environment_without_batch_logon_rights():
+    native = (ROOT / "tests/e2e_mdm_windows/native.ps1").read_text()
+    helpers = (ROOT / "tests/e2e_mdm_windows/helpers.ps1").read_text()
+    assert re.search(
+        r"CreateProcessWithLogonW\(user, domain, password, 1, executable, command,\s*"
+        r"0x08000000, IntPtr.Zero, directory, ref startup, out process\)",
+        native,
+    )
+    assert "CloseHandle(process.Thread)" in native
+    assert "CloseHandle(process.Process)" in native
+    assert "LsaAddAccountRights" not in native
+    assert "[MdmWindows]::StartUserWorker(" in helpers
+    assert "-Password $Machine.Password" not in helpers
 
 
 @pytest.mark.parametrize("name", ["run.ps1", "task-worker.ps1", "helpers.ps1"])

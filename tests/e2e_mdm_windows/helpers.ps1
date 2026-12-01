@@ -8,6 +8,10 @@ function Protect-Output([string]$Text) {
   }
   [regex]::Replace($Text, 'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}', '[redacted]')
 }
+function Test-MdmAuthHelper([string]$Command, [string]$Ug, [string]$Workspace) {
+  $Command.IndexOf($Ug, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+    $Command.Contains('auth-token') -and $Command.Contains($Workspace)
+}
 function Read-PipeLine($Reader, [int]$Seconds) {
   $pending = $Reader.ReadLineAsync()
   if (-not $pending.Wait($Seconds * 1000)) { throw 'Scheduled task communication timed out.' }
@@ -71,18 +75,22 @@ function Invoke-MdmTask($Machine, [string]$Identity, [string]$Command,
     if ($Identity -eq 'SYSTEM') {
       $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
       Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null
-    } else {
-      Register-ScheduledTask -TaskName $name -Action $action -Settings $settings `
-        -User "$env:COMPUTERNAME\$($Machine.User)" -Password $Machine.Password | Out-Null
     }
     $connection = $pipe.WaitForConnectionAsync()
-    Start-ScheduledTask -TaskName $name
-    if (-not $connection.Wait(60000)) { throw 'Scheduled task never connected to its restricted pipe.' }
+    if ($Identity -eq 'SYSTEM') {
+      Start-ScheduledTask -TaskName $name
+    } else {
+      $workerPid = [int][MdmWindows]::StartUserWorker($Machine.User, $env:COMPUTERNAME,
+        $Machine.Password, $exe, $action.Arguments, $Machine.Directory)
+    }
+    if (-not $connection.Wait(60000)) { throw 'Worker never connected to its restricted pipe.' }
     $reader = New-Object IO.StreamReader($pipe)
     $writer = New-Object IO.StreamWriter($pipe)
     $writer.AutoFlush = $true
     $hello = Read-PipeLine $reader 30
-    $workerPid = [int][MdmWindows]::PipeClient($pipe.SafePipeHandle)
+    $clientPid = [int][MdmWindows]::PipeClient($pipe.SafePipeHandle)
+    if ($workerPid -and $workerPid -ne $clientPid) { throw 'Pipe client is not the launched user worker.' }
+    $workerPid = $clientPid
     if ($workerPid -ne [int]$hello.pid) { throw 'Pipe client PID does not match its handshake.' }
     $owner = Invoke-CimMethod -InputObject (Get-CimInstance Win32_Process -Filter "ProcessId=$workerPid") -MethodName GetOwnerSid
     if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $hello.sid) { throw 'Pipe client identity could not be verified.' }
@@ -108,8 +116,10 @@ function Invoke-MdmTask($Machine, [string]$Identity, [string]$Command,
   } finally {
     try { if ($workerPid) { Stop-MdmWorker $workerPid } }
     finally {
-      Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-      Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+      if ($Identity -eq 'SYSTEM') {
+        Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+      }
       if ($writer) { $writer.Dispose() }
       if ($reader) { $reader.Dispose() }
       $pipe.Dispose()

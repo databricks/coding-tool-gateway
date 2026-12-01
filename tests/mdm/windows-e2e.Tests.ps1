@@ -21,6 +21,15 @@ if ((Protect-Output ('prefix fixture' + '-secret suffix')) -ne 'prefix [redacted
 $token = 'eyJ' + ('x' * 12) + '.' + ('y' * 15) + '.' + ('z' * 15)
 if ((Protect-Output $token) -ne '[redacted]') { throw 'JWT was not scrubbed.' }
 Write-Output 'PASS: secret and JWT scrubbing'
+$ug = 'C:\Program Files\UnityGateway\bin\ug.exe'
+$workspace = 'https://workspace.invalid'
+$command = '"C:\Program Files\UnityGateway\bin\ug.EXE" auth-token --host https://workspace.invalid'
+if (-not (Test-MdmAuthHelper $command $ug $workspace)) { throw 'Auth helper path comparison is case-sensitive.' }
+foreach ($bad in $command.Replace('ug.EXE', 'other.exe'), $command.Replace('workspace.invalid', 'other.invalid'),
+    $command.Replace('auth-token', 'configure')) {
+  if (Test-MdmAuthHelper $bad $ug $workspace) { throw 'Incorrect auth helper was accepted.' }
+}
+Write-Output 'PASS: auth helper accepts Windows path casing and rejects a different executable, workspace or command'
 
 Assert-MdmSnapshot @{ a = 'one'; b = 'two' } @{ a = 'one'; b = 'two' }
 Expect-Error { Assert-MdmSnapshot @{ a = 'one' } @{ a = 'changed' } } 'machine files'
@@ -90,7 +99,7 @@ try {
     }, $true)
     Add-Type $addType.CommandElements[1].Value
   }
-  Write-Output 'PASS: native job-object, pipe-client and batch-logon declarations compile'
+  Write-Output 'PASS: native job-object, pipe-client and profiled-logon declarations compile'
 } finally {
   Remove-Item -Recurse -Force -LiteralPath $dir
   $script:Secrets = @()

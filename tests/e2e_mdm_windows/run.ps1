@@ -41,8 +41,6 @@ try {
     -Description 'Disposable Unity Gateway MDM E2E user' -AccountNeverExpires
   $machine = @{ User = $user; Password = $password; UserSid = $account.SID.Value }
   Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
-  [MdmWindows]::BatchLogon($machine.UserSid, $true)
-  $machine.BatchLogonGranted = $true
   Assert-Mdm (-not (Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object SID -eq $account.SID)) 'fresh user is not an administrator'
 
   # Stage only code in a protected directory; credentials travel over the restricted pipe.
@@ -116,8 +114,14 @@ Remove-Item Env:UG_MDM_INPUT_WORKSPACE, Env:UG_MDM_INPUT_CLIENT_ID, Env:UG_MDM_I
   Assert-Mdm ('CODING_AGENT_CLAUDE_CODE' -in $enabled -and 'CODING_AGENT_CODEX' -in $enabled) 'workspace policy enables both agents'
   $claude = Get-Content -Raw -LiteralPath $claudePath | ConvertFrom-Json
   $ug = Join-Path $prefix 'bin\ug.exe'
-  Assert-Mdm ($claude.apiKeyHelper.Contains($ug) -and $claude.apiKeyHelper.Contains('auth-token') -and
-    $claude.apiKeyHelper.Contains($workspace)) 'Claude authentication uses the shared ug and workspace'
+  $authHelper = [string]$claude.apiKeyHelper
+  $authMatches = Test-MdmAuthHelper $authHelper $ug $workspace
+  if (-not $authMatches) {
+    Write-Output ('Claude auth helper actual: ' + (Protect-Output $authHelper))
+    Write-Output ('Claude auth helper expected executable: ' + $ug)
+    Write-Output ('Claude auth helper expected workspace: ' + $workspace)
+  }
+  Assert-Mdm $authMatches 'Claude authentication uses the shared ug and workspace'
   Assert-Mdm ($claude.env.ANTHROPIC_BASE_URL -eq "$workspace/ai-gateway/anthropic") 'Claude uses the workspace gateway'
   Assert-Mdm ([bool]$claude.availableModels) 'Claude has managed models'
   foreach ($relative in '.claude-plugin\marketplace.json', 'ug-headers\.claude-plugin\plugin.json',
@@ -126,12 +130,13 @@ Remove-Item Env:UG_MDM_INPUT_WORKSPACE, Env:UG_MDM_INPUT_CLIENT_ID, Env:UG_MDM_I
   }
   # Parse the real TOML with the installed Python, not application internals.
   $codexCheck = @'
-import json, sys, tomllib
+import json, os, sys, tomllib
 with open(sys.argv[1], 'rb') as f:
     settings = tomllib.load(f)
 provider = settings['model_providers'][settings['model_provider']]
 assert provider['base_url'] == sys.argv[2] + '/ai-gateway/codex/v1'
-assert provider['auth']['command'] == sys.argv[3]
+assert os.path.normcase(provider['auth']['command']) == os.path.normcase(sys.argv[3]), (
+    f"Codex auth command actual={provider['auth']['command']!r}, expected={sys.argv[3]!r}")
 print('codex-settings-ok')
 '@
   $python = Join-Path $prefix 'tools\unity-gateway\Scripts\python.exe'
@@ -228,12 +233,9 @@ exit `$code
           Start-Sleep -Milliseconds 200
         } while ([DateTime]::UtcNow -lt $deadline)
         if ($profile.Loaded) { throw 'Test user profile remained loaded after task termination.' }
+        Write-Output 'PASS: test user profile is unloaded after worker termination'
         if ($profile) { $profile | Remove-CimInstance }
       } catch { $cleanupErrors += Protect-Output $_.Exception.Message }
-    }
-    if ($machine.BatchLogonGranted) {
-      try { [MdmWindows]::BatchLogon($machine.UserSid, $false) }
-      catch { $cleanupErrors += Protect-Output $_.Exception.Message }
     }
     try { Remove-LocalUser -Name $machine.User }
     catch { $cleanupErrors += Protect-Output $_.Exception.Message }

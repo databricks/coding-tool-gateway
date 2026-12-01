@@ -3,43 +3,36 @@ Add-Type @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 public static class MdmWindows {
-    [StructLayout(LayoutKind.Sequential)] struct Attributes {
-        public uint Length;
-        public IntPtr Root, Name;
-        public uint Flags;
-        public IntPtr Descriptor, Quality;
-    }
-    [StructLayout(LayoutKind.Sequential)] struct UnicodeString {
-        public ushort Length, MaximumLength;
-        public IntPtr Buffer;
-    }
-    [DllImport("advapi32.dll")] static extern uint LsaOpenPolicy(IntPtr system, ref Attributes attrs, uint access, out IntPtr policy);
-    [DllImport("advapi32.dll")] static extern uint LsaAddAccountRights(IntPtr policy, byte[] sid, UnicodeString[] rights, uint count);
-    [DllImport("advapi32.dll")] static extern uint LsaRemoveAccountRights(IntPtr policy, byte[] sid, [MarshalAs(UnmanagedType.U1)] bool all, UnicodeString[] rights, uint count);
-    [DllImport("advapi32.dll")] static extern uint LsaClose(IntPtr policy);
-    [DllImport("advapi32.dll")] static extern uint LsaNtStatusToWinError(uint status);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
-    static void Check(uint status) {
-        if (status != 0) throw new Win32Exception((int)LsaNtStatusToWinError(status));
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct StartupInfo {
+        public uint Size;
+        public string Reserved, Desktop, Title;
+        public uint X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags;
+        public ushort ShowWindow, ReservedSize;
+        public IntPtr ReservedData, Input, Output, Error;
     }
-    public static void BatchLogon(string sid, bool enable) {
-        var attrs = new Attributes();
-        attrs.Length = (uint)Marshal.SizeOf(attrs);
-        IntPtr policy;
-        Check(LsaOpenPolicy(IntPtr.Zero, ref attrs, 0x810, out policy));
-        const string name = "SeBatchLogonRight";
-        IntPtr text = Marshal.StringToHGlobalUni(name);
-        try {
-            var account = new SecurityIdentifier(sid);
-            var bytes = new byte[account.BinaryLength];
-            account.GetBinaryForm(bytes, 0);
-            var right = new UnicodeString { Length = (ushort)(name.Length * 2), MaximumLength = (ushort)((name.Length + 1) * 2), Buffer = text };
-            if (enable) Check(LsaAddAccountRights(policy, bytes, new[] { right }, 1));
-            else Check(LsaRemoveAccountRights(policy, bytes, false, new[] { right }, 1));
-        } finally { Marshal.FreeHGlobal(text); LsaClose(policy); }
+    [StructLayout(LayoutKind.Sequential)] struct ProcessInfo {
+        public IntPtr Process, Thread;
+        public uint ProcessId, ThreadId;
+    }
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool CreateProcessWithLogonW(string user, string domain, string password, uint logonFlags,
+        string application, System.Text.StringBuilder command, uint flags, IntPtr environment,
+        string directory, ref StartupInfo startup, out ProcessInfo process);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static uint StartUserWorker(string user, string domain, string password, string executable,
+        string arguments, string directory) {
+        var startup = new StartupInfo();
+        startup.Size = (uint)Marshal.SizeOf(startup);
+        ProcessInfo process;
+        var command = new System.Text.StringBuilder("\"" + executable + "\" " + arguments);
+        if (!CreateProcessWithLogonW(user, domain, password, 1, executable, command,
+                0x08000000, IntPtr.Zero, directory, ref startup, out process))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        try { return process.ProcessId; }
+        finally { CloseHandle(process.Thread); CloseHandle(process.Process); }
     }
     public static uint PipeClient(SafePipeHandle pipe) {
         uint pid;
