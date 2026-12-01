@@ -158,6 +158,26 @@ def test_ug_codex_native_v2_plain_assignment_routing(
             launch_args = ["--enable-smart-routing", "--", *model_args]
         session.record("launch-model.json", {"model": start_model, "args": launch_args})
         request_checkpoint = recorder.checkpoint()
+
+        def completed_assignment():
+            sessions = agent_sessions(session, "codex")
+            parents = [
+                records
+                for path, records in sessions.items()
+                if not is_child_session("codex", path, records)
+            ]
+            parent_turns = {
+                row["payload"]["turn_id"]
+                for records in parents
+                for row in records
+                if row.get("type") == "turn_context" and row.get("payload", {}).get("turn_id")
+            }
+            return any(codex.assistant_answers(records) for records in parents) and any(
+                codex.completed_file_read_turns(records, task.filename, task.value) - parent_turns
+                for path, records in sessions.items()
+                if is_child_session("codex", path, records)
+            )
+
         with AgentTerminal(
             session,
             "codex",
@@ -169,12 +189,8 @@ def test_ug_codex_native_v2_plain_assignment_routing(
             tui.wait_for_task(
                 task,
                 timeout=300,
-                completion=lambda: any(
-                    codex.assistant_answers(records)
-                    for path, records in agent_sessions(session, "codex").items()
-                    if not is_child_session("codex", path, records)
-                ),
-                description="a completed parent answer",
+                completion=completed_assignment,
+                description="a completed parent answer and child file read",
             )
             tui.exit_normally()
 
@@ -337,8 +353,6 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         )
         if not received_assignment:
             continue
-        completed_reads = codex.completed_file_read_turns(records, task.filename, task.value)
-        assert completed_reads - parent_turns, child_path
         child_paths.append(child_path)
         child_ids.add(metadata["id"])
     assert child_paths, "No native child received the complete assignment"

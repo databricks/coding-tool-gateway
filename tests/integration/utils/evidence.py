@@ -370,6 +370,9 @@ def assert_subagent_routed(
     file_read_evidence: bool = False,
 ) -> None:
     """Require a real gateway decision correlated with an actual child start."""
+    assert not file_read_evidence or (agent == "codex" and isinstance(task, FileTask)), (
+        "file_read_evidence requires a Codex FileTask"
+    )
     root = session.home / ".ucode"
     decisions = read_jsonl(root / f"{agent}-smart-routing-decisions.jsonl")
     if decision_ids is not None:

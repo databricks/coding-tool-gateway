@@ -124,7 +124,7 @@ def completed_file_read_turns(records: list[dict], filename: str, value: str) ->
         and item.get("exit_code") == 0
         and filename in _command_text(item.get("command"))
         and isinstance(item.get("aggregated_output"), str)
-        and item["aggregated_output"].strip() == value
+        and value in item["aggregated_output"].splitlines()
     }
 
 

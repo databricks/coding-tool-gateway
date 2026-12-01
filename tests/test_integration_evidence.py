@@ -636,9 +636,21 @@ def test_codex_routing_file_read_must_use_selected_child_turn(tmp_path):
     }
     path = directory / "codex-smart-routing-decisions.jsonl"
     path.write_text(json.dumps(decision) + "\n")
+    with pytest.raises(AssertionError, match="file_read_evidence requires a Codex FileTask"):
+        evidence.assert_subagent_routed(
+            session, "codex", SubagentCalculation("1+1", "2"), file_read_evidence=True
+        )
     evidence.assert_subagent_routed(
         session, "codex", task, child_ids={"child"}, file_read_evidence=True
     )
+    child[2]["payload"]["item"]["aggregated_output"] = "wrong value"
+    _transcript_session(tmp_path, "codex", {"child.jsonl": child})
+    with pytest.raises(AssertionError, match="No routed native child"):
+        evidence.assert_subagent_routed(
+            session, "codex", task, child_ids={"child"}, file_read_evidence=True
+        )
+    child[2]["payload"]["item"]["aggregated_output"] = task.value + "\n"
+    _transcript_session(tmp_path, "codex", {"child.jsonl": child})
     decision["requested_model"] = "wrong-model"
     path.write_text(json.dumps(decision) + "\n")
     with pytest.raises(AssertionError, match="No routed native child"):
@@ -1273,6 +1285,11 @@ def test_codex_completed_models_without_echo_and_file_read_share_turn():
     assert codex.completed_file_read_turns(records, "input.txt", "99127e") == {"child"}
     assert not codex.completed_file_read_turns(records, "wrong.txt", "99127e")
     assert not codex.completed_file_read_turns(records, "input.txt", "99127")
+    records[1]["payload"]["item"]["aggregated_output"] = "/project\n99127e\n"
+    assert codex.completed_file_read_turns(records, "input.txt", "99127e") == {"child"}
+    records[1]["payload"]["item"]["aggregated_output"] = "/project\n99127ee\n"
+    assert not codex.completed_file_read_turns(records, "input.txt", "99127e")
+    records[1]["payload"]["item"]["aggregated_output"] = "99127e\n"
     records[-1]["payload"]["turn_id"] = "other"
     assert not codex.completed_file_read_turns(records, "input.txt", "99127e")
 

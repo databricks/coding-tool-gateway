@@ -48,7 +48,7 @@ Collection started 2026-11-21.
 | 2026-11-26 | Windows Cowork UI Automation exception | caught regression | #1830 | Jobs 139596088043 and 139596088133 failed because the short exception name in a catch could not resolve on Windows. The earlier Linux test created that short name as a synthetic type. Catches now use the fully qualified type after loading the UI Automation assemblies; a static regression pins the name and exercises the stale-read path. |
 | 2026-11-26 | MCP 401 retry trace correlation | caught regression | #1830 | Polly identified that the auth flow resubmits the same request after a connection login, causing the request hook to wrap its own trace a second time and record duplicate phases. The hook now recognizes its existing wrapper; a 401-to-200 regression checks one logical request ID and one phase record per attempt. |
 
-| 2026-12-01 | `test_ug_codex_native_v2_plain_assignment_routing[split]` | test bug | pending | Job 142053623900: the child read `99127e`, but the parent returned `99127`; the test now checks the completed file-read tool and its routed child turn rather than requiring the model to copy the value. |
+| 2026-12-01 | `test_ug_codex_native_v2_plain_assignment_routing[split]` | test bug | #1969 | Job 142053623900: the child read `99127e`, but the parent returned `99127`; the test now checks the completed file-read tool and its routed child turn rather than requiring the model to copy the value. |
 
 Pending investigations and third-party defects are recorded separately and do not count toward test-retirement decisions.
 
