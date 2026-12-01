@@ -73,7 +73,16 @@ class CodexAutoPicker:
         self.verdict = await asyncio.wrap_future(startup)
         self.checking = False
         if self.verdict["routing_disabled"]:
+            await self._disable_routing()
             await self.resync()
+
+    async def _disable_routing(self) -> None:
+        async with self.router.lock:
+            await asyncio.to_thread(
+                set_session_environment,
+                dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
+                env=self.router.environment,
+            )
 
     async def resync(self) -> None:
         """Push the real settings so the TUI shows the main model whenever routing is off."""
@@ -114,11 +123,7 @@ class CodexAutoPicker:
         assert self.thread_id is not None
         self.verdict = await asyncio.to_thread(self.router.check_model_list, self.thread_id)
         if self.verdict["routing_disabled"]:
-            await asyncio.to_thread(
-                set_session_environment,
-                dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
-                env=self.router.environment,
-            )
+            await self._disable_routing()
             await self.resync()
 
     async def ui_enabled(self) -> bool:
@@ -348,18 +353,17 @@ class CodexAutoPicker:
         # Picker prompts are independent of inference turns and must also work before the first prompt.
         return await self.inputs.ask(self.thread_id, f"ug-auto-{uuid4().hex}", question)
 
-    async def route(
-        self, action: str, reason: str | None = None, verdict: dict | None = None
-    ) -> dict:
+    async def route(self, action: str, reason: str | None = None) -> dict:
+        async with self.router.lock:
+            return await self._execute(action, reason, None)
+
+    async def _execute(self, action: str, reason: str | None, verdict: dict | None) -> dict:
         arguments = {"action": action}
         if reason is not None:
             arguments["reason"] = reason
-        async with self.router.lock:
-            return await asyncio.to_thread(
-                self.router.execute,
-                {"threadId": self.thread_id, "arguments": arguments},
-                verdict,
-            )
+        return await asyncio.to_thread(
+            self.router.execute, {"threadId": self.thread_id, "arguments": arguments}, verdict
+        )
 
     async def report_delivery(self, report_id: str) -> None:
         process = self.router.uploads.pop(report_id, None)
@@ -386,6 +390,7 @@ class CodexAutoPicker:
         selection, requested_effort = choice
         old_settings = self.settings.copy()
         old_controls = None
+        recheck = False
         try:
             old_controls = json.loads(await asyncio.to_thread(self.router.controls.read_text))
             if not isinstance(old_controls, dict):
@@ -484,14 +489,13 @@ class CodexAutoPicker:
                 }:
                     raise ValueError("Select a reasoning effort from the offered model options.")
                 effort = answer[0]
-            verdict, recheck = None, False
+            verdict = None
             if selection == AUTO_MODEL:
-                verdict, recheck = await self._auto_verdict()
-            result = await self.route("on" if selection == AUTO_MODEL else "off", verdict=verdict)
-            if recheck:
-                task = asyncio.create_task(self._recheck())
-                self.checks.add(task)
-                task.add_done_callback(self.checks.discard)
+                async with self.router.lock:
+                    verdict, recheck = await self._auto_verdict()
+                    result = await self._execute("on", None, verdict)
+            else:
+                result = await self.route("off")
             if _unsupported(verdict):
                 old_controls = None
                 raise ValueError(validation_warning(verdict))
@@ -559,4 +563,8 @@ class CodexAutoPicker:
             )
         finally:
             self.busy = False
+            if recheck:
+                task = asyncio.create_task(self._recheck())
+                self.checks.add(task)
+                task.add_done_callback(self.checks.discard)
             await self.resync()
