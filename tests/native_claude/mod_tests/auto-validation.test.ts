@@ -80,6 +80,10 @@ function autoSession($: any, on: On, initial: string) {
     return { value };
   });
   on('process.run', async ($, e) => {
+    if (e.argv.includes('--disable-smart-routing')) files['/session/env.json'] = JSON.stringify({
+      ENABLE_SMART_ROUTING_V2:'0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY:'0', ENABLE_SMART_ROUTER_ORCHESTRATOR:'0',
+    });
+    if (e.argv.includes('--enable-smart-routing')) files['/session/env.json'] = '{}';
     if (e.argv[1] === VALIDATE[1]) {
       validator.runs++;
       await validator.gate;
@@ -97,6 +101,7 @@ function autoSession($: any, on: On, initial: string) {
     if (e.args) {
       commands.push(e.args);
       selected = e.args;
+      Object.assign(env, FLAGS);
       transcript.push(`Set model to ${e.args}`);
     }
     return { value: { ref: 1, text: '' } };
@@ -119,7 +124,7 @@ function autoSession($: any, on: On, initial: string) {
   return {
     env, files, validator, recorded, clock, transcript, commands,
     selected: () => selected,
-    routed: () => env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '1',
+    routed: () => (JSON.parse(files['/session/env.json'] ?? '{}').ENABLE_SMART_ROUTING_SUBAGENT_ONLY ?? env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY) === '1',
     // A native model switch reaches the mod at the next main-agent step.
     async select(model: string) {
       const decision = await $.classic.PreModelSwitch({
@@ -224,6 +229,9 @@ for (const { name, result, warning, recorded } of [
           : "Smart Router couldn't be reached. Switching to Sonnet 5.",
         `Set model to ${MAIN}`,
       ]);
+      expect(session.routed()).toBe(false);
+      expect(await drawn(ui)).toContain(' OFF ');
+      expect(await drawn(ui)).not.toContain(' ON ');
       await session.complete();
       expect(session.commands).toEqual([MAIN]);
     } else expect(session.selected()).toBe(AUTO_ALIAS);
@@ -234,6 +242,7 @@ for (const { name, result, warning, recorded } of [
 // Off Auto, the band never warns; it offers Auto again unless the list is unsupported.
 for (const { name, initial, result, reenable } of [
   { name: 'starting on a manual model keeps a failed check quiet', initial: MANUAL, result: FAILED, reenable: true },
+  { name: 'starting on a manual model keeps an unsupported check quiet', initial: MANUAL, result: UNSUPPORTED, reenable: false },
   { name: 'switching off Auto after an unsupported list shows a plain OFF', initial: AUTO_ALIAS, result: UNSUPPORTED, reenable: false },
 ]) {
   test(name, { options: OPTIONS }, async ($, on) => {
@@ -248,6 +257,12 @@ for (const { name, initial, result, reenable } of [
     expect(await session.hint()).toBe(OFF_HINT);
     expect(session.recorded).toEqual([RESULT_PATH]);
     expect(session.validator.runs).toBe(0);
+    await session.complete();
+    expect(session.selected()).toBe(MANUAL);
+    if (initial === MANUAL) {
+      expect(session.commands).toEqual([]);
+      expect(session.transcript).toEqual([]);
+    }
     await ui.unmount();
   });
 }

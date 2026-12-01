@@ -163,7 +163,7 @@ async function applyAutoRouting(
     const current = isRoutingEnabled(await readSessionEnvironment($));
     // Fresh Auto controls start OFF. Initialize the process too, even when
     // the control file already agrees with a native manual-model selection.
-    if (state.model === undefined || current !== enabled) await setRouting($, options, enabled, true);
+    if (state.model === undefined || current !== enabled || (change === 'validated' && !enabled)) await setRouting($, options, enabled, true);
     const retried = change === 'picked' && selected && state.verdict !== 'supported';
     if (change === 'validated' || retried || model !== state.model || current !== enabled) {
       showStatusBand();
@@ -684,7 +684,8 @@ export function register(on: On, options: PluginOptions): void {
       }
       return next(e);
     });
-    on('classic.PreModelSwitch', async ($, e, next) => {
+    on('classic.PreModelSwitch', {to_model:auto.models.flatMap(row => row.autoModel.endsWith('[1m]')
+      ? [row.autoModel, row.autoModel.slice(0, -4)] : [row.autoModel])}, async ($, e, next) => {
       const result = await next(e);
       if (result.permissionDecision === 'deny' || result.permissionDecision === 'ask' || result.block || result.preventContinuation) return result;
       const to = resolveAutoModel(auto, e.to_model);
