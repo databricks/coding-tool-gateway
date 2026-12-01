@@ -45,6 +45,7 @@ type FeedbackState = {
   readRoutingEnabled?: () => Promise<boolean>;
   disableRouting?: (sessionControlArgs: readonly string[]) => Promise<void>;
   cancelRoutingOff?: () => void;
+  routingOffPending?: () => boolean;
   paneId?: 'auto-main';
   openRoutingOff?: () => Promise<string | undefined>;
 };
@@ -190,7 +191,8 @@ async function openRoutingOff(
     if (!state.readRoutingEnabled || !state.disableRouting) {
       throw new Error('Smart Router controls are unavailable.');
     }
-    if (!await state.readRoutingEnabled()) return SMART_ROUTER_OFF_REPLY;
+    if (!await state.readRoutingEnabled()
+      && !(state.paneId === 'auto-main' && state.routingOffPending?.())) return SMART_ROUTER_OFF_REPLY;
     state.submitted = false;
     state.reason = '';
     state.category = 'smart-routing';
@@ -223,6 +225,7 @@ export function registerIsaacFeedback(
     state.paneId = undefined;
     state.openRoutingOff = undefined;
     state.cancelRoutingOff = undefined;
+    state.routingOffPending = undefined;
     return next(e);
   });
   on('command.run', { command: 'isaac-feedback' }, async ($, e, next) => {

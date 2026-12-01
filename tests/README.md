@@ -452,7 +452,8 @@ fallback was blocked. Failure cleanup preserves the main model captured by an op
 A saved failed verdict keeps a narrow-terminal chooser reservation for an explicit retry without
 leaving the chooser visible. Unsupported and failed checks leave optional manual-selection feedback
 open with routing OFF: submitting finishes the requested manual selection, while cancelling runs
-the pending fallback.
+the pending fallback. Failed checks arriving before Auto restoration or before the feedback form
+opens preserve that request and its fallback after cancellation.
 `mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto with a validate
 command adds the retry hint. These control the validation result and
 the validate command's reply; the live journeys use the real Gateway.

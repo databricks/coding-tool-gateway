@@ -62,7 +62,7 @@ async function confirmModel($: any, model: string, kept = false, origin: PromptO
 
 // The engine beneath the mod. Python's result file stays pending until `publish`, and the
 // toggle validator answers `validator.stdout` once `validator.gate` resolves.
-function autoSession($: any, on: On, initial: string) {
+function autoSession($: any, on: On, initial: string, clockOverride?: Pick<ReturnType<typeof mock.clock>, 'advance'>) {
   let selected = initial;
   const env: Record<string, string | undefined> = {
     ...FLAGS,
@@ -146,7 +146,7 @@ function autoSession($: any, on: On, initial: string) {
     tails.push(e.props.tail);
     return $.ui.resolve(e).Text({ children: ['hint'] });
   });
-  const clock = mock.clock(on);
+  const clock = clockOverride ?? mock.clock(on);
   return {
     env, files, validator, recorded, clock, transcript, commands, panes, opened, native, toasts,
     selected: () => selected,
@@ -618,6 +618,75 @@ for (const {name, result} of [{name:'unsupported', result:UNSUPPORTED}, {name:'f
       await form.unmount();
     });
   }
+}
+
+for (const phase of ['before restoration', 'before the form opens']) {
+  test(`failed validation ${phase} preserves manual-selection feedback and cancel fallback`, {
+    options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
+  }, async ($, on) => {
+    const afters: (() => void)[] = [];
+    const intervals: (() => void)[] = [];
+    on('clock.now', () => ({value:0}));
+    on('clock.after', () => new Promise(resolve => { afters.push(() => resolve({value:undefined})); }));
+    on('clock.every', () => new Promise(resolve => { intervals.push(() => resolve({value:undefined})); }));
+    const clock = {
+      async advance(ms: number) {
+        if (ms > 0) intervals.shift()?.();
+        else afters.shift()?.();
+        await flush();
+      },
+      async drain() {
+        for (const resolve of afters.splice(0)) resolve();
+        await flush();
+      },
+    };
+    const session = autoSession($, on, AUTO_ALIAS, clock);
+    session.env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
+    await $.session.start(START);
+    try {
+      await $.session.append({
+        door:'prompt', origin:{kind:'person'}, uuid:'prior-task',
+        message:{type:'user', content:[{type:'text', text:'A task before changing the model'}]},
+      });
+    } catch (error) {
+      if (!String(error).includes(NO_TRANSCRIPT_SINK)) throw error;
+    }
+    await session.complete();
+    let accept: () => void = () => {};
+    const nativeAcceptance = new Promise<void>(resolve => { accept = resolve; });
+    session.native.confirmModel = async model => {
+      if (model === AUTO_ALIAS && phase === 'before restoration') {
+        session.setSelected(MANUAL);
+        await nativeAcceptance;
+        session.setSelected(AUTO_ALIAS);
+        Object.assign(session.env, FLAGS);
+      }
+      await confirmModel($, model, false, {kind:'plugin', name:'ug-smart-router'});
+    };
+    session.setSelected(MANUAL);
+    await confirmModel($, MANUAL);
+    await clock.advance(0);
+    expect(session.selected()).toBe(phase === 'before restoration' ? MANUAL : AUTO_ALIAS);
+    expect(session.panes.has('auto-main')).toBe(false);
+    await session.publish(FAILED);
+    expect(session.routed()).toBe(false);
+    accept();
+    await flush();
+    await clock.drain();
+    expect(session.selected()).toBe(AUTO_ALIAS);
+    expect(session.panes.has('auto-main')).toBe(true);
+    expect(session.routed()).toBe(false);
+    const form = await $.ui.mount({
+      plugin:'ug-smart-router', surface:'terminal', component:'Pane', requestId:'auto-main',
+      props:{title:'Turn Smart Router off', isFocused:true, bodyColumns:56, placement:'dock', scroll:{offset:0, bodyRows:6}, view:{}},
+    });
+    await form.press({key:'cancel'});
+    await clock.drain();
+    expect(session.selected()).toBe(MAIN);
+    expect(session.routed()).toBe(false);
+    expect(session.panes.has('auto-main')).toBe(false);
+    await form.unmount();
+  });
 }
 
 for (const {name, result, warning} of [

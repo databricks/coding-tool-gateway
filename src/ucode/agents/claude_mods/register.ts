@@ -558,6 +558,7 @@ export function register(on: On, options: PluginOptions): void {
   // The main model a public /model command enters the static Auto row with.
   let modelRequest: { entry: string; retry: boolean } | undefined;
   let pendingSelection: { cancel: () => void } | undefined;
+  let pendingManualOff: { cancel: () => void } | undefined;
   const feedback = createIsaacFeedbackState();
   const launchedEnabled = isRoutingEnabled(options);
   if (options.startupValidation !== '1') skipStartupValidation();
@@ -569,6 +570,8 @@ export function register(on: On, options: PluginOptions): void {
   }
 
   function resetChooser(): void {
+    pendingManualOff?.cancel();
+    pendingManualOff = undefined;
     pendingChooser = undefined;
     awaitingModelChoice = false;
     modelRequest = undefined;
@@ -990,6 +993,8 @@ export function register(on: On, options: PluginOptions): void {
         && routingSync.fallbackCommand.generation === routingSync.selectionGeneration;
       const internalSwitch = Boolean(saving) || internalIndex >= 0 || fallbackSwitch;
       if (!internalSwitch && (setModel || keptModel)) {
+        pendingManualOff?.cancel();
+        pendingManualOff = undefined;
         routingSync.selectionGeneration++;
         routingSync.fallback = undefined;
       }
@@ -1059,7 +1064,7 @@ export function register(on: On, options: PluginOptions): void {
       }
       if (request) {
         if (restored) request.phase = 'feedback';
-        pendingSelection = $.clock.after(0, async () => {
+        pendingManualOff = $.clock.after(0, async () => {
           if (manualOffRequest !== request) return;
           if (!restored) {
             switchingAuto = true;
@@ -1076,7 +1081,10 @@ export function register(on: On, options: PluginOptions): void {
             return;
           }
           try {
+            if (autoUnavailable()) await syncAutoRouting($, options, auto, routingSync, 'validated');
+            if (manualOffRequest !== request || await selectedModel($, auto) !== request.autoModel) return;
             // Native command.run skips this plugin's own hooks. Bind the existing form directly.
+            feedback.routingOffPending = () => manualOffRequest === request;
             feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
             feedback.cancelRoutingOff = () => {
               if (manualOffRequest !== request) return;
