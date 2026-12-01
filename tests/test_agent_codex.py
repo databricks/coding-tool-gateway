@@ -16,7 +16,6 @@ import pytest
 from ucode import custom_oauth, gateway_proxy, managed_files, ui
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.config_io import read_toml_safe
-from ucode.smart_routing import codex_routing
 from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
@@ -751,7 +750,7 @@ class TestCodexSmartRouting:
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", config_path)
         monkeypatch.setattr(codex, "LEGACY_CODEX_CONFIG_PATH", legacy_path)
         monkeypatch.setattr(codex, "save_state", lambda state: None)
-        monkeypatch.setattr(codex_routing, "clear_routing_artifacts", lambda: None)
+        monkeypatch.setattr(codex, "clear_routing_artifacts", lambda: None)
         state = {"workspace": WS, codex.SMART_ROUTING_STATE_KEY: True}
 
         assert codex.disable_smart_routing(state) is True
@@ -1924,15 +1923,6 @@ class TestCodexLaunch:
         run.side_effect = [Mock(returncode=1, stdout="", stderr="Not logged in"), Mock()]
         codex._ensure_chatgpt_login("codex")
         assert run.call_args.args[0][1:] == ["login"]
-
-    def test_relayed_launch_rejects_smart_routing(self, tmp_path, monkeypatch):
-        self._patch(tmp_path, monkeypatch)
-        with pytest.raises(RuntimeError, match="Smart routing can't be used"):
-            codex.launch(
-                {"workspace": WS, "codex_relayed": True},
-                [],
-                options=LaunchOptions(launch_smart_routing=True),
-            )
 
     def test_no_otel_config_when_tracing_disabled(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)

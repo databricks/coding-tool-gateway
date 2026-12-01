@@ -10,6 +10,7 @@ import threading
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 import pytest
@@ -288,6 +289,7 @@ class TestLaunchCodex:
                     "binary": "codex",
                     "start_model": "gpt-start",
                     "render_overlay": codex._render_launch_overlay,
+                    "keep_host_process": False,
                 },
             )
         ]
@@ -365,6 +367,39 @@ class TestLaunchCodex:
                 "Smart routing requires Codex 0.171.0 or newer; found 0.170.0. "
                 "Running the app-server without smart routing."
             ) in warning
+
+    def test_app_server_launch_keeps_the_host_process_when_asked(
+        self, tmp_path, monkeypatch, native_catalog
+    ):
+        # A relayed launch holds its proxy in this process, so the app-server must run as
+        # a child; exec-replacing ug would kill the proxy mid-session.
+        launches = []
+        monkeypatch.setattr(v2, "exec_or_spawn", Mock(side_effect=AssertionError("exec-replaced")))
+        monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")
+        monkeypatch.setattr(v2, "custom_catalog_path", lambda: None)
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_k: "token")
+        monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
+
+        def spawn(argv, **_kwargs):
+            launches.append(argv)
+            return Mock(wait=Mock(return_value=0))
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", spawn)
+
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_codex(
+                {"workspace": WS},
+                ["app-server", "--listen", "stdio://"],
+                binary="codex",
+                start_model="gpt-start",
+                render_overlay=codex.render_overlay,
+                keep_host_process=True,
+            )
+
+        assert exc.value.code == 0
+        [argv] = launches
+        assert argv[0] == "codex"
+        assert argv[-3:] == ["app-server", "--listen", "stdio://"]
 
     def test_codex_launch_normalizes_cached_bootstrap_model(self, monkeypatch):
         calls = []

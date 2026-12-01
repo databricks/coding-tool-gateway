@@ -1117,6 +1117,13 @@ def _start_proxy(
     return server, cache, client
 
 
+def stop_proxy(server: ThreadingHTTPServer, cache: TokenCache, client: httpx.Client) -> None:
+    """Stop a proxy started by ``_start_proxy``: refresher, listener, client."""
+    cache.stop()
+    server.shutdown()
+    client.close()
+
+
 # Each subscription relay's gateway route and request handler, by agent; another relayed
 # provider (e.g. Copilot's) adds an entry here.
 _RELAY_ROUTES: dict[str, tuple[str, type[_ProxyHandler]]] = {

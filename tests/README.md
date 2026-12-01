@@ -171,6 +171,10 @@ The Codex ChatGPT relay check in `integration/test_ug_codex_relayed.py` logs in 
 access token and requests a short `gpt-6-luna` reply, asserting the completed answer and
 HTTP 200 through the relay. Its dedicated protected Linux CI job maps `CODEX_OAUTH_TOKEN`
 to `CODEX_ACCESS_TOKEN`; `test_cuj_session.py` covers credential redaction from evidence.
+The relayed smart-routing journey in the same file launches the real Codex TUI on the
+relay provider and requires routed child and parent replies to a delegated calculation,
+harness-codex route options with in-catalog selections, and HTTP 200 inference through
+the relay proxy; it runs in the `codex-relay` CI lane, which pins a routing-capable Codex.
 File tools, desktop configure/revert, desktop inference, and browser sign-in are not covered.
 
 The shared integration redactor masks both original and stripped credentials, even after

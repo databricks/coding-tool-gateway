@@ -71,6 +71,8 @@ from ucode.databricks import (
     build_mcp_service_url,
     build_tool_base_url,
     get_model_provider_service,
+    provider_targets_for_tool,
+    resolve_provider_service,
     ug_binary,
 )
 from ucode.launcher import exec_or_spawn
@@ -104,7 +106,11 @@ from ucode.smart_routing.codex_hooks import (
     routing_models,
     sync_smart_routing_hooks,
 )
-from ucode.smart_routing.codex_routing import codex_model_id, prioritize_gpt_models
+from ucode.smart_routing.codex_routing import (
+    clear_routing_artifacts,
+    codex_model_id,
+    prioritize_gpt_models,
+)
 from ucode.smart_routing.routing import configured_router_name
 from ucode.state import get_provider_service, is_tool_managed, mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
@@ -1383,6 +1389,7 @@ def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
     ``remove`` names that were actually present (so callers can report only real removals).
 
     If the file exists but can't be parsed, defer entries to the per-server ``codex`` CLI."""
+    # Imported here: ucode.mcp imports this module, so a top-level import would be circular.
     from ucode.mcp import add_codex_mcp_server, remove_codex_mcp_server
 
     path = user_mcp_config_path()
@@ -1878,13 +1885,14 @@ def _launch_codex_with_otel_proxy(
     exec-replacing this process; mirrors Claude's relayed launch. Each binds an
     OS-assigned port and everything is torn down when Codex exits (or fails to spawn).
     """
+    # Lazy: a top-level import would load httpx into every ucode.cli startup
+    # (tests/test_startup_imports.py).
+    from ucode import gateway_proxy
+
     proxies = [relay] if relay else []
     otel_args: list[str] = []
     try:
         if otel_tracing:
-            # Only tracing launches need the proxy (and its `httpx` import).
-            from ucode import gateway_proxy
-
             otel = gateway_proxy.start_otel_proxy(workspace, _otel_token_provider(state, workspace))
             proxies.append(otel)
             threading.Thread(target=otel[0].serve_forever, daemon=True).start()
@@ -1898,10 +1906,8 @@ def _launch_codex_with_otel_proxy(
             proc.send_signal(signal.SIGINT)
             returncode = proc.wait()
     finally:
-        for server, cache, client in proxies:
-            cache.stop()
-            server.shutdown()
-            client.close()
+        for proxy in proxies:
+            gateway_proxy.stop_proxy(*proxy)
     raise SystemExit(returncode)
 
 
@@ -1978,11 +1984,6 @@ def launch(
     options: LaunchOptions,
 ) -> None:
     relayed = bool(state.get("codex_relayed"))
-    if options.launch_smart_routing and relayed:
-        raise RuntimeError(
-            "Smart routing can't be used with a ChatGPT subscription relay. Re-run with "
-            "`--disable-smart-routing` or pick another provider."
-        )
     if options.launch_smart_routing and _app_server_needs_newer_codex(tool_args):
         print_warning_err(
             f"Smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} or newer; "
@@ -2105,16 +2106,25 @@ def launch(
                     slugs = prioritize_gpt_models(slugs)
                 if slugs:
                     profile_doc["model"] = slugs[0]
-    if options.launch_smart_routing:
-        routing_state = {**state, "_codex_launch_provider": provider}
-        _launch_smart_routing(
-            routing_state, tool_args, launch_config=profile_doc, available_models=source_models
-        )
-        return
+    if (
+        relayed
+        and options.launch_smart_routing
+        and workspace
+        and token
+        and provider
+        and not updating
+    ):
+        # The relay forwards every request to the subscription provider, so only its
+        # declared targets are servable; gateway models would be sent there unauthenticated.
+        service, reason = resolve_provider_service(AGENT_CODEX, provider, workspace, token)
+        if service is None:
+            print_warning_err(f"Could not resolve the relay provider's models: {reason}")
+        source_models = provider_targets_for_tool(AGENT_CODEX, service or {})
     relay = None
     if relayed and workspace and not updating:
         _ensure_chatgpt_login(binary)
-        # Only relayed launches need the proxy (and its `httpx` import).
+        # Lazy: a top-level import would load httpx into every ucode.cli startup
+        # (tests/test_startup_imports.py).
         from ucode import gateway_proxy
 
         relay = gateway_proxy.start_relay_proxy(
@@ -2128,6 +2138,22 @@ def launch(
         profile_doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]["base_url"] = (
             f"http://{LOOPBACK_HOST}:{port}/v1"
         )
+    if options.launch_smart_routing:
+        routing_state = {**state, "_codex_launch_provider": provider}
+        # The routed session runs inside the relay proxy's lifetime, so the launcher's
+        # children must keep this process — and the proxy — alive.
+        try:
+            _launch_smart_routing(
+                routing_state,
+                tool_args,
+                launch_config=profile_doc,
+                available_models=source_models,
+                keep_host_process=relay is not None,
+            )
+        finally:
+            if relay is not None:
+                gateway_proxy.stop_proxy(*relay)
+        return
     _run_codex(
         state,
         [binary, *codex_config_args(profile_doc)],
@@ -2144,6 +2170,7 @@ def _launch_smart_routing(
     *,
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    keep_host_process: bool = False,
 ) -> None:
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
@@ -2169,6 +2196,7 @@ def _launch_smart_routing(
         binary=binary,
         start_model=start_model,
         render_overlay=_render_launch_overlay,
+        keep_host_process=keep_host_process,
         **(
             {"launch_config": launch_config, "available_models": models}
             if launch_config is not None
@@ -2190,8 +2218,6 @@ def disable_smart_routing(state: dict) -> bool:
         if remove_smart_routing_hooks(doc):
             write_toml_file(path, doc)
             changed = True
-    from ucode.smart_routing.codex_routing import clear_routing_artifacts
-
     clear_routing_artifacts()
     return changed
 

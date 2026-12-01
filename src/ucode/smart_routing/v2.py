@@ -1230,6 +1230,15 @@ def _codex_runtime_proxy(state: dict, overlay: dict) -> Iterator[bool]:
         return
 
     provider = overlay["model_providers"][overlay["model_provider"]]
+    if provider.get("requires_openai_auth"):
+        # The runtime proxy replaces the client credential with a gateway token, which a
+        # ChatGPT subscription relay's inference must not lose; run without the runtime.
+        print_warning_err(
+            "Codex orchestration runtime is disabled for a ChatGPT subscription relay: its "
+            "proxy would replace the subscription credential."
+        )
+        yield False
+        return
     upstream_url = provider["base_url"]
     skill = skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)
     launch_env = os.environ.copy()
@@ -1326,6 +1335,7 @@ def launch_codex(
     render_overlay: Callable[..., dict],
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    keep_host_process: bool = False,
 ) -> NoReturn:
     from ucode.agents.args import has_explicit_model_arg
 
@@ -1402,9 +1412,10 @@ def launch_codex(
             f"Could not enable plaintext Codex task routing: {exc} "
             "Encrypted subagent assignments will keep their requested model."
         )
-    # On POSIX an app-server launch execs Codex in place of ug, which ends the background check.
+    # On POSIX an app-server launch execs Codex in place of ug, which ends the background
+    # check; a kept host process waits on the child instead, so the check can run.
     if route_validation.is_route_validation_enabled(os.environ) and not (
-        app_server_launch and os.name != "nt"
+        app_server_launch and os.name != "nt" and not keep_host_process
     ):
         # The footer shows a pending state until the check publishes its result.
         with suppress(OSError):
@@ -1430,8 +1441,8 @@ def launch_codex(
         config_args = codex_config_args(overlay)
         if app_server_launch:
             # The caller owns this app-server's address, model and clients, so run its
-            # command as is. The runtime proxy stays alive by waiting on the child.
-            if runtime_active:
+            # command as is. A proxy held by this process stays alive by waiting on the child.
+            if runtime_active or keep_host_process:
                 _wait_codex_process([binary, *config_args, *tool_args])
             exec_or_spawn([binary, *config_args, *tool_args])
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
