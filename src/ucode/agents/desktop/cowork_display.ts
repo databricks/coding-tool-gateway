@@ -47,6 +47,24 @@ export function register(on: On): void {
   const launches = new Map<string, {model?: string; agentId?: string; deny?: string}>();
   const state = {decisions, attempted, guards, origins};
 
+  on('session.start', async ($, event, next) => {
+    try {
+      await $.command.register({name: 'smart-router', description: 'Inspect Cowork routing decisions', immediate: true});
+    } catch {}
+    return next(event);
+  });
+
+  on('command.run', {command: 'smart-router'}, ($, event) => {
+    if (event.args.trim() !== 'logs') return {text: 'Usage: /smart-router logs'};
+    const entries = [...decisions].map(([id, decision]) => {
+      const launch = launches.get(id);
+      const actual = launch?.agentId && !launch.deny && launch.model
+        ? `Launched: ${clean(launch.model, 240)}` : 'Launch: not confirmed';
+      return `${label(decision)}\n${actual}`;
+    });
+    return {text: `Smart Router logs (native command)\n\n${entries.join('\n\n') || 'No routed subagents in this task yet.'}`};
+  });
+
   on('turn.step', async function* ($, event, next) {
     // A changed call needs native local permission review, as in the CLI stream integration.
     let guard = 'guard-read-failed';
@@ -135,7 +153,7 @@ export function register(on: On): void {
 
   on('agent.spawn', async ($, event, next) => {
     const decision = !event.resume && !event.fork && decisions.get(event.tool_use_id);
-    const result = await next(decision ? {...event, model: decision.model, description: label(decision)} : event);
+    const result = await next(decision ? {...event, model: decision.model} : event);
     if (decision) {
       applied.add(event.tool_use_id);
       launches.set(event.tool_use_id, result);

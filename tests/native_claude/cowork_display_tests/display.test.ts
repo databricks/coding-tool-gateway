@@ -74,8 +74,7 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
       expect(forwarded.at(-1)).toEqual(event);
       if (mode === 'denied') {expect(result.deny).toBe('User denied'); continue;}
       if (mode !== 'host-no-spawn') expect(spawns.at(-1)).toEqual(mode === 'unavailable' ? spawn(id)
-          : {...spawn(id), model: id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5',
-            description: `Smart Router · Selected: ${id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'} · Task: Read invoice.txt · Reason: Clear target for ${id}.`});
+          : {...spawn(id), model: id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'});
     }
     expect(requests.length).toBe(2);
     expect(requests.map(r => r.tool_input)).toEqual([input, input]);
@@ -98,5 +97,42 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
     if (mode === 'denied') expect(spawns).toEqual([]);
     else if (!['unavailable', 'host-no-spawn', 'receipt-write-denied'].includes(mode)) expect(receipts.map(r => r.launched)).toEqual([
       'system.ai.claude-haiku-5-5', 'system.ai.claude-sonnet-5-5']);
+    const logs = await $.command.run({command: 'smart-router', args: 'logs'});
+    if (mode === 'unavailable') {
+      expect(logs.text).toContain('No routed subagents in this task yet.');
+    } else {
+      for (const [id, model] of [['one', 'haiku'], ['two', 'sonnet']]) {
+        expect(logs.text).toContain(`Selected: system.ai.claude-${model}-5-5`);
+        expect(logs.text).toContain(`Reason: Clear target for ${id}.`);
+      }
+      if (['denied', 'host-no-spawn'].includes(mode)) {
+        expect(logs.text).toContain('Launch: not confirmed');
+        expect(logs.text).not.toContain('Launched:');
+      } else {
+        expect(logs.text).toContain('Launched: system.ai.claude-haiku-5-5');
+        expect(logs.text).toContain('Launched: system.ai.claude-sonnet-5-5');
+      }
+    }
+  });
+}
+
+test('native logs command has a useful empty state and rejects unsupported arguments', async ($) => {
+  expect((await $.command.run({command: 'smart-router', args: 'logs'})).text)
+    .toContain('No routed subagents in this task yet.');
+  expect((await $.command.run({command: 'smart-router', args: 'off'})).text)
+    .toBe('Usage: /smart-router logs');
+});
+
+for (const unavailable of [false, true]) {
+  test(`command registration preserves native session startup: ${unavailable}`, async ($, on) => {
+    on('command.register', (_context, event) => {
+      if (unavailable) throw new Error('Native commands unavailable');
+      expect(event.name).toBe('smart-router');
+      expect(event.immediate).toBe(true);
+      return {value: undefined};
+    });
+    const startup = {surface: 'terminal' as const, isInteractive: false, cwd: '/workspace'};
+    on('session.start', (_context, event) => {expect(event).toEqual(startup); return {cwd: event.cwd};});
+    expect((await $.session.start(startup)).cwd).toBe(startup.cwd);
   });
 }
