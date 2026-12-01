@@ -1,5 +1,6 @@
 """Offline checks prevent native Desktop task evidence from producing false passes."""
 
+import copy
 import json
 import os
 import runpy
@@ -160,7 +161,23 @@ def test_native_routing_ignores_synthetic_models_but_requires_real_model_evidenc
 
 @pytest.mark.parametrize(
     "defect",
-    ["fallback", "parent", "no_read", "no_child", "no_decision", "assignment", "unoffered"],
+    [
+        "fallback",
+        "parent",
+        "parent_read",
+        "no_read",
+        "read_error",
+        "wrong_read",
+        "wrong_file",
+        "child_answer",
+        "blank_child_answer",
+        "incomplete_child",
+        "parent_answer",
+        "no_child",
+        "no_decision",
+        "assignment",
+        "unoffered",
+    ],
 )
 def test_native_routing_rejects_false_success(routed_evidence, defect):
     parent, children, decisions, task = routed_evidence
@@ -168,8 +185,26 @@ def test_native_routing_rejects_false_success(routed_evidence, defect):
         parent[1]["toolUseResult"]["resolvedModel"] = task["parentModel"]
     elif defect == "parent":
         parent[-1]["message"]["model"] = decisions[0]["selected_model"]
+    elif defect == "parent_read":
+        parent[0]["message"]["content"].append(
+            copy.deepcopy(children["child"][0]["message"]["content"][0])
+        )
     elif defect == "no_read":
         children["child"][0]["message"]["content"] = []
+    elif defect == "read_error":
+        children["child"][1]["message"]["content"][0]["is_error"] = True
+    elif defect == "wrong_read":
+        children["child"][1]["message"]["content"][0]["content"] = "different-value"
+    elif defect == "wrong_file":
+        children["child"][0]["message"]["content"][0]["input"]["file_path"] = "/mnt/other.txt"
+    elif defect == "child_answer":
+        children["child"][-1]["message"]["content"] = "I could not read the file."
+    elif defect == "blank_child_answer":
+        children["child"][-1]["message"]["content"] = ""
+    elif defect == "incomplete_child":
+        children["child"][-1]["message"].pop("stop_reason")
+    elif defect == "parent_answer":
+        parent[-1]["message"]["content"] = "different-value"
     elif defect == "no_child":
         children.clear()
     elif defect == "no_decision":
@@ -181,11 +216,45 @@ def test_native_routing_rejects_false_success(routed_evidence, defect):
     assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
 
 
-def test_native_routing_disabled_control_rejects_routed_roles(routed_evidence):
+@pytest.mark.parametrize("reader_is_routed", [False, True])
+def test_native_routing_requires_the_file_reader_to_match_a_decision(
+    routed_evidence, reader_is_routed
+):
+    parent, children, decisions, task = routed_evidence
+    children["reader"] = copy.deepcopy(children["child"])
+    children["child"][0]["message"]["content"] = []
+    children["child"][-1]["message"]["content"] = "Planning complete."
+    call = copy.deepcopy(parent[0]["message"]["content"][0])
+    call["id"] = "file-reader"
+    parent[0]["message"]["content"].append(call)
+    receipt = copy.deepcopy(parent[1])
+    receipt["message"]["content"][0]["tool_use_id"] = "file-reader"
+    receipt["toolUseResult"]["agentId"] = "reader"
+    parent.insert(2, receipt)
+    if reader_is_routed:
+        decisions.append({**decisions[0], "tool_use_id": "file-reader"})
+    result = evaluate_routing(parent, children, decisions, task)
+    assert result["status"] == ("passed" if reader_is_routed else "failed")
+
+
+@pytest.mark.parametrize("agent_type", ["ug:ucode-route-sonnet", "ug:explorer", "ug:researcher"])
+@pytest.mark.parametrize("location", ["call", "receipt"])
+def test_native_routing_disabled_control_rejects_routed_roles(
+    routed_evidence, agent_type, location
+):
     parent, children, decisions, task = routed_evidence
     task["routingEnabled"] = False
-    assert evaluate_routing(parent, children, [], task)["status"] == "failed"
     parent[1]["toolUseResult"]["agentType"] = "general-purpose"
+    agent_input = parent[0]["message"]["content"][0]["input"]
+    agent_input["subagent_type"] = "general-purpose"
+    target, key = (
+        (agent_input, "subagent_type")
+        if location == "call"
+        else (parent[1]["toolUseResult"], "agentType")
+    )
+    target[key] = agent_type
+    assert evaluate_routing(parent, children, [], task)["status"] == "failed"
+    target[key] = "general-purpose"
     assert evaluate_routing(parent, children, [], task)["status"] == "passed"
     assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
 

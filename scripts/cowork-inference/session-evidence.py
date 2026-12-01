@@ -206,6 +206,17 @@ def evaluate(records, task):
     }
 
 
+def reads_input_file(block):
+    return (
+        block.get("type") == "tool_use"
+        and block.get("name") == "Read"
+        and str((block.get("input") or {}).get("file_path", ""))
+        .replace("\\", "/")
+        .rsplit("/", 1)[-1]
+        == "input.txt"
+    )
+
+
 def evaluate_routing(records, children, decisions, task):
     messages = [row["message"] for row in records if isinstance(row.get("message"), dict)]
     final = [
@@ -228,6 +239,12 @@ def evaluate_routing(records, children, decisions, task):
     }
     if models != {task["parentModel"]}:
         return {**failure, "error": "Parent model changed during subagent routing"}
+    if any(
+        reads_input_file(block)
+        for message in messages
+        for block in content_blocks(message.get("content"))
+    ):
+        return {**failure, "error": "Parent used Read on the delegated file"}
     calls = {
         block["id"]: block
         for message in messages
@@ -259,6 +276,7 @@ def evaluate_routing(records, children, decisions, task):
         if receipt.get("resolvedModel") != decision["selected_model"]:
             return {**failure, "error": "Native child silently used a different model"}
     read_proof = False
+    routed_tools = {decision["tool_use_id"] for decision in decisions}
     child_models = []
     for tool_id, receipt in receipts.items():
         if receipt.get("status") != "completed":
@@ -270,9 +288,11 @@ def evaluate_routing(records, children, decisions, task):
             (d["selected_model"] for d in decisions if d.get("tool_use_id") == tool_id),
             receipt.get("resolvedModel"),
         )
-        if not task["routingEnabled"] and str(receipt.get("agentType", "")).startswith(
-            "ug:ucode-route-"
-        ):
+        agent_types = (
+            receipt.get("agentType", ""),
+            calls[tool_id].get("input", {}).get("subagent_type", ""),
+        )
+        if not task["routingEnabled"] and any(str(name).startswith("ug:") for name in agent_types):
             return {**failure, "error": "Disabled routing still selected a UG routing role"}
         assistant = [
             row["message"]
@@ -283,7 +303,12 @@ def evaluate_routing(records, children, decisions, task):
         ]
         if not assistant or any(message.get("model") != expected_model for message in assistant):
             return {**failure, "error": "Child transcript differs from resolved model"}
-        if not any(message.get("stop_reason") == "end_turn" for message in assistant):
+        child_answers = [
+            content_text(message.get("content")).strip()
+            for message in assistant
+            if message.get("stop_reason") == "end_turn"
+        ]
+        if not child_answers:
             return {**failure, "error": "Child has no completed assistant turn"}
         child_models.append(expected_model)
         blocks = [
@@ -294,17 +319,18 @@ def evaluate_routing(records, children, decisions, task):
             for block in blocks
             if block.get("type") == "tool_result" and not block.get("is_error")
         }
-        read_proof |= any(
-            block.get("type") == "tool_use"
-            and block.get("name") == "Read"
-            and str(block.get("input", {}).get("file_path", ""))
-            .replace("\\", "/")
-            .endswith("/input.txt")
+        child_read = any(
+            reads_input_file(block)
             and task["expected"] in content_text(results.get(block.get("id"), {}).get("content"))
             for block in blocks
         )
+        read_proof |= (
+            child_read
+            and child_answers[-1] == task["expected"]
+            and (not task["routingEnabled"] or tool_id in routed_tools)
+        )
     if not read_proof:
-        return {**failure, "error": "No child Read returned the hidden file value"}
+        return {**failure, "error": "No eligible child read and returned the hidden file value"}
     return {
         "status": "passed",
         "answer": final[-1].strip(),
@@ -312,6 +338,7 @@ def evaluate_routing(records, children, decisions, task):
         "childModels": child_models,
         "routingDecisions": decisions,
         "childReadVerified": True,
+        "childAnswerVerified": True,
     }
 
 

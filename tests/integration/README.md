@@ -19,10 +19,13 @@ The Windows Cowork hosted-model lane runs one on-then-off journey using
 selected through the native picker as the parent for both tasks. The picker scrolls
 offscreen model options into view before activation. Setup enables/disables routing through the installed
 `ug cowork-smart-routing` command, and tasks run through the real Desktop UI. A child
-must read a hidden file and return its value. Enabled evidence correlates each recorded
+must read a hidden file and return its exact value in a completed child turn; the parent
+must return the same exact value and must not use Read on the file itself. Enabled evidence correlates each recorded
 classifier decision's assignment digest and tool-use ID with native completion receipts
-and child transcript models; parent model stays unchanged. The disabled control must
-have no routing decision or UG routing role. Artifacts retain parent/child transcripts,
+and child transcript models; file-read and correct final-answer proof must come from a
+child matched to a routing decision, and the parent model stays unchanged. The disabled
+phase requires the same completed file task with no routing decision or UG routing role
+in either the call or native receipt. Artifacts retain parent/child transcripts,
 decision details, UI snapshots and configuration output. The macOS hosted-model file leg
 runs the same on-then-off journey through `macos/terminal.py --capability routing-on`
 followed by `routing-off`, selecting Sonnet 4.6 in the native picker. Both platforms restart
@@ -41,6 +44,8 @@ native run above predates that follow-up. Apple Silicon retesting remains pendin
 Component checks cover unsupported lists and request/authentication failures preserving
 the prior state, profile and plugin, successful validation, CLI-compatible HTTP 404, and
 off/status working without validation. These checks do not establish a new live Desktop run.
+Unlike the CLI's forwarding-recorder journeys, Cowork checks native transcripts, receipts
+and routing logs; it does not currently record HTTP response statuses or recipe metadata.
 
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,

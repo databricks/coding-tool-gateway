@@ -144,8 +144,10 @@ its own evidence directory; this journey does not test toggling within a running
 Each task delegates a hidden-file read. Enabled evidence must correlate every
 classifier decision's assignment digest and tool-use ID with a completed native
 receipt and the selected child model. The parent stays unchanged and returns the
-exact hidden value. Disabled evidence must contain no routing decisions or UG
-routing role. Native recovery can create additional children; no exact call count
+exact hidden value. A routed child must both successfully Read `input.txt` and return
+its exact contents in its completed final answer. A parent Read of that file fails.
+Disabled evidence requires the same completed file task with no routing decisions or
+UG routing roles in either the call or native receipt. Native recovery can create additional children; no exact call count
 is assumed. Artifacts retain parent/child transcripts and routing history.
 
 The macOS driver chooses an exact matching recent-folder path through the visible
