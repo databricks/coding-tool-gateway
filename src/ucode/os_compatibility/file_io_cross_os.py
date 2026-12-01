@@ -99,8 +99,11 @@ def replace_file(source: str, destination: Path) -> None:
             ("FileName", ctypes.c_uint16 * 1),
         ]
 
-    name = str(destination.absolute()).encode("utf-16-le")
-    buffer = ctypes.create_string_buffer(RenameInfo.FileName.offset + len(name))
+    name = os.path.abspath(destination).encode("utf-16-le")
+    # The Win32 path translator requires a trailing WCHAR NUL, excluded from FileNameLength.
+    buffer = ctypes.create_string_buffer(
+        max(ctypes.sizeof(RenameInfo), RenameInfo.FileName.offset + len(name) + 2)
+    )
     info = ctypes.cast(buffer, ctypes.POINTER(RenameInfo)).contents
     # MoveFileEx (os.replace) cannot replace an open destination, even with delete sharing.
     info.Flags = 0x1 | 0x2  # FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS

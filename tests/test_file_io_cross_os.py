@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -36,8 +37,9 @@ def test_windows_reader_normalizes_path_and_shares_delete(monkeypatch, tmp_path)
 def test_windows_replace_uses_posix_flags_and_closes_the_source_handle(
     succeeds, monkeypatch, tmp_path
 ):
+    monkeypatch.chdir(tmp_path)
     source = str(tmp_path / "temp.json")
-    destination = tmp_path / "snapshot-\U0001f680.json"
+    destination = Path("unused") / ".." / "snapshot-\U0001f680.json"
     closed = []
     requests = []
     failure = PermissionError("native rename failed")
@@ -57,10 +59,20 @@ def test_windows_replace_uses_posix_flags_and_closes_the_source_handle(
         return 0x123456789
 
     def rename(handle, information_class, buffer, size):
+        if ctypes.sizeof(ctypes.c_void_p) == 8:
+            assert (
+                RenameHeader.flags.offset,
+                RenameHeader.root.offset,
+                RenameHeader.length.offset,
+                RenameHeader.name.offset,
+            ) == (0, 8, 16, 20)
         info = ctypes.cast(buffer, ctypes.POINTER(RenameHeader)).contents
+        assert size >= max(ctypes.sizeof(RenameHeader), RenameHeader.name.offset + info.length + 2)
+        assert (
+            ctypes.c_uint16.from_buffer(buffer, RenameHeader.name.offset + info.length).value == 0
+        )
         name = ctypes.string_at(ctypes.addressof(info) + RenameHeader.name.offset, info.length)
         requests.append((handle, information_class, info.flags, info.root, name))
-        assert size >= RenameHeader.name.offset + info.length
         return succeeds
 
     kernel32 = SimpleNamespace(
@@ -77,5 +89,6 @@ def test_windows_replace_uses_posix_flags_and_closes_the_source_handle(
             with pytest.raises(PermissionError) as raised:
                 files.replace_file(source, destination)
             assert raised.value is failure
-    assert requests == [(0x123456789, 22, 3, None, str(destination.absolute()).encode("utf-16-le"))]
+    expected_name = str(tmp_path / "snapshot-\U0001f680.json").encode("utf-16-le")
+    assert requests == [(0x123456789, 22, 3, None, expected_name)]
     assert closed == [0x123456789]
