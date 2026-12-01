@@ -180,6 +180,56 @@ def append_route_validation(harness: str, session_id: str, result: dict[str, Any
     )
 
 
+def append_cowork_display(payload: dict[str, Any]) -> None:
+    path = session_log_path("cowork", payload.get("session_id"))
+    tool = payload.get("tool_use_id")
+    display = payload.get("display")
+    if path is None or not isinstance(tool, str) or not 0 < len(tool) <= 128:
+        return
+    if not isinstance(display, dict):
+        return
+    record: dict[str, Any] = {
+        "v": SCHEMA_VERSION,
+        "type": "cowork_display",
+        "at": time.time(),
+        "harness": "cowork",
+        "session_id": payload["session_id"],
+        "tool_use_id": tool,
+    }
+    for key, choices in (
+        ("phase", {"selected", "tool-completed"}),
+        ("route_origin", {"stream", "tool-call"}),
+        (
+            "display_guard",
+            {
+                "rewrite-allowed",
+                "server-review",
+                "local-fallback-disabled",
+                "guard-read-failed",
+                "stream-not-observed",
+            },
+        ),
+    ):
+        value = display.get(key)
+        if isinstance(value, str) and value in choices:
+            record[key] = value
+    for key in (
+        "stream_label_produced",
+        "native_call_has_label",
+        "native_notice_requested",
+        "spawn_observed",
+        "native_launch_reported",
+        "tool_denied",
+        "tool_error",
+    ):
+        if isinstance(value := display.get(key), bool):
+            record[key] = value
+    try:
+        _append(path, record)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
 def read_decisions(harness: str, session_id: str) -> list[dict[str, Any]]:
     """Return a session's decision records in chronological file order."""
     return read_records(harness, session_id, DECISION_TYPE)

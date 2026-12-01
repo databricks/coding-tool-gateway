@@ -364,7 +364,7 @@ model. Candidates use Claude-named entries from the configured Desktop profile, 
 source and allowlist. GPT/OSS candidates are excluded while native Desktop execution
 remains unsupported. Specialized and resumed agents keep their existing behavior.
 
-The native Cowork activity label shows the selected model, task and router reason.
+On compatible Desktop versions the native Cowork activity label shows the selected model, task and router reason.
 Expand the agent activity to inspect its label. Selection is labeled explicitly;
 the native spawn receipt records the actual launched model. The parent model picker
 continues to show the parent model. These labels use Cowork's normal activity controls,
@@ -372,11 +372,15 @@ so layout and truncation follow Desktop's rendering.
 
 The plugin uses native stream and spawn extensions. When native permission-review
 settings prevent changing streamed labels, routing continues with the original label.
-If the native tool call still carries that original label, UG also emits a native SDK
-plugin notice with the selected model and reason. Notice rendering depends on the
+If the native tool call still carries that original label, UG also requests a native SDK
+plugin notice with the selected model and reason after successful tool completion.
+This fallback does not require a spawn callback. Notice rendering depends on the
 Desktop version; SDK 2.1.331 emission is verified, while Desktop 7.37095.0 rendering
-remains under investigation. Spawn receipts record the rewrite guard, selection phase,
-produced label and notice request so those paths can be distinguished.
+remains under investigation. Completed calls record the rewrite guard, selection phase,
+produced label, observed spawn and notice request in `~/.ucode/smart-router/sessions/cowork-*.jsonl`
+as `cowork_display` records. Recording uses the existing local CLI helper, requires no
+authentication, and does not depend on writing into the plugin cache. The SDK notice is
+fire-and-forget: a recorded request does not establish Desktop received or rendered it.
 Server-side auto review and disabled local fallback checks preserve reviewed arguments.
 No permission decision is overridden. After updating UG, quit Desktop and run
 `ug cowork-smart-routing on` again to regenerate and refresh the plugin, then reopen it.
