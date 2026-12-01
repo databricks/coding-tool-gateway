@@ -22,10 +22,14 @@ interface LaunchModel { value?: string; read?: boolean }
 async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Promise<void> {
   if (launch.read) return;
   launch.read = true;
-  const model = await $.session.model();
-  // An Auto session reports UG's picker alias, whose real target — the session's main model —
-  // is held by the routing mod, not by anything this mod can read, so the field is skipped.
-  if (typeof model === 'string' && model && !isAutoModel(model)) launch.value = model;
+  try {
+    const model = await $.session.model();
+    // An Auto session reports UG's picker alias, whose real target — the session's main model —
+    // is held by the routing mod, not by anything this mod can read, so the field is skipped.
+    if (typeof model === 'string' && model && !isAutoModel(model)) launch.value = model;
+  } catch {
+    // A session that cannot report its model still starts; the field is just skipped.
+  }
 }
 
 async function routingFlags($: EngineInterface): Promise<Record<string, unknown> | null> {

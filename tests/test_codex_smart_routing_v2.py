@@ -472,7 +472,15 @@ class TestLaunchCodex:
         stopped = []
         token_calls = []
         validation_requests = []
+        validation_starts = []
         startup_check_sent = threading.Event()
+        start_validation = v2.route_validation.start
+
+        def track_validation_start(*args, **kwargs):
+            validation_starts.append(True)
+            return start_validation(*args, **kwargs)
+
+        monkeypatch.setattr(v2.route_validation, "start", track_validation_start)
 
         def validate(url, token, body, **kwargs):
             validation_requests.append((token, body, kwargs.get("headers")))
@@ -557,6 +565,7 @@ class TestLaunchCodex:
             token_calls=token_calls,
             user_config=user_config,
             validation_requests=validation_requests,
+            validation_starts=validation_starts,
         )
 
     @pytest.mark.parametrize("omnigent", [False, True], ids=["cli", "omnigent"])
@@ -570,8 +579,8 @@ class TestLaunchCodex:
     def test_owns_app_server_interposer_and_tui_lifecycle(
         self, tmp_path, monkeypatch, platform_name, first_prompt, model_args, omnigent
     ):
-        # An omnigent launch skips the startup check, so its `wait(3)` blocks the full timeout;
-        # keep this matrix lean — the CI time budget fails the shard if it grows.
+        # The caller-`-c model=` case has its own focused test below; this matrix covers only
+        # the explicit-model forms, since each variant costs a full fake launch.
         fx = self._tui_launch_harness(
             monkeypatch,
             tmp_path,
@@ -584,6 +593,7 @@ class TestLaunchCodex:
         stopped = fx.stopped
         token_calls = fx.token_calls
         validation_requests = fx.validation_requests
+        validation_starts = fx.validation_starts
         startup_check_sent = fx.startup_check_sent
         user_config = fx.user_config
         saved_config = fx.saved_config
@@ -598,7 +608,12 @@ class TestLaunchCodex:
             )
 
         assert exc.value.code == 7
-        assert startup_check_sent.wait(3) is not omnigent
+        if omnigent:
+            assert validation_starts == []
+            assert not startup_check_sent.is_set()
+        else:
+            assert validation_starts == [True]
+            assert startup_check_sent.wait(3)
         validation_body = {
             "route_options": [
                 {"model": "system.ai.gpt-5-6-sol", "harness": "codex"},

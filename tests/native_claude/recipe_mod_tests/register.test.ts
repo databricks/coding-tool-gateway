@@ -141,3 +141,10 @@ test("static Auto's picker alias is not sent as the launch model", async ($, on)
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
 });
+
+test('a failing model report still applies the recipe and starts the session', async ($, on) => {
+  const env = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
+  on('session.model', () => { throw new Error('no model to report'); });
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+});
