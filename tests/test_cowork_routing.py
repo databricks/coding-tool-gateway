@@ -268,20 +268,48 @@ def test_auth_failure_and_missing_config_fail_open(configured, tmp_path, monkeyp
     assert cowork_routing.run_hook(spawn(), path, "https://other.example") == {}
 
 
-def test_session_validation_disables_unsupported_models(configured, monkeypatch):
-    from ucode.smart_routing import route_validation
-
+@pytest.mark.parametrize(
+    "response, reason", [({"is_supported": False}, None), (None, "route validation timed out")]
+)
+def test_session_validation_disables_unsupported_models(configured, monkeypatch, response, reason):
     monkeypatch.setattr(
         route_validation,
         "_http_post_json",
-        lambda *a, **k: ({"is_supported": False}, None),
+        lambda *a, **k: (response, reason),
     )
-    assert cowork_routing.hook_output(spawn(), configured) == {}
+    startup = {"hook_event_name": "SessionStart", "session_id": "session"}
+    assert "systemMessage" in cowork_routing.hook_output(startup, configured)
     # The cached disabled verdict persists for the session.
     monkeypatch.setattr(
         route_validation, "_http_post_json", lambda *a, **k: pytest.fail("validated twice")
     )
     assert cowork_routing.hook_output(spawn(), configured) == {}
+    monkeypatch.setattr(
+        route_validation, "_http_post_json", lambda *a, **k: ({"is_supported": True}, None)
+    )
+    cowork_routing.hook_output({**startup, "session_id": "another-session"}, configured)
+    monkeypatch.setattr(
+        route_validation, "_http_post_json", lambda *a, **k: pytest.fail("unexpected validation")
+    )
+    monkeypatch.setattr(
+        cowork_routing,
+        "get_databricks_token",
+        lambda *a: pytest.fail("prompt hooks must not authenticate"),
+    )
+    for event in (
+        {"hook_event_name": "UserPromptSubmit", "prompt": "Fix it"},
+        {"hook_event_name": "SessionStart", "source": "compact"},
+    ):
+        disabled = cowork_routing.hook_output({**event, "session_id": "session"}, configured)
+        assert disabled["hookSpecificOutput"] == {
+            "hookEventName": event["hook_event_name"],
+            "additionalContext": orchestrator.DISABLED_CONTEXT,
+        }
+        active = cowork_routing.hook_output({**event, "session_id": "another-session"}, configured)
+        assert (
+            "Smart Router Orchestrator is on" in active["hookSpecificOutput"]["additionalContext"]
+        )
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
 
 
 def test_routes_with_provider_schema_and_workspace_context(configured):
@@ -457,164 +485,35 @@ def test_cli_controls_without_workspace_skills_or_connectors(cowork_cli):
     assert not (root / "agents").exists()
 
 
-@pytest.mark.parametrize("already_enabled", [False, True])
 @pytest.mark.parametrize(
-    "response, reason, message",
-    [
-        (
-            {
-                "is_supported": False,
-                "metadata": {"routing_unsupported_reason": "insufficient_eligible_options"},
-            },
-            None,
-            "At least two supported models are required",
-        ),
-        (
-            {
-                "is_supported": False,
-                "metadata": {"routing_unsupported_reason": "missing_required_tier_option"},
-            },
-            None,
-            "Required models are missing",
-        ),
-        (None, "HTTP 403: private backend detail", "HTTP 403"),
-        (None, "route validation timed out", "didn't respond in time"),
-        ({}, None, "unexpected response"),
-    ],
+    "models", [[SONNET], [HAIKU, SONNET]], ids=["single-model", "multiple-models"]
 )
-def test_enable_validates_before_changing_saved_state_or_plugin(
-    cowork_cli, monkeypatch, already_enabled, response, reason, message
-):
+@pytest.mark.parametrize("action", ["on", "off", "status"])
+def test_cli_controls_defer_router_validation_to_desktop(cowork_cli, monkeypatch, models, action):
     runner, root, profile = cowork_cli
-    assert runner.invoke(cli.app, ["cowork-smart-routing", "on"]).exit_code == 0
-    if not already_enabled:
-        assert runner.invoke(cli.app, ["cowork-smart-routing", "off"]).exit_code == 0
-    before_state = (config_io.APP_DIR / "state.json").read_bytes()
-    before_profile = profile.read_bytes()
-    before_plugin = {
-        path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()
-    }
-    requests = []
-
-    def validate_request(url, token, body, **kwargs):
-        requests.append((url, token, body))
-        return response, reason
-
-    # Exercise the real validator; only the external validation endpoint is controlled.
-    monkeypatch.setattr(route_validation, "_http_post_json", validate_request)
-    result = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
-    assert result.exit_code == 1, result.output
-    assert message in " ".join(result.output.split())
-    assert "private backend detail" not in result.output
-    assert requests == [
-        (
-            WORKSPACE + routing.VALIDATION_PATH,
-            "test-token",
-            {
-                "route_options": [
-                    {"model": model, "harness": "claude"} for model in (HAIKU, SONNET)
-                ],
-                "route_selector": {"router_name": routing.configured_router_name()},
-            },
-        )
-    ]
-    assert (config_io.APP_DIR / "state.json").read_bytes() == before_state
-    assert profile.read_bytes() == before_profile
-    assert {
-        path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()
-    } == before_plugin
-
-
-@pytest.mark.parametrize("status", [200, 404])
-def test_enable_accepts_supported_list_and_cli_404_compatibility(cowork_cli, monkeypatch, status):
-    runner, root, _ = cowork_cli
-    monkeypatch.setattr(
-        route_validation,
-        "_http_post_json",
-        lambda *a, **k: ({"is_supported": True}, None) if status == 200 else (None, "HTTP 404"),
-    )
-    result = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
-    assert result.exit_code == 0, result.output
-    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
-    assert json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())["models"] == [
-        HAIKU,
-        SONNET,
-    ]
-
-
-def test_enable_validates_single_claude_candidate_with_saved_pat_and_provider(
-    cowork_cli, monkeypatch
-):
-    runner, root, profile = cowork_cli
-    saved = state.load_state()
-    saved["use_pat"] = True
-    state.save_state(saved)
     data = json.loads(profile.read_text())
-    data["inferenceModels"] = [{"name": SONNET}, {"name": "system.ai.gpt-5-6"}]
-    data["inferenceCustomHeaders"] = {MODEL_PROVIDER_SERVICE_HEADER: "main.models.provider"}
+    data["inferenceModels"] = [{"name": model} for model in models]
     profile.write_text(json.dumps(data))
-    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
-    # Credential storage and the gateway are external; keep PAT setup and validation real.
-    monkeypatch.setattr(db, "resolve_pat_token", lambda profile: "fixture-pat")
-    monkeypatch.setattr(
-        cowork_routing, "get_databricks_token", lambda *args: os.environ["DATABRICKS_BEARER"]
-    )
-    requests = []
-
-    def validate_request(url, token, body, **kwargs):
-        requests.append((url, token, body, kwargs))
-        return {
-            "is_supported": False,
-            "metadata": {"routing_unsupported_reason": "insufficient_eligible_options"},
-        }, None
-
-    monkeypatch.setattr(route_validation, "_http_post_json", validate_request)
-    result = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
-    assert result.exit_code == 1, result.output
-    assert "At least two supported models" in " ".join(result.output.split())
-    assert len(requests) == 1
-    url, token, body, options = requests[0]
-    assert url == WORKSPACE + routing.VALIDATION_PATH
-    assert token == "fixture-pat"
-    assert body["route_options"] == [{"model": SONNET, "harness": "claude"}]
-    assert options["headers"] == {MODEL_PROVIDER_SERVICE_HEADER: "main.models.provider"}
-    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
-    assert not root.exists()
-
-
-def test_enable_auth_failure_preserves_disabled_state(cowork_cli, monkeypatch):
-    runner, root, profile = cowork_cli
-    before_profile = profile.read_bytes()
-
-    def unavailable(*args):
-        raise RuntimeError("Credentials unavailable; log in again.")
-
-    monkeypatch.setattr(cowork_routing, "get_databricks_token", unavailable)
-    result = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
-    assert result.exit_code == 1, result.output
-    assert "Credentials unavailable" in result.output
-    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
-    assert profile.read_bytes() == before_profile
-    assert not root.exists()
-
-
-@pytest.mark.parametrize("action", ["off", "status"])
-def test_off_and_status_do_not_authenticate_or_validate(cowork_cli, monkeypatch, action):
-    runner, root, _ = cowork_cli
-    assert runner.invoke(cli.app, ["cowork-smart-routing", "on"]).exit_code == 0
 
     def unavailable(*args, **kwargs):
-        pytest.fail("Off and status must work without validation or authentication")
+        pytest.fail("CLI controls must leave routing authentication and validation to Desktop")
 
     monkeypatch.setattr(cowork_routing, "get_databricks_token", unavailable)
     monkeypatch.setattr(route_validation, "_http_post_json", unavailable)
+    enabled = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
+    assert enabled.exit_code == 0, enabled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    assert json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())["models"] == models
     result = runner.invoke(cli.app, ["cowork-smart-routing", action])
     assert result.exit_code == 0, result.output
     if action == "off":
         assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
         assert not (root / cowork_routing.CONFIG_FILENAME).exists()
     else:
-        assert "Smart Routing is on" in result.output
+        assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+        assert (root / cowork_routing.CONFIG_FILENAME).is_file()
+        if action == "status":
+            assert "Smart Routing is on" in result.output
 
 
 def test_unsupported_routing_inventory_keeps_workspace_skill_sync(

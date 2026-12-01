@@ -154,8 +154,6 @@ def configure_cowork(
             return False
         try:
             routing_config = cowork_routing.configuration(state, desktop_profile)
-            if require_routing and routing_config is not None:
-                cowork_routing.validate_for_enable(routing_config)
         except RuntimeError as exc:
             if require_routing:
                 raise

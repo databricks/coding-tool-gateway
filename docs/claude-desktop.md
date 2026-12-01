@@ -357,11 +357,12 @@ After configuring Claude Desktop and starting Cowork once, run:
 ug cowork-smart-routing on
 ```
 
-`on` authenticates with the configured profile and runs the CLI's shared Smart Router
-model-list validation before updating the plugin or saving the enabled setting. Unsupported
-lists report why routing cannot be enabled, including when fewer than two supported models
-are eligible. Validation and authentication failures leave the prior setting, profile and
-plugin intact. Startup validation still checks each new session independently.
+`on` saves the workspace setting and refreshes the plugin without running router validation.
+Desktop validates the configured model list when a session starts. A rejected list or failed
+check disables routing and automatic orchestration for that session; prompt and compaction
+hooks return disabled context. The saved setting stays on, so another session can validate
+independently. These context hooks read the cached verdict without authenticating or
+contacting the router again.
 
 Quit and reopen Desktop to load the updated plugin. Smart Routing is off by default
 and saved per workspace. It selects a Claude model for each fresh general-purpose

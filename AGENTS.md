@@ -426,9 +426,9 @@ The module labels recorded activity with the selected model and task under serve
 it preserves every other reviewed argument. Native spawning retains role instructions.
 Routing uses the validated Desktop profile inventory and preserves other specialized/resumed agents.
 Hook failures retain normal delegation; hooks check the saved preference before making requests.
-Explicit `on` validates the configured candidate list through the shared route validator before
-replacing the plugin or saving the enabled preference. Failed validation preserves existing
-configuration and reports the CLI's validation reason. `off` and `status` do not validate.
+CLI controls do not authenticate routing or call the shared route validator. Desktop validates
+the candidate list at session start. Prompt and compaction hooks honor a cached rejected verdict
+by returning disabled orchestration context for that session, without making validation requests.
 Routing needs no downloaded skills or connectors. This control does not enable CLI routing or MDM.
 Downloaded skill additions and removals resync the plugin; project-local,
 user-authored, and other-workspace skills are excluded. The user-scope source lives at

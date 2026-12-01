@@ -523,8 +523,7 @@ def render_detail(record: dict[str, Any], *, now: float | None = None) -> str:
     return "\n".join([draw_box(lines), "Back to the list: $smart-router logs"])
 
 
-def validation_reason(record: dict[str, Any]) -> str:
-    """Explain an unsupported model list or failed check for CLI and log displays."""
+def _validation_reason(record: dict[str, Any]) -> str:
     if record.get("validation_failed") is True:
         failure = record.get("validation_failure_reason")
         text = failure.strip() if isinstance(failure, str) else ""
@@ -565,7 +564,7 @@ def render_validation_detail(record: dict[str, Any]) -> str:
     ):
         raise ValueError("Could not load this route validation.")
     lines = [
-        *_labeled("Reason:", _clean(" ".join(validation_reason(record).split()))),
+        *_labeled("Reason:", _clean(" ".join(_validation_reason(record).split()))),
         *_labeled("Validation Time:", f"{record['validation_ms'] / 1000:.1f}s"),
     ]
     eligible = record["eligible_route_options"]
