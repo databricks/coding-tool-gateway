@@ -1903,13 +1903,31 @@ SNAPSHOT_VALUES = {
     "modelProvider": "databricks",
     "sandboxPolicy": {"type": "workspaceWrite"},
 }
+# The TUI's same-model re-pick, as captured live: the model is null and the collaboration settings carry it.
 SAME_MODEL_PICK = {
     "method": "thread/settings/update",
-    "params": {"threadId": "THREAD", "model": "gpt-one", "effort": None},
+    "params": {
+        "threadId": "THREAD",
+        "model": None,
+        "effort": "low",
+        "collaborationMode": {
+            "mode": "default",
+            "settings": {
+                "model": "gpt-one",
+                "reasoning_effort": "low",
+                "developer_instructions": None,
+            },
+        },
+    },
 }
-MODEL_ONLY_BATCH = {
+SAME_MODEL_BATCH = {
     "method": "config/batchWrite",
-    "params": {"edits": [{"keyPath": "model", "value": "gpt-one", "mergeStrategy": "replace"}]},
+    "params": {
+        "edits": [
+            {"keyPath": "model", "value": "gpt-one", "mergeStrategy": "replace"},
+            {"keyPath": "model_reasoning_effort", "value": "low", "mergeStrategy": "replace"},
+        ]
+    },
 }
 
 
@@ -1958,7 +1976,7 @@ def test_same_model_repick_clears_the_error_and_resyncs(running_interposer, orde
                 "id": "same",
                 **json.loads(json.dumps(SAME_MODEL_PICK).replace("THREAD", thread_id)),
             }
-            batch = {"id": "batch", **MODEL_ONLY_BATCH}
+            batch = {"id": "batch", **SAME_MODEL_BATCH}
             tui.incoming.put_nowait(update)
             assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["id"] == "same"
             if ordering == "batch_before_ack":
@@ -1983,14 +2001,71 @@ def test_same_model_repick_clears_the_error_and_resyncs(running_interposer, orde
     asyncio.run(run())
 
 
+# The thread/start response shape from the generated protocol schema: no collaborationMode, and sandbox instead of sandboxPolicy.
+THREAD_START_RESULT = {
+    "approvalPolicy": "never",
+    "approvalsReviewer": "user",
+    "cwd": "/workspace",
+    "modelProvider": "databricks",
+    "sandbox": {"type": "workspaceWrite"},
+}
+
+
+def test_collaboration_mode_change_without_effort_is_not_a_model_pick(running_interposer):
+    startup = Future()
+    startup.set_result(PASSED)
+
+    async def run():
+        async with running_interposer(auto_picker=True, startup_verdict=startup) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            tui.incoming.put_nowait(
+                {
+                    "id": "mode",
+                    "method": "thread/settings/update",
+                    "params": {
+                        "threadId": thread_id,
+                        "model": None,
+                        "collaborationMode": {
+                            "mode": "plan",
+                            "settings": {"model": "gpt-one", "reasoning_effort": None},
+                        },
+                    },
+                }
+            )
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert forwarded["id"] == "mode"
+            upstream.incoming.put_nowait({"id": "mode", "result": {}})
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == {"id": "mode", "result": {}}
+            await asyncio.sleep(0)
+            assert upstream.outgoing.empty()
+            assert json.loads(controls.read_text()) == {}
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
-    "omitted", [None, "collaborationMode"], ids=["complete", "collaboration_missing"]
+    ("result", "expected_mode"),
+    [
+        (THREAD_START_RESULT, "default"),
+        (
+            {
+                **THREAD_START_RESULT,
+                "collaborationMode": {"mode": "plan", "settings": {"model": "gpt-one"}},
+            },
+            "plan",
+        ),
+    ],
+    ids=["thread_start_shape", "server_collaboration_mode"],
 )
 def test_late_verdict_before_any_settings_update_resyncs_from_thread_start(
-    running_interposer, omitted
+    running_interposer, result, expected_mode
 ):
     startup = Future()
-    result = {key: value for key, value in SNAPSHOT_VALUES.items() if key != omitted}
 
     async def run():
         async with running_interposer(auto_picker=True, startup_verdict=startup) as (
@@ -2001,14 +2076,36 @@ def test_late_verdict_before_any_settings_update_resyncs_from_thread_start(
         ):
             await start_thread(upstream, tui, result)
             finish_startup_check(startup, controls, LATE_UNSUPPORTED)
-            if omitted is not None:
-                with pytest.raises(asyncio.TimeoutError):
-                    await asyncio.wait_for(tui.outgoing.get(), 0.5)
-                return
             updated = await asyncio.wait_for(tui.outgoing.get(), 2)
             assert updated["method"] == "thread/settings/updated"
-            assert updated["params"]["threadSettings"]["model"] == "gpt-one"
-            assert set(SNAPSHOT_VALUES) <= set(updated["params"]["threadSettings"])
+            settings = updated["params"]["threadSettings"]
+            assert settings["model"] == "gpt-one"
+            assert settings["sandboxPolicy"] == THREAD_START_RESULT["sandbox"]
+            assert settings["collaborationMode"]["mode"] == expected_mode
+
+    asyncio.run(run())
+
+
+def test_late_verdict_without_a_required_thread_setting_logs_and_does_not_push(
+    running_interposer, caplog
+):
+    startup = Future()
+    result = {
+        key: value for key, value in THREAD_START_RESULT.items() if key != "approvalsReviewer"
+    }
+
+    async def run():
+        async with running_interposer(auto_picker=True, startup_verdict=startup) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            await start_thread(upstream, tui, result)
+            finish_startup_check(startup, controls, LATE_UNSUPPORTED)
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(tui.outgoing.get(), 0.5)
+            assert "approvalsReviewer" in caplog.text
 
     asyncio.run(run())
 
