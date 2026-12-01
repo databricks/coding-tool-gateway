@@ -43,7 +43,7 @@ jobs:
         # Live verification blocks rollout; see tests/README.md#security-scan-rollout.
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'issue_comment' }}
         env:
-          GH_TOKEN: ${{ github.event_name == 'issue_comment' && github.token || '' }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ inputs.pr-number || github.event.pull_request.number }}
           HEAD_SHA: ${{ inputs.head-sha || github.event.pull_request.head.sha }}
@@ -65,13 +65,15 @@ jobs:
           ))
           if not re.fullmatch(r"[1-9][0-9]*", pr) or not re.fullmatch(r"[0-9a-f]{40}", sha):
               sys.exit("::error::Security Gate requires a PR number and an authorized commit SHA.")
+          token = os.environ.get("GH_TOKEN")
+          if not token:
+              sys.exit("::error::Security Gate requires a GitHub token; tests remain blocked.")
           secondary_backoff = 60
           last_api_error = None
           explicit_reset = False
           def workflow_runs(endpoint):
               global secondary_backoff, last_api_error, explicit_reset
-              token = os.environ.get("GH_TOKEN")
-              headers = {"Authorization": f"Bearer {token}"} if token else {}
+              headers = {"Authorization": f"Bearer {token}"}
               pages = []
               while True:
                   url = f"{os.environ['GITHUB_API_URL']}/{endpoint}&page={len(pages) + 1}"
@@ -133,8 +135,8 @@ jobs:
           request_endpoint = f"repos/{repo}/actions/runs?event=pull_request&head_sha={sha}&per_page=100"
           print(f"Waiting for main's Security Scan for PR #{pr} on {sha}", flush=True)
           request = None
-          # Bound polling to 27 attempts and 1,200 seconds of scheduled sleep.
-          delays = [10] * 12 + [30] * 6 + [60] + [120] * 7
+          # Poll throughout the existing 1,200-second sleep budget.
+          delays = [10] * 120
           reset_at = None
           remaining = sum(delays)
           for attempt in range(len(delays) + 1):
@@ -177,6 +179,7 @@ jobs:
                       and run["display_title"] == f"Security Scan for CI run {request['id']}"
                       and run["created_at"] >= request["created_at"]]
               latest = max(runs, key=lambda run: run["id"], default=None)
+              print(f"Scan poll: {latest['status'] if latest else 'not found'}", flush=True)
               if latest and latest["status"] == "completed":
                   conclusion = latest["conclusion"]
                   print(f"Security Scan: {conclusion}. {latest['html_url']}")

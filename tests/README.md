@@ -1970,16 +1970,15 @@ no bootstrap pass when the trusted workflow is missing.
 CI checks, unit shards, Windows provisioning, VS Code extension tests and live suites all wait
 for `Security Gate`, as do publisher tests. The gate finds the PR's CI request and requires a
 successful `workflow_run` scan for that run ID. A same-named PR-authored
-scan cannot satisfy it. All ordinary PR gates use hosted runners and the public API; authorized
-comment runs use main's gate on the allowlisted pool. The gate polls every 10 seconds for two
-minutes, every 30 seconds for three minutes, then after one minute and every two minutes, for at
-most 27 polls and 20 minutes of total sleep. API latency is additional; the job timeout is 25
-minutes. A rate limit leaves the scan pending: `Retry-After` takes precedence, otherwise an
-exhausted primary quota waits for `X-RateLimit-Reset`, and secondary limits without a retry time
-back off from one minute. Waiting never exceeds the original sleep budget, and a limit that
-outlasts the gate still causes a timeout. Extra pages or gates sharing an IP can reach the
-anonymous API rate limit. GitHub API 5xx responses also leave the scan pending within that same
-poll budget; persistent 5xx responses still fail closed.
+scan cannot satisfy it. All ordinary PR gates use hosted runners; authorized comment runs use
+main's gate on the allowlisted pool. Every API request uses the job's read-only GitHub token;
+missing tokens fail closed. The gate polls every 10 seconds for at most 121 polls and 20 minutes
+of total sleep. API latency is additional; the job timeout is 25 minutes. A rate limit leaves the
+scan pending: `Retry-After` takes precedence, otherwise an exhausted primary quota waits for
+`X-RateLimit-Reset`, and secondary limits without a retry time back off from one minute. Waiting
+never exceeds the original sleep budget, and a limit that outlasts the gate still causes a timeout.
+GitHub API 5xx responses also leave the scan pending within that same poll budget; persistent 5xx
+responses still fail closed.
 `test_security_gate_waits_for_the_current_scan` covers failure/timeout, pagination and scan
 provenance; separate cases cover authentication and mismatched request/comment identities.
 Rate-limit and server-error cases cover recovery and persistent failures; the API-error cases
