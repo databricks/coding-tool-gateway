@@ -205,9 +205,10 @@ def publish(
     """Own the terminal publisher for exactly one interactive Claude launch.
 
     File reads happen on a worker, outside inference and terminal input handling.
-    That worker alone writes reports and clears its tasks before closing its copy
-    of the output descriptor. Headless output and explicit title/status opt-outs
-    never start a publisher.
+    A first-prompt PTY launch queues reports for its relay, which owns terminal
+    writes and clears the namespace after the child exits. Other launches let
+    the worker write reports directly. Headless output and explicit title/status
+    opt-outs never start a publisher.
 
     Activation is explicit: the launcher calls start only after spawning Claude,
     so the first-prompt PTY path does not inherit this worker across its fork.

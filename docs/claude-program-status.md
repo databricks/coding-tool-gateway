@@ -9,6 +9,10 @@ The Claude extension samples its agent registry once per second and writes an
 immutable conversation snapshot in the launch's temporary directory. One
 launcher-owned worker publishes the changed records in its own namespace. It
 starts after Claude is spawned and decodes the file only when it changes.
+On the first-prompt PTY path, the worker queues reports for the relay instead of
+writing to the terminal itself. The relay publishes them only after complete
+terminal commands or UTF-8 characters, so a split read cannot splice a report
+into Claude's output. Status timer failures do not interrupt session setup.
 
 | Claude registry state | OSC 7501 report |
 | --- | --- |
