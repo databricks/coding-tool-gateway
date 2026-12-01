@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 from typer.testing import CliRunner
 
+from tests.integration.utils.model_discovery import claude_desktop_model_id
 from ucode import cli, config_io, managed_config, managed_files, state
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, cowork_routing
@@ -210,8 +211,7 @@ def test_custom_model_location_replaces_default_desktop_inventory(
     monkeypatch.setattr(desktop_setup, "get_databricks_token", lambda *a: "component-token")
     model = "anthropic-aigw-67165bde-main.default.leelly"
 
-    def catalog(workspace, token, *, provider=None, parent_schema=None, alias_version=None):
-        assert alias_version == "2"
+    def catalog(workspace, token, *, provider=None, parent_schema=None):
         if parent_schema == "main.default":
             return AnthropicModelCatalog([model], {model: "Leelly"})
         return AnthropicModelCatalog(["system.ai.claude-haiku-4-5"], {})
@@ -237,7 +237,9 @@ def test_custom_model_location_replaces_default_desktop_inventory(
     )
 
     profile = json.loads((directory / f"{desktop.PROFILE_ID}.json").read_text())
-    assert profile["inferenceModels"] == [{"name": model, "labelOverride": "main.default.leelly"}]
+    assert profile["inferenceModels"] == [
+        {"name": claude_desktop_model_id(model), "labelOverride": "main.default.leelly"}
+    ]
     assert profile["inferenceCustomHeaders"][MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.default"
     assert configuration["model_locations"]["claude"] == "main.default"
 

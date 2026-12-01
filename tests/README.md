@@ -1240,7 +1240,8 @@ services across fixed inventories, static allowlists, schemas, and providers on 
 macOS, Windows, and Linux. Canonical, legacy, and v2 catalog inputs produce the same locally encoded IDs without
 negotiation. Static lists cannot gain models outside the allowlist. The backend decoder must
 be deployed before the updated client. Tests preserve
-ordering, duplicates, labels, input lists, and disabled live discovery. Shared decoder tests
+ordering, duplicates, labels, input lists, and disabled live discovery. CLI custom-location
+and MDM policy checks require the same local encoding and complete selected inventory. Shared decoder tests
 pin the backend's wire format and reject invalid payloads/checksums. These checks do not
 establish native inference or prove which model backs a service.
 `test_cowork_session_evidence.py` also rejects missing or mismatched response model IDs for
