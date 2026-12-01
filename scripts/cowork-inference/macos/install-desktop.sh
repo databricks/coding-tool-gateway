@@ -19,7 +19,7 @@ echo "$CLAUDE_DESKTOP_MACOS_SHA256  $archive" | shasum -a 256 --check
 grep -Fx 'TeamIdentifier=Q6L2SF6YDW' "$evidence/signature.txt"
 /usr/sbin/spctl --assess --type execute --verbose=2 /Applications/Claude.app
 /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/Claude.app/Contents/Info.plist > "$evidence/version.txt"
-test "$(cat "$evidence/version.txt")" = 4.23118.0
+test "$(cat "$evidence/version.txt")" = "${CLAUDE_DESKTOP_MACOS_VERSION:-4.23118.0}"
 sw_vers > "$evidence/os.txt"
 uname -m >> "$evidence/os.txt"
 /usr/bin/swiftc scripts/cowork-inference/macos/ui.swift -o "$RUNNER_TEMP/desktop-ui"

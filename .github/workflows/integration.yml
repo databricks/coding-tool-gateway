@@ -44,17 +44,21 @@ jobs:
           retention-days: 3
 
   native-routing:
-    name: Native macOS Cowork routing · ${{ matrix.display_mode }}
+    name: Native macOS Cowork routing · ${{ matrix.runner }} · ${{ matrix.display_mode }}
     needs: package
-    runs-on: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
+        runner: [macos-15-intel, macos-15]
         display_mode: ${{ inputs.display_modes == 'server-review' && fromJSON('["server-review"]') || fromJSON('["default", "server-review"]') }}
     timeout-minutes: 50
     env:
-      CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/Claude-8175c354eda704cea00fdeddfa69cea329dd321a.zip
-      CLAUDE_DESKTOP_MACOS_SHA256: 5b8feee3da048e26bbb29a5d601e97034f674ac3b76f7d0237751c46d6034b23
+      CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/7.37095.0/Claude-bc368c812ec26d3a5740519cc4d5cb69bbe43025.zip
+      CLAUDE_DESKTOP_MACOS_SHA256: 800806556cacece6bdacbb9f3aef1849a9ed8d6fc2ee0eb2ed881a098d094eab
+      CLAUDE_DESKTOP_MACOS_VERSION: 7.37095.0
+      UG_COWORK_EXPECT_NATIVE_AGENT_VERSION: 2.1.331
+      UG_COWORK_EXPECT_APP_ARCH: ${{ matrix.runner == 'macos-15' && 'arm64' || 'x86_64' }}
       UG_COWORK_MODEL: system.ai.claude-sonnet-4-6
       UG_COWORK_MCP: 'true'
       CLAUDE_CODE_AUTO_MODE_SERVER: ${{ matrix.display_mode == 'server-review' && '1' || '' }}
@@ -67,30 +71,39 @@ jobs:
         id: python
         with:
           python-version: '3.12.10'
+          architecture: x64
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.19.0
+          architecture: x64
       - name: Restore verified Desktop archive
+        id: desktop-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/Claude.zip
           key: claude-desktop-macos-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}
-          fail-on-cache-miss: true
       - name: Install and verify signed Desktop
         run: bash scripts/cowork-inference/macos/install-desktop.sh
+      - name: Cache verified signed Desktop archive
+        if: ${{ steps.desktop-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/Claude.zip
+          key: claude-desktop-macos-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}
       - name: Inspect native display interfaces without modifying Desktop
         run: python scripts/cowork-inference/macos/inspect-display-protocol.py
+      # Setup helpers reuse the verified x64 caches under Rosetta; Desktop runs in its asserted native architecture.
       - name: Restore trusted pinned CLI
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/cowork-claude-2.1.290
-          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
+          key: cowork-claude-${{ runner.os }}-X64-node-22.19.0-2.1.290
           fail-on-cache-miss: true
       - name: Restore exact lockfile runtime
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/macos-desktop-runtime
-          key: cowork-runtime-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+          key: cowork-runtime-${{ runner.os }}-X64-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
           fail-on-cache-miss: true
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -144,7 +157,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: cowork-smart-routing-macos-native-${{ matrix.display_mode }}
+          name: cowork-smart-routing-macos-native-${{ matrix.runner }}-${{ matrix.display_mode }}
           path: ${{ runner.temp }}/macos-cowork-evidence/
           retention-days: 3
           if-no-files-found: warn

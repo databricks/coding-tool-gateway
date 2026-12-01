@@ -490,9 +490,11 @@ def capture_routing_activity(desktop, result):
 
 
 def assert_routing_review_mode(desktop, result):
-    if os.environ.get("UG_COWORK_REQUIRE_SERVER_REVIEW") != "true":
+    require_review = os.environ.get("UG_COWORK_REQUIRE_SERVER_REVIEW") == "true"
+    expected_version = os.environ.get("UG_COWORK_EXPECT_NATIVE_AGENT_VERSION")
+    if not require_review and not expected_version:
         return
-    records = [json.loads(line) for line in Path(result["routingHistory"]).read_text().splitlines()]
+    records = result["routingHistory"]
     traces = {
         row["tool_use_id"]: row
         for row in records
@@ -501,8 +503,18 @@ def assert_routing_review_mode(desktop, result):
     desktop.save("routing-display-traces.json", json.dumps(list(traces.values()), indent=2))
     for decision in result["routingDecisions"]:
         trace = traces.get(decision["tool_use_id"], {})
-        if trace.get("display_guard") != "server-review":
+        if require_review and trace.get("display_guard") != "server-review":
             raise RuntimeError(f"Server review was not verified for {decision['tool_use_id']}")
+    if expected_version:
+        versions = {
+            row["version"]
+            for line in Path(result["transcript"]).read_text().splitlines()
+            if (row := json.loads(line)).get("version")
+        }
+        if versions != {expected_version}:
+            raise RuntimeError(
+                f"Native agent versions {sorted(versions)} differ from {expected_version}"
+            )
 
 
 def assert_routing_display(desktop, result):

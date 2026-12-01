@@ -271,11 +271,15 @@ def main(private, capability="inference"):
             save("task.json", json.dumps(task, indent=2))
             report.update(capability=capability, passed=False, submitted=False)
         with os.fdopen(os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as log:
+            command = [
+                "/Applications/Claude.app/Contents/MacOS/Claude",
+                "--force-renderer-accessibility",
+            ]
+            expected_arch = os.environ.get("UG_COWORK_EXPECT_APP_ARCH")
+            if expected_arch == "arm64":
+                command = ["/usr/bin/arch", "-arm64", *command]
             app = process.popen(
-                [
-                    "/Applications/Claude.app/Contents/MacOS/Claude",
-                    "--force-renderer-accessibility",
-                ],
+                command,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=log,
@@ -292,6 +296,13 @@ def main(private, capability="inference"):
         else:
             snapshot = tasks.new_task(sys.modules[__name__])
         report["coworkActivated"] = True
+        if expected_arch:
+            actual_arch = ui("architecture").strip()
+            report["desktopArchitecture"] = actual_arch
+            if actual_arch != expected_arch:
+                raise RuntimeError(
+                    f"Desktop architecture {actual_arch} differs from {expected_arch}"
+                )
         print("Cowork task screen ready", flush=True)
         save("cowork-ui.json", snapshot)
         report["initialModel"] = select_model(snapshot, model_label)

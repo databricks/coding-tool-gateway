@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import MachO
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var result: CFTypeRef?
@@ -43,6 +44,15 @@ guard let operation = arguments.first else { fail("Expected snapshot, click, or 
 
 if operation == "pid" {
     print(app.processIdentifier)
+    exit(0)
+}
+
+if operation == "architecture" {
+    switch app.executableArchitecture {
+    case Int(CPU_TYPE_ARM64): print("arm64")
+    case Int(CPU_TYPE_X86_64): print("x86_64")
+    default: fail("Unsupported Desktop architecture: \(app.executableArchitecture)")
+    }
     exit(0)
 }
 

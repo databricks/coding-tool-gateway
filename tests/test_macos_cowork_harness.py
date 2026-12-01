@@ -612,6 +612,8 @@ def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, rela
         "UG_COWORK_RELAY": "true" if relay else "false",
         "CLAUDE_CODE_AUTO_MODE_SERVER": "1",
         "UG_COWORK_REQUIRE_SERVER_REVIEW": "true",
+        "UG_COWORK_EXPECT_NATIVE_AGENT_VERSION": "2.1.331",
+        "UG_COWORK_EXPECT_APP_ARCH": "arm64",
     }
     if relay:
         source["CLAUDE_CODE_OAUTH_TOKEN"] = "oauth-secret"
@@ -1340,18 +1342,48 @@ def test_server_review_display_check_requires_correlated_runtime_trace(
     tasks, tmp_path, monkeypatch, case
 ):
     monkeypatch.setenv("UG_COWORK_REQUIRE_SERVER_REVIEW", "true")
-    history = tmp_path / "routing.jsonl"
     trace = {
         "type": "cowork_display",
         "phase": "tool-completed",
         "tool_use_id": "other-tool" if case == "wrong-tool" else "child-one",
         "display_guard": "rewrite-allowed" if case == "unguarded" else "server-review",
     }
-    history.write_text("" if case == "missing" else json.dumps(trace) + "\n")
     desktop = SimpleNamespace(save=lambda name, text: (tmp_path / name).write_text(text))
-    result = {"routingHistory": str(history), "routingDecisions": [{"tool_use_id": "child-one"}]}
+    result = {
+        "routingHistory": [] if case == "missing" else [trace],
+        "routingDecisions": [{"tool_use_id": "child-one"}],
+    }
     if case == "matched":
         tasks.assert_routing_review_mode(desktop, result)
     else:
         with pytest.raises(RuntimeError, match="Server review was not verified for child-one"):
+            tasks.assert_routing_review_mode(desktop, result)
+
+
+@pytest.mark.parametrize("version", ["2.1.331", "2.1.317", None])
+@pytest.mark.parametrize("require_review", [True, False])
+def test_server_review_display_check_requires_expected_native_agent(
+    tasks, tmp_path, monkeypatch, version, require_review
+):
+    monkeypatch.setenv("UG_COWORK_REQUIRE_SERVER_REVIEW", "true" if require_review else "false")
+    monkeypatch.setenv("UG_COWORK_EXPECT_NATIVE_AGENT_VERSION", "2.1.331")
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(json.dumps({"version": version}) + "\n")
+    result = {
+        "routingHistory": [
+            {
+                "type": "cowork_display",
+                "phase": "tool-completed",
+                "tool_use_id": "child-one",
+                "display_guard": "server-review",
+            }
+        ],
+        "routingDecisions": [{"tool_use_id": "child-one"}],
+        "transcript": str(transcript),
+    }
+    desktop = SimpleNamespace(save=lambda name, text: (tmp_path / name).write_text(text))
+    if version == "2.1.331":
+        tasks.assert_routing_review_mode(desktop, result)
+    else:
+        with pytest.raises(RuntimeError, match="Native agent versions"):
             tasks.assert_routing_review_mode(desktop, result)
