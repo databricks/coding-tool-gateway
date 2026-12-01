@@ -259,10 +259,12 @@ class FileTask:
     def wrong_final_answer(self, session, agent: str) -> str | None:
         """The finished Codex turn's answer when it read the file and then answered another value.
 
-        A completed turn cannot change, so waiting on for the right value only burns the timeout."""
+        A completed turn cannot change, so waiting for the right value only burns the timeout."""
         if agent != "codex":
             return None
-        for records in agent_sessions(session, agent).values():
+        for path, records in agent_sessions(session, agent).items():
+            if is_child_session(agent, path, records):
+                continue
             read = False
             for record in records:
                 read = read or self.value in "".join(tool_outputs(agent, [record]))
