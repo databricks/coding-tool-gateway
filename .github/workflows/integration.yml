@@ -67,7 +67,6 @@ jobs:
           $headers = @{
             Authorization = "Bearer $token"
             'x-databricks-traffic-id' = 'testenv://liteswap/mason-aigtwy5758-west'
-            'Databricks-Anthropic-Model-Alias-Version' = '2'
             'x-databricks-use-coding-agent-mode' = 'true'
           }
           $catalog = Invoke-RestMethod -Uri "$env:UCODE_TEST_WORKSPACE/ai-gateway/anthropic/v1/models?limit=1000" -Headers $headers -TimeoutSec 30 -ResponseHeadersVariable responseHeaders
@@ -76,7 +75,7 @@ jobs:
           $v2 = @($catalog.data | Where-Object { $_.id -clike 'anthropic-aigw-v2-*' })
           Write-Host "Candidate request ID: $($responseHeaders['x-request-id'])"
           Write-Host "Candidate inventory: $($catalog.data.Count) entries, $($v2.Count) Desktop aliases"
-          if ($v2.Count -eq 0) { throw 'CI workspace is not reaching the candidate decoder' }
+          if ($catalog.data.Count -eq 0 -or $v2.Count -ne 0) { throw 'Backend discovery must retain its legacy inventory' }
       - name: Restore pinned Node toolcache
         id: node-toolcache
         if: ${{ env.UG_CACHE_PINNED_NODE == 'true' }}
@@ -232,7 +231,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not derive the expected v2 alias' }
           "UG_COWORK_MODEL=$alias" | Add-Content $env:GITHUB_ENV
           "UG_COWORK_ROUTING_TARGET=$alias" | Add-Content $env:GITHUB_ENV
-      - name: Require the candidate backend to advertise the selected alias
+      - name: Require the candidate decoder to accept the selected Desktop alias
         id: candidate-aliases
         timeout-minutes: 30
         shell: pwsh
@@ -243,13 +242,25 @@ jobs:
           $headers = @{
             Authorization = "Bearer $token"
             'x-databricks-traffic-id' = 'testenv://liteswap/mason-aigtwy5758-west'
-            'Databricks-Anthropic-Model-Alias-Version' = '2'
           }
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/cowork-inference" | Out-Null
           $catalog = Invoke-RestMethod -Uri "$env:UCODE_TEST_WORKSPACE/ai-gateway/anthropic/v1/models?limit=1000" -Headers $headers -TimeoutSec 30
           $catalog | ConvertTo-Json -Depth 12 | Set-Content "$env:RUNNER_TEMP/cowork-inference/candidate-catalog.json"
-          if (@($catalog.data | Where-Object { $_.id -ceq $env:UG_COWORK_MODEL }).Count -ne 1) {
-            throw 'Candidate backend did not advertise the exact Desktop alias'
+          if (@($catalog.data | Where-Object { $_.id -clike 'anthropic-aigw-v2-*' }).Count -ne 0) {
+            throw 'Backend discovery unexpectedly changed to v2 IDs'
+          }
+          $headers['Content-Type'] = 'application/json'
+          $headers['x-databricks-use-coding-agent-mode'] = 'true'
+          $headers['anthropic-version'] = '2023-06-01'
+          $body = @{
+            model = $env:UG_COWORK_MODEL
+            max_tokens = 64
+            messages = @(@{role = 'user'; content = 'Reply READY.'})
+          } | ConvertTo-Json -Depth 8
+          $response = Invoke-RestMethod -Method Post -Uri "$env:UCODE_TEST_WORKSPACE/ai-gateway/anthropic/v1/messages" -Headers $headers -Body $body -TimeoutSec 120
+          $response | ConvertTo-Json -Depth 12 | Set-Content "$env:RUNNER_TEMP/cowork-inference/candidate-v2-response.json"
+          if ($response.type -cne 'message' -or $response.model -cne $env:UG_COWORK_VERIFY_MODEL) {
+            throw 'Candidate decoder did not serve the requested model from its v2 ID'
           }
       - name: Configure fixed Desktop inventory
         id: desktop-configure
