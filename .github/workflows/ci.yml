@@ -458,7 +458,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         group: [gateway, claude, codex, gemini, opencode, copilot, pi]
         # Only the Windows OpenCode leg is slow enough to split (8+ minutes of tests for
-        # 12 cases): it runs as two shards balanced by recorded case time
+        # 12 cases): it runs as four shards balanced by recorded case time
         # (tests/live_shard.py), so the shards together run its cases exactly once. Every
         # other leg stays a single job with an empty shard.
         shard: ['']
@@ -469,7 +469,7 @@ jobs:
         include:
           - os: windows-latest
             group: opencode
-            shard: 1/2
+            shard: 1/4
             shard_index: 1
             shard_lane: launch-opencode
             target: tests/test_e2e.py::TestOpencodeLaunch
@@ -477,8 +477,24 @@ jobs:
             package: opencode-ai@1
           - os: windows-latest
             group: opencode
-            shard: 2/2
+            shard: 2/4
             shard_index: 2
+            shard_lane: launch-opencode
+            target: tests/test_e2e.py::TestOpencodeLaunch
+            name: Agent launch tests · OpenCode
+            package: opencode-ai@1
+          - os: windows-latest
+            group: opencode
+            shard: 3/4
+            shard_index: 3
+            shard_lane: launch-opencode
+            target: tests/test_e2e.py::TestOpencodeLaunch
+            name: Agent launch tests · OpenCode
+            package: opencode-ai@1
+          - os: windows-latest
+            group: opencode
+            shard: 4/4
+            shard_index: 4
             shard_lane: launch-opencode
             target: tests/test_e2e.py::TestOpencodeLaunch
             name: Agent launch tests · OpenCode
