@@ -212,6 +212,8 @@ function Select-Folder {
 
 try {
     $vmCheckpoint = Get-CoworkLogCheckpoint -LogPath $vmLog
+    $desktopLog = Join-Path $env:LOCALAPPDATA 'Claude-3p/logs/main.log'
+    $desktopCheckpoint = Get-CoworkLogCheckpoint -LogPath $desktopLog
     if ($Capability -eq 'mcp') {
         & $python "$PSScriptRoot/desktop-policy.py" apply $profilePath $policyBackup
         if ($LASTEXITCODE -ne 0) { throw 'Could not restrict native web search for the MCP task' }
@@ -230,6 +232,14 @@ try {
     $script:window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
     Invoke-Control (Wait-Control -Names @('Cowork'))
     Save-UI 'cowork-open'
+    if ($Capability -eq 'mcp') {
+        $deadline = [DateTime]::UtcNow.AddSeconds(300)
+        $remaining = [Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalSeconds)
+        $connection = & $python "$PSScriptRoot/connector-readiness.py" $desktopLog $desktopCheckpoint.offset $desktopCheckpoint.prefixHash $remaining 2>&1
+        $connectionText = Protect-DiagnosticText ($connection -join "`n")
+        if ($LASTEXITCODE -ne 0) { throw $connectionText }
+        Write-Host $connectionText
+    }
     $newTask = Find-Control -Names @('New', 'New task', 'New Task')
     if ($newTask) { Invoke-Control $newTask }
     $configuration = Get-Content (Join-Path (Split-Path $evidence -Parent) 'configuration.json') -Raw | ConvertFrom-Json
@@ -247,9 +257,11 @@ try {
         [Windows.Forms.Clipboard]::SetText($task.prompt)
         [Windows.Forms.SendKeys]::SendWait('^v')
     }
-    Invoke-Control (Wait-Control -Names @('Start task'))
+    $submit = Wait-Control -Names @('Start task')
+    if ($Capability -eq 'mcp' -and [DateTime]::UtcNow -ge $deadline) { throw 'Cowork task deadline expired before submission' }
+    Invoke-Control $submit
     $report.submitted = $true
-    $deadline = [DateTime]::UtcNow.AddSeconds(300)
+    if ($Capability -ne 'mcp') { $deadline = [DateTime]::UtcNow.AddSeconds(300) }
     Wait-CoworkVmReady -Deadline $deadline -IsReady {
         Test-CoworkVmReady -LogPath $vmLog -Offset $vmCheckpoint.offset -PrefixHash $vmCheckpoint.prefixHash
     }
@@ -330,13 +342,7 @@ try {
             $report.mcpBackendLogs = @($backendLogs | Where-Object { $_.Name -eq 'backend.log' }).Count
             $report.mcpTransportLogs = @($backendLogs | Where-Object { $_.Name -in @('transport.log', 'transport.log.1') }).Count
             $logs += $backendLogs
-            $logDirectory = Join-Path $evidence 'desktop-logs'
-            New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
-            foreach ($log in $logs) {
-                $name = ($log.FullName.Substring($env:USERPROFILE.Length) -replace '[\\/:]', '-').Trim('-')
-                $text = (Get-Content -LiteralPath $log.FullName -Tail 2000 -ErrorAction Stop) -join "`n"
-                Protect-DiagnosticText $text | Set-Content -LiteralPath (Join-Path $logDirectory $name)
-            }
+            Save-CoworkDiagnosticLogs -Logs $logs -HomePath $env:USERPROFILE -OutputDirectory (Join-Path $evidence 'desktop-logs')
             $report.desktopLogs = $logs.Count
         } catch { $report.logCaptureError = $_.Exception.Message }
     }
