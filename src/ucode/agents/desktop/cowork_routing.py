@@ -104,7 +104,7 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
         "  on('turn.step', async function* ($, e, next) {\n"
         "    await $.fs.write(`${$.plugin.root}/cowork-display-capability.json`, "
         "JSON.stringify({session: await $.session.id(), hook: 'turn.step'}));\n"
-        "    yield* next(e);\n"
+        "    return yield* next(e);\n"
         "  });\n"
         "}\n",
         encoding="utf-8",
