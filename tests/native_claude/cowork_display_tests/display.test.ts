@@ -34,9 +34,11 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
         traces.push(payload); return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
       }
       requests.push(payload);
+      const model = payload.tool_use_id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5';
+      // The router's reason may repeat the model; the truncated Desktop header drops that sentence.
+      const repeat = mode === 'server-review' ? `Selected ${model.replace('system.ai.', '')}. ` : '';
       return {value: {exitCode: 0, stderr: '', stdout: mode === 'unavailable' ? '{}' : JSON.stringify({
-        model: payload.tool_use_id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5',
-        rationale: `Clear target for ${payload.tool_use_id}.`,
+        model, rationale: `${repeat}Clear target for ${payload.tool_use_id}.`,
       })}};
     });
     on('tool.call', async (_context, e) => {
@@ -62,23 +64,33 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
     let item = await stream.next();
     while (!item.done) {chunks.push(item.value); item = await stream.next();}
     expect(item.value.answer).toBe('Delegating.');
-    const early = !['server-review', 'fallback-off', 'no-streamed-input', 'host-no-spawn', 'notice-unavailable'].includes(mode);
+    const early = !['fallback-off', 'no-streamed-input', 'host-no-spawn', 'notice-unavailable'].includes(mode);
     expect(requests.length).toBe(early ? 2 : 0);
     for (const [index, id] of [[1, 'one'], [2, 'two']] as const) {
       const rewritten = ['no-streamed-input', 'host-no-spawn', 'notice-unavailable'].includes(mode) ? input : JSON.parse(chunks.filter(c => c.kind === 'input' && c.index === index).map(c => c.json).join(''));
-      if (early && mode !== 'unavailable') {
+      if (mode === 'server-review') {
+        // Only the description changes, so the server-reviewed call otherwise runs as streamed.
+        expect(rewritten).toEqual({...input, description: `Read invoice · ${id === 'one' ? 'claude-haiku-5-5' : 'claude-sonnet-5-5'} · Clear target for ${id}.`});
+      } else if (early && mode !== 'unavailable') {
         expect(rewritten).toEqual({...input, description: `Smart Router · Selected: ${id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'} · Task: Read invoice.txt · Reason: Clear target for ${id}.`});
       } else {expect(rewritten).toEqual(input);}
       const event = {tool: 'Agent' as const, tool_use_id: id, ...(mode === 'host-records-original' ? input : rewritten)};
       const result = await $.tool.call(event);
       expect(forwarded.at(-1)).toEqual(event);
       if (mode === 'denied') {expect(result.deny).toBe('User denied'); continue;}
+      // A call that runs without its label gets the CLI's launch receipt so the parent can report the routing.
+      const receipt = (result.context ?? []).filter((c: string) => c.startsWith('Smart Router launch: '));
+      if (['fallback-off', 'host-records-original', 'no-streamed-input', 'notice-unavailable'].includes(mode)) {
+        expect(receipt.length).toBe(1);
+        expect(receipt[0]).toContain(`"agent_id":"child-${id}"`);
+        expect(receipt[0]).toContain(`"router_reason":"Clear target for ${id}."`);
+      } else {expect(receipt).toEqual([]);}
       if (mode !== 'host-no-spawn') expect(spawns.at(-1)).toEqual(mode === 'unavailable' ? spawn(id)
           : {...spawn(id), model: id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'});
     }
     expect(requests.length).toBe(2);
     expect(requests.map(r => r.tool_input)).toEqual([input, input]);
-    const needsNotice = ['server-review', 'fallback-off', 'host-records-original', 'no-streamed-input', 'host-no-spawn', 'notice-unavailable'].includes(mode);
+    const needsNotice = ['fallback-off', 'host-records-original', 'no-streamed-input', 'host-no-spawn', 'notice-unavailable'].includes(mode);
     expect(notices.length).toBe(needsNotice ? 2 : 0);
     if (needsNotice) {
       expect(notices[0]).toContain('Selected: system.ai.claude-haiku-5-5');
