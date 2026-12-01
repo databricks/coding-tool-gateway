@@ -733,6 +733,8 @@ class TestGate:
             thread.join(10)
             assert not thread.is_alive()
             assert b"".join(received) == body[: 64 * 1024]
+            if len(body) <= 64 * 1024:
+                assert received[-1] == b""
 
     def test_chunked_rejection_stops_lingering_for_idle_peer(self):
         server, client = socket.socketpair()
@@ -747,26 +749,26 @@ class TestGate:
             assert not thread.is_alive()
 
     def test_chunked_rejection_limits_total_trickle_time(self, monkeypatch):
-        ticks = iter([0.0, 0.25, 0.75, 1.0])
+        clock = types.SimpleNamespace(now=0.0)
         monkeypatch.setattr(
-            copilot_relay, "time", types.SimpleNamespace(monotonic=lambda: next(ticks))
+            copilot_relay, "time", types.SimpleNamespace(monotonic=lambda: clock.now)
         )
-        timeouts = []
 
         class TrickleSocket:
             def shutdown(self, how):
                 assert how == socket.SHUT_WR
 
             def settimeout(self, value):
-                timeouts.append(value)
+                pass
 
             def recv(self, size):
+                clock.now += 0.4
                 return b"x"
 
         handler = object.__new__(copilot_relay._CopilotRelayHandler)
         handler.connection = TrickleSocket()
         handler._linger_close()
-        assert timeouts == [0.75, 0.25]
+        assert clock.now == pytest.approx(1.2)
 
     @pytest.mark.parametrize(
         "headers",
