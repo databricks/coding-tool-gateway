@@ -997,7 +997,7 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
     asyncio.run(run())
 
 
-async def register_auto_picker(upstream, tui):
+async def register_auto_picker(upstream, tui, *, base_effort="medium", real_effort=None):
     from ucode.smart_routing.codex_auto import AUTO_MODEL
 
     tui.incoming.put_nowait({"id": "models", "method": "model/list", "params": {}})
@@ -1007,7 +1007,7 @@ async def register_auto_picker(upstream, tui):
             "id": model,
             "model": model,
             "displayName": model,
-            "defaultReasoningEffort": "medium",
+            "defaultReasoningEffort": base_effort,
             "supportedReasoningEfforts": [
                 {"reasoningEffort": effort, "description": effort}
                 for effort in ("low", "medium", "high")
@@ -1018,6 +1018,11 @@ async def register_auto_picker(upstream, tui):
     upstream.incoming.put_nowait({"id": "models", "result": {"data": rows}})
     catalog = await asyncio.wait_for(tui.outgoing.get(), 2)
     assert [row["model"] for row in catalog["result"]["data"]] == [AUTO_MODEL, "gpt-one", "gpt-two"]
+    auto_row = catalog["result"]["data"][0]
+    assert (auto_row["supportedReasoningEfforts"], auto_row["defaultReasoningEffort"]) == (
+        [],
+        "medium",
+    )
     thread_id = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
     tui.incoming.put_nowait({"id": "auto-start", "method": "thread/start", "params": {}})
     assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"]["dynamicTools"]
@@ -1045,6 +1050,9 @@ async def register_auto_picker(upstream, tui):
     assert (await asyncio.wait_for(tui.outgoing.get(), 2))["params"]["threadSettings"][
         "model"
     ] == AUTO_MODEL
+    if real_effort is not None:
+        settings["effort"] = real_effort
+        await notify_thread_settings(upstream, tui, thread_id, settings)
     return thread_id, settings
 
 
@@ -1076,6 +1084,93 @@ async def answer_auto_prompt(upstream, tui, prompt, answers):
     assert not any(message.get("id") == prompt["id"] for message in upstream.messages), (
         "native question replies must stay local"
     )
+
+
+async def notify_thread_settings(upstream, tui, thread_id, settings):
+    """Feed an app-server settings notification through and return its TUI relay."""
+    upstream.incoming.put_nowait(
+        {
+            "method": "thread/settings/updated",
+            "params": {"threadId": thread_id, "threadSettings": settings},
+        }
+    )
+    return await asyncio.wait_for(tui.outgoing.get(), 2)
+
+
+async def reselect_auto_with_placeholder(
+    upstream, tui, thread_id, settings, *, notification_before_save=True, before_save=None
+):
+    """Reselect Auto; returns the forwarded native defaults batchWrite.
+
+    The placeholder must never reach Codex: the forwarded effort is the real one.
+    """
+    from ucode.smart_routing.codex_auto import AUTO_MODEL, PLACEHOLDER_EFFORT
+
+    tui.incoming.put_nowait(
+        {
+            "id": "native-effort",
+            "method": "thread/settings/update",
+            "params": {
+                "threadId": thread_id,
+                "model": None,
+                "effort": PLACEHOLDER_EFFORT,
+                "collaborationMode": {
+                    "mode": "default",
+                    "settings": {"model": AUTO_MODEL, "reasoning_effort": PLACEHOLDER_EFFORT},
+                },
+            },
+        }
+    )
+    forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+    assert forwarded["params"]["collaborationMode"]["settings"]["model"] == "gpt-one"
+    # The placeholder is rewritten to the real effort (or dropped when unset) before
+    # forwarding; Codex applies the collaboration mode in preference to the top level.
+    assert forwarded["params"].get("effort") == settings["effort"]
+    mode_settings = forwarded["params"]["collaborationMode"]["settings"]
+    assert mode_settings.get("reasoning_effort") == settings["effort"]
+    notification = {
+        "method": "thread/settings/updated",
+        "params": {
+            "threadId": thread_id,
+            "threadSettings": {**settings, "effort": settings["effort"]},
+        },
+    }
+    if notification_before_save:
+        upstream.incoming.put_nowait(notification)
+        await asyncio.wait_for(tui.outgoing.get(), 2)
+    upstream.incoming.put_nowait({"id": "native-effort", "result": {}})
+    assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-effort"
+    if before_save is not None:
+        await before_save()
+    tui.incoming.put_nowait(
+        {
+            "id": "native-save",
+            "method": "config/batchWrite",
+            "params": {
+                "edits": [
+                    {"keyPath": "model", "value": AUTO_MODEL},
+                    {"keyPath": "model_reasoning_effort", "value": PLACEHOLDER_EFFORT},
+                ]
+            },
+        }
+    )
+    saved = await asyncio.wait_for(upstream.outgoing.get(), 2)
+    if not notification_before_save:
+        # The applied settings can also reach us only after the save has been sent.
+        upstream.incoming.put_nowait(notification)
+        await asyncio.wait_for(tui.outgoing.get(), 2)
+    return saved
+
+
+def test_auto_catalog_never_uses_advanced_effort(running_interposer):
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            # A max base default must not leak into the synthetic Auto row and reopen
+            # the native effort popup; the helper asserts the Auto row's empty effort
+            # list and non-advanced default on this max-default catalog.
+            await register_auto_picker(upstream, tui, base_effort="max")
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("turn_id", [None, "previous-turn"])
@@ -1163,6 +1258,285 @@ def test_auto_mode_switch_preserves_collaboration_and_config_opens_picker(runnin
             assert (await asyncio.wait_for(tui.outgoing.get(), 2))[
                 "method"
             ] == "thread/settings/updated"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("explicit_model", [False, True])
+@pytest.mark.parametrize("current_effort", [None, "medium"])
+def test_auto_session_effort_update_does_not_open_picker(
+    running_interposer, current_effort, explicit_model
+):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui)
+            settings["effort"] = current_effort
+            await notify_thread_settings(upstream, tui, thread_id, settings)
+            # The TUI emits the update with an explicit null model; both shapes are
+            # treated the same and a real effort choice is never stripped.
+            update_params = {
+                "threadId": thread_id,
+                **({"model": None} if explicit_model else {}),
+                "effort": "high",
+                "collaborationMode": {
+                    "mode": "default",
+                    "settings": {"model": AUTO_MODEL, "reasoning_effort": "high"},
+                },
+            }
+            tui.incoming.put_nowait(
+                {"id": "effort", "method": "thread/settings/update", "params": update_params}
+            )
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert forwarded["params"] == {
+                "threadId": thread_id,
+                **({"model": None} if explicit_model else {}),
+                "effort": "high",
+                "collaborationMode": {
+                    "mode": "default",
+                    "settings": {"model": "gpt-one", "reasoning_effort": "high"},
+                },
+            }
+            upstream.incoming.put_nowait({"id": "effort", "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "effort"
+            tui.incoming.put_nowait(
+                {
+                    "id": "save-effort",
+                    "method": "config/value/write",
+                    "params": {"keyPath": "model_reasoning_effort", "value": "high"},
+                }
+            )
+            assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"]["value"] == "high"
+            upstream.incoming.put_nowait({"id": "save-effort", "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "save-effort"
+            assert tui.outgoing.empty()
+            settings["effort"] = "high"
+            await notify_thread_settings(upstream, tui, thread_id, settings)
+            tui.incoming.put_nowait(
+                {
+                    "id": "select-auto",
+                    "method": "config/value/write",
+                    "params": {"keyPath": "model", "value": AUTO_MODEL},
+                }
+            )
+            assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"][
+                "value"
+            ] == "gpt-one"
+            upstream.incoming.put_nowait({"id": "select-auto", "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "select-auto"
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert prompt["params"]["questions"][0]["id"] == "auto_main_model"
+            assert upstream.outgoing.empty()
+            await answer_auto_prompt(upstream, tui, prompt, [])
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == "high"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("notification_before_save", [False, True])
+@pytest.mark.parametrize("real_effort", [None, "high"])
+def test_reselect_auto_cancel_keeps_real_effort(
+    running_interposer, real_effort, notification_before_save
+):
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui)
+            settings["effort"] = real_effort
+            await notify_thread_settings(upstream, tui, thread_id, settings)
+            saved = await reselect_auto_with_placeholder(
+                upstream,
+                tui,
+                thread_id,
+                settings,
+                notification_before_save=notification_before_save,
+            )
+            assert {edit["keyPath"]: edit["value"] for edit in saved["params"]["edits"]} == {
+                "model": "gpt-one",
+                "model_reasoning_effort": real_effort,
+            }
+            upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert prompt["params"]["questions"][0]["id"] == "auto_main_model"
+            await answer_auto_prompt(upstream, tui, prompt, [])
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == real_effort
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+def test_reselect_auto_capture_survives_intervening_request(running_interposer):
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
+
+            async def send_ping():
+                # An unrelated request between the placeholder update and the save
+                # must not disturb the rewrite: the save still carries the real effort.
+                ping = {"id": "other", "method": "ping", "params": {}}
+                tui.incoming.put_nowait(ping)
+                assert await asyncio.wait_for(upstream.outgoing.get(), 2) == ping
+
+            saved = await reselect_auto_with_placeholder(
+                upstream, tui, thread_id, settings, before_save=send_ping
+            )
+            assert {edit["keyPath"]: edit["value"] for edit in saved["params"]["edits"]} == {
+                "model": "gpt-one",
+                "model_reasoning_effort": "high",
+            }
+
+    asyncio.run(run())
+
+
+def test_reselect_auto_controls_read_failure_warns(running_interposer):
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, controls):
+            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
+            saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
+            controls.unlink()
+            upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
+            # The failure only warns: the real effort is already on the thread and
+            # stays reported, and no routing rollback or restore is attempted.
+            warning = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert warning["method"] == "warning"
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == "high"
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("real_effort,chosen", [(None, "medium"), ("high", "high")])
+def test_reselect_auto_confirmation_saves_real_effort(running_interposer, real_effort, chosen):
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui)
+            settings["effort"] = real_effort
+            await notify_thread_settings(upstream, tui, thread_id, settings)
+            saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
+            assert {edit["keyPath"]: edit["value"] for edit in saved["params"]["edits"]} == {
+                "model": "gpt-one",
+                "model_reasoning_effort": real_effort,
+            }
+            upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert prompt["params"]["questions"][0]["id"] == "auto_main_model"
+            await answer_auto_prompt(upstream, tui, prompt, ["gpt-one"])
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            question = prompt["params"]["questions"][0]
+            # The prefill is the real effort; an unset one falls back to the row default
+            # and completing the flow makes the user's pick an explicit choice.
+            assert (question["id"], question["options"][0]["label"]) == ("auto_effort", chosen)
+            await answer_auto_prompt(upstream, tui, prompt, [chosen])
+            update = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert update["params"] == {"threadId": thread_id, "model": "gpt-one", "effort": chosen}
+            upstream.incoming.put_nowait({"id": update["id"], "result": {}})
+            request = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert {edit["keyPath"]: edit["value"] for edit in request["params"]["edits"]} == {
+                "model": "gpt-one",
+                "model_reasoning_effort": chosen,
+            }
+            upstream.incoming.put_nowait({"id": request["id"], "result": {}})
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == chosen
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+def test_reselect_auto_failed_save_keeps_real_effort(running_interposer):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            # The placeholder never landed, so a failed save needs no undo: the real
+            # effort stays on the thread and the picker gate reopens.
+            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
+            saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
+            upstream.incoming.put_nowait({"id": saved["id"], "error": {"code": -32602}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
+            assert upstream.outgoing.empty()
+            prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL)
+            await answer_auto_prompt(upstream, tui, prompt, [])
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == "high"
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+def test_reselect_auto_lone_model_save_keeps_real_effort(running_interposer):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL, PLACEHOLDER_EFFORT
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
+            tui.incoming.put_nowait(
+                {
+                    "id": "native-effort",
+                    "method": "thread/settings/update",
+                    "params": {
+                        "threadId": thread_id,
+                        "model": None,
+                        "effort": PLACEHOLDER_EFFORT,
+                        "collaborationMode": {
+                            "mode": "default",
+                            "settings": {
+                                "model": AUTO_MODEL,
+                                "reasoning_effort": PLACEHOLDER_EFFORT,
+                            },
+                        },
+                    },
+                }
+            )
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert forwarded["params"].get("effort") == "high"
+            upstream.incoming.put_nowait({"id": "native-effort", "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-effort"
+            await notify_thread_settings(upstream, tui, thread_id, settings)
+            # A save without an effort edit must not touch the saved default.
+            tui.incoming.put_nowait(
+                {
+                    "id": "native-save",
+                    "method": "config/batchWrite",
+                    "params": {"edits": [{"keyPath": "model", "value": AUTO_MODEL}]},
+                }
+            )
+            saved = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert saved["params"]["edits"] == [{"keyPath": "model", "value": "gpt-one"}]
+            upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            await answer_auto_prompt(upstream, tui, prompt, [])
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == "high"
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+def test_auto_selection_ignores_synthetic_effort(running_interposer):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
+            prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL, "medium")
+            assert prompt["params"]["questions"][0]["id"] == "auto_main_model"
+            await answer_auto_prompt(upstream, tui, prompt, ["gpt-two"])
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            question = prompt["params"]["questions"][0]
+            assert question["id"] == "auto_effort"
+            assert question["options"][0]["label"] == "high"
+            await answer_auto_prompt(upstream, tui, prompt, [])
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == "high"
+            assert upstream.outgoing.empty()
 
     asyncio.run(run())
 

@@ -141,11 +141,11 @@ echoes that target ID as the display name. Actual and expected profile JSON are 
 Both also require the personal profile's bytes to survive and metadata to retain its entry.
 They do not launch Desktop or execute the credential helper.
 
-CUJ3's existing Claude picker journey also configures beside a personal Desktop profile and checks
-every profile/metadata byte after its existing configure call. Its scoped
-aliases use names such as `ug_e2e.models.claude_haiku`, which Desktop's Claude-family filter does
-not accept, so existing files must remain unchanged and UG must not save selection state.
-Successful Desktop profiles remain covered by CUJ1/CUJ2. No extra CUJ test or configure is added.
+CUJ3's existing Claude picker journey also configures beside a personal Desktop profile and
+compares the complete generated profile and metadata after configure. It checks scoped custom
+service IDs, including `ug_e2e.models.claude_haiku` and gateway aliases, with full entity names
+as labels and the existing MCP registrations. The personal profile is preserved. Desktop
+validates custom service names itself; these checks do not launch its native GUI.
 
 CUJ2's Claude and Codex MPS inference cases ask for a short greeting. Each requires a completed
 native parent turn matching that prompt, a nonempty answer, the expected provider/model and

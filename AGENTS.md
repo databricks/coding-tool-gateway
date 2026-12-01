@@ -13,6 +13,7 @@ Tests live in `tests/`.
 - Run the full test suite with `uv run pytest`.
 - Run focused tests with `uv run pytest tests/<file>.py`.
 - Run e2e tests with `UCODE_TEST_WORKSPACE=<db_workspace_url> uv run pytest tests/test_e2e.py -v`.
+- When you fix a failing test, add a line to `tests/FAILURE_LOG.md` classifying it as a caught regression (the fix was in `src/`), a change detector (a correct change broke an implementation-coupled test and the fix was in the test) or a test bug (it failed with no product change). Do not write tests that only detect change or depend on their run: exact log or UI wording beyond what users rely on, call order of internal helpers, private data layout, collection-time randomness (`uuid4()`, timestamps) in test ids, or terminal-width-dependent output assertions.
 - Run the lint gate (ruff check + ruff format check + ty) with `just lint`; `just fix` autofixes. These are the same checks CI's `Checks` job runs. Without `just` installed, use `uvx --from rust-just just lint`, or run the underlying `uv run ruff ...` / `uv run ty ...` commands directly.
 - Run the CLI from the current checkout with `uv run ug ...`.
 - Reinstall the local checkout as the Unity Gateway tool with `uv tool install --reinstall .`.
@@ -151,7 +152,7 @@ Proxy instrumentation uses these constants (all in `metrics`):
 | `PROXY_REQUEST_OPERATION` | `failure()` once for a terminal proxy failure with `phase="agent_session"`; a recovered auth rejection or ordinary client disconnect does not emit an error. |
 
 Proxy observations use `workspace=metrics_workspace` and labels `proxy_mode`
-(`gateway_auth`, `relay`, or `otel`), `api_operation`, and `http_method`, plus
+(`gateway_auth`, `relay`, `codex_runtime`, or `otel`), `api_operation`, and `http_method`, plus
 `http_status_code` once upstream headers arrive. Reuse the proxy's existing token
 with `metrics.bind()`; never fetch credentials solely for metrics. Duration names
 are registered in `DURATION_METRICS`, the retry counter in `COUNTER_METRICS`, and
@@ -391,8 +392,15 @@ in `~/.ucode/claude-desktop.json`; profile contents are not restored on revert.
 Old random-ID and workspace-derived profiles are left untouched.
 Desktop setup is configure-only and best-effort. Writes retain atomic replacement,
 failure rollback, and the Desktop-only five-second lock timeout.
-Desktop filters both static and discovered model IDs with case-insensitive `\bclaude-`;
-shared discovery and Claude Code lists are unchanged. If no IDs match, setup warns without writes.
+Desktop omits non-Claude Databricks-hosted models in `system.ai`, including gateway aliases
+for those models, to avoid Desktop's rejected-model configuration warnings. Other gateway
+discovery IDs pass through unchanged. Static IDs use
+Claude Code's `anthropic-aigw-<hash>-<id>` format when scoped gateway discovery advertises
+that alias; otherwise the original ID is retained. Custom service names are left to
+Desktop's own acceptance rules.
+Shared discovery and Claude Code lists are unchanged.
+Custom UC services outside `system.ai` display their full entity names in `labelOverride`,
+with any gateway alias removed. Routing IDs in `name` remain unchanged.
 When `claude_otel_tracing` is enabled, Desktop's reserved profile also owns
 `otlpEndpoint`, `otlpProtocol`, `otlpHeadersHelper`, and `otlpTracesEnabled`. A generated
 `.sh`/`.cmd` wrapper pins the configuring Python installation, workspace, and profile

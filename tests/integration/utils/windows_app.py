@@ -13,7 +13,7 @@ import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .harness import process_group_options, stop_process
+from .harness import WindowsJob, process_group_options, stop_process
 
 UIA_CLIENT = Path(__file__).with_name("windows_uia.ps1")
 # How long each screen gets to show the control a step waits for.
@@ -352,6 +352,14 @@ def _capture_app_log(
                     event["process_started_at"] = _windows_process_start(pid)
                 except OSError as error:
                     event["process_start_error"] = str(error)
+            elif re.search(r"\bprimary_runtime_install_call_outcome\b", line) and (
+                match := re.search(r"(?:^|\s)outcome=([A-Za-z0-9_-]{1,64})(?:\s|$)", line)
+            ):
+                event = {
+                    "event": "primary-runtime-install-outcome",
+                    "observed_at": observed_at,
+                    "outcome": match.group(1),
+                }
             elif match := re.search(
                 r"method=windowsSandbox/(readiness|setupStart|setupComplete)\b", line
             ):
@@ -520,9 +528,12 @@ class WindowsUIAProcess:
                 "click_ms",
                 "target_snapshot_ms",
                 "picker_new_window_count",
+                "picker_refocuses",
+                "picker_focus_wait_ms",
                 "composer_focus_before_wait",
                 "composer_focus_at_first_key",
                 "composer_focus_wait_ms",
+                "composer_refocuses",
                 "click_to_first_key_ms",
                 "polls",
             }
@@ -569,8 +580,12 @@ class WindowsApp:
             windows_sandbox_provisioning_snapshot(self.session.home),
         )
         started = time.monotonic()
+        # A child the app starts can outlive its parent, out of taskkill /T's reach, and keep the
+        # app's stdout open; the job lets teardown end every process the app started.
+        self.job = WindowsJob() if os.name == "nt" else None
+        start = self.job.popen if self.job else subprocess.Popen
         # Chromium exposes its web content to UI Automation only when asked.
-        self.proc = subprocess.Popen(
+        self.proc = start(
             [self.executable, "--force-renderer-accessibility"],
             env=self.session.env,
             stdin=subprocess.DEVNULL,
@@ -604,6 +619,8 @@ class WindowsApp:
             )
         except OSError:
             stop_process(self.proc)
+            if self.job:
+                self.job.close()
             self.reader.join(timeout=5)
             raise
         self.timings.append({"action": "uia_spawn", "seconds": time.monotonic() - started})
@@ -618,7 +635,11 @@ class WindowsApp:
             try:
                 self.uia_process.close()
             finally:
-                stop_process(self.proc)
+                try:
+                    stop_process(self.proc)
+                finally:
+                    if self.job:
+                        self.job.close()
             self.reader.join(timeout=5)
             self.session.record(
                 f"{self.name}-uia-stderr.json",
@@ -690,11 +711,9 @@ class WindowsApp:
             }
         )
 
-    def setup_event_checkpoint(self) -> int:
-        with self.setup_condition:
-            return len(self.setup_events)
-
-    def wait_for_setup_restart(self, checkpoint: int, deadline: float) -> None:
+    def wait_for_setup_restart(self, deadline: float) -> None:
+        # The app can start setup itself before any click, so every event since launch counts.
+        checkpoint = 0
         phase = 0
         with self.setup_condition:
             while True:
@@ -717,6 +736,24 @@ class WindowsApp:
                     raise AssertionError(
                         "The post-setup restart did not reach connected model discovery"
                     )
+                self.setup_condition.wait(remaining)
+
+    def wait_for_runtime_install(self, deadline: float) -> None:
+        checkpoint = 0
+        with self.setup_condition:
+            while True:
+                for event in self.setup_events[checkpoint:]:
+                    if event.get("event") == "primary-runtime-install-outcome":
+                        outcome = event["outcome"]
+                        assert outcome == "installed", (
+                            f"First-launch runtime install outcome: {outcome}"
+                        )
+                        self.mark_setup_phase("runtime-install-complete")
+                        return
+                checkpoint = len(self.setup_events)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError("The app never finished its first-launch runtime install")
                 self.setup_condition.wait(remaining)
 
     def read_tree(self) -> list[list[str]]:
