@@ -26,6 +26,7 @@ from ucode.smart_routing import (
     session_log,
     v2,
 )
+from ucode.terminal_output import TerminalOutput
 
 if sys.platform != "win32":
     from ucode.smart_routing import claude_pty
@@ -2460,6 +2461,39 @@ class TestSubagentRouting:
 
 @requires_pty
 class TestPtyFlow:
+    def test_relay_defers_a_status_report_until_a_split_escape_is_complete(self, tmp_path):
+        release = tmp_path / "continue"
+        child = tmp_path / "child.py"
+        child.write_text(
+            "import os, time\n"
+            "from pathlib import Path\n"
+            "os.write(1, b'\\x1b[3')\n"
+            f"release = Path({str(release)!r})\n"
+            "deadline = time.monotonic() + 10\n"
+            "while not release.exists():\n"
+            "    assert time.monotonic() < deadline\n"
+            "    time.sleep(0.01)\n"
+            "os.write(1, b'1mready')\n"
+        )
+        writes = []
+        report = b"\x1b]7501;state=working:id=ug/test\x07"
+
+        def write(data):
+            writes.append(data)
+            if data == b"\x1b[3":
+                output.enqueue(report)
+                release.touch()
+
+        output = TerminalOutput(write)
+        code = claude_pty.run_claude_pty(
+            [sys.executable, str(child)],
+            route_prompt=lambda _: pytest.fail("no first prompt was submitted"),
+            socket_path=tmp_path / "first.sock",
+            terminal_output=output,
+        )
+        assert code == 0
+        assert b"".join(writes) == b"\x1b[31mready" + report
+
     def test_does_not_launch_when_socket_startup_fails(self, tmp_path, monkeypatch):
         class StoppedThread:
             @staticmethod

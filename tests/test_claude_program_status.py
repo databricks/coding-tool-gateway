@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+import select
 import threading
 from dataclasses import FrozenInstanceError
 
@@ -421,7 +422,8 @@ def test_worker_publishes_wire_reports_and_retains_work_through_bad_reads(tmp_pa
     assert not reader.is_alive()
 
 
-def test_a_read_finishing_after_shutdown_cannot_publish_work(tmp_path, monkeypatch):
+@pytest.mark.parametrize("relay_output", [False, True])
+def test_a_read_finishing_after_shutdown_cannot_publish_work(tmp_path, monkeypatch, relay_output):
     read_fd, write_fd = os.pipe()
     monkeypatch.setattr(status.os, "isatty", lambda fd: fd == write_fd)
     monkeypatch.delenv("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", raising=False)
@@ -445,7 +447,9 @@ def test_a_read_finishing_after_shutdown_cannot_publish_work(tmp_path, monkeypat
     snapshot_path = tmp_path / "snapshot.json"
     snapshot_path.write_text("{}")
     try:
-        with status.publish(snapshot_path, enabled=True, output_fd=write_fd) as supplied:
+        with status.publish(
+            snapshot_path, enabled=True, output_fd=write_fd, relay_output=relay_output
+        ) as supplied:
             supplied.start()
             assert entered.wait(10)
         # Shutdown returned while the filesystem read was held. Releasing that
@@ -458,6 +462,45 @@ def test_a_read_finishing_after_shutdown_cannot_publish_work(tmp_path, monkeypat
         os.close(read_fd)
     assert not reader.is_alive()
     assert [state for state, _ in states(output)] == [b"clear"]
+
+
+def test_a_publisher_worker_cannot_write_into_an_unfinished_pty_escape(tmp_path, monkeypatch):
+    read_fd, write_fd = os.pipe()
+    monkeypatch.setattr(status.os, "isatty", lambda fd: fd == write_fd)
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", raising=False)
+    queued = threading.Event()
+    enqueue = status.TerminalOutput.enqueue
+
+    def observe_queue(output, report):
+        enqueue(output, report)
+        queued.set()
+
+    monkeypatch.setattr(status.TerminalOutput, "enqueue", observe_queue)
+    path = tmp_path / "snapshot.json"
+    path.write_text(
+        json.dumps(
+            {"sessionId": "s", "agents": [{"id": "a", "status": "running", "title": "Research"}]}
+        )
+    )
+    try:
+        with status.publish(path, enabled=True, output_fd=write_fd, relay_output=True) as supplied:
+            assert supplied.output is not None
+            supplied.output.forward(b"\x1b[3")
+            assert os.read(read_fd, 4096) == b"\x1b[3"
+            supplied.start()
+            assert queued.wait(10)
+            supplied.output.flush()
+            assert not select.select([read_fd], [], [], 0)[0], "the worker wrote into a partial CSI"
+            supplied.output.forward(b"1m")
+            assert select.select([read_fd], [], [], 10)[0]
+            data = os.read(read_fd, 4096)
+            assert data.startswith(b"1m\x1b]7501;")
+            assert [row["state"] for row in reports(data)] == ["working"]
+        assert select.select([read_fd], [], [], 10)[0]
+        assert [row["state"] for row in reports(os.read(read_fd, 4096))] == ["clear"]
+    finally:
+        os.close(write_fd)
+        os.close(read_fd)
 
 
 def test_preparing_a_publication_does_not_start_a_worker_before_the_child_spawn(

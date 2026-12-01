@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from ucode.terminal_output import TerminalOutput
+
 SNAPSHOT_ENV = "UG_CLAUDE_PROGRAM_STATUS_FILE"
 
 
@@ -29,6 +31,7 @@ class Publication:
 
     path: Path | None
     start: Callable[[], None]
+    output: TerminalOutput | None = None
 
 
 # Waiting means Blocked. A separate, confirmed input request can supply a reason;
@@ -192,7 +195,13 @@ def _write_report(
 
 
 @contextmanager
-def publish(path: Path, *, enabled: bool, output_fd: int | None = None) -> Iterator[Publication]:
+def publish(
+    path: Path,
+    *,
+    enabled: bool,
+    output_fd: int | None = None,
+    relay_output: bool = False,
+) -> Iterator[Publication]:
     """Own the terminal publisher for exactly one interactive Claude launch.
 
     File reads happen on a worker, outside inference and terminal input handling.
@@ -218,6 +227,15 @@ def publish(path: Path, *, enabled: bool, output_fd: int | None = None) -> Itera
 
     stopped = threading.Event()
     task_namespace = f"unity-gateway/{uuid4().hex}"
+    # PTY reads introduce arbitrary byte boundaries. Only their relay may write
+    # reports, once it has forwarded a complete command or UTF-8 character.
+    output = TerminalOutput(lambda data: _write_report(output_fd, data)) if relay_output else None
+
+    def emit(report: bytes) -> None:
+        if output is None:
+            _write_report(output_fd, report, cancelled=stopped)
+        else:
+            output.enqueue(report)
 
     def run() -> None:
         previous: SubagentSnapshot | None = None
@@ -239,7 +257,7 @@ def publish(path: Path, *, enabled: bool, output_fd: int | None = None) -> Itera
                         for report in current.reports_after(previous, task_namespace):
                             if stopped.is_set():
                                 break
-                            _write_report(output_fd, report, cancelled=stopped)
+                            emit(report)
                         previous, revision = current, observed
                 stopped.wait(0.1)
         except OSError:
@@ -248,9 +266,10 @@ def publish(path: Path, *, enabled: bool, output_fd: int | None = None) -> Itera
         finally:
             # Clear even after a failed first write: part of a multi-agent
             # update may already be visible although the snapshot was not saved.
-            with suppress(OSError):
-                _write_report(output_fd, _report("clear", task_namespace))
-            os.close(output_fd)
+            if output is None:
+                with suppress(OSError):
+                    _write_report(output_fd, _report("clear", task_namespace))
+                os.close(output_fd)
 
     worker = threading.Thread(target=run, name="claude-program-status", daemon=True)
     started = False
@@ -266,12 +285,21 @@ def publish(path: Path, *, enabled: bool, output_fd: int | None = None) -> Itera
                 pass
 
     try:
-        yield Publication(path, start)
+        yield Publication(path, start, output)
     finally:
         stopped.set()
         # A stalled filesystem must not hold the launcher open. The worker
         # checks stopped after its read, so it cannot publish late Working.
         if started:
             worker.join(timeout=1)
-        else:
+        if output is not None:
+            # The child and relay have returned. Close the queue ourselves even
+            # if a filesystem read still holds the worker; its late reply is ignored.
+            output.enqueue(_report("clear", task_namespace))
+            try:
+                with suppress(OSError):
+                    output.finish()
+            finally:
+                os.close(output_fd)
+        elif not started:
             os.close(output_fd)

@@ -29,6 +29,7 @@ from pathlib import Path
 
 from ucode import metrics
 from ucode.smart_routing.v2 import ClaudeRoutingSetupError, format_routing_notice
+from ucode.terminal_output import TerminalOutput
 
 MAX_MODEL_NAME_LEN = 200
 CONFIRM_TIMEOUT_S = 3.0
@@ -372,6 +373,7 @@ def run_claude_pty(
     restore_model_setting: Callable[[], None] = lambda: None,
     log_path: Path | None = None,
     on_started: Callable[[], None] = lambda: None,
+    terminal_output: TerminalOutput | None = None,
 ) -> int:
     """Run Claude in a PTY, switch its model, and replay the first prompt."""
 
@@ -452,7 +454,10 @@ def run_claude_pty(
 
             def forward_output(chunk: bytes) -> None:
                 nonlocal last_output
-                os.write(1, chunk)
+                if terminal_output is None:
+                    os.write(1, chunk)
+                else:
+                    terminal_output.forward(chunk)
                 last_output = time.monotonic()
                 if debug:
                     log(f"[OUT] {strip_ansi(chunk)[:400]!r}")
@@ -465,6 +470,8 @@ def run_claude_pty(
             def forward_output_until(deadline: float) -> bool:
                 """Forward Claude's output until *deadline*; return False once Claude exits."""
                 while (remaining := deadline - time.monotonic()) > 0:
+                    if terminal_output is not None:
+                        terminal_output.flush()
                     try:
                         ready_fds, _, _ = select.select([master_fd], [], [], remaining)
                     except InterruptedError:
@@ -510,6 +517,8 @@ def run_claude_pty(
                 inject_prompt(master_fd, replay, submit=False)
 
             while True:
+                if terminal_output is not None:
+                    terminal_output.flush()
                 readable = [master_fd, 0] if stdin_open else [master_fd]
                 try:
                     ready_fds, _, _ = select.select(readable, [], [], SELECT_TIMEOUT_S)

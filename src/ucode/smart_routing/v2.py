@@ -1021,7 +1021,9 @@ def launch_claude(
         with (
             TemporaryDirectory(prefix="claude-v2-", dir=APP_DIR) as directory,
             claude_program_status.publish(
-                Path(directory) / "subagents.json", enabled=not claude_print_mode(remaining)
+                Path(directory) / "subagents.json",
+                enabled=not claude_print_mode(remaining),
+                relay_output=route_first_prompt,
             ) as program_status,
         ):
             launch_dir = Path(directory)
@@ -1118,6 +1120,7 @@ def launch_claude(
                 returncode = claude_pty.run_claude_pty(
                     argv,
                     on_started=program_status.start,
+                    terminal_output=program_status.output,
                     route_prompt=route_prompt,
                     socket_path=socket_path,
                     prepare_model_switch=model_setting.begin,
