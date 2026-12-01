@@ -61,6 +61,8 @@ def clean_environment(home: Path) -> dict[str, str]:
         "HTTPS_PROXY",
         "HTTP_PROXY",
         "NO_PROXY",
+        # Public package downloads can be shared without inheriting npm auth or settings.
+        "NPM_CONFIG_CACHE",
     )
     env = {key: os.environ[key] for key in keep if key in os.environ}
     env.update(

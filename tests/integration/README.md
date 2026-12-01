@@ -1904,6 +1904,12 @@ inspection; remove that run directory when finished. Agent versions are checked
 before and after the suite so an automatic upgrade cannot silently change the
 combination being tested. Model requests and subprocesses have deadlines, and
 the process group is cleaned up after each command.
+CI shares only npm's public download cache (`NPM_CONFIG_CACHE`) between isolated homes.
+The OpenCode setup action primes `@opencode-ai/plugin` at the exact CLI version and keys
+`_cacache` by version, OS and architecture; callers save it after native execution, before
+budget checks, so a budget failure cannot prevent the cache from being populated.
+Native config, auth, project files and all other npm settings remain isolated; no model or
+routing check is replaced by this dependency preparation.
 Selection after `--` accepts `-k`, `-m`, `-x`, and `--maxfail`; configuration and
 report paths cannot be overridden. `--installation-only` always restricts the
 selection to installation checks, including when additional filters are used.

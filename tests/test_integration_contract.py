@@ -424,6 +424,22 @@ def test_isolated_sessions_disable_agent_updates(tmp_path, monkeypatch, name, va
     assert clean_environment(tmp_path)[name] == value
 
 
+def test_isolated_sessions_share_npm_download_cache_without_inheriting_npm_settings(
+    tmp_path, monkeypatch
+):
+    cache = str(tmp_path / "public-npm-cache")
+    monkeypatch.setenv("NPM_CONFIG_CACHE", cache)
+    monkeypatch.setenv("NPM_CONFIG_USERCONFIG", str(tmp_path / "private.npmrc"))
+    monkeypatch.setenv("NPM_TOKEN", "do-not-forward")
+
+    env = clean_environment(tmp_path / "home")
+
+    assert env["NPM_CONFIG_CACHE"] == cache
+    assert "NPM_CONFIG_USERCONFIG" not in env
+    assert "NPM_TOKEN" not in env
+    assert env["HOME"] == str(tmp_path / "home")
+
+
 def test_claude_launch_smoke_does_not_inherit_repo_instructions(tmp_path, monkeypatch):
     from tests import test_e2e
     from ucode.agents import claude
