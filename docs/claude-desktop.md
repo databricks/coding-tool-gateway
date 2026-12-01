@@ -364,6 +364,15 @@ model. Candidates use Claude-named entries from the configured Desktop profile, 
 source and allowlist. GPT/OSS candidates are excluded while native Desktop execution
 remains unsupported. Specialized and resumed agents keep their existing behavior.
 
+As with the CLI's default `subagent_orch_v0` version, `on` also turns on Smart Router
+Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and
+Agent guidance, so the parent delegates substantive work to the workflow's `ug:explorer`,
+`ug:researcher`, `ug:worker`, `ug:tester` and `ug:reviewer` role agents. Each role child gets a
+routed model, and the role's instructions stay unchanged. Use
+`ug cowork-smart-routing on --no-orchestrator` to route subagents without the workflow. The
+hooks read the saved setting on every prompt: turning routing off tells the running session to
+stop delegating automatically.
+
 On compatible Desktop versions the native Cowork activity label shows the selected model, task and router reason.
 Expand the agent activity to inspect its label. Selection is labeled explicitly;
 the native spawn receipt records the actual launched model. The parent model picker

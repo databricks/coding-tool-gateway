@@ -3149,6 +3149,13 @@ def copilot_seat_runtime_cmd(
 @app.command("cowork-smart-routing")
 def cowork_smart_routing_cmd(
     action: Annotated[str, typer.Argument(help="on, off, or status for the configured workspace.")],
+    orchestrator: Annotated[
+        bool,
+        typer.Option(
+            "--orchestrator/--no-orchestrator",
+            help="With on, also run the Smart Router Orchestrator workflow (the CLI default).",
+        ),
+    ] = True,
 ) -> None:
     """Enable or disable Claude-only subagent Smart Routing in Claude Desktop Cowork."""
     from ucode.agents.desktop import cowork, cowork_routing
@@ -3159,12 +3166,19 @@ def cowork_smart_routing_cmd(
     state = load_state()
     if action == "status":
         enabled = state.get(cowork_routing.ENABLED_STATE_KEY) is True
-        print_note(f"Cowork Smart Routing is {'on' if enabled else 'off'}.")
+        orchestrating = enabled and state.get(cowork_routing.ORCHESTRATOR_STATE_KEY) is True
+        detail = (
+            f", with Smart Router Orchestrator {'on' if orchestrating else 'off'}"
+            if enabled
+            else ""
+        )
+        print_note(f"Cowork Smart Routing is {'on' if enabled else 'off'}{detail}.")
         return
     if not state.get("workspace") or not state.get("profile"):
         print_err("Run ug configure --agents claude with an explicit profile first.")
         raise typer.Exit(1)
     state[cowork_routing.ENABLED_STATE_KEY] = action == "on"
+    state[cowork_routing.ORCHESTRATOR_STATE_KEY] = action == "on" and orchestrator
     if action == "off":
         save_state(state)  # Existing sessions stop routing before the plugin refreshes.
         cowork_routing.clear_session_cache(state["workspace"], state.get("workspace_id"))

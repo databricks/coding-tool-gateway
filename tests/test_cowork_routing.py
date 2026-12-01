@@ -16,12 +16,12 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli, config_io, state
+from ucode import claude_answer_delivery, cli, config_io, state
 from ucode import databricks as db
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, cowork_routing
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
-from ucode.smart_routing import claude_routing, routing, session_log
+from ucode.smart_routing import claude_routing, orchestrator, routing, session_log
 from ucode.workspace import activate_state
 
 WORKSPACE = "https://workspace.example"
@@ -444,10 +444,13 @@ def test_routing_only_plugin_and_cli_controls(configured, tmp_path, monkeypatch)
     monkeypatch.setattr(cli, "load_managed_mcp_servers", lambda *args: [])
     monkeypatch.setattr(cowork, "_workspace_skill_records", lambda *args: [])
     runner = CliRunner()
-    result = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
+    result = runner.invoke(cli.app, ["cowork-smart-routing", "on", "--no-orchestrator"])
     assert result.exit_code == 0, result.output
     root = config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
     assert len(list((root / "agents").glob("*.md"))) == 2
+    assert "UserPromptSubmit" not in json.loads((root / "hooks/hooks.json").read_text())["hooks"]
+    result = runner.invoke(cli.app, ["cowork-smart-routing", "status"])
+    assert "Smart Router Orchestrator off" in result.output
     result = runner.invoke(cli.app, ["cowork-smart-routing", "off"])
     assert result.exit_code == 0, result.output
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
@@ -612,3 +615,91 @@ def test_native_display_trace_write_failure_preserves_delegation(configured, tmp
         )
         == {}
     )
+
+
+@pytest.fixture
+def orchestrating(configured):
+    saved = state.load_state()
+    saved[cowork_routing.ORCHESTRATOR_STATE_KEY] = True
+    state.save_state(saved)
+    return {**configured, "orchestrator": True}
+
+
+def test_on_defaults_to_orchestration_like_the_cli(configured, tmp_path, monkeypatch):
+    directory = tmp_path / "desktop/configLibrary"
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
+    desktop.configure_claude_desktop(
+        model_ids=[HAIKU, SONNET],
+        base_url=WORKSPACE + "/ai-gateway/anthropic",
+        helper_command="/absolute/python",
+        helper_args=["helper"],
+    )
+    account = tmp_path / "desktop/local-agent-mode-sessions/account/org"
+    account.mkdir(parents=True)
+    monkeypatch.setattr(cowork, "_cowork_sessions_root_exists", lambda: True)
+    monkeypatch.setattr(cowork, "discover_cowork_root", lambda: account)
+    monkeypatch.setattr(cowork, "_install_plugin", lambda *args: None)
+    monkeypatch.setattr(cli, "load_managed_mcp_servers", lambda *args: [])
+    monkeypatch.setattr(cowork, "_workspace_skill_records", lambda *args: [])
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
+    assert result.exit_code == 0, result.output
+    root = config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
+    agents = {path.stem for path in (root / "agents").glob("*.md")}
+    assert set(orchestrator.role_names()) <= agents
+    hooks = json.loads((root / "hooks/hooks.json").read_text())["hooks"]
+    assert "UserPromptSubmit" in hooks
+    result = runner.invoke(cli.app, ["cowork-smart-routing", "status"])
+    assert "Smart Router Orchestrator on" in result.output
+    result = runner.invoke(cli.app, ["cowork-smart-routing", "off"])
+    assert result.exit_code == 0, result.output
+    assert state.load_state()[cowork_routing.ORCHESTRATOR_STATE_KEY] is False
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"hook_event_name": "UserPromptSubmit", "session_id": "session", "prompt": "Fix it"},
+        {"hook_event_name": "SessionStart", "session_id": "session", "source": "compact"},
+    ],
+)
+def test_orchestrator_context_names_cowork_roles_and_follows_live_state(
+    orchestrating, payload, monkeypatch
+):
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *a: pytest.fail("unexpected auth")
+    )
+    context = cowork_routing.hook_output(payload, orchestrating)["hookSpecificOutput"]
+    assert context["hookEventName"] == payload["hook_event_name"]
+    text = context["additionalContext"]
+    assert text.startswith(claude_answer_delivery.UNAVAILABLE_CONTEXT)
+    assert "Smart Router Orchestrator is on" in text
+    assert "ug:<role>" in text and "ug-smart-router:" not in text
+    if payload["hook_event_name"] == "UserPromptSubmit":
+        assert cowork_routing.hook_output({**payload, "agent_id": "child"}, orchestrating) == {}
+    saved = state.load_state()
+    saved[cowork_routing.ENABLED_STATE_KEY] = False
+    state.save_state(saved)
+    off = cowork_routing.hook_output(payload, orchestrating)["hookSpecificOutput"]
+    assert off["additionalContext"] == orchestrator.DISABLED_CONTEXT
+
+
+def test_routing_only_plugin_has_no_prompt_context(configured):
+    payload = {"hook_event_name": "UserPromptSubmit", "session_id": "session", "prompt": "Fix it"}
+    assert cowork_routing.hook_output(payload, configured) == {}
+
+
+@pytest.mark.parametrize("role", ["explorer", "worker"])
+def test_native_route_selects_model_for_orchestrator_roles(orchestrating, configured, role):
+    payload = spawn(hook_event_name="NativeRoute")
+    payload["tool_input"]["subagent_type"] = f"ug:{role}"
+    opener, _ = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        output = cowork_routing.hook_output(payload, orchestrating)
+    assert output["model"] == SONNET
+    # Without orchestration, and on the legacy hook that would replace the role, roles keep theirs.
+    assert cowork_routing.hook_output(payload, configured) == {}
+    legacy = copy.deepcopy(payload)
+    legacy["hook_event_name"] = "PreToolUse"
+    assert cowork_routing.hook_output(legacy, orchestrating) == {}
