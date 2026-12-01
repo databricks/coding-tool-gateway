@@ -14,20 +14,22 @@ control in [run 46667318836](https://github.com/databricks/unity-gateway/actions
 but failed the visible model/reason assertion. Windows and Apple Silicon validation
 of this native-module path remain pending.
 
-The Windows Cowork hosted-model lane also runs `test-task.ps1 -Capability routing`
-and its `-RoutingDisabled` control, with Sonnet 4.6 selected through the native picker
-as the parent for both tasks. The picker scrolls offscreen model options into view
-before activation. Setup enables/disables routing through the installed
+The Windows Cowork hosted-model lane runs one on-then-off journey using
+`test-task.ps1 -Capability routing` followed by `-RoutingDisabled`, with Sonnet 4.6
+selected through the native picker as the parent for both tasks. The picker scrolls
+offscreen model options into view before activation. Setup enables/disables routing through the installed
 `ug cowork-smart-routing` command, and tasks run through the real Desktop UI. A child
 must read a hidden file and return its value. Enabled evidence correlates each recorded
 classifier decision's assignment digest and tool-use ID with native completion receipts
 and child transcript models; parent model stays unchanged. The disabled control must
 have no routing decision or UG routing role. Artifacts retain parent/child transcripts,
 decision details, UI snapshots and configuration output. The macOS hosted-model file leg
-runs the same assertions through `macos/terminal.py --capability routing-on` and
-`routing-off`, selecting Sonnet 4.6 in the native picker. Folder selection handles the
-recent-folder menu with the existing macOS pointer driver, selecting an exact matching
-path or opening the native dialog for another folder. Native on/off verification passed
+runs the same on-then-off journey through `macos/terminal.py --capability routing-on`
+followed by `routing-off`, selecting Sonnet 4.6 in the native picker. Both platforms restart
+Desktop between phases and retain separate evidence; live same-session toggling is not covered.
+Folder selection handles the recent-folder menu with the existing macOS pointer driver,
+selecting an exact matching path or opening the native dialog for another folder.
+Native on/off verification passed
 on macOS 15.7.9 Intel with Desktop 4.23118.0 and embedded agent 2.1.317:
 [run 46544975523](https://github.com/databricks/unity-gateway/actions/runs/46544975523).
 Both modes returned exact hidden file values; enabled children matched the classifier
