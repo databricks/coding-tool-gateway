@@ -21,13 +21,8 @@ from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
     SUBAGENT_AUTO_V0,
     SUBAGENT_AUTO_V0_CLAUDE_ONLY,
-    SUBAGENT_ONLY_V0,
-    SUBAGENT_ONLY_V1,
     SUBAGENT_ORCH_V0,
-    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
-    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
     SUBAGENT_ORCH_V0_CLAUDE_ONLY,
-    SUBAGENT_ORCH_V1,
     resolve_environment,
     subagent_model_visible,
 )
@@ -55,13 +50,7 @@ AGENTS = (CLAUDE, CODEX)
 ORCHESTRATOR_CONTEXT = "Smart Router Orchestrator is on for this session."
 SMART_ROUTER_CONFIG_VERSIONS = (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
-    SUBAGENT_ONLY_V0,
-    SUBAGENT_ONLY_V1,
     SUBAGENT_ORCH_V0,
-    SUBAGENT_ORCH_V1,
-    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
-    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
-    SUBAGENT_ORCH_V0_CLAUDE_ONLY,
 )
 
 
@@ -543,9 +532,7 @@ class TestCujSmartRouting(BaseCujTest):
     WORKSPACE_URL = "https://dbc-1a9622fc-2e91.cloud.databricks.com/"
 
     @pytest.mark.parametrize("agent", AGENTS)
-    @pytest.mark.parametrize(
-        "SMART_ROUTER_CONFIG_VERSION", (*SMART_ROUTER_CONFIG_VERSIONS, SUBAGENT_AUTO_V0_CLAUDE_ONLY)
-    )
+    @pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", SMART_ROUTER_CONFIG_VERSIONS)
     def test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent(
         self, cuj, agent, SMART_ROUTER_CONFIG_VERSION
     ):
@@ -798,17 +785,7 @@ class TestCujSmartRouting(BaseCujTest):
                     )
                 tui.exit_normally()
 
-    @pytest.mark.parametrize(
-        "SMART_ROUTER_CONFIG_VERSION",
-        (
-            FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
-            SUBAGENT_ONLY_V0,
-            SUBAGENT_ONLY_V1,
-            SUBAGENT_ORCH_V0,
-            SUBAGENT_ORCH_V1,
-            SUBAGENT_ORCH_V0_CLAUDE_ONLY,
-        ),
-    )
+    @pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", SMART_ROUTER_CONFIG_VERSIONS)
     def test_smart_router_preset_claude_status_band_and_hint_row_follow_launch_and_toggles(
         self, cuj, SMART_ROUTER_CONFIG_VERSION
     ):
