@@ -599,7 +599,8 @@ jobs:
           cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"
       - name: Install the shard's agent CLI
         id: agent-cli
-        if: ${{ matrix.package != '' }}
+        # The Gemini lane installs its pinned release below, once ucode can resolve it.
+        if: ${{ matrix.package != '' && matrix.group != 'gemini' }}
         run: |
           npm install -g "$AGENT_PACKAGE"
           agent_executable="$(command -v "$AGENT_BINARY")"
@@ -620,26 +621,20 @@ jobs:
           uv lock
           uv tool install .
           uv sync
-      # The unpinned `npm install -g @google/gemini-cli` above installs the
-      # latest release, but Gemini CLI >= 0.45 rewrites forced flash model ids
-      # (MAX_GEMINI_VERSION in src/ucode/agents/gemini.py), so every
-      # TestGeminiLaunch case would skip and the lane would pass green without
-      # running a single live launch. Reinstall the newest release below the
-      # ceiling, resolved by ucode itself so the pin cannot drift from it, and
-      # fail the lane loudly when no supported version can be installed.
+      # Gemini CLI >= MAX_GEMINI_VERSION makes every launch skip, so pin below it.
       - name: Pin the Gemini CLI to the newest supported release
         if: ${{ matrix.group == 'gemini' }}
         run: |
-          ceiling="$(uv run --no-sync python -c 'from ucode.agents.gemini import MAX_GEMINI_VERSION_TEXT; print(MAX_GEMINI_VERSION_TEXT)')"
-          target="$(uv run --no-sync python -c 'from ucode.agents.gemini import latest_working_version; print(latest_working_version() or "")')"
+          ceiling="$(uv run --no-sync python -c 'from ucode.agents.gemini import MAX_GEMINI_VERSION_TEXT; print(MAX_GEMINI_VERSION_TEXT)' | tr -d '\r')"
+          target="$(uv run --no-sync python -c 'from ucode.agents.gemini import latest_working_version; print(latest_working_version() or "")' | tr -d '\r')"
           if [ -z "$target" ]; then
             echo "::error::Could not resolve a @google/gemini-cli release below the supported ceiling (<$ceiling). Refusing to run a lane that would skip every launch."
             exit 1
           fi
           npm install -g "@google/gemini-cli@$target"
-          too_new="$(uv run --no-sync python -c 'from ucode.agents.gemini import too_new_version; print(too_new_version() or "")')"
-          if [ -n "$too_new" ]; then
-            echo "::error::Installed Gemini CLI $too_new is past the supported ceiling (<$ceiling); refusing to run a lane that would skip every launch."
+          installed="$(gemini --version | tr -d '\r')"
+          if [ "$installed" != "$target" ]; then
+            echo "::error::Installed Gemini CLI '$installed' does not match pinned $target (<$ceiling); refusing to run a lane that would skip every launch."
             exit 1
           fi
           echo "Gemini CLI $target is below the supported ceiling (<$ceiling); per-model launch tests will run."
