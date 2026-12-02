@@ -9,6 +9,7 @@ from session import Session, install_header_mod
 
 from tests.native_claude.messages_api import messages_api
 from ucode.agents.claude import _enable_header_mod
+from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork_routing
 
 
@@ -74,6 +75,19 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
             json.dumps(
                 {"state_version": 3, "workspaces": {base: {cowork_routing.ENABLED_STATE_KEY: True}}}
             )
+        )
+        directory = desktop.claude_desktop_directory(home=root)
+        assert directory is not None
+        directory.mkdir(parents=True)
+        profile = desktop.render_profile(
+            model_ids=[selected, parent],
+            base_url=base + "/ai-gateway/anthropic",
+            helper_command="/runtime/python",
+            helper_args=["headers"],
+        )
+        (directory / f"{desktop.PROFILE_ID}.json").write_text(json.dumps(profile))
+        (directory / desktop.META_FILENAME).write_text(
+            json.dumps({"appliedId": desktop.PROFILE_ID})
         )
         policy = {}
         _enable_header_mod(policy, install_header_mod(tmp_path / "managed-mod"))
