@@ -457,7 +457,7 @@ window and an explicit compaction preference.
 including an unreadable settings document. The existing Claude
 skill-toggle integration journeys check the live recipe payload field (launch recipe at
 launch and after off/on, DISABLED after off) and Agent/Task delegation descriptions.
-The native mod component test also checks runtime flag capture and off/on toggling.
+The native mod component test also checks routing and orchestrator off/on toggling.
 Native request-construction checks verify the
 description switches after both native commands and CLI session toggles, including
 native toggles after resuming a saved prompt-snapshot fixture. The description includes
@@ -775,7 +775,7 @@ the early startup draft is insufficient. These offline PTY checks do not run nat
 Agent-specific smart-routing preset component checks cover shared base presets, explicit agent mappings,
 complete per-agent validation, session precedence, and preserving the preset selector
 until managed-default agent selection.
-They also cover the runtime flag for all presets and agents, the shared Auto savings
+They also cover Codex runtime activation across presets, the shared Auto savings
 preset and Codex Auto picker activation, unknown-selector no-op behavior, and
 routing/environment restoration. These checks do not
 establish live agent coverage; runtime activation, child completion, and provider-relay behavior
@@ -1473,7 +1473,7 @@ the smart-routing gate. Plain launches retain their existing version rules.
 first in PATH and a launching interpreter path containing spaces. Codex's skill uses
 `ug_smart_router`, a session-bound native tool serviced by the UG app-server interposer.
 A session without that tool runs the exact CLI toggle instead, with no added arguments.
-Disabling routing sets every registered flag, including the Codex orchestration runtime flag, to `0`.
+Disabling routing sets every registered flag to `0`.
 Launcher lifecycle checks isolate the developer machine's optional managed catalog. Existing CLI commands
 remain compatible. A denied CLI control-file read/write leaves saved controls unchanged.
 The shared CLI only validates the reason and toggles routing; neither harness's CLI
@@ -1551,12 +1551,12 @@ installed Codex discovery instruction requires both coverage and validation, and
 shared `SKILL.md` bundles. These are component checks, not live agent execution.
 
 `test_smart_routing_config.py` checks unset, disabled, enabled, and conflicting routing,
-orchestration, runtime, display, and savings flags against the supported presets for both agents. It uses the named
+orchestration, display, and savings flags against the supported presets for both agents. It uses the named
 version constants but independently hardcodes each preset's settings and asserts exact
 `resolve_environment` and `apply_config` settings, true-unset omission, unrelated-key and
 input preservation, valid-selector consumption, and environment restoration.
-Absent/unknown selectors are no-ops, and the runtime flag alone does not enable routing;
-preset cases check runtime and orchestration flags agree. CLI checks cover auth, revert, and launch dispatch.
+Absent/unknown selectors are no-ops; preset cases check that the runtime follows
+orchestration and routing. CLI checks cover auth, revert, and launch dispatch.
 These component checks do not establish live agent, hook, or gateway behavior.
 Three additional component cases compare the legacy flags with `subagent_only_v1`,
 `subagent_orch_v0`, and `first_prompt_and_subagent_no_orch_v0`, including first-prompt,

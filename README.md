@@ -843,10 +843,8 @@ subagent routing and orchestrator but, as with any preset, no first-prompt routi
 routing flags off for Codex. Every other version routes subagents only;
 `subagent_only_v1` routes the same way as its `_v0` version.
 
-All orchestration-enabled preset mappings set `ENABLE_CODEX_ORCHESTRATOR_RUNTIME=1`,
-including mappings for Claude. This UG-owned flag is not a native Codex setting and does
-not separately gate the runtime. The runtime requires an eligible `ug codex` session
-with routing and orchestration active; Smart Router off/on controls continue to gate it.
+The Codex runtime requires an eligible `ug codex` session with routing and orchestration
+active; Smart Router off/on controls continue to gate it.
 This path uses the same Codex 0.171.0 minimum as other smart-routed terminal launches.
 
 The active Codex runtime path supplies the complete bundled skill, waits for completed child evidence on eligible
@@ -858,7 +856,7 @@ a child contract; the parent's existing delegation instructions still apply. Off
 available; no live equivalence, quality, or savings claim is established.
 
 `subagent_orch_v0_claude_only` keeps Claude's `subagent_orch_v0` flags (`0`, `1`, `1`)
-and sets all routing flags to `"0"` for Codex, including the runtime flag. Codex uses its
+and sets all routing flags to `"0"` for Codex. Codex uses its
 ordinary launch and managed default model, without routing or orchestration.
 `--enable-smart-routing` and workspace smart routing keep this version, so Codex stays
 unrouted: ug warns and launches it like a plain `ug codex`, without the Smart Router skills
@@ -913,8 +911,7 @@ The version takes precedence over conflicting legacy flags. Once the agent is se
 UG expands its mapping into
 `ENABLE_SMART_ROUTING_V2`, `ENABLE_SMART_ROUTING_SUBAGENT_ONLY`,
 `ENABLE_SMART_ROUTER_ORCHESTRATOR`, `ENABLE_SMART_ROUTING_SAVINGS`,
-`ENABLE_SMART_ROUTER_AUTO_MODE`, `ENABLE_CODEX_ORCHESTRATOR_RUNTIME`, and
-`ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI` for the launched session. The display flag is `0`
+`ENABLE_SMART_ROUTER_AUTO_MODE`, and `ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI` for the launched session. The display flag is `0`
 for Claude Auto, the blind orch v0 versions (both agents for the shared one), and `1`
 for every other version/agent mapping. Without a known version,
 setting it to `0` hides Claude's routed-subagent selections, reasons, timers and cards, and

@@ -3,4 +3,4 @@
 - kind: change detector
 - PR: pending
 
-The test expected the runtime flag to remain off in the Claude orchestration preset. The preset now enables it alongside orchestration; the expected value follows the agent's orchestration setting.
+The test pinned an outdated preset value and was updated for the changed preset mapping.

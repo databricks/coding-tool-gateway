@@ -1794,9 +1794,6 @@ def test_runtime_checks_current_session_controls(monkeypatch):
     enable_runtime(monkeypatch)
     session_env.start_session()
     assert orchestrator.codex_runtime_enabled()
-    # The old runtime flag cannot gate an enabled orchestrator.
-    session_env.set_session_environment({"ENABLE_CODEX_ORCHESTRATOR_RUNTIME": "0"})
-    assert orchestrator.codex_runtime_enabled()
     session_env.set_session_environment({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"})
     assert not orchestrator.codex_runtime_enabled()
     session_env.set_session_environment({})

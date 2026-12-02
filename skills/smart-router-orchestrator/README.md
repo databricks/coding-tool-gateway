@@ -11,9 +11,7 @@ UG expands the selected version into the session's feature flags.
 routes the first prompt with orchestration on; for Claude, the workflow reaches the prompt UG
 re-sends after switching to the routed model. `first_prompt_and_subagent_orch_v0_claude_only`
 does the same for Claude and leaves Codex unrouted.
-Orchestration-enabled presets set the UG-owned `ENABLE_CODEX_ORCHESTRATOR_RUNTIME` flag;
-the flag is not a native Codex setting or a separate runtime gate. Routed Codex launches
-require version 0.171.0 or newer.
+Routed Codex launches require version 0.171.0 or newer.
 The existing `ENABLE_SMART_ROUTER_ORCHESTRATOR=1` opt-in remains supported when
 `SMART_ROUTER_CONFIG_VERSION` is unset; `subagent_only_v0` explicitly leaves orchestration off.
 Otherwise the feature is off; routing alone installs only `smart-router`.
@@ -21,8 +19,8 @@ Otherwise the feature is off; routing alone installs only `smart-router`.
 ## Codex runtime scope
 
 The runtime is active only in an eligible `ug codex` session with Smart Router
-routing and orchestration enabled. The runtime flag does not enable routing, and the
-existing Smart Router off/on controls continue to apply. The active path uses the full
+routing and orchestration enabled. The existing Smart Router off/on controls continue
+to apply. The active path uses the full
 bundled skill, waits for
 completed child evidence on eligible controller tasks instead of requesting provider-generated
 replacement work, and shares the default prompt-cache key. Its provider relay is
