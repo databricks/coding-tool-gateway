@@ -2738,7 +2738,8 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 See the [component and native coverage](../README.md#smart-routing-savings).
 Codex savings accounting and footer coverage is currently component-only, including
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
-server-request IDs, invalid startup requests, exact response usage, hosted GPT base cache-write pricing, registered hook
+server-request IDs, invalid startup requests, exact response usage, hosted GPT base
+cache-write pricing (including dotted native aliases), registered hook
 receipts, nested v2 and legacy spawns, absent child events, idle main-model switches,
 recovery after footer write failures and queue overflow, non-GPT price aliases,
 delayed controls reads, failed saves during idle refresh, cold-resume suppression and warnings

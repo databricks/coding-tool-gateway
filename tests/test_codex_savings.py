@@ -202,6 +202,32 @@ def test_native_gpt_cache_writes_use_shared_base_rates(events, model):
 
 
 @pytest.mark.parametrize(
+    "model", ["gpt-6.1-sol", "system.ai.gpt-6.1-sol", "databricks-gpt-6.1-sol"]
+)
+def test_dotted_native_gpt_child_cache_writes_preserve_savings(events, model):
+    write_price_cache(
+        events.prices,
+        {
+            MAIN: ModelPrice(
+                input=Decimal(10),
+                output=Decimal(20),
+                cache_read=Decimal(5),
+                cache_write_5m=Decimal("12.5"),
+            ),
+            "system.ai.gpt-6-1-sol": ModelPrice(
+                input=Decimal(2),
+                output=Decimal(10),
+                cache_read=Decimal("0.1"),
+                cache_write_5m=Decimal("2.5"),
+            ),
+        },
+    )
+    events.spawn(model=model)
+    events.child_turn(usage={**USAGE, "cacheWriteInputTokens": 100_000})
+    assert events.display()["savings"] == {"saved": True, "amount": "$8.58", "percent": "76%"}
+
+
+@pytest.mark.parametrize(
     "model,writes",
     [
         (MAIN, -1),
@@ -210,6 +236,7 @@ def test_native_gpt_cache_writes_use_shared_base_rates(events, model):
         (None, 1),
         ("claude-opus-5-5", 1),
         ("custom.gpt-6-astra", 1),
+        ("custom.gpt-6.1-sol", 1),
     ],
 )
 def test_invalid_or_unknown_native_cache_writes_are_not_priced(model, writes):

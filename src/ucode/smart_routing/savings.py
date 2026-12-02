@@ -108,9 +108,7 @@ def _valid_token_usage(usage: object) -> bool:
 def uses_base_cache_writes(model: str, *, native_responses: bool = False) -> bool:
     """Recognize hosted GPT Responses models, including verified Claude aliases."""
     if native_responses:
-        original = model.removeprefix("databricks-")
-        if not original.startswith("system.ai."):
-            original = f"system.ai.{original}"
+        original = f"system.ai.{model_key(model)}"
     else:
         prefix = "anthropic-aigw-"
         if not model.startswith(prefix):
