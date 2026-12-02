@@ -1,6 +1,7 @@
 """Desktop hooks on successful configure paths, not ordinary agent launches."""
 
 import json
+import sys
 from typing import Any
 from unittest.mock import Mock
 
@@ -140,8 +141,9 @@ def cowork_plugin(configuration, tmp_path, monkeypatch):
     monkeypatch.setattr(cowork, "_cowork_sessions_root_exists", lambda: True)
     monkeypatch.setattr(cowork, "discover_cowork_root", lambda: account)
     monkeypatch.setattr(cowork, "_workspace_skill_records", lambda *a: [])
-    # Native registration is external; profile and plugin generation remain real.
+    # Native registration and executable discovery are external; generation stays real.
     monkeypatch.setattr(cowork, "_install_plugin", lambda *a: None)
+    monkeypatch.setattr("ucode.databricks.ug_binary", lambda: sys.executable)
     monkeypatch.setattr(desktop_setup, "configure_claude_cowork", configure_claude_cowork)
     return config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
 

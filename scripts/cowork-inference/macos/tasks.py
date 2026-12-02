@@ -496,7 +496,7 @@ def capture_routing_activity(desktop, result):
             desktop.save(f"agent-detail-{index}-error.txt", str(exc))
 
 
-def assert_routing_display(desktop, result):
+def assert_routing_display(desktop, result, *, timeout=30):
     descriptions = {
         block["id"]: (block.get("input") or {}).get("description")
         for row in session_evidence["read_records"](Path(result["transcript"]))
@@ -504,6 +504,7 @@ def assert_routing_display(desktop, result):
         if isinstance(block, dict) and block.get("name") in {"Agent", "Task"}
     }
     required = {}
+    labels = {}
     for decision in result["routingDecisions"]:
         description = descriptions.get(decision["tool_use_id"])
         model = (decision.get("display_model") or decision["selected_model"]).removeprefix(
@@ -520,6 +521,7 @@ def assert_routing_display(desktop, result):
                 f"Native activity did not display selected model for {decision['tool_use_id']}"
             )
         label = description.rstrip(" .!?")
+        labels[decision["tool_use_id"]] = label
         required[label] = required.get(label, 0) + 1
     snapshots = [
         desktop.EVIDENCE / "response-ui.json",
@@ -527,11 +529,10 @@ def assert_routing_display(desktop, result):
         *desktop.EVIDENCE.glob("agent*-ui.json"),
     ]
     visible = {}
-    for path in snapshots:
-        if not path.exists():
-            continue
+
+    def observe(snapshot):
         counts = {}
-        for row in json.loads(path.read_text()):
+        for row in json.loads(snapshot):
             if row[0] != "AXButton":
                 continue
             label = next(
@@ -542,8 +543,25 @@ def assert_routing_display(desktop, result):
                 counts[label] = counts.get(label, 0) + 1
         for label, count in counts.items():
             visible[label] = max(visible.get(label, 0), count)
-    for tool_id, description in descriptions.items():
-        if isinstance(description, str) and description.rstrip(" .!?") in required:
-            label = description.rstrip(" .!?")
-            if visible.get(label, 0) < required[label]:
-                raise RuntimeError(f"Native activity did not display selected model for {tool_id}")
+
+    for path in snapshots:
+        if path.exists():
+            observe(path.read_text())
+    deadline = time.monotonic() + timeout
+    while True:
+        missing = next(
+            (tool for tool, label in labels.items() if visible.get(label, 0) < required[label]),
+            None,
+        )
+        if missing is None:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"Native activity did not display selected model for {missing}")
+        try:
+            snapshot = desktop.ui("snapshot", timeout=min(10, remaining))
+            desktop.save("agent-display-ui.json", snapshot)
+            observe(snapshot)
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            desktop.save("agent-display-error.txt", str(exc))
+        time.sleep(min(1, max(0, deadline - time.monotonic())))

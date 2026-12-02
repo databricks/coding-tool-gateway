@@ -1670,11 +1670,23 @@ def test_native_routing_display_matches_selected_model(tasks, tmp_path, label, v
         tasks.assert_routing_display(desktop, result)
     else:
         with pytest.raises(RuntimeError, match="child-one"):
-            tasks.assert_routing_display(desktop, result)
+            tasks.assert_routing_display(desktop, result, timeout=0)
 
 
-@pytest.mark.parametrize("cards,visible", [(0, False), (1, False), (2, True)])
-def test_routing_display_requires_a_card_for_each_child(tasks, tmp_path, cards, visible):
+@pytest.mark.parametrize(
+    "cards,late_cards,visible",
+    [
+        (0, None, False),
+        (1, None, False),
+        (2, None, True),
+        (0, 2, True),
+        (1, 2, True),
+        (0, 1, False),
+    ],
+)
+def test_routing_display_requires_a_card_for_each_child(
+    tasks, tmp_path, monkeypatch, cards, late_cards, visible
+):
     model = "system.ai.claude-haiku-5-5"
     label = "Read invoice · Team Haiku"
     transcript = tmp_path / "session.jsonl"
@@ -1702,9 +1714,31 @@ def test_routing_display_requires_a_card_for_each_child(tasks, tmp_path, cards, 
             for tool in ("child-one", "child-two")
         ],
     }
-    desktop = SimpleNamespace(EVIDENCE=tmp_path)
+    now = 0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def native_ui(*args, **kwargs):
+        if now < 1:
+            raise subprocess.TimeoutExpired("native snapshot", 1)
+        rows = snapshot if now < 2 else [["AXButton", label, "", "", "", "1", "0"]] * late_cards
+        return json.dumps(rows)
+
+    # Only macOS Accessibility and elapsed time are controlled; real card counts stay required.
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    desktop = SimpleNamespace(
+        EVIDENCE=tmp_path,
+        ui=native_ui,
+        save=lambda name, text: (tmp_path / name).write_text(text),
+    )
+    timeout = 3 if late_cards is not None else 0
     if visible:
-        tasks.assert_routing_display(desktop, result)
+        tasks.assert_routing_display(desktop, result, timeout=timeout)
+        if late_cards is not None:
+            captured = json.loads((tmp_path / "agent-display-ui.json").read_text())
+            assert sum(row[0] == "AXButton" for row in captured) == late_cards
     else:
         with pytest.raises(RuntimeError, match="child-one"):
-            tasks.assert_routing_display(desktop, result)
+            tasks.assert_routing_display(desktop, result, timeout=timeout)

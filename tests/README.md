@@ -20,6 +20,8 @@ The server-review header expectation requires task and model only, with no routi
 Native alias coverage preserves the routed ID while showing its profile label. The macOS
 oracle matches each decision to its recorded description and requires enough distinct button
 rows, rejecting one card reused for two children or model text outside a card.
+The oracle waits up to 30 seconds for native cards to render and saves fresh snapshots.
+Configure component fixtures resolve their MCP executable independently of the caller's PATH.
 The macOS probe requires each selected model in a routed activity label, accepting
 the shortened model name without `system.ai.` and requiring no reason. This is additional to
 strict child-model, hidden-file and disabled-control assertions. Native display
