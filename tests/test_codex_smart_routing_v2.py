@@ -575,7 +575,7 @@ class TestLaunchCodex:
     @pytest.mark.parametrize("first_prompt", [False, True])
     @pytest.mark.parametrize(
         "model_args",
-        [[], ["--model", "gpt-start"], ["--model=gpt-start"], ["-m", "gpt-start"]],
+        [[], ["--model", "gpt-caller"], ["--model=gpt-caller"], ["-m", "gpt-caller"]],
         ids=["default-model", "split-model", "equals-model", "short-model"],
     )
     def test_owns_app_server_interposer_and_tui_lifecycle(
@@ -652,7 +652,11 @@ class TestLaunchCodex:
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
-        assert config["responses_api_metadata"]["default_model"] == "gpt-start"
+        # The caller's model when given, else ug's injected `--model`; the caller picks a
+        # model distinct from start_model, so always reporting the fallback would fail.
+        assert config["responses_api_metadata"]["default_model"] == (
+            "gpt-caller" if model_args else "gpt-start"
+        )
         native_overrides = config["features"]["multi_agent_v2"]
         assert native_overrides["non_code_mode_only"] is False
         assert "features.multi_agent_v2.non_code_mode_only=false" in config_values

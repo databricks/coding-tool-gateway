@@ -5,18 +5,11 @@ import {
 import { mergeExtraBody } from './extra-body.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 
-// Writes the launch's smart-router recipe into `CLAUDE_CODE_EXTRA_BODY`, which Claude's security
-// default reserves to policy-tier mods and denies to the user-tier session mod. ug installs it
-// beside ug-headers as the organization's mod and lists it with it in the managed prepend tier.
-// A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
-// the flags on every turn step, so the next request carries it whatever the order of the mods.
-// Only the recipe field and, when `UG_CLAUDE_SEND_DEFAULT_MODEL` opts in, the launch model are
-// managed: every other request field is preserved, and a session ug did not route is left untouched.
-// The launch model lets the gateway compare routed spend with the model the session would have used.
-
-// The launch model is read once, at session start — even with routing off, so a later
-// `/smart-router on` still has a model — and never re-read, so a later `/model` cannot
-// change it.
+// Writes the launch's smart-router recipe into `CLAUDE_CODE_EXTRA_BODY`, which Claude's
+// security default denies to the user-tier session mod; flags are re-read every turn step,
+// so a `/smart-router` toggle reaches the next request, and every other field is preserved.
+// The launch model is read once, at session start — routing off included — and never re-read,
+// so neither a later `/model` switch nor a later `/smart-router on` changes it.
 interface LaunchModel { value?: string; read?: boolean }
 
 async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Promise<void> {
@@ -24,8 +17,7 @@ async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Prom
   launch.read = true;
   try {
     const model = await $.session.model();
-    // An Auto session reports UG's picker alias, whose real target — the session's main model —
-    // is held by the routing mod, not by anything this mod can read, so the field is skipped.
+    // An Auto alias's real target is the routing mod's held main model, not readable here.
     if (typeof model === 'string' && model && !isAutoModel(model)) launch.value = model;
   } catch {
     // A session that cannot report its model still starts; the field is just skipped.
@@ -75,12 +67,12 @@ async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
     recipe = DISABLED_RECIPE;
   }
   const fields: Record<string, unknown> = {[RECIPE_FIELD]: recipe};
-  if (envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'))) {
-    // A nested launch inherits the parent's body; with no model of its own to report (an
-    // Auto session, an empty report), the parent's stale field must not stand in for it.
-    // An undefined value is dropped by the JSON merge below.
-    fields[DEFAULT_MODEL_FIELD] = launch.value;
-  }
+  // Only a gated launch sends the field: a nested one drops the gated parent's value (which
+  // older gateways reject outright) instead of forwarding it, and the JSON merge below
+  // omits the undefined entry. An ungated, unrouted body never reaches here.
+  fields[DEFAULT_MODEL_FIELD] = envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'))
+    ? launch.value
+    : undefined;
   let merged: string;
   try {
     merged = mergeExtraBody(current, fields);

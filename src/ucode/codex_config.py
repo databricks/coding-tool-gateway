@@ -168,16 +168,16 @@ def _toml_value(value: object) -> str:
 
 
 def config_entry_value(text: str) -> str | None:
-    """Decode a ``--config`` entry's value as Codex does: TOML, keeping the raw string —
-    trimmed — when that fails (a bare string or trailing comment is not valid TOML, so it
-    stays whole).
+    """Decode a ``--config`` entry's value as Codex does: TOML, or — when that fails (a bare
+    string, a trailing comment, or unbalanced quotes are not valid TOML) — the raw string
+    trimmed of whitespace and surrounding quotes.
 
     None marks a value that decodes to something other than a string, which cannot name a model.
     """
     try:
         value = tomllib.loads(f"value = {text}")["value"]
     except tomllib.TOMLDecodeError:
-        return text.strip()
+        return text.strip().strip("\"'")
     return value if isinstance(value, str) else None
 
 

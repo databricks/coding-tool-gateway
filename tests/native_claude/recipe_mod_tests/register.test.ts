@@ -57,6 +57,8 @@ test('invalid and non-object bodies are left alone', async ($, on) => {
 
 test('the default recipe preserves caller fields', async ($, on) => {
   const env = setup(on, { ...routed, CLAUDE_CODE_EXTRA_BODY: body });
+  // A model is known, but the gate is off, so the body gains no default_model.
+  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
 });
@@ -132,13 +134,6 @@ test('a model report that is empty at session start is not captured later', asyn
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
 });
 
-test("static Auto's picker alias is not sent as the launch model", async ($, on) => {
-  const env = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
-  on('session.model', () => ({ value: 'ug-auto-0123456789ab-claude-opus-5-5' }));
-  await $.session.start(start);
-  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
-});
-
 test('a gated session with no model drops an inherited default_model', async ($, on) => {
   // A nested launch inherits the parent's gated body; this Auto session reports only the
   // picker alias, so the parent's model must not stand in for its own.
@@ -147,6 +142,17 @@ test('a gated session with no model drops an inherited default_model', async ($,
     CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
   });
   on('session.model', () => ({ value: 'ug-auto-0123456789ab-claude-opus-5-5' }));
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+});
+
+test('an ungated launch drops an inherited default_model', async ($, on) => {
+  // Without the opt-in the field is never ours to forward: older gateways reject it outright.
+  const env = setup(on, {
+    ...routed,
+    CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
+  });
+  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
 });

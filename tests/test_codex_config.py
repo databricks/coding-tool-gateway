@@ -191,7 +191,8 @@ class TestStripHookTrustState:
 
 class TestConfigEntryValue:
     # A `--config` value decodes as TOML, keeping the raw string when that fails: codex-cli
-    # 0.172.0 keeps a bare string and a trailing comment whole, and trims the raw fallback.
+    # 0.172.0 keeps a bare string and a trailing comment whole, and trims the raw fallback's
+    # whitespace and surrounding quotes.
     @pytest.mark.parametrize(
         ("text", "expected"),
         [
@@ -202,6 +203,10 @@ class TestConfigEntryValue:
             ("bare # trailing", "bare # trailing"),
             (" spaced", "spaced"),
             ("spaced ", "spaced"),
+            ('"gpt-5', "gpt-5"),
+            ("'gpt-5", "gpt-5"),
+            ('""gpt-5""', "gpt-5"),
+            ('g"p', 'g"p'),
             ("", ""),
         ],
     )
