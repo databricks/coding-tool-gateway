@@ -18,7 +18,9 @@ component test; live Desktop traffic recording and downstream usage remain separ
 Cowork logs have local reader and native command coverage for overview/detail, session
 isolation, history after off and rejected arguments. Native process checks require zero
 model turns for logs. The macOS session journey also requires visible list/detail output after each toggle,
-with zero model turns. Live Desktop verification of these additions is pending.
+with zero model turns. This journey passed on Intel macOS / Desktop 7.37095.0 in
+[run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577),
+including visible logs while off and after re-enabling routing.
 
 Cowork session controls have component coverage for on/off/on, session isolation and
 immutable attribution per main turn and child, including resume. A small-capacity cache

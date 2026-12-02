@@ -16,7 +16,10 @@ HTTP 200 response and decision identity; its upstream is controlled, not a live 
 Cowork logs reuse Codex's local table/detail renderer with native command output.
 Component checks cover history after off, session isolation, decision prefixes, and
 invalid arguments. A native-process check verifies logs require no inference between
-toggle phases. These checks do not establish live Desktop rendering of logs.
+toggle phases. Live list/detail rendering passed while routing was off and after
+re-enabling it on Intel macOS / Desktop 7.37095.0 in
+[run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577),
+with no inference for either logs command.
 
 Cowork session controls have on/off/on component journeys checking routing decisions,
 prompt/compaction context, workspace/session isolation and no authentication for off.
