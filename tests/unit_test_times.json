@@ -158,8 +158,8 @@
     24
    ],
    "tests/test_codex_smart_routing_v2.py": [
-    0.01,
-    90
+    50.39,
+    135
    ],
    "tests/test_comment_command_authorization.py": [
     0.01,
@@ -571,6 +571,22 @@
    ]
   },
   "slow": {
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[default-model-False-nt-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[default-model-False-posix-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[default-model-True-nt-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[default-model-True-posix-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[equals-model-False-nt-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[equals-model-False-posix-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[equals-model-True-nt-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[equals-model-True-posix-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[short-model-False-nt-omnigent]": 3.03,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[short-model-False-posix-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[short-model-True-nt-omnigent]": 3.03,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[short-model-True-posix-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[split-model-False-nt-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[split-model-False-posix-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[split-model-True-nt-omnigent]": 3.01,
+   "tests/test_codex_smart_routing_v2.py::TestLaunchCodex::test_owns_app_server_interposer_and_tui_lifecycle[split-model-True-posix-omnigent]": 3.01,
    "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[completed]": 3.24,
    "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[completed_empty_history]": 3.23,
    "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[completed_latest]": 3.22,
