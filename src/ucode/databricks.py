@@ -5013,7 +5013,7 @@ def build_tool_base_url(tool: str, workspace: str) -> str:
     if tool == "pi":
         raise RuntimeError("Pi has multiple base URLs — use build_pi_base_urls() instead.")
     if tool == "omp":
-        raise RuntimeError("Oh My Pi has multiple base URLs — use build_pi_base_urls() instead.")
+        raise RuntimeError("Oh My Pi has multiple base URLs — use build_omp_base_urls() instead.")
     raise RuntimeError(f"Unsupported tool '{tool}'.")
 
 
@@ -5112,6 +5112,13 @@ def build_pi_base_urls(workspace: str) -> dict[str, str]:
     }
 
 
+def build_omp_base_urls(workspace: str) -> dict[str, str]:
+    return {
+        **build_pi_base_urls(workspace),
+        "oss": f"{workspace}/ai-gateway/mlflow/v1",
+    }
+
+
 def build_copilot_base_url(workspace: str) -> str:
     # Copilot appends `/responses` or `/chat/completions`; both use this gateway base.
     return f"{workspace}/ai-gateway/mlflow/v1"
@@ -5125,7 +5132,7 @@ def build_shared_base_urls(workspace: str) -> dict[str, str | dict[str, str]]:
         "opencode": build_opencode_base_urls(workspace),
         "copilot": build_copilot_base_url(workspace),
         "pi": build_pi_base_urls(workspace),
-        "omp": build_pi_base_urls(workspace),
+        "omp": build_omp_base_urls(workspace),
         "antigravity": build_tool_base_url("antigravity", workspace),
     }
     return urls

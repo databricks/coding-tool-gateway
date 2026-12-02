@@ -10,7 +10,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import yaml
@@ -29,9 +29,10 @@ from ucode.databricks import (
     ModelMetadata,
     _network_error_reason,
     build_auth_token_argv,
-    build_pi_base_urls,
+    build_omp_base_urls,
     fetch_model_metadata,
     get_databricks_token,
+    model_token_limits,
 )
 from ucode.launcher import exec_or_spawn
 from ucode.os_compatibility import subprocess_cross_os, system_cross_os
@@ -72,12 +73,13 @@ PROVIDER_NAMES = (
     "databricks-claude",
     "databricks-openai",
     "databricks-gemini",
+    "databricks-oss",
 )
 
 PROVIDER_KEYS: list[list[str]] = [["providers", name] for name in PROVIDER_NAMES]
 
 # Legacy provider names kept out of models.yml so stale routes never linger.
-LEGACY_PROVIDER_NAMES = ("databricks-anthropic", "databricks-codex", "databricks-oss")
+LEGACY_PROVIDER_NAMES = ("databricks-anthropic", "databricks-codex")
 
 
 def resolve_binary() -> str | None:
@@ -181,6 +183,7 @@ def _resolve_model_selector(
     claude_models: dict[str, str],
     codex_models: list[str],
     gemini_models: list[str],
+    oss_models: Sequence[str] = (),
 ) -> str:
     """Return an Oh My Pi model selector in ``<provider>/<model>`` form when possible."""
     if model.startswith(tuple(f"{name}/" for name in PROVIDER_NAMES)) or "/" in model:
@@ -192,6 +195,8 @@ def _resolve_model_selector(
         return f"databricks-openai/{base}{sep}{suffix}"
     if base in gemini_models:
         return f"databricks-gemini/{base}{sep}{suffix}"
+    if base in oss_models:
+        return f"databricks-oss/{base}{sep}{suffix}"
     return model
 
 
@@ -204,10 +209,13 @@ def resolve_explicit_model(model: str, state: dict) -> str:
     claude_models = state.get("claude_models") or {}
     codex_models = state.get("codex_models") or []
     gemini_models = state.get("gemini_models") or []
+    oss_models = state.get("oss_models") or []
 
     if "/" not in selector:
         base, sep, suffix = selector.partition(":")
-        resolved = _resolve_model_selector(base, claude_models, codex_models, gemini_models)
+        resolved = _resolve_model_selector(
+            base, claude_models, codex_models, gemini_models, oss_models
+        )
         if resolved != base:
             return f"{resolved}{sep}{suffix}"
         raise RuntimeError(
@@ -226,6 +234,7 @@ def resolve_explicit_model(model: str, state: dict) -> str:
         (provider == "databricks-claude" and base_id in claude_models.values())
         or (provider == "databricks-openai" and base_id in codex_models)
         or (provider == "databricks-gemini" and base_id in gemini_models)
+        or (provider == "databricks-oss" and base_id in oss_models)
     )
     if bucket_match:
         return selector
@@ -237,9 +246,24 @@ def resolve_explicit_model(model: str, state: dict) -> str:
 def _render_model_entry(
     model_id: str,
     model_metadata: Mapping[str, ModelMetadata] | None,
+    *,
+    apply_token_limits: bool = False,
 ) -> dict[str, object]:
     meta = model_metadata.get(model_id) if model_metadata else None
-    return {"id": model_id, **copy.deepcopy(dict(meta))} if meta else {"id": model_id}
+    entry: dict[str, object] = (
+        {"id": model_id, **copy.deepcopy(dict(meta))} if meta else {"id": model_id}
+    )
+    if apply_token_limits:
+        limits = model_token_limits(model_id)
+        if limits is not None:
+            entry.setdefault("contextWindow", limits["context"])
+            existing_max = entry.get("maxTokens")
+            entry["maxTokens"] = (
+                min(existing_max, limits["output"])
+                if isinstance(existing_max, int)
+                else limits["output"]
+            )
+    return entry
 
 
 def render_overlay(
@@ -248,6 +272,7 @@ def render_overlay(
     claude_models: dict[str, str],
     codex_models: list[str],
     gemini_models: list[str],
+    oss_models: Sequence[str] = (),
     *,
     model_metadata: Mapping[str, ModelMetadata] | None = None,
 ) -> tuple[dict, list[list[str]]]:
@@ -301,6 +326,25 @@ def render_overlay(
             "models": [_render_model_entry(m, model_metadata) for m in gemini_models],
         }
         keys.append(["providers", "databricks-gemini"])
+    if oss_models and omp_base_urls.get("oss"):
+        providers["databricks-oss"] = {
+            "baseUrl": omp_base_urls["oss"],
+            "api": "openai-completions",
+            "apiKey": api_key,
+            "authHeader": True,
+            "disableStrictTools": True,
+            "compat": {
+                "supportsStore": False,
+                "supportsStrictMode": False,
+                "supportsDeveloperRole": False,
+                "maxTokensField": "max_tokens",
+            },
+            "headers": dict(ua_headers),
+            "models": [
+                _render_model_entry(m, model_metadata, apply_token_limits=True) for m in oss_models
+            ],
+        }
+        keys.append(["providers", "databricks-oss"])
 
     overlay: dict = {"providers": providers} if providers else {}
     return overlay, keys
@@ -363,15 +407,21 @@ def write_tool_config(
     backup_existing_file(OMP_MODELS_PATH, OMP_MODELS_BACKUP_PATH)
     if token is None:
         token = get_databricks_token(state["workspace"], state.get("profile"))
-    omp_base_urls = state.get("base_urls", {}).get("omp") or build_pi_base_urls(state["workspace"])
+    omp_base_urls = {
+        **build_omp_base_urls(state["workspace"]),
+        **(state.get("base_urls", {}).get("omp") or {}),
+    }
     claude_models = state.get("claude_models") or {}
     codex_models = state.get("codex_models") or []
     gemini_models = state.get("gemini_models") or []
+    oss_models = state.get("oss_models") or []
 
     model_metadata = state.get("omp_model_metadata") or {}
     if (refresh_metadata or not model_metadata) and (
         fetched := fetch_model_metadata(
-            state["workspace"], token, [*claude_models.values(), *codex_models, *gemini_models]
+            state["workspace"],
+            token,
+            [*claude_models.values(), *codex_models, *gemini_models, *oss_models],
         )
     ):
         model_metadata = state["omp_model_metadata"] = fetched
@@ -381,6 +431,7 @@ def write_tool_config(
         claude_models,
         codex_models,
         gemini_models,
+        oss_models,
         model_metadata=model_metadata or None,
     )
     existing = _read_yaml_for_merge(OMP_MODELS_PATH)
@@ -398,7 +449,9 @@ def write_tool_config(
         merged = deep_merge_dict(existing, overlay)
         write_yaml_file(OMP_MODELS_PATH, merged)
 
-    model_selector = _resolve_model_selector(model, claude_models, codex_models, gemini_models)
+    model_selector = _resolve_model_selector(
+        model, claude_models, codex_models, gemini_models, oss_models
+    )
     _write_default_model(model_selector, preserve_existing=preserve_existing_default)
     state = mark_tool_managed(state, "omp", managed_keys)
     save_state(state)
@@ -406,7 +459,7 @@ def write_tool_config(
 
 
 def default_model(state: dict) -> str | None:
-    """Prefer Claude opus → sonnet → haiku; fall back to codex, gemini."""
+    """Prefer Claude opus → sonnet → haiku; fall back to codex, gemini, oss."""
     claude_models = state.get("claude_models") or {}
     for family in ("opus", "sonnet", "haiku"):
         if claude_models.get(family):
@@ -415,7 +468,12 @@ def default_model(state: dict) -> str | None:
     if codex_models:
         return codex_models[0]
     gemini_models = state.get("gemini_models") or []
-    return gemini_models[0] if gemini_models else next(iter(claude_models.values()), None)
+    if gemini_models:
+        return gemini_models[0]
+    if claude_models:
+        return next(iter(claude_models.values()))
+    oss_models = state.get("oss_models") or []
+    return oss_models[0] if oss_models else None
 
 
 def _configure_launch(state: dict) -> str:

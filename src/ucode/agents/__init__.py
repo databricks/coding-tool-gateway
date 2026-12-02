@@ -722,11 +722,18 @@ def check_gateway_endpoint(state: dict, tool: str) -> bool:
         return bool(antigravity.model_catalog(state))
     if tool == "copilot":
         return bool(copilot.copilot_catalog(state))
-    if tool in ("pi", "omp"):
+    if tool == "pi":
         return (
             bool(state.get("claude_models"))
             or bool(state.get("codex_models"))
             or bool(state.get("gemini_models"))
+        )
+    if tool == "omp":
+        return (
+            bool(state.get("claude_models"))
+            or bool(state.get("codex_models"))
+            or bool(state.get("gemini_models"))
+            or bool(state.get("oss_models"))
         )
     return False
 
@@ -739,7 +746,7 @@ _TOOL_DISCOVERY_SOURCES: dict[str, tuple[str, ...]] = {
     "gemini": ("gemini",),
     "copilot": ("copilot",),
     "pi": ("claude", "codex", "gemini"),
-    "omp": ("claude", "codex", "gemini"),
+    "omp": ("claude", "codex", "gemini", "oss"),
     "antigravity": ("gemini",),
 }
 

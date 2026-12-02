@@ -321,7 +321,7 @@ class TestBuildSharedBaseUrls:
         assert "gemini" in urls
         assert "opencode" in urls
         assert "omp" in urls
-        assert urls["omp"] == urls["pi"]
+        assert urls["omp"] == {**urls["pi"], "oss": f"{WS}/ai-gateway/mlflow/v1"}
 
     def test_opencode_is_dict(self):
         urls = build_shared_base_urls(WS)

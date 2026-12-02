@@ -28,6 +28,7 @@ def _base_urls() -> dict[str, str]:
         "claude": f"{WS}/ai-gateway/anthropic",
         "openai": f"{WS}/ai-gateway/codex/v1",
         "gemini": f"{WS}/ai-gateway/gemini/v1beta",
+        "oss": f"{WS}/ai-gateway/mlflow/v1",
     }
 
 
@@ -36,6 +37,7 @@ def _empty() -> dict:
         "claude_models": {},
         "codex_models": [],
         "gemini_models": [],
+        "oss_models": [],
     }
 
 
@@ -47,6 +49,7 @@ def _overlay(token: str = "tok", *, model_metadata=None, **kwargs):
         bundle["claude_models"],
         bundle["codex_models"],
         bundle["gemini_models"],
+        bundle["oss_models"],
         model_metadata=model_metadata,
     )
 
@@ -74,6 +77,7 @@ class TestRenderOverlay:
             claude_models={"sonnet": "claude-sonnet"},
             codex_models=["gpt-5"],
             gemini_models=["gemini-2"],
+            oss_models=["system.ai.glm-5-3-flash"],
         )
         assert "model" not in overlay
 
@@ -120,6 +124,7 @@ class TestRenderOverlay:
             claude_models={"sonnet": "claude-sonnet"},
             codex_models=["gpt-5"],
             gemini_models=["gemini-2"],
+            oss_models=["system.ai.glm-5-3-flash"],
         )
         expected_ua = f"ucode/0.1.0 omp/19.4.0 {client_platform()}"
         for name in omp.PROVIDER_NAMES:
@@ -384,6 +389,7 @@ class TestWriteToolConfig:
         models_doc = yaml.safe_load(omp.OMP_MODELS_PATH.read_text(encoding="utf-8"))
         providers = models_doc["providers"]
         assert "old" not in providers["databricks-claude"]
+        assert "databricks-oss" not in providers
         for legacy in omp.LEGACY_PROVIDER_NAMES:
             assert legacy not in providers
         assert providers["user-custom"] == {"baseUrl": "https://user.example"}
@@ -927,3 +933,82 @@ class TestOmpValidateCmdAndMcp:
         assert removed == {"dbsql"}
         assert omp.remove_mcp_server_config("second") is True
         assert omp.remove_mcp_server_config("second") is False
+
+
+class TestOmpOssModels:
+    def test_render_overlay_includes_oss_provider_and_clamps_glm_limits(self):
+        overlay, keys = omp.render_overlay(
+            "!ug auth-token",
+            {
+                "claude": f"{WS}/ai-gateway/anthropic",
+                "openai": f"{WS}/ai-gateway/codex/v1",
+                "gemini": f"{WS}/ai-gateway/gemini/v1beta",
+                "oss": f"{WS}/ai-gateway/mlflow/v1",
+            },
+            {},
+            [],
+            [],
+            ["system.ai.glm-5-3-flash", "system.ai.kimi-k3"],
+            model_metadata={
+                "system.ai.glm-5-3-flash": {"contextWindow": 200_000, "maxTokens": 128_000},
+                "system.ai.kimi-k3": {"contextWindow": 256_000, "maxTokens": 32_768},
+            },
+        )
+        assert ["providers", "databricks-oss"] in keys
+        oss = overlay["providers"]["databricks-oss"]
+        assert oss["baseUrl"] == f"{WS}/ai-gateway/mlflow/v1"
+        assert oss["api"] == "openai-completions"
+        assert oss["disableStrictTools"] is True
+        assert oss["compat"] == {
+            "supportsStore": False,
+            "supportsStrictMode": False,
+            "supportsDeveloperRole": False,
+            "maxTokensField": "max_tokens",
+        }
+        assert oss["models"] == [
+            {"id": "system.ai.glm-5-3-flash", "contextWindow": 200_000, "maxTokens": 25_000},
+            {"id": "system.ai.kimi-k3", "contextWindow": 256_000, "maxTokens": 32_768},
+        ]
+
+    def test_oss_selector_and_default_fallback(self):
+        state = {
+            "workspace": WS,
+            "claude_models": {},
+            "codex_models": [],
+            "gemini_models": [],
+            "oss_models": ["system.ai.deepseek-v4", "system.ai.glm-5-3-flash"],
+        }
+        assert omp.default_model(state) == "system.ai.deepseek-v4"
+        assert (
+            omp.resolve_explicit_model("system.ai.glm-5-3-flash:high", state)
+            == "databricks-oss/system.ai.glm-5-3-flash:high"
+        )
+        assert (
+            omp.resolve_explicit_model("databricks-oss/system.ai.deepseek-v4", state)
+            == "databricks-oss/system.ai.deepseek-v4"
+        )
+        with pytest.raises(RuntimeError, match="not configured for managed provider"):
+            omp.resolve_explicit_model("databricks-oss/unknown-model", state)
+
+    def test_write_tool_config_backfills_oss_base_url_for_legacy_state(self):
+        state = {
+            "workspace": WS,
+            "claude_models": {},
+            "codex_models": [],
+            "gemini_models": [],
+            "oss_models": ["system.ai.glm-5-3-flash"],
+            "base_urls": {
+                "omp": {
+                    "claude": f"{WS}/ai-gateway/anthropic",
+                    "openai": f"{WS}/ai-gateway/codex/v1",
+                    "gemini": f"{WS}/ai-gateway/gemini/v1beta",
+                }
+            },
+        }
+        with patch("ucode.agents.omp.save_state"):
+            omp.write_tool_config(state, "system.ai.glm-5-3-flash", token="tok")
+
+        models_doc = yaml.safe_load(omp.OMP_MODELS_PATH.read_text(encoding="utf-8"))
+        assert models_doc["providers"]["databricks-oss"]["baseUrl"] == f"{WS}/ai-gateway/mlflow/v1"
+        config_doc = yaml.safe_load(omp.OMP_CONFIG_PATH.read_text(encoding="utf-8"))
+        assert config_doc["modelRoles"]["default"] == "databricks-oss/system.ai.glm-5-3-flash"

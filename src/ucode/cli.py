@@ -293,7 +293,7 @@ _DISCOVERY_CONSUMERS: dict[str, tuple[str, ...]] = {
     "claude": ("claude", "opencode", "kilo", "copilot", "pi", "omp"),
     "codex": ("codex", "copilot", "pi", "omp"),
     "gemini": ("gemini", "opencode", "kilo", "pi", "antigravity", "omp"),
-    "oss": ("opencode", "kilo"),
+    "oss": ("opencode", "kilo", "omp"),
 }
 
 
@@ -824,7 +824,9 @@ def configure_shared_state(
     )
     # Codex smart routing can select OSS models such as GLM, so a Codex-only
     # configure must persist that discovered family too.
-    want_oss = fetch_all or "opencode" in tools or "kilo" in tools or "codex" in tools
+    want_oss = (
+        fetch_all or "opencode" in tools or "kilo" in tools or "codex" in tools or "omp" in tools
+    )
     want_copilot = fetch_all or "copilot" in tools
 
     claude_reason: str | None = None
@@ -1821,11 +1823,18 @@ def _status_models(tool: str, state: dict) -> list[str]:
         models = _model_values(state.get("opencode_models"))
     elif tool == "antigravity":
         models = list(antigravity_agent.model_catalog(state).values())
-    elif tool in ("pi", "omp"):
-        models = _model_values(state.get(f"{tool}_models")) or (
+    elif tool == "pi":
+        models = _model_values(state.get("pi_models")) or (
             _model_values(state.get("claude_models"))
             + _model_values(state.get("codex_models"))
             + _model_values(state.get("gemini_models"))
+        )
+    elif tool == "omp":
+        models = _model_values(state.get("omp_models")) or (
+            _model_values(state.get("claude_models"))
+            + _model_values(state.get("codex_models"))
+            + _model_values(state.get("gemini_models"))
+            + _model_values(state.get("oss_models"))
         )
     else:
         models = []
