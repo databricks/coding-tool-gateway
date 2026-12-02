@@ -104,8 +104,20 @@ try {
     New-Item -ItemType Directory -Path $proxyDir -Force | Out-Null
     try {
         foreach ($name in @('backend.log', 'transport.log', 'transport.log.1', 'unrelated.log')) {
-            Set-Content -LiteralPath (Join-Path $proxyDir $name) -Value $name
+            Set-Content -LiteralPath (Join-Path $proxyDir $name) -Value "$name known-fixture-token"
         }
+        $outputRoot = Join-Path $proxyRoot 'evidence'
+        $proxyFiles = @(Get-CoworkProxyLogs -Root $proxyRoot)
+        Save-CoworkDiagnosticLogs -Logs $proxyFiles -HomePath $proxyRoot -OutputDirectory $outputRoot
+        $savedFiles = @(Get-ChildItem -LiteralPath $outputRoot -File)
+        if ($savedFiles.Count -ne 3 -or @($savedFiles | Where-Object { $_.Name.StartsWith('.') }).Count -ne 0) {
+            throw 'Proxy evidence must be visible to artifact uploads'
+        }
+        $proxyText = Get-Content -LiteralPath $savedFiles[0].FullName -Raw
+        if ($proxyText -notmatch 'log' -or $proxyText -notmatch '\[REDACTED\]' -or $proxyText -match 'known-fixture-token') {
+            throw 'Proxy evidence must include redacted log content'
+        }
+        Remove-Item -LiteralPath $outputRoot -Recurse -Force
         $names = @((Get-CoworkProxyLogs -Root $proxyRoot | ForEach-Object Name) | Sort-Object)
         if (($names -join ',') -cne 'backend.log,transport.log,transport.log.1') {
             throw 'Proxy evidence must retain backend, current transport and one rotated log only'

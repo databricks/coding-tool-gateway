@@ -117,7 +117,10 @@ jobs:
                               if not retry_after.isdecimal() and reset.isdecimal()
                               else f"retry after {int(reset_at)}"
                           )
-                          last_api_error = f"HTTP {error.code}, {reset_detail} UTC epoch seconds"
+                          limit = ("anonymous GitHub API limit (60 requests/hour per IP), "
+                                   if not token and error_headers.get("X-RateLimit-Remaining") == "0"
+                                   else "")
+                          last_api_error = f"HTTP {error.code}, {limit}{reset_detail} UTC epoch seconds"
                           print("GitHub API rate limited; the Security Scan remains pending.", flush=True)
                           return None, reset_at
                       sys.exit(f"::error::GitHub API returned HTTP {error.code}; tests remain blocked. "
@@ -177,6 +180,7 @@ jobs:
                       and run["display_title"] == f"Security Scan for CI run {request['id']}"
                       and run["created_at"] >= request["created_at"]]
               latest = max(runs, key=lambda run: run["id"], default=None)
+              print(f"Scan poll: {latest['status'] if latest else 'not found'}", flush=True)
               if latest and latest["status"] == "completed":
                   conclusion = latest["conclusion"]
                   print(f"Security Scan: {conclusion}. {latest['html_url']}")

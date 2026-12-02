@@ -56,9 +56,9 @@ def configure_claude_desktop(state: dict, *, parent_schema: str | None = None) -
         return
     try:
         if machine_wide_only():
-            if sys.platform != "darwin":
+            if sys.platform not in ("darwin", "win32"):
                 print_note(
-                    "Skipped Claude Desktop: --global MDM provisioning currently supports macOS only."
+                    "Skipped Claude Desktop: --global MDM provisioning supports macOS and Windows."
                 )
                 return
             from ucode.agents.desktop import mdm
@@ -70,7 +70,7 @@ def configure_claude_desktop(state: dict, *, parent_schema: str | None = None) -
             mdm.configure(state["workspace"], state.get("profile"))
             if not is_dry_run():
                 print_success(
-                    "Claude Desktop MDM deployment configured. Users authenticate when they open Desktop."
+                    "Claude Desktop MDM deployment configured. Restart Desktop and open new sessions; users authenticate with their own credentials."
                 )
             return
         if is_dry_run():
@@ -297,7 +297,7 @@ def resolve_gateway_profile(
 
 
 def revert_claude_desktop_mdm() -> str:
-    if sys.platform != "darwin":
+    if sys.platform not in ("darwin", "win32"):
         return "unchanged"
     from ucode.agents.desktop import mdm
 

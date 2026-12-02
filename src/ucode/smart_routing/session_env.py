@@ -8,8 +8,10 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ from ucode.constants import (
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
+from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.smart_routing.config import resolve_environment
 
 AUTO_MODEL = "ug-auto-codex"
@@ -29,10 +32,29 @@ CONTROLS_READ_RETRY_SECONDS = 0.1
 _ALLOWED_KEYS = frozenset(SMART_ROUTING_ENV_KEYS)
 
 
-def start_session(env: MutableMapping[str, str] | None = None) -> Path:
+class SessionFileWrites:
+    """Stop background publication before cleanup, without waiting for network work."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._closed = False
+
+    @contextmanager
+    def publish(self) -> Iterator[bool]:
+        with self._lock:
+            yield not self._closed
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+
+
+def start_session(
+    env: MutableMapping[str, str] | None = None, *, directory: Path | None = None
+) -> Path:
     """Create an empty override file and expose it to the launched harness."""
     target = os.environ if env is None else env
-    path = Path(tempfile.mkdtemp(prefix="ug-session-env-")) / "env.json"
+    path = (directory or Path(tempfile.mkdtemp(prefix="ug-session-env-"))) / "env.json"
     atomic_write_json(path, {})
     target[SESSION_ENV_VAR] = str(path)
     # Preserve the virtualenv executable: resolving its symlink can select system Python.
@@ -64,7 +86,8 @@ def _validate(values: object) -> dict[str, str]:
 
 
 def _read(path: Path) -> dict[str, str]:
-    return _validate(json.loads(path.read_text(encoding="utf-8")))
+    with open_text_read_shared(path) as handle:
+        return _validate(json.load(handle))
 
 
 def _read_with_retry(path: Path) -> dict[str, str]:
@@ -97,7 +120,8 @@ def validation_dismissed_path(session_controls: Path) -> Path:
 
 def read_validation_result(session_controls: Path) -> dict[str, Any] | None:
     try:
-        result = json.loads(validation_result_path(session_controls).read_text(encoding="utf-8"))
+        with open_text_read_shared(validation_result_path(session_controls)) as handle:
+            result = json.load(handle)
     except (OSError, UnicodeError, ValueError):
         return None
     return result if isinstance(result, dict) else None
@@ -168,7 +192,7 @@ def set_session_environment(
     if current == requested:
         return False
     try:
-        atomic_write_json(path, requested)
+        atomic_write_json(path, requested, create_parent=False)
     except (OSError, RuntimeError) as exc:
         # The atomic writer wraps mkdir and replacement failures, but not mkstemp failures.
         cause = exc.__cause__ if isinstance(exc, RuntimeError) else exc
