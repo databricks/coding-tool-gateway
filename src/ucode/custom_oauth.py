@@ -137,6 +137,14 @@ def _custom_cli_profile(workspace: str, client_id: str) -> str:
     return f"ug-oauth-{urlparse(workspace).hostname}-{client_id}"
 
 
+def custom_oauth_cli_profile(workspace: str, config: CustomOAuthConfig) -> str:
+    """The Databricks CLI profile that carries this custom client's tokens.
+
+    The one profile resolution for the launch path and for helpers that must not
+    drift from it (the launch cache's detached refresher)."""
+    return config.get("profile") or _custom_cli_profile(workspace, config["client_id"])
+
+
 def ensure_custom_oauth_cli_token(
     workspace: str,
     config: CustomOAuthConfig,
@@ -149,7 +157,7 @@ def ensure_custom_oauth_cli_token(
     """
     ensure_databricks_cli_version(CUSTOM_OAUTH_CLI_MIN_VERSION)
     workspace = normalize_workspace_url(workspace)
-    profile = config.get("profile") or _custom_cli_profile(workspace, config["client_id"])
+    profile = custom_oauth_cli_profile(workspace, config)
     config["profile"] = profile
     if external_bearer_configured():
         save_databricks_cli_oauth_profile(
@@ -181,6 +189,11 @@ def ensure_custom_oauth_cli_token(
             run(login_args, timeout=CUSTOM_OAUTH_TIMEOUT_MS // 1000)
     finally:
         clear_databricks_token_cache()
+        # This login runs beside run_databricks_login's contract: a login always
+        # clears the launch cache, even when the profile file's bytes never change.
+        from ucode.launch_cache import clear_cache
+
+        clear_cache()
     return get_databricks_token(workspace, profile)
 
 

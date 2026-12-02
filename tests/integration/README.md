@@ -1,5 +1,8 @@
 # Integration tests
 
+The launch-cache checks described in the [component coverage guide](../README.md) use local
+files and controlled boundaries; they add no live gateway or native-agent coverage.
+
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,
 provider/static catalogs, subscription credentials, and proxy cleanup/fallback.

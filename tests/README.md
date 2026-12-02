@@ -1,5 +1,10 @@
 # Test suites and user journeys
 
+Launch-cache component tests retain real-file identity, expiry, generation and lock checks,
+a cold/warm journey with stubbed boundaries, and minimal auth/workspace checks.
+Transport checks cover real TCP reuse/errors and selected auth, redirect and proxy boundaries.
+Speculative orchestration, cache metrics and detailed refresher permutations are not covered.
+
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks
 verify subscription credential precedence, user-scope exclusion, MCP forwarding,

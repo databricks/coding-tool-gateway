@@ -1817,6 +1817,9 @@ def run_databricks_login(
     finally:
         # Even a failed login may have replaced the profile's tokens.
         clear_databricks_token_cache()
+        from ucode.launch_cache import clear_cache
+
+        clear_cache()
     print_success("Databricks authentication complete")
 
 
@@ -2808,6 +2811,12 @@ def _get_model_services_page(
 # persisted: a long-lived process is not a thing here, and a new model appearing mid-command is not
 # worth a second walk. Failures are never cached, so a transient error still retries.
 _MODEL_SERVICES_CACHE: dict[str, list[ModelServiceEntry]] = {}
+# Workspaces whose memo holds an early-stopped walk: an ordinary caller reuses the
+# best-effort list, a `complete_only` caller must re-walk it instead of persisting it.
+_INCOMPLETE_MODEL_SERVICES: set[str] = set()
+# Workspaces whose memo came from the persisted launch cache, so discovery's hit label
+# says where the hit came from: `cache_hit` stays a real in-process walk's hit.
+_PRIMED_MODEL_SERVICES: set[str] = set()
 
 # Same idea for the Model Provider Service listing (a different endpoint). It is workspace-wide and
 # filtered per agent afterwards, so `ucode setup` would otherwise re-list it once per MPS-capable
@@ -2822,9 +2831,19 @@ def cached_model_service_entries(workspace: str) -> list[ModelServiceEntry] | No
     return list(cached) if cached is not None else None
 
 
+def prime_model_services_cache(workspace: str, entries: list[ModelServiceEntry]) -> None:
+    """Seed the listing cache from persisted launch-cache state, so discovery needs no network."""
+    if workspace not in _MODEL_SERVICES_CACHE:
+        _MODEL_SERVICES_CACHE[workspace] = list(entries)
+        _PRIMED_MODEL_SERVICES.add(workspace)
+        _INCOMPLETE_MODEL_SERVICES.discard(workspace)
+
+
 def clear_model_services_cache() -> None:
     """Forget cached model-service listings (used by tests, and after a workspace switch)."""
     _MODEL_SERVICES_CACHE.clear()
+    _PRIMED_MODEL_SERVICES.clear()
+    _INCOMPLETE_MODEL_SERVICES.clear()
     _MODEL_PROVIDER_SERVICES_CACHE.clear()
     _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
     _RELAY_LOOKUP_FAILED_AT.clear()
@@ -2864,6 +2883,7 @@ def list_model_service_entries(
     page_size: int = _MODEL_SERVICES_PAGE_SIZE,
     max_pages: int = 100,
     use_cache: bool = True,
+    complete_only: bool = False,
 ) -> tuple[list[ModelServiceEntry], str | None]:
     """List model services in ``parent_schema`` (``system.ai`` by default) via the UC API.
 
@@ -2876,14 +2896,26 @@ def list_model_service_entries(
     across dozens of ~2s pages (~50s on a busy workspace) only to keep the same
     requested schema's subset.
 
-    Successful default-schema results are memoized per workspace for the life of the process;
-    pass ``use_cache=False`` to force a fresh walk. Other schemas bypass that cache.
+    A walk stopped early by an HTTP or network blip still returns what it collected
+    with reason None, so callers keep today's best-effort behavior. Such a walk is
+    memoized like a complete one — later ordinary callers reuse the best-effort
+    list — but flagged, so a ``complete_only`` caller re-walks it rather than
+    persisting a truncated listing.
+
+    Successful default-schema results are memoized per workspace for the life of the
+    process; pass ``use_cache=False`` to force a fresh walk. Other schemas bypass
+    that cache.
     """
     parent = (
         f"schemas/{parent_schema}" if parent_schema is not None else _MODEL_SERVICE_PARENT_SCHEMA
     )
     use_cache = use_cache and parent == _MODEL_SERVICE_PARENT_SCHEMA
-    if use_cache:
+    # A memo an ordinary caller may reuse is not one a `complete_only` caller may
+    # persist: a disk-primed or early-stopped listing is re-walked instead.
+    if use_cache and not (
+        complete_only
+        and (workspace in _PRIMED_MODEL_SERVICES or workspace in _INCOMPLETE_MODEL_SERVICES)
+    ):
         cached = _MODEL_SERVICES_CACHE.get(workspace)
         if cached is not None:
             return list(cached), None
@@ -2893,6 +2925,7 @@ def list_model_service_entries(
     page_token: str | None = None
     seen_tokens: set[str] = set()
     last_reason: str | None = None
+    complete = False
     for _ in range(max_pages):
         params: dict[str, str] = {
             "parent": parent,
@@ -2918,15 +2951,28 @@ def list_model_service_entries(
         page_token = data.get("next_page_token") or None
         if not page_token:
             last_reason = None
+            complete = True
             break
         if page_token in seen_tokens:
             break
         seen_tokens.add(page_token)
 
     listed = [entries[model_id] for model_id in sorted(entries)]
+    # With UG_LAUNCH_CACHE unset an early-stopped walk is still memoized, so later
+    # consumers keep today's best-effort reuse; the incompleteness flag keeps
+    # `complete_only` callers from persisting that partial listing.
+    if listed and use_cache:
+        # A real walk replaces the primed entry, so later hits report `cache_hit`.
+        _PRIMED_MODEL_SERVICES.discard(workspace)
+        _MODEL_SERVICES_CACHE[workspace] = list(listed)
+        if complete:
+            _INCOMPLETE_MODEL_SERVICES.discard(workspace)
+        else:
+            _INCOMPLETE_MODEL_SERVICES.add(workspace)
+    if complete_only and not complete:
+        # A caller that would persist the listing must not take a truncated walk.
+        return listed, last_reason or "model-services listing stopped early"
     if listed:
-        if use_cache:
-            _MODEL_SERVICES_CACHE[workspace] = list(listed)
         return listed, None
     return [], last_reason or "model-services listing returned no models"
 
@@ -3034,7 +3080,10 @@ def discover_model_services(
     bucketing is by name substring because the model-services API does not
     expose per-model API dialects.
     """
-    metrics.annotate(cache_hit=workspace in _MODEL_SERVICES_CACHE)
+    metrics.annotate(
+        launch_cache_hit=workspace in _PRIMED_MODEL_SERVICES,
+        cache_hit=workspace in _MODEL_SERVICES_CACHE and workspace not in _PRIMED_MODEL_SERVICES,
+    )
     ids, reason = list_model_services(workspace, token)
     if not ids:
         return {}, [], [], [], reason
@@ -4841,6 +4890,11 @@ _GATEWAY_PROBE_CACHE: dict[tuple[str, str], GatewayProbe] = {}
 def clear_gateway_probe_cache() -> None:
     """Forget successful gateway probes (used by tests)."""
     _GATEWAY_PROBE_CACHE.clear()
+
+
+def prime_gateway_probe_cache(workspace: str, token: str, probe: GatewayProbe) -> None:
+    """Seed the probe cache from persisted launch-cache state, so the probe needs no network."""
+    _GATEWAY_PROBE_CACHE.setdefault((workspace, token), probe)
 
 
 def probe_unity_gateway_capabilities(workspace: str, token: str) -> GatewayProbe:
