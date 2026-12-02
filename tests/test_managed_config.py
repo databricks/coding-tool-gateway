@@ -525,6 +525,34 @@ class TestManagedConfigStub:
 
 
 class TestUnsupportedSpecFallback:
+    def test_warm_machine_cache_does_not_hide_newer_spec(self, monkeypatch):
+        save_managed_state(WORKSPACE, RAW_MANIFEST)
+        mc_mod._record_refresh(
+            WORKSPACE, mc_mod.ManagedConfigResult(normalize_managed_config(RAW_MANIFEST), False)
+        )
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "token")
+        reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, reason))
+        monkeypatch.setattr(
+            mc_mod,
+            "save_managed_state",
+            lambda *_a, **_kw: pytest.fail("cached configure must not install policy"),
+        )
+
+        with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version 3"):
+            refresh_managed_config(_state(), fail_on_incompatible_spec=True)
+
+    def test_warm_user_cache_does_not_hide_newer_spec(self, monkeypatch):
+        mc_mod._save_user_cache(WORKSPACE, RAW_MANIFEST, outcome="published")
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "_installed_config", lambda _ws: None)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "token")
+        reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, reason))
+
+        with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version 3"):
+            refresh_managed_config(_state(), fail_on_incompatible_spec=True)
+
     def test_explicit_configure_rejects_newer_spec_before_writing(self, monkeypatch):
         reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
         monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "token")

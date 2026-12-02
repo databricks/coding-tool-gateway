@@ -1098,6 +1098,8 @@ def refresh_managed_config(
     if not force_refresh:
         cached = _saved_result(workspace)
         if cached is not None:
+            if fail_on_incompatible_spec:
+                _reject_incompatible_spec_on_cached_read(host, state.get("profile"))
             return cached
     try:
         token = get_databricks_token(host, state.get("profile"))
@@ -1207,6 +1209,17 @@ def _can_install_policy(explicit_configure: bool) -> bool:
     return _machine_policy_installable() and explicit_configure
 
 
+def _reject_incompatible_spec_on_cached_read(host: str, profile: str | None) -> None:
+    """Check a cached explicit configure against the current spec without installing policy."""
+    try:
+        token = get_databricks_token(host, profile)
+    except RuntimeError:
+        return  # An unavailable read keeps the existing cached-policy fallback.
+    _, reason = get_managed_config(host, token)
+    if reason is not None and _is_unsupported_spec(reason):
+        raise ManagedPolicySpecIncompatible(reason)
+
+
 def _refresh_user_cache(
     state: dict, workspace: str, *, force_refresh: bool, fail_on_incompatible_spec: bool = False
 ) -> ManagedConfigResult:
@@ -1219,6 +1232,10 @@ def _refresh_user_cache(
     if not force_refresh:
         cached = _saved_user_result(workspace)
         if cached is not None:
+            if fail_on_incompatible_spec:
+                _reject_incompatible_spec_on_cached_read(
+                    split_workspace_key(workspace)[0], state.get("profile")
+                )
             return cached
     try:
         token = get_databricks_token(split_workspace_key(workspace)[0], state.get("profile"))
