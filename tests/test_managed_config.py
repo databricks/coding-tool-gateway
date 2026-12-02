@@ -744,6 +744,42 @@ def _state(**overrides) -> dict:
     return state
 
 
+class TestManagedConfigAbsenceConfirmation:
+    def test_published_marker_for_another_workspace_is_not_absence(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(mc_mod, "machine_wide_only", lambda: False)
+        monkeypatch.setattr(
+            mc_mod,
+            "published_agent_config_marker",
+            lambda: {"workspace": "https://other.example.com"},
+        )
+        monkeypatch.setattr(mc_mod, "load_managed_state", lambda _ws: None)
+        assert not mc_mod.managed_config_absence_confirmed(WORKSPACE)
+
+    def test_published_marker_normalizes_the_workspace(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(mc_mod, "machine_wide_only", lambda: False)
+        monkeypatch.setattr(
+            mc_mod, "published_agent_config_marker", lambda: {"workspace": WORKSPACE + "/"}
+        )
+        monkeypatch.setattr(mc_mod, "load_managed_state", lambda _ws: None)
+        assert mc_mod.managed_config_absence_confirmed(WORKSPACE)
+
+    def test_user_cache_distinguishes_confirmed_none_from_failed_first_read(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "_installed_config", lambda _ws: None)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "token")
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, "HTTP 503"))
+
+        assert refresh_managed_config(_state()) == (None, False)
+        assert not mc_mod.managed_config_absence_confirmed(WORKSPACE)
+
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, None))
+        assert refresh_managed_config(_state()) == (None, False)
+        assert mc_mod.managed_config_absence_confirmed(WORKSPACE)
+
+
 class TestRefreshManagedConfig:
     """The per-launch re-read, so an admin's edits land without re-running `ucode configure`."""
 

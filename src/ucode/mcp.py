@@ -1398,6 +1398,7 @@ def reconcile_managed_mcp_servers(
             "Managed MCP Servers",
             agents=scope,
             action_note="Registering for",
+            require_auth=not user_only,
             quiet=user_only,
         )
         with nullcontext() if user_only else spinner("Loading workspace MCP servers..."):
@@ -1485,7 +1486,7 @@ def reconcile_managed_mcp_servers(
         for agent, module in _MANAGED_FILE_AGENTS.items():
             if agent not in configured:
                 continue
-            in_managed_file = module.read_managed_mcp_urls()
+            in_managed_file = module.read_managed_mcp_urls(state_workspace_key(state) or workspace)
             delivered.update(
                 (name, agent)
                 for server in working

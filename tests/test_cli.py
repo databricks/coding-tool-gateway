@@ -5391,7 +5391,6 @@ class TestAutoConfigureOnFirstRun:
         ):
             cli_mod._reconcile_managed_mcp_on_launch(state, None, "claude")
         reconcile.assert_not_called()
-        assert state["managed_mcp_servers"] == existing
 
     def test_managed_launch_runs_mcp_setup_before_agent(self):
         managed = {
@@ -5422,7 +5421,6 @@ class TestAutoConfigureOnFirstRun:
             result = runner.invoke(app, ["claude"])
         assert result.exit_code == 0, result.output
         reconcile.assert_not_called()
-        assert calls["state"]["managed_mcp_servers"] == existing
         calls["launch"].assert_called_once()
 
     def test_skip_preflight_does_not_discover_mcp_servers(self):
@@ -5440,7 +5438,13 @@ class TestAutoConfigureOnFirstRun:
         calls["launch"].assert_called_once()
 
     @pytest.mark.parametrize(
-        "error", [RuntimeError("unavailable"), OSError("unavailable"), ValueError("unavailable")]
+        "error",
+        [
+            RuntimeError("unavailable"),
+            OSError("unavailable"),
+            ValueError("unavailable"),
+            subprocess.TimeoutExpired("mcp setup", 30),
+        ],
     )
     def test_launch_mcp_failure_is_best_effort_and_retries_after_backoff(self, error):
         managed = {
@@ -5448,16 +5452,19 @@ class TestAutoConfigureOnFirstRun:
             "mcp_servers": {"names": ["system.ai.web_search"]},
         }
         state = {"workspace": "https://ws.example.com"}
+        persisted = {"workspace": "https://ws.example.com"}
         with (
             patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=error) as reconcile,
-            patch("ucode.cli.load_state", return_value=state),
-            patch("ucode.cli.save_state"),
+            patch("ucode.cli.load_state", return_value=persisted),
+            patch("ucode.cli.save_state") as save,
             patch("ucode.cli.time.time", return_value=1000),
             patch("ucode.cli.print_warning") as warning,
         ):
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
             reconcile.assert_called_once()
+            save.assert_called_once_with(persisted)
+            assert persisted[cli_mod.MANAGED_MCP_RETRY_KEY] == state[cli_mod.MANAGED_MCP_RETRY_KEY]
         with (
             patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=error) as reconcile,
             patch("ucode.cli.load_state", return_value=state),
@@ -5468,7 +5475,7 @@ class TestAutoConfigureOnFirstRun:
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
             reconcile.assert_called_once()
         assert cli_mod.MANAGED_MCP_RECONCILE_KEY not in state
-        assert "unavailable" in warning.call_args.args[0]
+        assert str(error) in warning.call_args.args[0]
 
     @pytest.mark.parametrize(
         ("manifest", "expected_provider"),

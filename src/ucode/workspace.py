@@ -75,6 +75,31 @@ def state_workspace_key(state: dict) -> str | None:
     return workspace_key(workspace, workspace_id if isinstance(workspace_id, str) else None)
 
 
+def mcp_entry_matches_workspace(entry: dict, workspace: str) -> bool:
+    """Only treat an MCP entry as delivered when its workspace selector matches."""
+    expected = split_workspace_key(workspace)[1]
+    selectors: list[str] = []
+    args = entry.get("args")
+    if isinstance(args, list) and "--workspace-id" in args:
+        index = args.index("--workspace-id")
+        if index + 1 >= len(args) or not isinstance(args[index + 1], str):
+            return False
+        selectors.append(args[index + 1])
+    for key in ("headers", "http_headers"):
+        headers = entry.get(key)
+        if not isinstance(headers, dict):
+            continue
+        for name, value in headers.items():
+            if isinstance(name, str) and name.lower() in (
+                "x-databricks-workspace-id",
+                "x-databricks-org-id",
+            ):
+                if not isinstance(value, str):
+                    return False
+                selectors.append(value)
+    return all(value == expected for value in selectors) if selectors else expected is None
+
+
 def validate_workspace_id(workspace_id: str) -> str:
     value = workspace_id.strip()
     try:

@@ -3860,10 +3860,12 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
     try:
         with metrics.measure(
             metrics.MANAGED_MCP_RECONCILE_DURATION_MS,
-            operation="managed_mcp_reconcile",
-            workspace=state.get("workspace"),
+            operation=metrics.MANAGED_MCP_RECONCILE_OPERATION,
+            workspace=state_workspace_key(state),
+            continued_with_fallback=True,
         ):
-            reconcile_managed_mcp_servers(managed or {}, agents, user_only=True)
+            with spinner("Registering workspace MCP servers..."):
+                reconcile_managed_mcp_servers(managed or {}, agents, user_only=True)
         persisted = load_state()
         persisted[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
         persisted.pop(MANAGED_MCP_RETRY_KEY, None)
@@ -3871,7 +3873,14 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         state["managed_mcp_servers"] = persisted.get("managed_mcp_servers", [])
         state[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
         state.pop(MANAGED_MCP_RETRY_KEY, None)
-    except (RuntimeError, OSError, ValueError, TypeError, KeyError) as exc:
+    except (
+        RuntimeError,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        subprocess.TimeoutExpired,
+    ) as exc:
         retry = {"key": reconcile_key, "after": time.time() + MANAGED_MCP_RETRY_SECONDS}
         state[MANAGED_MCP_RETRY_KEY] = retry
         try:

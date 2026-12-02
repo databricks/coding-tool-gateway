@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -137,8 +138,8 @@ class TestConfigOnlyMcpClients:
         monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
         monkeypatch.setattr(mcp, "_oauth_http_client", lambda *a, **kw: None)
         monkeypatch.setattr(mcp, "_native_oauth_http_entry", lambda *a, **kw: None)
-        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda: {})
-        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda: {})
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *_a: {})
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *_a: {})
         monkeypatch.setattr(mcp.subprocess_cross_os, "run", lambda *a, **kw: pytest.fail("CLI ran"))
         monkeypatch.setattr(mcp, "_run_mcp_list", lambda selected: None)
         if client == "claude":
@@ -4069,7 +4070,7 @@ class TestReconcileManagedMcpServers:
         monkeypatch.setattr(
             mcp.claude,
             "read_managed_mcp_urls",
-            lambda: {"system-ai-github": native_url if same_url else f"{WS}/other"},
+            lambda *_a: {"system-ai-github": native_url if same_url else f"{WS}/other"},
         )
         monkeypatch.setattr(
             mcp.claude,
@@ -4107,14 +4108,14 @@ class TestReconcileManagedMcpServers:
             saved=saved,
             setup_calls=[],
         )
-        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", dict)
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *_a: {})
         monkeypatch.setattr(mcp, "published_agent_config_used", lambda: published)
         monkeypatch.setattr(mcp.codex, "managed_mcp_uses_managed_file", lambda: False)
         monkeypatch.setattr(mcp.codex, "reconcile_managed_mcp", lambda *a, **kw: False)
         monkeypatch.setattr(
             mcp.codex,
             "read_managed_mcp_urls",
-            lambda: {"system-ai-github": url if same_url else f"{WS}/other"},
+            lambda *_a: {"system-ai-github": url if same_url else f"{WS}/other"},
         )
         removed = []
         monkeypatch.setattr(
@@ -4131,6 +4132,54 @@ class TestReconcileManagedMcpServers:
         expected = [] if same_url else [previous]
         assert applied["working"] == expected
         assert saved["managed_mcp_servers"] == expected
+
+    def test_codex_machine_entry_for_another_workspace_does_not_own_fallback(self, monkeypatch):
+        url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        previous = {"name": "system-ai-github", "url": url, "clients": ["codex"]}
+        state = {
+            "workspace": WS,
+            "workspace_id": "222",
+            "profile": None,
+            "managed_mcp_servers": [previous],
+        }
+        applied: dict = {}
+        saved: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["codex"],
+            resolved=[{"name": "system-ai-github", "url": url}],
+            applied=applied,
+            saved=saved,
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *_a: {})
+        monkeypatch.setattr(
+            mcp.codex,
+            "codex_managed_config_path",
+            lambda: Path("/etc/codex/managed_config.toml"),
+        )
+        monkeypatch.setattr(
+            mcp.codex,
+            "read_managed_file",
+            lambda _path: (
+                '[mcp_servers."system-ai-github"]\ncommand = "/opt/ug"\n'
+                f'args = ["mcp-proxy", "--url", "{url}", "--host", "{WS}", '
+                '"--workspace-id", "111"]\n'
+            ),
+        )
+        removed = []
+        monkeypatch.setattr(
+            mcp, "remove_client_mcp_server", lambda client, name: removed.append((client, name))
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github"]}}, {"codex"}, user_only=True
+        )
+
+        assert removed == []
+        assert applied["working"] == [previous]
+        assert saved["managed_mcp_servers"] == [previous]
 
     def test_global_flag_skips_user_scope_fallback(self, monkeypatch, capsys):
         # `ug configure --global` writes no per-user MCP registrations: a server that no managed file
@@ -4686,8 +4735,10 @@ class TestManagedServersAreNotReAdded:
     """`ug mcp add` must say so, and not duplicate, when managed config already provides a server."""
 
     def _stub_managed_files(self, monkeypatch, claude_urls=None, codex_urls=None):
-        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda: dict(claude_urls or {}))
-        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda: dict(codex_urls or {}))
+        monkeypatch.setattr(
+            mcp.claude, "read_managed_mcp_urls", lambda *_a: dict(claude_urls or {})
+        )
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *_a: dict(codex_urls or {}))
 
     def test_enumeration_merges_state_and_managed_files_scoped_by_agent(self, monkeypatch):
         self._stub_managed_files(
@@ -5001,8 +5052,8 @@ class TestConfiguredMcpServersByName:
     @pytest.fixture(autouse=True)
     def _no_managed_files(self, monkeypatch):
         # Default: no OS-managed-file servers, so state-only cases are deterministic.
-        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", dict)
-        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", dict)
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *_a: {})
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *_a: {})
 
     def _state(self):
         return {
@@ -5041,8 +5092,12 @@ class TestConfiguredMcpServersByName:
         # Managed servers written to the agents' OS-managed files (Claude/Codex) live in those
         # files, not state, so `ug status`/`ug mcp list` must still see them via the managed-file read.
         url = f"{WS}/ai-gateway/mcp-services/system.ai.slack"
-        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda: {"system-ai-slack": url})
-        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda: {"system-ai-slack": url})
+        monkeypatch.setattr(
+            mcp.claude, "read_managed_mcp_urls", lambda *_a: {"system-ai-slack": url}
+        )
+        monkeypatch.setattr(
+            mcp.codex, "read_managed_mcp_urls", lambda *_a: {"system-ai-slack": url}
+        )
         by_name = mcp.configured_mcp_servers_by_name({"mcp_servers": [], "managed_mcp_servers": []})
         assert "system-ai-slack" in by_name
         entry = by_name["system-ai-slack"]
@@ -5053,8 +5108,12 @@ class TestConfiguredMcpServersByName:
 
     def test_managed_file_read_respects_agents_scope(self, monkeypatch):
         url = f"{WS}/ai-gateway/mcp-services/system.ai.slack"
-        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda: {"system-ai-slack": url})
-        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda: {"system-ai-slack": url})
+        monkeypatch.setattr(
+            mcp.claude, "read_managed_mcp_urls", lambda *_a: {"system-ai-slack": url}
+        )
+        monkeypatch.setattr(
+            mcp.codex, "read_managed_mcp_urls", lambda *_a: {"system-ai-slack": url}
+        )
         by_name = mcp.configured_mcp_servers_by_name(
             {"mcp_servers": [], "managed_mcp_servers": []}, agents={"codex"}
         )
@@ -5101,10 +5160,10 @@ class TestListMcpCommand:
         monkeypatch.setattr(mcp, "query_live_mcp_status", lambda client: live.get(client, {}))
         # Keep the OS-managed-file readers hermetic: they read machine-global /etc files otherwise.
         monkeypatch.setattr(
-            mcp.claude, "read_managed_mcp_urls", lambda: managed_files.get("claude", {})
+            mcp.claude, "read_managed_mcp_urls", lambda *_a: managed_files.get("claude", {})
         )
         monkeypatch.setattr(
-            mcp.codex, "read_managed_mcp_urls", lambda: managed_files.get("codex", {})
+            mcp.codex, "read_managed_mcp_urls", lambda *_a: managed_files.get("codex", {})
         )
 
     def test_reports_configured_servers_as_a_table(self, monkeypatch, capsys):
