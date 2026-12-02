@@ -100,7 +100,7 @@ export function register(on: On): void {
     const result = await next(e);
     if (flags && result.agentId && !result.deny && !e.resume) {
       children.set(result.agentId, flags);
-      await $.store.set(await childStateKey($, result.agentId), flags);
+      await $.store.set(await childStateKey($, result.agentId), flags).catch(() => undefined);
     }
     return result;
   });
@@ -119,12 +119,12 @@ export function register(on: On): void {
       const key = e.agentId ?? e.turnId;
       let flags = states.get(key);
       if (!flags && e.agentId) {
-        const saved = await $.store.get(await childStateKey($, e.agentId));
+        const saved = await $.store.get(await childStateKey($, e.agentId)).catch(() => undefined);
         if (saved && typeof saved === 'object' && !Array.isArray(saved)) flags = saved as Record<string, unknown>;
       }
       if (!flags) {
         flags = await routingFlags($) ?? undefined;
-        if (flags && e.agentId) await $.store.set(await childStateKey($, e.agentId), flags);
+        if (flags && e.agentId) await $.store.set(await childStateKey($, e.agentId), flags).catch(() => undefined);
       }
       if (flags) states.set(key, flags);
       if (!e.agentId && states.size > 128) states.delete(states.keys().next().value!);
