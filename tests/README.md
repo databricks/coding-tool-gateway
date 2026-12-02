@@ -36,10 +36,9 @@ the shortened model name without `system.ai.` and requiring no reason. This is a
 strict child-model, hidden-file and disabled-control assertions. Native display
 validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
 [run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
-Desktop 7.37095.0 / agent 2.1.331 on Intel verified routing and the disabled
-control in [run 46667318836](https://github.com/databricks/unity-gateway/actions/runs/46667318836),
-but failed the visible model/reason assertion. Windows and Apple Silicon validation
-of this native-module path remain pending.
+Desktop 7.37095.0 / agent 2.1.331 on Intel macOS 15.7.9 passed model-only labels
+and same-task on/off/on with completed hidden-file work in [run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577).
+Windows and Apple Silicon validation of this session-control path remain pending.
 
 `test_cowork_routing.py` covers the real Cowork hook/generator with controlled external
 auth and HTTP transport: Agent/Task × Haiku/Sonnet selection, preserved assignments, immediate off,

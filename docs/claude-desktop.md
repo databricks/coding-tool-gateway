@@ -426,12 +426,17 @@ orchestration; `/smart-router on` validates and restores them. No feedback is re
 These commands apply immediately to this task, without restarting Desktop or changing the
 saved workspace preference. Other tasks are unaffected. Workspace `off` still clears session controls.
 
+Same-task on/off/on, exact hidden-file completion and model-only labels passed on
+Intel macOS 15.7.9 with Desktop 7.37095.0 / agent 2.1.331 in [run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577).
+
 Attribution uses the managed recipe plugin installed by `ug configure --agents claude`.
-Reconfigure after updating UG to refresh that plugin, then regenerate the Cowork plugin.
+Reconfigure without `--user` after updating UG to refresh that plugin, then regenerate
+the Cowork plugin.
 The first inference request carries `smart_router_recipe_name`. Each main turn keeps its
-starting state; a new turn uses the latest setting. Children keep their launch state,
-including when resumed after a toggle. Off is recorded as `DISABLED`; on records the
-configured recipe. Other request fields and the parent model are preserved.
+starting state; a new turn uses the latest setting. Children keep their launch state.
+Off is recorded as `DISABLED`; on records the configured recipe. Gateway usage stores
+the resolved name in `session_metadata.smart_router_name`, so `stable` can appear as
+a versioned recipe. Other request fields and the parent model are preserved.
 
 Routing failures preserve normal delegation. Classifier requests use the shared
 30-second router deadline; the native hook allows 60 seconds for authentication,
