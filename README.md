@@ -841,9 +841,7 @@ from the first prompt with the orchestrator workflow. A routed `ug codex app-ser
 subagent routing and orchestrator but, as with any preset, no first-prompt routing.
 `first_prompt_and_subagent_orch_v0_claude_only` keeps those flags for Claude and turns all
 routing flags off for Codex. Every other version routes subagents only;
-`subagent_only_v1` routes the same way as its `_v0` version. The orchestration
-subagent presets set both routing flags to `1`; the subagent-only flag takes precedence,
-so the first prompt remains unrouted.
+`subagent_only_v1` routes the same way as its `_v0` version.
 
 All orchestration-enabled preset mappings set `ENABLE_CODEX_ORCHESTRATOR_RUNTIME=1`,
 including mappings for Claude. This UG-owned flag is not a native Codex setting and does
@@ -859,7 +857,7 @@ directly to children. Without those markers, the runtime does not advertise or i
 a child contract; the parent's existing delegation instructions still apply. Offline component coverage is
 available; no live equivalence, quality, or savings claim is established.
 
-`subagent_orch_v0_claude_only` keeps Claude's `subagent_orch_v0` flags (`1`, `1`, `1`)
+`subagent_orch_v0_claude_only` keeps Claude's `subagent_orch_v0` flags (`0`, `1`, `1`)
 and sets all routing flags to `"0"` for Codex, including the runtime flag. Codex uses its
 ordinary launch and managed default model, without routing or orchestration.
 `--enable-smart-routing` and workspace smart routing keep this version, so Codex stays

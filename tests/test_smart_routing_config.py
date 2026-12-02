@@ -57,7 +57,7 @@ _EXPECTED_PRESETS = {
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     },
     config.SUBAGENT_ORCH_V0: {
-        ENABLE_SMART_ROUTING_ENV_VAR: "1",
+        ENABLE_SMART_ROUTING_ENV_VAR: "0",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
@@ -67,7 +67,7 @@ _EXPECTED_PRESETS = {
     },
     config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL: {
         ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_ENV_VAR: "1",
+        ENABLE_SMART_ROUTING_ENV_VAR: "0",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
@@ -76,7 +76,7 @@ _EXPECTED_PRESETS = {
     },
     config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL: {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
-        ENABLE_SMART_ROUTING_ENV_VAR: "1",
+        ENABLE_SMART_ROUTING_ENV_VAR: "0",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
@@ -87,7 +87,7 @@ _EXPECTED_PRESETS = {
 # Claude's Auto mapping uses the V0 routing flags and hides model details.
 _EXPECTED_PRESETS[config.SUBAGENT_AUTO_V0_CLAUDE_ONLY] = {
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
-    ENABLE_SMART_ROUTING_ENV_VAR: "1",
+    ENABLE_SMART_ROUTING_ENV_VAR: "0",
     ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "1",
@@ -245,7 +245,7 @@ def test_shared_orchestration_preset_flags(agent, version, auto, visible, saving
     source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}
     resolved = config.resolve_environment(source, agent=agent)
     assert resolved == {
-        ENABLE_SMART_ROUTING_ENV_VAR: "1",
+        ENABLE_SMART_ROUTING_ENV_VAR: "0",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: auto,
@@ -539,7 +539,7 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
     )
     source = {"SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0"}
     expected = {
-        "ENABLE_SMART_ROUTING_V2": enabled,
+        "ENABLE_SMART_ROUTING_V2": "0",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": enabled,
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": enabled,
         "ENABLE_SMART_ROUTING_SAVINGS": "0",
