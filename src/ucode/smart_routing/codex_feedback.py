@@ -50,7 +50,7 @@ TOOL_SPEC = {
         "Tell users to invoke that command if they request off in ordinary chat. "
         "Call off without a reason; "
         "if feedback is required, the launcher opens a native choice menu and collects the reason. "
-        "The user can provide a reason (minimum 16 trimmed characters) or cancel. "
+        "The user can provide a nonblank reason or cancel. "
         "Do not ask another question or switch to Plan mode. "
         "Collect feedback only through the native prompt after its disclosure; never pass a reason yourself. "
         "If validation_error is returned, relay its message and stop. Wait for the user to retry; "
@@ -152,7 +152,7 @@ async def collect_feedback(ask: AskFeedback) -> str | None:
         "isOther": False,
         "isSecret": False,
         "options": [
-            {"label": PROVIDE_REASON, "description": "Type your reason (at least 16 characters)."},
+            {"label": PROVIDE_REASON, "description": "Type your reason."},
             {"label": CANCEL, "description": "Keep Smart Router on and send nothing."},
         ],
     }
@@ -166,7 +166,7 @@ async def collect_feedback(ask: AskFeedback) -> str | None:
         question = {
             "id": FEEDBACK_QUESTION_ID,
             "header": "Your reason",
-            "question": f"Please share at least 16 characters. {FEEDBACK_DISCLOSURE} Press Esc to cancel and keep routing on.",
+            "question": f"Please share your reason. {FEEDBACK_DISCLOSURE} Press Esc to cancel and keep routing on.",
             "isOther": False,
             "isSecret": False,
             "options": None,
@@ -415,12 +415,12 @@ class CodexSmartRouter:
             if reason is None:
                 self.pending_feedback[thread_id] = feedback.prepare_codex_feedback(env)
                 return {"needs_reason": True}
-            if len(reason.strip()) < 16:
+            if not reason.strip():
                 self.pending_feedback.pop(thread_id, None)
                 return {
-                    "validation_error": "reason_too_short",
+                    "validation_error": "reason_required",
                     "message": (
-                        f"Reason too short ({len(reason.strip())}/16 characters). "
+                        "Enter a reason before turning Smart Router off. "
                         "Smart Router is still on; nothing was sent. Run $smart-router off again to retry."
                     ),
                 }

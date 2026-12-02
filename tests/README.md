@@ -661,7 +661,7 @@ benchmark quality or dollar savings.
 The required Isaac feedback form and background delivery notifications need manual
 validation using the released Isaac skill and existing capture/retry CLI. Check
 category selection, empty and inline feedback, native retries, the off form's
-16-character minimum, cancellation, repeated toggles, and submission success/failure.
+blank rejection, short reasons, cancellation, repeated toggles, and submission success/failure.
 Also check that the form closes immediately and submission makes no model request.
 Start a new task during capture and confirm the report retains the original task;
 toggle routing during upload and confirm its recorded settings stay fixed. Check that
@@ -1480,7 +1480,7 @@ remain compatible. A denied CLI control-file read/write leaves saved controls un
 The shared CLI only validates the reason and toggles routing; neither harness's CLI
 prepares, captures, or uploads feedback. Native Codex owns that flow. CLI parity cases
 verify that valid reasons work without Isaac and that repeated off calls collect nothing.
-With Isaac's feedback rule on, an off outside Omnigent without a 16-character
+With Isaac's feedback rule on, an off outside Omnigent without a nonblank
 reason keeps routing on. Claude and Codex CLI controls share the
 `ISAAC_LAUNCH_MODE=omni` exemption from that reason rule, and native Codex uses the same
 rule. In those Omnigent launches, the Codex CLI also keeps routing on for an

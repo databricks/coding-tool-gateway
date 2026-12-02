@@ -452,6 +452,22 @@ test('cancelling an omni off form keeps routing on without a reply', { options: 
   await form.unmount();
 });
 
+test('an off form rejects blank input and submits a short reason', { options: WITH_ISAAC }, async ($, on) => {
+  const { env, runs } = feedbackSession(on);
+  await $.command.run({ command: 'smart-router', args: 'off' });
+  const form = await $.ui.mount(FEEDBACK_PANE);
+
+  await form.input({ key: 'reason', text: '   ' });
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(runs.some((argv) => argv.includes('--with-evidence'))).toBe(false);
+
+  await form.input({ key: 'reason', text: 'too slow' });
+  expect(runs.some((argv) => argv.includes('--with-evidence'))).toBe(true);
+  expect(runs).toContainEqual([...CLI_OFF, '--smart-router-feedback', 'too slow']);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  await form.unmount();
+});
+
 test('a failed off from the form logs no off reply', { options: WITH_ISAAC }, async ($, on) => {
   const { env, logs } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' }, 1);
 

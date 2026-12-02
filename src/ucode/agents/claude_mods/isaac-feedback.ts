@@ -119,10 +119,9 @@ async function submitFeedback(
   isaacFeedbackDirectory: string, message: string,
 ): Promise<string | undefined> {
   if (state.submitted) return;
-  const minimum = state.turnOff ? 16 : 1;
-  if (Array.from(message.trim()).length < minimum) {
+  if (!message.trim()) {
     return state.turnOff
-      ? 'Enter at least 16 characters, excluding surrounding whitespace.'
+      ? 'Enter a reason before turning Smart Router off.'
       : 'Enter feedback before sending.';
   }
   if (!state.category || !isaacExecutable || !isaacFeedbackDirectory) return 'Isaac feedback is unavailable.';
@@ -309,7 +308,7 @@ export function registerIsaacFeedback(
       children: [
         Text({ children: [state.turnOff ? 'Why are you turning Smart Router off?' : 'What would you like to share?'] }),
         Text({ children: [state.turnOff
-          ? 'Enter at least 16 characters. Your reason is sent to the Isaac team with this session\'s details.'
+          ? 'Your reason is sent to the Isaac team with this session\'s details.'
           : state.category === 'smart-routing'
             ? 'Your feedback is sent to the Isaac team with this session\'s details.'
             : 'Your feedback is sent to the Isaac team without session evidence.'] }),

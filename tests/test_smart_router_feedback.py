@@ -97,7 +97,7 @@ def test_cli_feedback_rule_by_agent_and_launch_mode(inline_feedback, monkeypatch
         return
     assert result.exit_code == 2, result.output
     text = " ".join(result.output.split())
-    assert "16 characters" in text
+    assert "nonblank reason" in text
     assert "Smart Router skill to collect and submit feedback" in text
     assert "direct CLI command does not submit feedback" in text
     assert json.loads(controls.read_text()) == {}
@@ -113,7 +113,7 @@ def test_cli_feedback_rule_by_agent_and_launch_mode(inline_feedback, monkeypatch
         pytest.param(
             "omni", "0", None, False, "switch off Smart Routing", id="omni-feedback-rule-off"
         ),
-        pytest.param("direct", "1", None, True, "16 characters", id="direct-marker-ignored"),
+        pytest.param("direct", "1", None, True, "nonblank reason", id="direct-marker-ignored"),
         pytest.param("direct", "1", REASON, True, None, id="direct-reason"),
         pytest.param("direct", "0", None, False, None, id="direct-feedback-rule-off"),
     ],
@@ -154,9 +154,9 @@ def test_codex_cli_on_and_repeated_off_need_no_marker(inline_feedback, monkeypat
     assert session_env.session_routing_enabled(controls)
 
 
-@pytest.mark.parametrize("reason", ["", "  too short  ", "界" * 15])
+@pytest.mark.parametrize("reason", ["", " \t\n ", "\u2003"])
 @pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_short_cli_reason_does_not_capture_or_disable(inline_feedback, reason, agent):
+def test_blank_cli_reason_does_not_capture_or_disable(inline_feedback, reason, agent):
     controls, run, popen, _ = inline_feedback
 
     result = off(reason, agent=agent)
@@ -168,12 +168,15 @@ def test_short_cli_reason_does_not_capture_or_disable(inline_feedback, reason, a
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_cli_reason_toggles_without_capturing_or_uploading(inline_feedback, monkeypatch, agent):
+@pytest.mark.parametrize("reason", [REASON, "too slow", "  慢  "])
+def test_cli_reason_toggles_without_capturing_or_uploading(
+    inline_feedback, monkeypatch, agent, reason
+):
     controls, run, popen, _ = inline_feedback
     monkeypatch.setattr(feedback.shutil, "which", lambda _: None)
     assert off(agent=agent).exit_code == 2
 
-    result = off(REASON, agent=agent)
+    result = off(reason, agent=agent)
 
     assert result.exit_code == 0, result.output
     assert "Smart Router is off" in result.output
@@ -633,7 +636,8 @@ def test_native_toggle_failure_does_not_cancel_feedback_or_request_approval(
     [
         ([["Provide a reason", "user_note: " + REASON]], REASON),
         ([["Provide a reason"], ["user_note: " + REASON]], REASON),
-        ([["Provide a reason"], ["user_note: " + "界" * 16]], "界" * 16),
+        ([["Provide a reason", "user_note: too slow"]], "too slow"),
+        ([["Provide a reason"], ["user_note:   慢  "]], "  慢  "),
         ([["Cancel", "user_note: " + REASON]], None),
         ([None], None),
         ([["Provide a reason"], []], None),
@@ -800,9 +804,9 @@ def test_native_duplicate_off_cannot_bypass_open_selector(native_router, inline_
     popen.assert_not_called()
 
 
-@pytest.mark.parametrize("reason", ["", "slow", "   slow   ", "界" * 15])
+@pytest.mark.parametrize("reason", ["", " \t\n ", "\u2003"])
 @pytest.mark.parametrize("entry", ["text", "option_note"])
-def test_native_short_reason_ends_attempt_without_reopening(
+def test_native_blank_reason_ends_attempt_without_reopening(
     native_router, inline_feedback, reason, entry
 ):
     import asyncio
@@ -813,7 +817,7 @@ def test_native_short_reason_ends_attempt_without_reopening(
     async def ask(question):
         questions.append(question)
         assert len(questions) <= (2 if entry == "text" else 1), (
-            "Short answer must not reopen the prompt"
+            "Blank answer must not reopen the prompt"
         )
         if entry == "text" and len(questions) == 1:
             return ["Provide a reason"]
@@ -827,8 +831,8 @@ def test_native_short_reason_ends_attempt_without_reopening(
     )
     assert response["success"], response
     result = json.loads(response["contentItems"][0]["text"])
-    assert result["validation_error"] == "reason_too_short"
-    assert f"{len(reason.strip())}/16 characters" in result["message"]
+    assert result["validation_error"] == "reason_required"
+    assert "Enter a reason before turning Smart Router off" in result["message"]
     assert "Smart Router is still on; nothing was sent" in result["message"]
     assert "needs_reason" not in result
     assert len(questions) == {"text": 2, "option_note": 1}[entry]

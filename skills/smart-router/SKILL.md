@@ -62,13 +62,13 @@ Omnigent launches (`ISAAC_LAUNCH_MODE=omni`) are exempt from this feedback flow.
 Relay the toggle result and stop if no feedback is requested.
 In Codex, the off call opens a native selection prompt when feedback is required:
 "Provide a reason" opens text entry, and "Cancel" keeps routing on and sends nothing.
-The launcher requires at least 16 characters, discloses that the reason and session
+The launcher requires a nonblank reason, discloses that the reason and session
 details go to the Isaac team, and handles cancellation. Wait for the tool result;
 do not ask a duplicate chat question, call a separate question tool, or switch to
 Plan mode. Always collect the reason through this disclosed prompt, including when
 the user mentioned a reason earlier. Never supply a reason yourself, invent one,
 or pad their input.
-If the result reports a validation error, relay it and stop. A short reason ends
+If the result reports a validation error, relay it and stop. A blank reason ends
 this attempt with routing still on and nothing sent. Do not reopen the prompt,
 ask another question, or retry automatically; wait for the user's next request.
 The launcher identifies the preceding task, freezes its routing context, starts
@@ -82,8 +82,8 @@ reports completion. Keep routing off throughout delivery; never claim delivery
 succeeded merely because routing is off.
 In Claude's skill fallback, if the off result requires feedback, routing is still
 on. Ask why the user is turning Smart Router off and explain that their reason and
-session details will be sent to the Isaac team. Require at least 16 characters
-after trimming surrounding whitespace; ask again if shorter. Never invent or pad
+session details will be sent to the Isaac team. Accept any nonblank reason;
+ask again only if blank after trimming surrounding whitespace. Never invent or pad
 their reason. Reuse a reason already supplied for this toggle. If they cancel,
 stop without disabling routing or submitting feedback.
 Repeat off with `--smart-router-feedback '<reason>'`

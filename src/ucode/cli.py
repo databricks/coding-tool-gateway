@@ -3879,10 +3879,10 @@ def _toggle_current_smart_routing_session(
         )
         raise typer.Exit(2)
     feedback_required = not enabled and smart_router_feedback_required()
-    if feedback_required and len((reason or "").strip()) < 16:
+    if feedback_required and not (reason or "").strip():
         print_err(
-            "Turning Smart Router off requires a reason of at least 16 characters, excluding "
-            "surrounding whitespace. Use the Smart Router skill to collect and submit feedback, "
+            "Turning Smart Router off requires a nonblank reason. "
+            "Use the Smart Router skill to collect and submit feedback, "
             "or pass a reason with --smart-router-feedback to toggle routing directly. "
             "The direct CLI command does not submit feedback."
         )
