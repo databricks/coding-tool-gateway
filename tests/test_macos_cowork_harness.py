@@ -1170,3 +1170,155 @@ def test_desktop_pat_profile_is_minted_on_disk_and_revoked(monkeypatch, tmp_path
         ("/api/2.0/token/delete", {"token_id": "token-1"}),
     ]
     assert not state.exists()
+
+
+def test_connector_readiness_waits_for_new_connection(tmp_path):
+    log = tmp_path / "main.log"
+    log.write_text("[custom3p-mcp] connected { name: 'web_search' }\n")
+    script = SCRIPTS.parent / "connector-readiness.py"
+    proc = subprocess.Popen(
+        [sys.executable, str(script), str(log), str(log.stat().st_size), "", "3"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        import time
+
+        time.sleep(0.1)
+        assert proc.poll() is None
+        with log.open("a") as stream:
+            stream.write(
+                "[custom3p-mcp] connected { name: 'web_search', toolCount: 1, auth: 'stdio' }\n"
+            )
+        stdout, stderr = proc.communicate(timeout=4)
+        assert proc.returncode == 0, stderr
+        assert "[custom3p-mcp] connected" in stdout
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+
+def test_connector_readiness_expired_deadline_reports_missing_connector(tmp_path):
+    log = tmp_path / "main.log"
+    log.write_text("still starting\n")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS.parent / "connector-readiness.py"), str(log), "0", "", "0"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode != 0
+    assert "web_search connector did not connect within the task deadline" in result.stderr
+
+
+def test_connector_readiness_fails_fast_when_the_desktop_log_never_existed(tmp_path):
+    log = tmp_path / "main.log"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS.parent / "connector-readiness.py"), str(log), "0", "-", "5"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode != 0
+    assert f"Desktop log not found at {log}" in result.stderr
+    assert "cannot observe the web_search connector" in result.stderr
+
+
+def test_connector_readiness_sentinel_prefix_hash_matches_the_real_hash(tmp_path):
+    log = tmp_path / "main.log"
+    log.write_text("startup\n")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS.parent / "connector-readiness.py"),
+            str(log),
+            str(log.stat().st_size),
+            "-",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode != 0
+    assert "web_search connector did not connect within the task deadline" in result.stderr
+
+
+def test_connector_readiness_reports_proxy_connection_failure(tmp_path):
+    log = tmp_path / "main.log"
+    log.write_text(
+        "[custom3p-mcp] connect failed — parked for retry { name: 'web_search', error: 'Connection closed' }\n"
+    )
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS.parent / "connector-readiness.py"), str(log), "0", "", "2"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode != 0
+    assert "connect failed" in result.stderr and "Connection closed" in result.stderr
+
+
+def test_connector_readiness_survives_a_parked_failure_until_the_lazy_retry(tmp_path):
+    # A passing run parked the first connect and still reached the session with the
+    # connector attached, so a parked failure must not end the wait early.
+    log = tmp_path / "main.log"
+    log.write_text(
+        "[custom3p-mcp] connect failed — parked for retry { name: 'web_search', error: 'Connection closed' }\n"
+    )
+    script = SCRIPTS.parent / "connector-readiness.py"
+    proc = subprocess.Popen(
+        [sys.executable, str(script), str(log), str(log.stat().st_size), "", "5"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        import time
+
+        time.sleep(0.1)
+        assert proc.poll() is None
+        with log.open("a") as stream:
+            stream.write(
+                "[custom3p-mcp] lazy reconnect attempt { server: 'web_search' }\n"
+                "[custom3p-mcp] connected { name: 'web_search', toolCount: 1, auth: 'stdio' }\n"
+            )
+        stdout, stderr = proc.communicate(timeout=6)
+        assert proc.returncode == 0, stderr
+        assert "[custom3p-mcp] connected" in stdout
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+
+def test_connector_readiness_accepts_replaced_log_longer_than_old_offset(tmp_path):
+    import base64
+    import hashlib
+
+    log = tmp_path / "main.log"
+    old = b"old log\n"
+    digest = base64.b64encode(hashlib.sha256(old).digest()).decode()
+    log.write_text("[custom3p-mcp] connected { name: 'web_search', toolCount: 1 }\n")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS.parent / "connector-readiness.py"),
+            str(log),
+            str(len(old)),
+            digest,
+            "2",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "[custom3p-mcp] connected" in result.stdout
