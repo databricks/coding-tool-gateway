@@ -15,7 +15,6 @@ import logging
 import math
 import os
 import re
-import sys
 import textwrap
 import time
 import urllib.error
@@ -38,7 +37,6 @@ ROUTER_NAME_ENV_VAR = "SMART_ROUTER_NAME"
 ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
 VALIDATION_PATH = "/ai-gateway/routing/v1/routes:validate"
 MAX_ROUTE_OPTIONS = 128
-MAX_FALLBACK_REASON_CHARS = 300
 REQUEST_TIMEOUT_S = 30.0
 SUBAGENT_ROUTING_DISCLAIMER = (
     "Spawned subagents are routed independently based on their own complexity."
@@ -562,19 +560,6 @@ def select_route(
     )
 
 
-def report_fallback(reason: str) -> None:
-    """Write one line to the hook's stderr saying why a subagent call got no routing decision.
-
-    Callers pass only fixed hook states or the router's status, never prompt or credential text.
-    """
-    line = " ".join(reason.split())[:MAX_FALLBACK_REASON_CHARS]
-    try:
-        sys.stderr.write(f"Smart Router fallback: {line}\n")
-        sys.stderr.flush()
-    except (OSError, ValueError):
-        pass
-
-
 def resolve_spawn_route(
     payload: dict[str, Any],
     *,
@@ -584,11 +569,9 @@ def resolve_spawn_route(
 ) -> SpawnRoute | None:
     """Resolve one subagent-spawn payload to a routed model."""
     if not is_spawn_agent(payload.get("tool_name")):
-        report_fallback("call is not a subagent spawn")
         return None
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
-        report_fallback("spawn tool_input is not an object")
         return None
     # Agent names and encrypted messages carry no assignment the router can judge.
     task = next(
@@ -603,7 +586,6 @@ def resolve_spawn_route(
         logging.getLogger(__name__).debug(
             "Smart Router skipped subagent: no plaintext assignment text"
         )
-        report_fallback("spawn has no plaintext assignment text")
         return None
     with metrics.subagent_routing():
         decision, reason = decision_fn(task)
@@ -611,7 +593,6 @@ def resolve_spawn_route(
         logging.getLogger(__name__).debug(
             "Smart Router could not route subagent: %s", reason or "no routing decision"
         )
-        report_fallback(reason or "router returned no routing decision")
         return None
     if decision.explanation is not None and not _explanation_matches_request_ids(
         decision.explanation, payload

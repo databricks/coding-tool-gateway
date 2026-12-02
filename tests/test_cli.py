@@ -2145,38 +2145,6 @@ class TestSubcommandRouting:
         mock_token.assert_not_called()
         assert mock_route.call_args.kwargs["token"] == "pat-token"
 
-    def test_codex_subagent_hook_reports_why_routing_was_skipped(self):
-        result = runner.invoke(
-            app,
-            ["codex-router-hook", "route-subagent", "--host", "https://example.com"],
-            input='{"tool_name":"spawn_agent","tool_input":{"task_name":"fix","message":"fix it"}}',
-            env={"ENABLE_SMART_ROUTING_V2": "0"},
-        )
-
-        assert result.exit_code == 0, result.output
-        assert result.stderr == "Smart Router fallback: Smart Routing is off for this session\n"
-        assert json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "allow"
-
-    def test_claude_subagent_hook_reports_missing_credential_without_stdout(self):
-        with (
-            patch("ucode.cli._router_hook_token", return_value=None),
-            patch("ucode.cli.smart_routing_v2.route_claude_subagent") as mock_route,
-        ):
-            result = runner.invoke(
-                app,
-                ["claude-router-hook", "route-subagent", "--host", "https://example.com"],
-                input='{"tool_name":"Agent","tool_input":{"prompt":"fix it"}}',
-                env={"ENABLE_SMART_ROUTING_V2": "1"},
-            )
-
-        assert result.exit_code == 0, result.output
-        assert result.stdout == ""
-        assert (
-            result.stderr
-            == "Smart Router fallback: no router credential is available to the hook\n"
-        )
-        mock_route.assert_not_called()
-
     def test_claude_v2_subagent_hook_uses_v2_router(self, monkeypatch):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
         routed = {

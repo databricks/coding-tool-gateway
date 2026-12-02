@@ -3494,13 +3494,9 @@ def codex_router_hook_cmd(
     import json
     import sys
 
-    from ucode.smart_routing.routing import report_fallback
-
     try:
         environment = effective_environment(agent=AGENT_CODEX, strict=True)
     except (OSError, UnicodeError, ValueError):
-        if event == "route-subagent":
-            report_fallback("session controls are unreadable")
         return
     enabled = smart_routing_v2.smart_routing_enabled(environment, default=False, agent=AGENT_CODEX)
     show_subagent_model = smart_routing_config.subagent_model_visible(environment)
@@ -3515,12 +3511,8 @@ def codex_router_hook_cmd(
     try:
         payload = json.loads(sys.stdin.buffer.read() or b"{}")
     except ValueError:
-        if event == "route-subagent":
-            report_fallback("hook input is not valid JSON")
         return
     if not isinstance(payload, dict):
-        if event == "route-subagent":
-            report_fallback("hook input is not a JSON object")
         return
     if not enabled and event != "route-subagent":
         return
@@ -3553,12 +3545,10 @@ def codex_router_hook_cmd(
     from ucode.smart_routing.codex_metadata import stamp_spawn
 
     if not is_spawn_agent_tool(payload.get("tool_name")):
-        report_fallback("call is not a subagent spawn")
         return
     output = None
     if enabled:
         if not host:
-            report_fallback("no workspace host was given to the hook")
             return
         token = _router_hook_token(host, profile, use_pat)
         if token:
@@ -3571,10 +3561,6 @@ def codex_router_hook_cmd(
                 show_notice=show_subagent_model,
                 **({"provider": provider} if provider else {}),
             )
-        else:
-            report_fallback("no router credential is available to the hook")
-    else:
-        report_fallback("Smart Routing is off for this session")
     output = stamp_spawn(payload, enabled=enabled, output=output)
     if output is not None:
         sys.stdout.write(json.dumps(output))
@@ -3696,15 +3682,11 @@ def claude_router_hook_cmd(
     import json
     import sys
 
-    from ucode.smart_routing.routing import report_fallback
-
     environment = effective_environment(agent=AGENT_CLAUDE)
     # The toggle validates while the session controls still keep routing off.
     if event != ROUTE_VALIDATION_MOD_EVENT and not smart_routing_v2.smart_routing_enabled(
         environment, default=False, agent=AGENT_CLAUDE
     ):
-        if event == "route-subagent":
-            report_fallback("Smart Routing is off for this session")
         return
 
     from ucode.smart_routing.claude_routing import (
@@ -3715,12 +3697,8 @@ def claude_router_hook_cmd(
     try:
         payload = json.loads(sys.stdin.read() or "{}")
     except ValueError:
-        if event == "route-subagent":
-            report_fallback("hook input is not valid JSON")
         return
     if not isinstance(payload, dict):
-        if event == "route-subagent":
-            report_fallback("hook input is not a JSON object")
         return
     if event == ROUTE_FIRST_PROMPT_EVENT:
         if not socket_path:
@@ -3767,14 +3745,10 @@ def claude_router_hook_cmd(
         # When matched is None the harness didn't report the subagent model —
         # routing already injected the selected model, so emit nothing.
         return
-    if event == "route-subagent" and not host:
-        report_fallback("no workspace host was given to the hook")
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return
     token = _router_hook_token(host, profile, use_pat)
     if not token:
-        if event == "route-subagent":
-            report_fallback("no router credential is available to the hook")
         return
     if event == ROUTE_VALIDATION_MOD_EVENT:
         result = smart_routing_v2.validate_claude_model_list(

@@ -537,36 +537,6 @@ def test_failed_subagent_routing_reports_reason_without_hook_response(monkeypatc
     assert "Review the parser" not in caplog.text
 
 
-def test_failed_subagent_routing_writes_one_fallback_line_to_stderr(monkeypatch, capsys):
-    monkeypatch.setattr(
-        codex_routing,
-        "request_routing_decision",
-        lambda *args, **kwargs: (None, "router returned HTTP 400: unsupported model"),
-    )
-    output = codex_routing.route_pre_tool_use(
-        {"tool_name": "spawn_agent", "tool_input": {"message": "Review the parser"}},
-        workspace=WS,
-        token="private-bearer",
-        available_models=["system.ai.gpt-5-6-sol"],
-    )
-    captured = capsys.readouterr()
-    assert output is None
-    assert captured.out == ""
-    assert captured.err == "Smart Router fallback: router returned HTTP 400: unsupported model\n"
-    assert "private-bearer" not in captured.err
-    assert "Review the parser" not in captured.err
-
-
-def test_fallback_reason_is_bounded_to_one_line(capsys):
-    from ucode.smart_routing import routing
-
-    routing.report_fallback("first line\nsecond " + "x" * 1000)
-    err = capsys.readouterr().err
-    assert err.count("\n") == 1
-    assert err.startswith("Smart Router fallback: first line second xxx")
-    assert len(err) <= len("Smart Router fallback: \n") + routing.MAX_FALLBACK_REASON_CHARS
-
-
 def test_audited_decision_is_appended_to_session_log(tmp_path, monkeypatch):
     monkeypatch.setattr(codex_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
