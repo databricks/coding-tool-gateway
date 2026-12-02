@@ -3597,7 +3597,7 @@ def otel_proxy_cmd(
         if not state:
             raise RuntimeError(f"No saved configuration for {host}. Run `ug configure` first.")
         apply_pat_environment(state)
-        token_provider = codex_agent.proxy_token_provider(state, host)
+        token_provider = codex_agent._otel_token_provider(state, host)
         server, _cache, _client = gateway_proxy.start_otel_proxy(host, token_provider, port=port)
         if relay_port:
             # The Codex app is pinned to this port, so fail (and restart) rather than move.

@@ -3803,7 +3803,7 @@ class TestOtelTokenProvider:
     def test_token_provider_uses_default_profile(self, monkeypatch):
         get_token = Mock(return_value="token")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", get_token)
-        provider = codex.proxy_token_provider({"profile": "myprof"}, WS)
+        provider = codex._otel_token_provider({"profile": "myprof"}, WS)
         assert provider(True) == "token"
         get_token.assert_called_once_with(WS, "myprof", force_refresh=True)
 
@@ -3819,7 +3819,7 @@ class TestOtelTokenProvider:
                 "scopes": ["offline_access", "model-serving"],
             }
         }
-        provider = codex.proxy_token_provider(state, WS)
+        provider = codex._otel_token_provider(state, WS)
         assert provider(True) == "custom-token"
         assert get_custom_token.call_args.kwargs["force_refresh"] is True
         get_default_token.assert_not_called()

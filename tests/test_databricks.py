@@ -7473,6 +7473,22 @@ class TestModelServicesNeedSubscriptionRelay:
         self._lookup_anthropic_primary("https://ws", "main.default.keyed")
         assert [name for name, _timeout in calls] == ["main.default.keyed", "main.default.gone"]
 
+    @pytest.mark.parametrize("relayed", [False, True])
+    def test_claude_confirmed_lookup_keeps_its_process_lifetime_cache(self, monkeypatch, relayed):
+        name, provider = "main.default.sonnet", "main.default.anthropic"
+        calls = self._patch(
+            monkeypatch,
+            {name: self._service(name, self._external(provider))},
+            {provider} if relayed else set(),
+        )
+        now = 1000.0
+        monkeypatch.setattr(db_mod.time, "monotonic", lambda: now)
+        expected = db_mod.RelayLookup.RELAYED if relayed else db_mod.RelayLookup.NOT_RELAYED
+        assert self._lookup_anthropic_primary("https://ws", name) is expected
+        now += 2 * 24 * 60 * 60
+        assert self._lookup_anthropic_primary("https://ws", name) is expected
+        assert len(calls) == 1
+
     def test_relayed_openai_provider_does_not_need_the_claude_relay(self, monkeypatch):
         self._patch(
             monkeypatch,

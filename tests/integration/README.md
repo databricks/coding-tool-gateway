@@ -1753,7 +1753,7 @@ Mixed services require a gateway with per-destination credential selection ([gat
 
 Locally, set `UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE` to run the same check through a UC model
 service. The recorder checks the UC model name, both credential headers, absence of the local
-session header and provider pin, and a paired successful response at the workspace boundary. Set `UG_INTEGRATION_LITESWAP_ID` to route it to a staging LiteSwap.
+session header and provider pin, and a paired successful response at the workspace boundary.
 
 Component tests in `../test_agent_codex.py` cover native browser sign-in for an explicitly
 selected seat service, reuse of a saved ChatGPT login or personal access token, and rejection

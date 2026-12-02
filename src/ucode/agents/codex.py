@@ -2044,7 +2044,7 @@ def sync_app_model_catalog(catalog: dict) -> None:
 def _launch_token(state: dict, workspace: str, *, force_refresh: bool = False) -> str:
     """The token Codex authenticates with: a custom-OAuth client token when configured,
     else the CLI profile. The single auth-selection point — the OTLP proxy's token
-    provider (proxy_token_provider) delegates here so both mint the same principal."""
+    provider (_otel_token_provider) delegates here so both mint the same principal."""
     return launch_token(state, workspace, force_refresh=force_refresh)
 
 
@@ -2086,7 +2086,7 @@ def _otel_proxy_overlay(endpoint: str) -> dict:
     }
 
 
-def proxy_token_provider(state: dict, workspace: str) -> Callable[[bool], str]:
+def _otel_token_provider(state: dict, workspace: str) -> Callable[[bool], str]:
     """The proxy's token_provider: mints from the same source Codex uses for inference
     (via _launch_token) so exported traces are attributed to the same principal."""
     return lambda force: _launch_token(state, workspace, force_refresh=force)
@@ -2116,7 +2116,7 @@ def _launch_codex_with_otel_proxy(
             # Only tracing launches need the proxy (and its `httpx` import).
             from ucode import gateway_proxy
 
-            otel = gateway_proxy.start_otel_proxy(workspace, proxy_token_provider(state, workspace))
+            otel = gateway_proxy.start_otel_proxy(workspace, _otel_token_provider(state, workspace))
             proxies.append(otel)
             threading.Thread(target=otel[0].serve_forever, daemon=True).start()
             endpoint = f"http://{LOOPBACK_HOST}:{otel[0].server_address[1]}/v1/traces"
@@ -2502,7 +2502,7 @@ def launch(
         from ucode import gateway_proxy
 
         provider_config = profile_doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]
-        token_provider = proxy_token_provider(state, workspace)
+        token_provider = _otel_token_provider(state, workspace)
         if pinned_provider:
             relay = gateway_proxy.start_relay_proxy(workspace, token_provider, 0, agent=AGENT_CODEX)
         else:

@@ -779,8 +779,9 @@ class TestStaticModelsNeedSubscriptionRelay:
         monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_k: "token")
 
         def lookup(_ws, _token, model, *, provider_type, include_fallbacks, use_cache):
-            assert not include_fallbacks
             assert provider_type == "anthropic"
+            assert not include_fallbacks
+            assert use_cache
             looked_up.append(model)
             if model in unknown:
                 return RelayLookup.UNKNOWN
@@ -788,7 +789,7 @@ class TestStaticModelsNeedSubscriptionRelay:
                 return RelayLookup.RELAYED
             return RelayLookup.NOT_RELAYED
 
-        monkeypatch.setattr(db_mod, "model_service_relay_lookup", lookup)
+        monkeypatch.setattr(claude, "model_service_relay_lookup", lookup)
         monkeypatch.setattr(claude, "_has_subscription_login", lambda: signed_in)
         return looked_up
 
@@ -843,26 +844,28 @@ class TestStaticModelsNeedSubscriptionRelay:
         assert "apiKeyHelper" in out
         assert "ug revert" in out
 
-    def test_cache_survives_model_selection_and_reuses_confirmed_results_for_a_day(
-        self, monkeypatch
-    ):
+    def test_configure_saves_the_result_and_launch_reuses_it(self, monkeypatch):
         looked_up = self._relay_backed(monkeypatch)
-        now = db_mod.time.time()
-        monkeypatch.setattr(db_mod.time, "time", lambda: now)
         state = dict(self._STATE)
         assert claude.static_models_need_subscription_relay(state, configuring=True)
-        assert state["claude_relay_detection"]["main.default.relayed"]["relayed"]
-        state["claude_static_models"] = ["main.default.relayed"]
+        assert state[claude.CLAUDE_RELAY_DETECTION_KEY]["relay_backed"] == ["main.default.relayed"]
         looked_up.clear()
-        assert claude.static_models_need_subscription_relay(state)
-        state["claude_static_models"] = self._STATE["claude_static_models"]
         assert claude.static_models_need_subscription_relay(state)
         assert looked_up == []
 
-        now += 24 * 60 * 60 - 1
-        claude.static_models_need_subscription_relay(state)
-        assert looked_up == []
-        now += 1
+    def test_launch_looks_up_again_when_the_list_changes_or_the_result_is_old(self, monkeypatch):
+        looked_up = self._relay_backed(monkeypatch)
+        state = dict(self._STATE)
+        claude.static_models_need_subscription_relay(state, configuring=True)
+        changed = {**state, "claude_static_models": ["main.default.relayed"]}
+        looked_up.clear()
+        claude.static_models_need_subscription_relay(changed)
+        assert looked_up == ["main.default.relayed"]
+
+        state[claude.CLAUDE_RELAY_DETECTION_KEY]["checked_at"] -= (
+            claude._RELAY_DETECTION_REUSE_S + 1
+        )
+        looked_up.clear()
         claude.static_models_need_subscription_relay(state)
         assert looked_up == ["main.default.relayed", "main.default.oss"]
 
@@ -871,7 +874,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         state = dict(self._STATE)
         assert not claude.static_models_need_subscription_relay(state)
         assert "Couldn't check whether main.default.relayed" in capsys.readouterr().out
-        assert "main.default.relayed" not in state["claude_relay_detection"]
+        assert claude.CLAUDE_RELAY_DETECTION_KEY not in state
 
     @pytest.mark.parametrize("signed_in", [True, False])
     def test_global_configure_keeps_gateway_auth(self, monkeypatch, signed_in):
@@ -892,7 +895,7 @@ class TestStaticModelsNeedSubscriptionRelay:
     def test_no_relay_backed_service_skips_the_login_check(self, monkeypatch):
         self._relay_backed(monkeypatch)
         monkeypatch.setattr(
-            db_mod, "model_service_relay_lookup", lambda *_a, **_k: RelayLookup.NOT_RELAYED
+            claude, "model_service_relay_lookup", lambda *_a, **_k: RelayLookup.NOT_RELAYED
         )
         monkeypatch.setattr(
             claude, "_has_subscription_login", lambda: pytest.fail("no login check needed")

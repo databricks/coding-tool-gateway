@@ -41,8 +41,6 @@ def test_ug_codex_relayed_completes_inference_through_the_relay(
     model_service = os.getenv("UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE")
     model = model_service or CODEX_RELAYED_MODEL
     session.record("model.json", {"model": model})
-    if swap := os.getenv("UG_INTEGRATION_LITESWAP_ID"):
-        session.env["UG_HEADERS"] = f"x-databricks-traffic-id: testenv://liteswap/{swap}"
     answer = fresh_id()
     with TuiRequestRecorder(workspace) if model_service else nullcontext() as recorder:
         result = session.run(

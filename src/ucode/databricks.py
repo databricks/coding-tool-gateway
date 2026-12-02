@@ -3949,10 +3949,12 @@ def _custom_model_parts(model: str) -> list[str]:
     return parts
 
 
-def _relay_lookup_ttl(result: RelayLookup, provider_type: str) -> int:
+def _relay_lookup_ttl(result: RelayLookup, provider_type: str) -> float:
     if result is RelayLookup.UNKNOWN:
         return _RELAY_LOOKUP_RETRY_AFTER_S
-    if result is RelayLookup.NOT_RELAYED and provider_type == OPENAI_PROVIDER_TYPE:
+    if provider_type == ANTHROPIC_PROVIDER_TYPE:
+        return float("inf")  # Preserve Claude's process-lifetime cache for confirmed lookups.
+    if result is RelayLookup.NOT_RELAYED:
         return _OPENAI_NOT_RELAYED_TTL_S
     return _RELAY_LOOKUP_MAX_AGE_S
 
