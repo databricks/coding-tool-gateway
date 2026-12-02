@@ -109,13 +109,15 @@ def test_receipt_failure_preserves_the_segment(active, monkeypatch):
 
 
 def test_native_command_reads_stdin_and_emits_only_the_colored_segment(active):
-    _, _, env = active
+    controls, _, env = active
+    # Windows needs USERPROFILE for Path.home(); isolate both platforms from user config.
+    child_env = {**env, "HOME": str(controls.parent), "USERPROFILE": str(controls.parent)}
     result = subprocess.run(
         [sys.executable, "-P", "-m", "ucode.smart_routing.claude_statusline"],
         input=json.dumps({"session_id": "native-session"}),
         text=True,
         capture_output=True,
-        env=env,
+        env=child_env,
         timeout=5,
         check=False,
     )
