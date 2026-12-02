@@ -217,14 +217,10 @@ The gateway must support body-recipe parsing.
 
 With `UG_CLAUDE_SEND_DEFAULT_MODEL=1` in the launch environment, the mod also merges the
 session's launch model into the body as `default_model`, so the gateway can compare routed spend
-with the model the session would have used. Claude resolves that model itself: `--model`, a pinned
-`ANTHROPIC_MODEL`, or else its Default alias. Depending on the Claude version and plan it keeps
-or drops a `[1m]` context hint, which the gateway strips.
-The mod reads it once, at session start, so a later `/model` switch does not change it; a report
-that is empty then leaves the field out. Auto launches send no `default_model`: the session
-reports UG's synthetic picker alias, and the real model behind it — the session's main model —
-is known to the routing mod alone, so the recipe mod omits the field rather than guess,
-clearing one a gated parent's nested launch would have inherited.
+with the model the session would have used. The mod reads it once, at session start, and Auto
+launches omit it: the session then reports UG's picker alias, whose real target — the session's
+main model — is known to the routing mod alone. ug owns the field like the recipe, so any other
+launch the mod manages drops it, inherited or not.
 The field stays off by default: a gateway that predates `default_model` rejects the request with
 HTTP 400 (`default_model: Extra inputs are not permitted`), so enable it only once every gateway
 accepts it. The managed mod files change, so run `ug configure` again to install them.

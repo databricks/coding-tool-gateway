@@ -7,9 +7,10 @@ import { isRoutingEnabled } from './routing-state.ts';
 
 // Writes the launch's smart-router recipe into `CLAUDE_CODE_EXTRA_BODY`, which Claude's
 // security default denies to the user-tier session mod; flags are re-read every turn step,
-// so a `/smart-router` toggle reaches the next request, and every other field is preserved.
-// The launch model is read once, at session start — routing off included — and never re-read,
-// so neither a later `/model` switch nor a later `/smart-router on` changes it.
+// so a `/smart-router` toggle reaches the next request. ug owns the recipe field and
+// `default_model`; every other field is preserved.
+// The launch model is read once, at session start — routing off included — and kept in the
+// store under the session id, so neither a `/model` switch nor a plugin reload changes it.
 interface LaunchModel { value?: string; read?: boolean; gate?: boolean }
 
 async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Promise<void> {
@@ -86,7 +87,21 @@ export function register(on: On): void {
     // The gate is a launch property with no mid-session writer (unlike the routing flags),
     // so it is read once here, ahead of apply's early returns, together with the model.
     launch.gate = envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'));
-    if (launch.gate) await captureLaunchModel($, launch);
+    if (launch.gate) {
+      // A plugin reload reruns register with fresh closure state and replays session.start;
+      // the store — keyed by session id, like the routing mod's own state — keeps the first
+      // capture, so a `/model` switch since then cannot stand in for the launch model. The
+      // empty string marks a capture that found no model.
+      const key = `launch-model:${await $.session.id()}`;
+      const saved = await $.store.get(key);
+      if (typeof saved === 'string') {
+        launch.read = true;
+        launch.value = saved || undefined;
+      } else {
+        await captureLaunchModel($, launch);
+        await $.store.set(key, launch.value ?? '');
+      }
+    }
     await apply($, launch);
     return next(e);
   });

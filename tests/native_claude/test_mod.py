@@ -628,11 +628,8 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
 
 @contextmanager
 def _gated_launch_model_session(binary, root, *, model=None, env=None):
-    """A routed session with the launch-model gate on, after one turn.
-
-    Inference deliberately fails without credentials; the routing probe reports the
-    serialized request body the gateway would read, not a model response.
-    """
+    """A routed session with the launch-model gate on. Inference fails without credentials,
+    so a caller that needs a turn first asserts its result event with expect_error."""
     with Session(
         binary,
         root,
@@ -640,7 +637,6 @@ def _gated_launch_model_session(binary, root, *, model=None, env=None):
         model=model,
         extra_process_env={"UG_CLAUDE_SEND_DEFAULT_MODEL": "1"},
     ) as session:
-        session.send("Reply OK.", expect_error=True)
         yield session
 
 
@@ -650,6 +646,7 @@ def test_default_model_is_the_opus_alias_and_ignores_model_switches(native_binar
         tmp_path / "default",
         env={"ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-9-9[1m]"},
     ) as session:
+        session.send("Reply OK.", expect_error=True)
         launched = session.observe()
         session.send("/model haiku")
         session.send("Reply OK.", expect_error=True)
@@ -673,6 +670,7 @@ def test_default_model_follows_a_pinned_anthropic_model(native_binary, tmp_path)
         tmp_path / "pinned",
         env={"ANTHROPIC_MODEL": "system.ai.claude-haiku-9-9"},
     ) as session:
+        session.send("Reply OK.", expect_error=True)
         launched = session.observe()
     assert launched["body"]["default_model"] == "system.ai.claude-haiku-9-9"
 

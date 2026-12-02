@@ -1,16 +1,24 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
+import { register } from '../hooks/register.ts';
 import { DEFAULT_MODEL_FIELD, RECIPE_FIELD } from '../hooks/constants.ts';
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 const body = '{"caller_field":"keep"}';
 const routed = { ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' };
 
-function setup(on: On, env: Record<string, string | undefined>) {
+function setup(
+  on: On,
+  env: Record<string, string | undefined>,
+  {store = {}, session = 'session-one'}: {store?: Record<string, unknown>; session?: string} = {},
+) {
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => { env[e.name] = e.value; return { value: undefined }; });
   on('session.start', ($, e) => ({ cwd: e.cwd }));
-  return env;
+  on('session.id', () => ({ value: session }));
+  on('store.get', (_, e) => ({ value: store[e.key] }));
+  on('store.set', (_, e) => { store[e.key] = e.value; return { value: undefined }; });
+  return {env, store};
 }
 
 // The one-chunk turn the gated tests step through, with the stream's recorded expectations.
@@ -35,19 +43,19 @@ async function step(
 }
 
 test('a non-ug launch keeps its request body', async ($, on) => {
-  const env = setup(on, { SMART_ROUTER_NAME: 'task_v3', CLAUDE_CODE_EXTRA_BODY: body });
+  const {env} = setup(on, { SMART_ROUTER_NAME: 'task_v3', CLAUDE_CODE_EXTRA_BODY: body });
   await $.session.start(start);
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(body);
 });
 
 test('a never-routed body does not gain a disabled recipe', async ($, on) => {
-  const env = setup(on, { ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', CLAUDE_CODE_EXTRA_BODY: body });
+  const {env} = setup(on, { ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', CLAUDE_CODE_EXTRA_BODY: body });
   await $.session.start(start);
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(body);
 });
 
 test('invalid and non-object bodies are left alone', async ($, on) => {
-  const env = setup(on, { ...routed });
+  const {env} = setup(on, { ...routed });
   for (const value of ['not json', '[]', 'null']) {
     env.CLAUDE_CODE_EXTRA_BODY = value;
     await $.session.start(start);
@@ -56,7 +64,7 @@ test('invalid and non-object bodies are left alone', async ($, on) => {
 });
 
 test('the default recipe preserves caller fields', async ($, on) => {
-  const env = setup(on, { ...routed, CLAUDE_CODE_EXTRA_BODY: body });
+  const {env} = setup(on, { ...routed, CLAUDE_CODE_EXTRA_BODY: body });
   // A model is known, but the gate is off, so the body gains no default_model.
   on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
   await $.session.start(start);
@@ -64,7 +72,7 @@ test('the default recipe preserves caller fields', async ($, on) => {
 });
 
 test('session controls override the launch flags', async ($, on) => {
-  const env = setup(on, {
+  const {env} = setup(on, {
     ...routed, SMART_ROUTER_NAME: 'task_v3', UCODE_SESSION_ENV_FILE: '/session/env.json',
     CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${RECIPE_FIELD}":"task_v3"}`,
   });
@@ -88,7 +96,7 @@ test('session controls override the launch flags', async ($, on) => {
 });
 
 test('the opt-in sends the launch model and keeps it across a model switch', async ($, on) => {
-  const env = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
+  const {env} = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
   const { event, chunk, result } = turn(on);
   let model = 'system.ai.claude-opus-5-5';
   on('session.model', () => ({ value: model }));
@@ -96,14 +104,16 @@ test('the opt-in sends the launch model and keeps it across a model switch', asy
   const sent = { caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5' };
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(sent);
   model = 'system.ai.claude-haiku-4-5';
-  // A settings reload can restore the caller's body; the turn re-applies the launch model.
+  // The gate is a launch property, so a turn keeps sending the model even if the variable
+  // vanishes and a settings reload restores the caller's body.
+  env.UG_CLAUDE_SEND_DEFAULT_MODEL = undefined;
   env.CLAUDE_CODE_EXTRA_BODY = body;
   await step($.turn.step(event), chunk, result);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(sent);
 });
 
 test('a session that starts with routing off still reports its launch model once on', async ($, on) => {
-  const env = setup(on, {
+  const {env} = setup(on, {
     ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', UCODE_SESSION_ENV_FILE: '/session/env.json',
     CLAUDE_CODE_EXTRA_BODY: body,
   });
@@ -124,7 +134,7 @@ test('a session that starts with routing off still reports its launch model once
 });
 
 test('a model report that is empty at session start is not captured later', async ($, on) => {
-  const env = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
+  const {env} = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
   const { event, chunk, result } = turn(on);
   let model = '';
   on('session.model', () => ({ value: model }));
@@ -137,7 +147,7 @@ test('a model report that is empty at session start is not captured later', asyn
 test('a gated session with no model drops an inherited default_model', async ($, on) => {
   // A nested launch inherits the parent's gated body; this Auto session reports only the
   // picker alias, so the parent's model must not stand in for its own.
-  const env = setup(on, {
+  const {env} = setup(on, {
     ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1',
     CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
   });
@@ -146,24 +156,9 @@ test('a gated session with no model drops an inherited default_model', async ($,
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
 });
 
-test('the gate is read once at launch, not per turn', async ($, on) => {
-  const env = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
-  const { event, chunk, result } = turn(on);
-  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
-  await $.session.start(start);
-  const sent = { caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5' };
-  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(sent);
-  // The gate is a launch property, so a turn keeps sending the model even if the variable
-  // vanishes from the environment mid-session.
-  env.UG_CLAUDE_SEND_DEFAULT_MODEL = undefined;
-  env.CLAUDE_CODE_EXTRA_BODY = body;
-  await step($.turn.step(event), chunk, result);
-  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(sent);
-});
-
 test('an ungated launch drops an inherited default_model', async ($, on) => {
   // Without the opt-in the field is never ours to forward: older gateways reject it outright.
-  const env = setup(on, {
+  const {env} = setup(on, {
     ...routed,
     CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
   });
@@ -172,8 +167,41 @@ test('an ungated launch drops an inherited default_model', async ($, on) => {
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
 });
 
+// Each test runs a fresh module (a fresh register()), so the second test below is the
+// reloaded plugin: its closure state is gone, and only the store — shared like the engine's
+// own, which survives a reload — can keep the first capture.
+const reloadStore: Record<string, unknown> = {};
+
+test('the launch model is stored for a plugin reload', async ($, on) => {
+  const {env, store} = setup(
+    on,
+    { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body },
+    {store: reloadStore, session: 'reload-session'},
+  );
+  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
+  expect(store['launch-model:reload-session']).toBe('system.ai.claude-opus-5-5');
+});
+
+test('a reloaded module keeps the first captured launch model', async ($, on) => {
+  // The session's model has been switched since the capture the store still holds.
+  const {env} = setup(
+    on,
+    { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body },
+    {store: reloadStore, session: 'reload-session'},
+  );
+  on('session.model', () => ({ value: 'system.ai.claude-haiku-4-5' }));
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
+});
+
 test('a failing model report still applies the recipe and starts the session', async ($, on) => {
-  const env = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
+  const {env} = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
   on('session.model', () => { throw new Error('no model to report'); });
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
