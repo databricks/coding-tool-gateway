@@ -125,9 +125,13 @@ def test_case_11_configured_claude_provider_discovers_models_by_default(
     command = [str(session.binary), "claude", "--provider", claude_provider]
     with AgentTerminal(session, "claude", command, "case-11-provider-default") as tui:
         tui.boot()
-        screen = tui.open_model_picker(
-            model_visible=_scoped_models_visible(session, [claude_provider_model])
-        )
+        try:
+            screen = tui.open_model_picker(
+                model_visible=_scoped_models_visible(session, [claude_provider_model])
+            )
+        except AssertionError:
+            session.record_claude_gateway_diagnostics([claude_provider_model])
+            raise
         tui.exit_normally()
 
     _assert_scoped_models_in_picker(session, screen, [claude_provider_model])
