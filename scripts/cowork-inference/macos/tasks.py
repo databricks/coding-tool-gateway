@@ -429,11 +429,7 @@ def run_session_command(desktop, transcript, action, expected, name="command"):
     while time.monotonic() < deadline:
         rows = session_evidence["read_records"](transcript)[len(before) :]
         command = next(
-            (
-                row
-                for row in rows
-                if session_evidence["command_output"](row, action) is not None
-            ),
+            (row for row in rows if session_evidence["command_output"](row, action) is not None),
             None,
         )
         if command is not None:
