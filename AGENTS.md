@@ -403,9 +403,10 @@ Desktop's own acceptance rules.
 Shared discovery and Claude Code lists are unchanged.
 Custom UC services outside `system.ai` display their full entity names in `labelOverride`,
 with any gateway alias removed. Routing IDs in `name` remain unchanged.
-Databricks-hosted `system.ai` Claude IDs also write `behavesAs` with their Claude model
-ID, taken from the ID rather than the label, so Desktop resolves effort levels; other
-IDs get none.
+Databricks-hosted `system.ai` Claude IDs and External Models targets that name a Claude
+model also write `behavesAs` with that Claude model ID, taken from the ID rather than the
+label, so Desktop resolves effort levels; custom model services and targets that don't
+name a Claude model (for example Foundry deployment names) get none.
 When `claude_otel_tracing` is enabled, Desktop's reserved profile also owns
 `otlpEndpoint`, `otlpProtocol`, `otlpHeadersHelper`, and `otlpTracesEnabled`. A generated
 `.sh`/`.cmd` wrapper pins the configuring Python installation, workspace, and profile

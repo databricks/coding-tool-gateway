@@ -521,6 +521,7 @@ class TestCopilotCatalogModelId:
             ("databricks-claude-sonnet-4-6", "claude-sonnet-4.6"),
             ("claude-sonnet-4-5-20250929", "claude-sonnet-4.5"),
             ("us.anthropic.claude-sonnet-4-6", "claude-sonnet-4.6"),
+            ("claude-sonnet-4-5@20250929", "claude-sonnet-4.5"),
             ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4.5"),
             ("global.anthropic.claude-opus-4-8", "claude-opus-4.8"),
             ("anthropic.claude-opus-4-8", "claude-opus-4.8"),
@@ -560,6 +561,8 @@ class TestSystemAiClaudeModel:
             "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
             "claude-haiku-4-5",
             "system.ai.gpt-5",
+            "main.models.my-endpoint",
+            "main.default.leelly",
             "databricks-claude-haiku-4-5",
         ],
     )
@@ -2656,3 +2659,38 @@ class TestSeatRelayJourney:
             "api.business.githubcopilot.com"
         )
         assert denied["path"] == retried["path"] == relayed["path"]
+
+
+class TestExternalClaudeModel:
+    @pytest.mark.parametrize(
+        ("target", "expected"),
+        [
+            ("claude-haiku-5-5", "claude-haiku-5-5"),
+            ("claude-sonnet-4-5-20250929", "claude-sonnet-4-5"),
+            ("claude-sonnet-4-5@20250929", "claude-sonnet-4-5"),
+            ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5"),
+            ("eu.anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5"),
+            ("global.anthropic.claude-opus-4-8", "claude-opus-4-8"),
+            ("anthropic.claude-opus-4-8", "claude-opus-4-8"),
+            ("databricks-claude-haiku-4-5", "claude-haiku-4-5"),
+            ("system.ai.claude-haiku-4-5", "claude-haiku-4-5"),
+            ("anthropic-aigw-1234abcd-claude-haiku-5-5", "claude-haiku-5-5"),
+            ("System.AI.Claude-Opus-5-5", "claude-opus-5-5"),
+        ],
+    )
+    def test_returns_the_claude_model_a_target_names(self, target, expected):
+        assert copilot.external_claude_model(target) == expected
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "main.models.my-endpoint",
+            "main.models.claude-sonnet-5-desktop",
+            "claude-deployment",
+            "claude-sonnet",
+            "claude-sonnet-4-5@default",
+            "gpt-5.5",
+        ],
+    )
+    def test_targets_that_do_not_name_a_claude_model_behave_as_themselves(self, target):
+        assert copilot.external_claude_model(target) is None

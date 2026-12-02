@@ -1186,10 +1186,12 @@ routing IDs and order/duplicates, and readable fallback labels for missing/empty
 or display names that echo the routing ID.
 Cases include Anthropic release IDs, Bedrock regional/global IDs, Mantle-style IDs,
 and Databricks/UC names. Distinct IDs with colliding labels show full IDs, including
-collisions between catalog and fallback labels. Databricks-hosted `system.ai` Claude IDs
-also get `behavesAs` with their Claude model ID, including gateway-alias spellings and
-rows whose colliding labels show full IDs; every other ID gets none. Machine-wide MDM
-policies carry the same field. Static managed lists retain their model
+collisions between catalog and fallback labels. Databricks-hosted `system.ai` Claude
+IDs and External Models targets naming a Claude model — Anthropic native, dated and
+regional Bedrock, Vertex `@`-dated, and legacy `databricks-` spellings — get `behavesAs`
+with their Claude model ID, including gateway-alias spellings and rows whose colliding
+labels show full IDs; custom model services and targets that don't name a Claude model
+get none. Machine-wide MDM policies carry the same field. Static managed lists retain their model
 selection and get fallback labels even when discovery fails. Repeat configure refreshes
 catalog labels or restores fallback labels. Source lists/maps remain unchanged.
 These checks use temporary files on simulated platforms, not the native model picker.

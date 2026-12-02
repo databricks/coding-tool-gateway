@@ -20,6 +20,7 @@ from ucode.agents.copilot import (
     SYSTEM_AI_PREFIX,
     CopilotModel,
     claude_model_name,
+    external_claude_model,
     system_ai_claude_model,
 )
 from ucode.agents.desktop import copilot_app, copilot_app_plugin, copilot_app_tracing
@@ -252,12 +253,14 @@ def resolve_gateway_profile(
         raise RuntimeError("No Claude models are available for Claude Desktop")
     model_ids = desktop_ids
     # Desktop resolves effort levels from its own catalog, keyed by Anthropic model IDs, and
-    # doesn't recognize `system.ai` routing IDs. Taken from the ID, not the label, which can
-    # fall back to the full ID when labels collide.
+    # doesn't recognize gateway routing IDs. Taken from the ID, not the label, which can fall
+    # back to the full ID when labels collide. A provider lists only its External Models
+    # targets, which name their models; discovery keeps custom model services out.
+    claude_model_behind_id = external_claude_model if provider else system_ai_claude_model
     behaves_as = {
         model_id: name
         for model_id in model_ids
-        if (name := system_ai_claude_model(model_id)) is not None
+        if (name := claude_model_behind_id(model_id)) is not None
     }
 
     display_names = {}

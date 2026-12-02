@@ -699,23 +699,28 @@ def test_system_ai_claude_ids_get_behaves_as_including_collided_labels(desktop, 
 
 
 @pytest.mark.parametrize(
-    "model_id,label",
+    "model_id,label,behaves_as",
     [
-        ("claude-sonnet-4-5", "Claude Sonnet 4.5"),
-        ("claude-sonnet-4-5-20250929", "Claude Sonnet 4.5"),
-        ("anthropic.claude-sonnet-4-5-20250929-v1:0", "Claude Sonnet 4.5"),
-        ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "Claude Sonnet 4.5"),
-        ("eu.anthropic.claude-sonnet-4-5-20250929-v1:0", "Claude Sonnet 4.5"),
-        ("global.anthropic.claude-sonnet-4-5-20250929-v1:0", "Claude Sonnet 4.5"),
-        ("anthropic.claude-opus-4-8", "Claude Opus 4.8"),
-        ("system.ai.claude-haiku-4-5", "Claude Haiku 4.5"),
-        ("databricks-claude-haiku-4-5", "Claude Haiku 4.5"),
-        ("main.models.claude-sonnet-5-desktop", "Claude Sonnet 5 Desktop"),
+        ("claude-sonnet-4-5", "Claude Sonnet 4.5", "claude-sonnet-4-5"),
+        ("claude-sonnet-4-5-20250929", "Claude Sonnet 4.5", "claude-sonnet-4-5"),
+        ("claude-sonnet-4-5@20250929", "Claude Sonnet 4.5", "claude-sonnet-4-5"),
+        ("anthropic.claude-sonnet-4-5-20250929-v1:0", "Claude Sonnet 4.5", "claude-sonnet-4-5"),
+        ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "Claude Sonnet 4.5", "claude-sonnet-4-5"),
+        ("eu.anthropic.claude-sonnet-4-5-20250929-v1:0", "Claude Sonnet 4.5", "claude-sonnet-4-5"),
+        (
+            "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "Claude Sonnet 4.5",
+            "claude-sonnet-4-5",
+        ),
+        ("anthropic.claude-opus-4-8", "Claude Opus 4.8", "claude-opus-4-8"),
+        ("system.ai.claude-haiku-4-5", "Claude Haiku 4.5", "claude-haiku-4-5"),
+        ("databricks-claude-haiku-4-5", "Claude Haiku 4.5", "claude-haiku-4-5"),
+        ("main.models.claude-sonnet-5-desktop", "Claude Sonnet 5 Desktop", None),
     ],
 )
 @pytest.mark.parametrize("echoed_id", [False, True])
 def test_provider_models_get_readable_labels_when_discovery_names_are_missing_or_ids(
-    desktop, monkeypatch, model_id, label, echoed_id
+    desktop, monkeypatch, model_id, label, behaves_as, echoed_id
 ):
     monkeypatch.setattr(
         desktop_setup,
@@ -735,9 +740,8 @@ def test_provider_models_get_readable_labels_when_discovery_names_are_missing_or
 
     profile = configured_profile(desktop)
     expected = {"name": model_id, "labelOverride": label}
-    # A provider target that is itself the Databricks-hosted Claude model behaves as it.
-    if model_id == "system.ai.claude-haiku-4-5":
-        expected["behavesAs"] = "claude-haiku-4-5"
+    if behaves_as:
+        expected["behavesAs"] = behaves_as
     assert profile["inferenceModels"] == [expected]
     assert (
         profile["inferenceCustomHeaders"][MODEL_PROVIDER_SERVICE_HEADER] == "main.models.provider"
@@ -766,10 +770,10 @@ def test_model_label_collisions_keep_distinct_routes_visible(desktop, monkeypatc
     )
 
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": us, "labelOverride": us},
-        {"name": haiku, "labelOverride": "Claude Haiku 4.5"},
-        {"name": eu, "labelOverride": eu},
-        {"name": us, "labelOverride": us},
+        {"name": us, "labelOverride": us, "behavesAs": "claude-sonnet-4-5"},
+        {"name": haiku, "labelOverride": "Claude Haiku 4.5", "behavesAs": "claude-haiku-4-5"},
+        {"name": eu, "labelOverride": eu, "behavesAs": "claude-sonnet-4-5"},
+        {"name": us, "labelOverride": us, "behavesAs": "claude-sonnet-4-5"},
     ]
 
 
@@ -809,13 +813,14 @@ def test_discovery_and_native_headers_use_same_source(desktop, monkeypatch, pare
         assert MODEL_PROVIDER_SERVICE_HEADER not in headers
     else:
         assert headers[MODEL_PROVIDER_SERVICE_HEADER] == expected_provider
+    expected_model = {
+        "name": "us.anthropic.claude-sonnet-4-5-v1:0",
+        "labelOverride": "us.anthropic.claude-sonnet-4-5-v1:0" if parent else "Claude Sonnet 4.5",
+    }
+    if not parent:
+        expected_model["behavesAs"] = "claude-sonnet-4-5"
     assert configured_profile(desktop)["inferenceModels"] == [
-        {
-            "name": "us.anthropic.claude-sonnet-4-5-v1:0",
-            "labelOverride": "us.anthropic.claude-sonnet-4-5-v1:0"
-            if parent
-            else "Claude Sonnet 4.5",
-        },
+        expected_model,
         {"name": "provider-model", "labelOverride": "Provider Model"},
     ]
 
