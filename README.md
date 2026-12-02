@@ -807,23 +807,23 @@ Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configurat
 Each version defines separate Claude Code and Codex flag mappings. The Claude-only
 versions disable routing for Codex:
 
-| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Codex runtime | Subagent model details | Claude savings |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Off | Shown | Off |
-| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Off | Shown | Off |
-| `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Off | Shown | Off |
-| `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Off | Shown | Off |
-| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Off | Shown | Off |
-| `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Off | Shown | Off |
-| `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Codex only | Shown | Off |
-| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Off | Hidden | Off |
-| `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Off | Shown | Off |
-| `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Off | Hidden | Off |
-| `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Off | Hidden | Off |
-| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Off | Hidden | Off |
-| `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Off | Shown | Off |
-| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Off | Hidden | On |
-| `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Off | Hidden | On |
+| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Claude savings |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Shown | Off |
+| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off |
+| `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Shown | Off |
+| `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Shown | Off |
+| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Shown | Off |
+| `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Shown | Off |
+| `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Shown | Off |
+| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off |
+| `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Shown | Off |
+| `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Hidden | Off |
+| `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Hidden | Off |
+| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Hidden | Off |
+| `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Shown | Off |
+| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On |
+| `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Hidden | On |
 
 For Codex Auto, launch with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug codex`.
 The native `/model` menu shows Auto first. Selecting it opens a main-model choice followed
@@ -842,21 +842,12 @@ subagent routing and orchestrator but, as with any preset, no first-prompt routi
 routing flags off for Codex. Every other version routes subagents only;
 `subagent_only_v1` and `subagent_orch_v1` route the same way as their `_v0` versions.
 
-`subagent_orch_v2` keeps those routing flags for both agents. It sets the UG-owned
-`ENABLE_CODEX_ORCHESTRATOR_RUNTIME=1` only for Codex; Claude keeps the V1 mapping and gets
-`ENABLE_CODEX_ORCHESTRATOR_RUNTIME=0`. These names are Unity Gateway controls, not native
-Codex settings. The flag alone does not enable routing: the runtime requires an
-eligible `ug codex` session with routing and orchestration active, and Smart Router
-off/on controls continue to gate it. This path uses the same Codex 0.171.0 minimum
-as other smart-routed terminal launches.
-
-The active Codex runtime path supplies the complete bundled skill, waits for completed child evidence on eligible
-controller tasks instead of requesting provider-generated replacement work, and uses
-the shared default prompt-cache key. Its provider relay is loopback-only and configured
-at launch. A bundled skill with delegated-owner markers also supplies that contract
-directly to children. Without those markers, the runtime does not advertise or inject
-a child contract; the parent's existing delegation instructions still apply. Offline component coverage is
-available; no live equivalence, quality, or savings claim is established.
+`subagent_orch_v2` is an alias of `subagent_orch_v1`: it keeps those routing flags for
+both agents. It previously selected the Codex orchestration runtime relay, which was
+removed; existing configurations that name it keep working with the V1 behavior. The
+orchestrator hook delivers the complete bundled skill and, when the bundled skill
+carries delegated-owner markers, the hash-bound owner contract that the parent
+includes in each child brief.
 
 `subagent_orch_v0_claude_only` keeps Claude's `subagent_orch_v0` flags (`0`, `1`, `1`)
 and sets all routing flags to `"0"` for Codex, including the runtime flag. Codex uses its
@@ -915,7 +906,7 @@ The version takes precedence over conflicting legacy flags. Once the agent is se
 UG expands its mapping into
 `ENABLE_SMART_ROUTING_V2`, `ENABLE_SMART_ROUTING_SUBAGENT_ONLY`,
 `ENABLE_SMART_ROUTER_ORCHESTRATOR`, `ENABLE_SMART_ROUTING_SAVINGS`,
-`ENABLE_SMART_ROUTER_AUTO_MODE`, `ENABLE_CODEX_ORCHESTRATOR_RUNTIME`, and
+`ENABLE_SMART_ROUTER_AUTO_MODE`, and
 `ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI` for the launched session. The display flag is `0`
 for Claude Auto, the blind orch v0 versions (both agents for the shared one), and `1`
 for every other version/agent mapping. Without a known version,
