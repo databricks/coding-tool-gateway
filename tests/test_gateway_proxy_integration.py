@@ -64,6 +64,7 @@ class _FakeGateway:
         chunks: list[bytes] | None = None,
         sse_delay: float = 0.0,
         statuses: list[int] | None = None,
+        keepalive: bool = False,
         headers: dict[str, str] | None = None,
     ):
         self.requests: list[_CapturedRequest] = []
@@ -72,6 +73,8 @@ class _FakeGateway:
         self._statuses = list(statuses or [])
         self._chunks = chunks if chunks is not None else [b'{"ok":true}']
         self._sse_delay = sse_delay
+        self._keepalive = keepalive
+        self.connections = 0
         self._headers = headers or {}
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -86,8 +89,15 @@ class _FakeGateway:
         status, chunks, sse_delay = self._status, self._chunks, self._sse_delay
         extra_headers = self._headers
         statuses = self._statuses
+        gateway = self
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1" if gateway._keepalive else "HTTP/1.0"
+
+            def setup(self):
+                super().setup()
+                gateway.connections += 1
+
             def _serve(self) -> None:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b""
@@ -102,6 +112,8 @@ class _FakeGateway:
                 )
                 self.send_response(statuses.pop(0) if statuses else status)
                 self.send_header("Content-Type", "text/event-stream")
+                if gateway._keepalive:
+                    self.send_header("Content-Length", str(sum(map(len, chunks))))
                 for name, value in extra_headers.items():
                     self.send_header(name, value)
                 self.end_headers()
@@ -202,6 +214,19 @@ def _running_otel_proxy(gateway: _FakeGateway, token_provider=None):
 
 
 class TestRelayedProxyEndToEnd:
+    def test_upstream_connection_survives_inter_turn_pause(self, make_gateway):
+        gateway = make_gateway(keepalive=True)
+        with (
+            _running_proxy(gateway) as proxy_url,
+            httpx.Client(base_url=proxy_url, timeout=10) as client,
+        ):
+            assert client.get("/v1/models").content == b'{"ok":true}'
+            # HTTPX's default expires idle connections after five seconds.
+            time.sleep(6)
+            assert client.get("/v1/models").content == b'{"ok":true}'
+        assert len(gateway.requests) == 2
+        assert gateway.connections == 1
+
     @pytest.mark.parametrize("diagnostics", [False, True])
     @pytest.mark.parametrize("retry", [False, True])
     def test_transport_diagnostics_over_socket(
@@ -311,6 +336,7 @@ class TestRelayedProxyEndToEnd:
         # what forces a fresh mint before the single retry.
         assert token_fn.calls == [False, True]  # type: ignore[attr-defined]
         assert len(gw.requests) == 2  # original attempt + one retry
+        assert gw.connections == 2  # reconnect after this upstream closes each response
 
 
 class TestOtelProxyEndToEnd:
