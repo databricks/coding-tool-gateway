@@ -534,7 +534,21 @@ class TestUnsupportedSpecFallback:
             "save_managed_state",
             lambda *args, **kwargs: pytest.fail("incompatible policy must not be written"),
         )
-        with pytest.raises(RuntimeError, match="spec_version 3"):
+        with pytest.raises(mc_mod.ManagedPolicyInstallDenied, match="spec_version 3"):
+            refresh_managed_config(_state(), force_refresh=True, fail_on_incompatible_spec=True)
+
+    def test_explicit_configure_rejects_newer_spec_without_machine_policy(self, monkeypatch):
+        reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "_installed_config", lambda workspace: None)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "token")
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, token: (None, reason))
+        monkeypatch.setattr(
+            mc_mod,
+            "_save_user_cache",
+            lambda *args, **kwargs: pytest.fail("incompatible policy must not be cached"),
+        )
+        with pytest.raises(mc_mod.ManagedPolicyInstallDenied, match="spec_version 3"):
             refresh_managed_config(_state(), force_refresh=True, fail_on_incompatible_spec=True)
 
     def test_unsupported_spec_warns_on_cold_launch(self, monkeypatch):

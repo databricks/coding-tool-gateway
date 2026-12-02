@@ -8928,6 +8928,49 @@ class TestDeniedMachineWorkspaceSwitch:
     INSTALLED = "https://installed.example.com"
     SELECTED = "https://selected.example.com"
 
+    def test_incompatible_spec_restores_installed_workspace(self, monkeypatch):
+        import ucode.managed_config as mc_mod
+        from ucode.managed_config import load_managed_configuration, save_managed_state
+        from ucode.state import load_state
+
+        save_managed_state(self.INSTALLED, {"default_agent": "CODING_AGENT_CLAUDE_CODE"})
+        cli_mod.set_current_workspace(self.SELECTED)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
+        reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, reason))
+
+        with pytest.raises(mc_mod.ManagedPolicyInstallDenied, match="spec_version 3"):
+            cli_mod._refresh_configured_policy({"workspace": self.SELECTED, "profile": None})
+
+        assert load_state().get("workspace") == self.INSTALLED
+        assert load_managed_configuration(self.INSTALLED) == {
+            "default_agent": "CODING_AGENT_CLAUDE_CODE"
+        }
+
+    def test_global_configure_exits_nonzero_on_incompatible_spec(self, monkeypatch):
+        import ucode.managed_config as mc_mod
+
+        state = {"workspace": self.SELECTED, "profile": None}
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **kw: None)
+        monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
+        )
+        configure = MagicMock()
+        monkeypatch.setattr(cli_mod, "configure_single_tool", configure)
+
+        result = runner.invoke(
+            app,
+            ["configure", "--global", "--mdm", "--agent", "claude", "--workspace", self.SELECTED],
+        )
+
+        assert result.exit_code != 0
+        assert "needs a newer Unity Gateway" in _strip_ansi(result.output)
+        configure.assert_not_called()
+
     @pytest.mark.parametrize("published", [True, False], ids=["replace", "remove"])
     def test_denied_switch_keeps_the_saved_workspace_on_the_installed_one(
         self, monkeypatch, published

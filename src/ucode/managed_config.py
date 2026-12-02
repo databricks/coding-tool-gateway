@@ -1102,7 +1102,7 @@ def refresh_managed_config(
     raw, reason = get_managed_config(host, token)
     if reason is not None:
         if fail_on_incompatible_spec and _is_unsupported_spec(reason):
-            raise RuntimeError(reason)
+            raise ManagedPolicyInstallDenied(reason)
         if not _is_feature_disabled(reason):
             fallback = _persisted_fallback(workspace, reason, refused=_is_permission_denied(reason))
             return ManagedConfigResult(fallback, False)
@@ -1223,7 +1223,7 @@ def _refresh_user_cache(
     raw, reason = get_managed_config(split_workspace_key(workspace)[0], token)
     if reason is not None:
         if fail_on_incompatible_spec and _is_unsupported_spec(reason):
-            raise RuntimeError(reason)
+            raise ManagedPolicyInstallDenied(reason)
         if _is_feature_disabled(reason):
             _save_user_cache(workspace, {}, outcome=_OUTCOME_FEATURE_DISABLED)
             return ManagedConfigResult(None, True)
