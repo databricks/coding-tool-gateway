@@ -566,6 +566,16 @@ def _start_savings_price_refresh(
 
 
 @contextmanager
+def _codex_session_files(controls: Path, file_writes: SessionFileWrites):
+    """Retire session writers before removing launch files, including without savings."""
+    try:
+        yield
+    finally:
+        file_writes.close()
+        shutil.rmtree(controls.parent, ignore_errors=True)
+
+
+@contextmanager
 def _codex_savings_launch(
     state: dict,
     controls: Path,
@@ -573,7 +583,7 @@ def _codex_savings_launch(
     models: list[str],
     *,
     interactive: bool,
-    file_writes: SessionFileWrites | None = None,
+    file_writes: SessionFileWrites,
 ):
     """Optional per-launch rates and accounting configuration for the native footer."""
     if not interactive or not savings_enabled(agent=AGENT_CODEX):
@@ -581,41 +591,36 @@ def _codex_savings_launch(
         return
     workspace = state_workspace_key(state) or state["workspace"]
     price_cache = pricing.price_cache_path(controls.parent, workspace)
-    file_writes = file_writes or SessionFileWrites()
     try:
-        try:
-            (controls.parent / "savings-spawns").mkdir(exist_ok=True)
-            config_io.atomic_write_json(
-                codex_savings.config_path(controls),
-                {
-                    "usage_directory": str(
-                        savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
-                    ),
-                    "price_cache": str(price_cache),
-                    "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
-                },
-                create_parent=False,
-            )
-            services = set()
-            for model in models:
-                if re.match(r"(?:databricks-)?gpt-\d", model):
-                    services.add("system.ai." + pricing.model_key(model))
-                elif len(model.split(".")) == 3:
-                    services.add(model)
-            _start_savings_price_refresh(
-                workspace, token, sorted(services), price_cache, file_writes=file_writes
-            )
-        except (OSError, RuntimeError, ValueError) as exc:
-            metrics.failure(
-                metrics.SAVINGS_PRICE_REFRESH_OPERATION,
-                exc,
-                continued_with_fallback=True,
-                workspace=workspace,
-            )
-        yield
-    finally:
-        file_writes.close()
-        shutil.rmtree(controls.parent, ignore_errors=True)
+        (controls.parent / "savings-spawns").mkdir(exist_ok=True)
+        config_io.atomic_write_json(
+            codex_savings.config_path(controls),
+            {
+                "usage_directory": str(
+                    savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
+                ),
+                "price_cache": str(price_cache),
+                "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
+            },
+            create_parent=False,
+        )
+        services = set()
+        for model in models:
+            if re.match(r"(?:databricks-)?gpt-\d", model):
+                services.add("system.ai." + pricing.model_key(model))
+            elif len(model.split(".")) == 3:
+                services.add(model)
+        _start_savings_price_refresh(
+            workspace, token, sorted(services), price_cache, file_writes=file_writes
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        metrics.failure(
+            metrics.SAVINGS_PRICE_REFRESH_OPERATION,
+            exc,
+            continued_with_fallback=True,
+            workspace=workspace,
+        )
+    yield
 
 
 def _claude_mod_launch_args(options: Mapping[str, object]) -> list[str]:
@@ -1654,6 +1659,7 @@ def launch_codex(
     statusline_config = codex_statusline.launch_config(session_env_path)
     config_io.deep_merge_dict(overlay, statusline_config)
     with (
+        _codex_session_files(session_env_path, session_file_writes),
         _codex_savings_launch(
             state,
             session_env_path,

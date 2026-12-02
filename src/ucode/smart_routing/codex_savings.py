@@ -40,10 +40,20 @@ def footer_path(controls: Path) -> Path:
     return controls.with_suffix(".savings.json")
 
 
-def enabled(controls: Path) -> bool | None:
+def enabled(controls: Path, *, at_ns: int | None = None) -> bool | None:
     """Read overrides without retries; this adapter exists only on opted-in launches."""
     try:
+        before = controls.stat() if at_ns is not None else None
         values = _read(controls)
+        if at_ns is not None and before is not None:
+            after = controls.stat()
+            # A delayed worker cannot attribute an earlier event to newer controls.
+            if (
+                before.st_mtime_ns > at_ns
+                or before.st_mtime_ns != after.st_mtime_ns
+                or before.st_ino != after.st_ino
+            ):
+                return None
         return (
             not all(
                 values.get(key) == "0"
@@ -63,7 +73,8 @@ def _spawn_path(controls: Path, thread: str, call: str) -> Path:
 def record_spawn(payload: dict, output: dict | None, environment: dict[str, str]) -> None:
     """Retain the hook's actual decision, including a routing bypass, by native call ID."""
     marker = environment.get(SESSION_ENV_VAR)
-    thread, call = payload.get("session_id"), payload.get("tool_use_id")
+    thread = payload.get("agent_id") or payload.get("session_id")
+    call = payload.get("tool_use_id")
     if not marker or not isinstance(thread, str) or not isinstance(call, str):
         return
     controls = Path(marker)
@@ -148,6 +159,7 @@ class Accounting:
         self.selected: str | None = None
         self.locks: dict[str, Any] = {}
         self.unwritable: set[str] = set()
+        self.unsaved: set[str] = set()
 
     def _path(self, root: str) -> Path:
         return self.directory / f"{hashlib.sha256(root.encode()).hexdigest()}.json"
@@ -218,10 +230,7 @@ class Accounting:
         if previous and model_key(previous) == model_key(model):
             return
         if previous and any(
-            pending.enabled is not False
-            and (
-                tid == thread or (thread == document["session_id"] and self._root(tid) is document)
-            )
+            pending.enabled is not False and tid == thread
             for (tid, _), pending in self.turns.items()
         ):
             # A live model switch has no per-response request-start event. Its
@@ -418,7 +427,7 @@ class Accounting:
             # Leave it pending until that receipt supplies the exact call identity.
             return
         for _, usage, enabled in pending.responses:
-            if pending.enabled is False or enabled is False:
+            if enabled is False:
                 continue
             model = pending.model or details.get("model")
             baseline = pending.baseline if routed or thread == document["session_id"] else model
@@ -428,7 +437,6 @@ class Accounting:
                 or usage is None
                 or not model
                 or not baseline
-                or routed is None
             ):
                 document["incomplete_usage"] = True
                 continue
@@ -463,6 +471,8 @@ class Accounting:
 
     def publish(self, *, save: bool = True) -> None:
         display: dict = {"savings": None}
+        if save:
+            self.unsaved.update(self.roots)
         for root, document in self.roots.items():
             if root in self.unwritable:
                 continue
@@ -475,8 +485,14 @@ class Accounting:
             document["codex"]["threads"] = {
                 tid: details for tid, details in self.threads.items() if details.get("root") == root
             }
-            if save:
-                savings._write_usage(self._path(root), document)
+            if root in self.unsaved:
+                try:
+                    savings._write_usage(self._path(root), document)
+                except (OSError, RuntimeError, ValueError):
+                    if save:
+                        raise
+                    continue
+                self.unsaved.discard(root)
             # An idle refresh must not revive an older snapshot after a newer
             # pending or incomplete state failed to save.
             if (
@@ -498,6 +514,12 @@ class Accounting:
                     }
         atomic_write_json(footer_path(self.controls), display, create_parent=False)
 
+    def invalidate(self) -> None:
+        for document in self.roots.values():
+            document["incomplete_usage"] = True
+        # A lost startup response cannot establish a complete new session either.
+        self.requests.clear()
+
     def close(self) -> None:
         for lock in self.locks.values():
             with suppress(OSError):
@@ -515,7 +537,8 @@ class Collector:
         self.controls = controls
         self.events: queue.Queue = queue.Queue(maxsize=1024)
         self.stopping = threading.Event()
-        self.overflow = False
+        self.sequence = 0
+        self.overflow_at = 0
         self.worker = threading.Thread(
             target=self._run, args=(config, log), daemon=True, name="ug-codex-savings"
         )
@@ -525,11 +548,12 @@ class Collector:
         message = self._event(kind, message)
         if not message:
             return
-        active = enabled(self.controls) if kind == "engine" else None
+        received_at = time.time_ns()
+        self.sequence += 1
         try:
-            self.events.put_nowait((kind, message, active))
+            self.events.put_nowait((kind, message, received_at, self.sequence))
         except queue.Full:
-            self.overflow = True
+            self.overflow_at = self.sequence
 
     @staticmethod
     def _event(kind: str, message: dict) -> dict:
@@ -594,32 +618,46 @@ class Collector:
 
     def _run(self, config: dict, log: Callable[[str], None]) -> None:
         accounting = Accounting(self.controls, config)
+        handled_overflow = 0
+        refresh_at = 0.0
+
+        def unavailable(exc: Exception) -> None:
+            log(f"[SAVINGS] Unavailable: {type(exc).__name__}")
+            with suppress(OSError, RuntimeError):
+                atomic_write_json(
+                    footer_path(self.controls), {"savings": None}, create_parent=False
+                )
+
         try:
             while not self.stopping.is_set() or not self.events.empty():
                 try:
-                    kind, message, enabled = self.events.get(timeout=0.5)
+                    kind, message, received_at, sequence = self.events.get(timeout=0.5)
                 except queue.Empty:
                     kind = "idle"
+                if self.overflow_at > handled_overflow:
+                    accounting.invalidate()
+                    handled_overflow = self.overflow_at
                 try:
                     if kind == "tui":
                         accounting.tui(message)
                     elif kind == "route":
                         accounting.route(message["thread"], message["model"])
                     elif kind == "engine":
-                        accounting.engine(message, enabled)
-                    if self.overflow:
-                        for document in accounting.roots.values():
-                            document["incomplete_usage"] = True
-                    if self.events.empty():
-                        accounting.publish(save=kind != "idle")
+                        accounting.engine(message, enabled(self.controls, at_ns=received_at))
+                    if kind != "idle" and sequence <= self.overflow_at:
+                        accounting.invalidate()
                 except Exception as exc:  # noqa: BLE001 - optional accounting cannot fail inference
-                    log(f"[SAVINGS] Unavailable: {type(exc).__name__}")
-                    for document in accounting.roots.values():
-                        document["incomplete_usage"] = True
-                    with suppress(OSError, RuntimeError):
-                        atomic_write_json(
-                            footer_path(self.controls), {"savings": None}, create_parent=False
-                        )
+                    accounting.invalidate()
+                    unavailable(exc)
+                if not accounting.roots or not self.events.empty():
+                    continue
+                if kind == "idle" and time.monotonic() < refresh_at:
+                    continue
+                try:
+                    accounting.publish(save=kind != "idle")
+                except Exception as exc:  # noqa: BLE001 - retry publication without losing usage
+                    unavailable(exc)
+                refresh_at = time.monotonic() + _DISPLAY_LIFETIME_SECONDS - 1
         finally:
             accounting.close()
 

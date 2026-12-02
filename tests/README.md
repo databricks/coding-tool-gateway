@@ -2435,9 +2435,12 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 cache-write pricing, unknown cache-write suppression, reasoning output,
 deduplication, routed/unrouted child attribution through both v2 activity and legacy
 collaboration receipts, disabled turns, first-prompt baselines,
-model changes, extra cost, workspace/session isolation, absent child events, cold-resume suppression, malformed
-snapshots, failed saves during idle refresh and missing/expired rates. `test_codex_metadata.py` checks
-opt-in raw events, invalid startup requests and continued forwarding while accounting stalls.
+nested spawns, model changes while children run, extra cost, workspace/session isolation,
+absent child events, cold-resume suppression, malformed snapshots, recovery after
+footer write failures and queue overflow, delayed controls reads, and missing/expired
+rates. `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,
+preserved native subscriptions, invalid startup requests and continued forwarding
+while accounting or its controls read stalls.
 `test_codex_statusline.py` checks savings/extra-cost colors, amounts and percentages,
 warning priority, toggles, expiry, wrong-thread suppression and a validation update
 during rendering. These checks use controlled native events; they do not establish

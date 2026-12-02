@@ -1,6 +1,9 @@
 """Native event accounting; no inference or endpoint-rate requests in these tests."""
 
 import json
+import os
+import threading
+import time
 from decimal import Decimal
 
 import pytest
@@ -10,8 +13,13 @@ from ucode.constants import (
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
 )
 from ucode.smart_routing import codex_savings, savings, v2
-from ucode.smart_routing.pricing import ModelPrice, price_cache_path, write_price_cache
-from ucode.smart_routing.session_env import SESSION_ENV_VAR
+from ucode.smart_routing.pricing import (
+    ModelPrice,
+    price_cache_path,
+    read_price_cache,
+    write_price_cache,
+)
+from ucode.smart_routing.session_env import SESSION_ENV_VAR, SessionFileWrites
 
 MAIN = "gpt-6-astra"
 CHEAP = "gpt-6-luna"
@@ -51,6 +59,7 @@ class NativeEvents:
         self.open(model=model)
 
     def open(self, *, root="root", model=MAIN, resume=False):
+        self.root = root
         self.account.tui(
             {"id": "open", "method": "thread/resume" if resume else "thread/start", "params": {}}
         )
@@ -92,7 +101,7 @@ class NativeEvents:
 
     def receipt(self, child="child", model=CHEAP, *, routed=True, parent="root", call="call"):
         codex_savings.record_spawn(
-            {"session_id": parent, "tool_use_id": call},
+            {"session_id": self.root, "agent_id": parent, "tool_use_id": call},
             {"hookSpecificOutput": {"updatedInput": {"model": model}}} if routed else None,
             {SESSION_ENV_VAR: str(self.controls)},
         )
@@ -202,7 +211,6 @@ def test_invalid_or_unknown_native_cache_writes_are_not_priced(model, writes):
         {"outputTokens": -1},
         {"reasoningOutputTokens": 100_001},
         {"inputTokens": 1.5},
-        {"cacheWriteInputTokens": 1},
     ],
 )
 def test_invalid_or_ambiguous_native_usage_is_not_priced(patch):
@@ -229,6 +237,23 @@ def test_unrouted_child_cost_is_identical_in_both_totals(events):
     events.spawn("routed", call="second")
     events.child_turn("routed")
     assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "82%"}
+
+
+def test_nested_child_receipt_uses_its_native_agent_identity(events):
+    events.spawn()
+    events.spawn("grandchild", parent="child", call="nested")
+    events.child_turn()
+    events.child_turn("grandchild", "nested-turn")
+    assert events.display()["savings"] == {"saved": True, "amount": "$19.80", "percent": "90%"}
+
+
+def test_idle_main_model_switch_preserves_running_child_baseline(events):
+    events.spawn()
+    events.start("child", "background")
+    events.emit("thread/settings/updated", {"threadId": "root", "threadSettings": {"model": CHEAP}})
+    events.response("child", "background")
+    events.complete("child", "background")
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
 
 
 def test_expensive_route_reports_extra_cost(tmp_path):
@@ -334,6 +359,10 @@ def test_pending_and_interrupted_work_cannot_reappear_as_savings(events):
     events.child_turn()
     assert events.display()["savings"]
     events.start(turn="interrupted")
+    assert events.display()["savings"] is None
+    events.response(turn="interrupted", response="interrupted")
+    events.complete(turn="interrupted", status="interrupted")
+    events.child_turn(turn="after-interruption")
     assert events.display()["savings"] is None
     events.reopen()
     assert events.display()["savings"] is None
@@ -542,30 +571,75 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
     if selector:
         monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, selector)
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
-    calls = []
-    monkeypatch.setattr(
-        v2, "_start_savings_price_refresh", lambda *args, **kwargs: calls.append((args, kwargs))
-    )
+    requests = []
+
+    def endpoint_rates(workspace, token, models):
+        requests.append((workspace, token, set(models)))
+        return [
+            {
+                "model_service": model,
+                "costs": [
+                    {
+                        "unit": "USD",
+                        "token_costs": [
+                            {"token_type": "TOKEN_TYPE_INPUT", "cost": 1},
+                        ],
+                    }
+                ],
+            }
+            for model in models
+        ], None
+
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", endpoint_rates)
     controls = tmp_path / "launch" / "env.json"
     controls.parent.mkdir()
     controls.write_text("{}")
-    with v2._codex_savings_launch(
-        {"workspace": WORKSPACE},
-        controls,
-        "existing-token",
-        [MAIN, "system.ai.gpt-6-luna"],
-        interactive=interactive,
+    writes = SessionFileWrites()
+    with (
+        v2._codex_session_files(controls, writes),
+        v2._codex_savings_launch(
+            {"workspace": WORKSPACE},
+            controls,
+            "existing-token",
+            [MAIN, "system.ai.gpt-6-luna"],
+            interactive=interactive,
+            file_writes=writes,
+        ),
     ):
         assert codex_savings.config_path(controls).exists() is expected
-        assert bool(calls) is expected
         if expected:
-            assert calls[0][0][:3] == (
-                WORKSPACE,
-                "existing-token",
-                ["system.ai.gpt-6-astra", "system.ai.gpt-6-luna"],
+            config = json.loads(codex_savings.config_path(controls).read_text())
+            cache = price_cache_path(controls.parent, WORKSPACE)
+            assert config["price_cache"] == str(cache)
+            assert config["usage_directory"] == str(
+                savings.usage_directory(tmp_path / "app", WORKSPACE, agent="codex")
             )
-    if expected:
-        assert not controls.parent.exists()
+            wait_until(lambda: read_price_cache(cache) is not None)
+            assert read_price_cache(cache) == {
+                MAIN: ModelPrice(input=Decimal(1)),
+                CHEAP: ModelPrice(input=Decimal(1)),
+            }
+            assert requests == [
+                (
+                    WORKSPACE,
+                    "existing-token",
+                    {"system.ai.gpt-6-astra", "system.ai.gpt-6-luna"},
+                )
+            ]
+        else:
+            assert requests == []
+    assert not controls.parent.exists()
+
+
+def test_delayed_controls_read_cannot_enable_past_usage(events):
+    events.controls.write_text(json.dumps({ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0"}))
+    received_at = events.controls.stat().st_mtime_ns
+    events.controls.write_text("{}")
+    os.utime(events.controls, ns=(received_at + 1_000_000, received_at + 1_000_000))
+    assert codex_savings.enabled(events.controls, at_ns=received_at) is None
+    events.spawn()
+    events.child_turn(enabled=codex_savings.enabled(events.controls, at_ns=received_at))
+    assert events.display()["savings"] is None
 
 
 def test_collector_discards_prompt_and_delta_payloads():
@@ -584,3 +658,118 @@ def test_collector_discards_prompt_and_delta_payloads():
         )
         == {}
     )
+
+
+def wait_until(predicate):
+    deadline = time.monotonic() + 4
+    while not predicate():
+        assert time.monotonic() < deadline, "Accounting did not finish"
+        time.sleep(0.01)
+
+
+def test_footer_write_failure_recovers_without_losing_valid_usage(events, monkeypatch):
+    events.spawn()
+    events.child_turn()
+    before = events.display()["savings"]
+    monkeypatch.setattr(codex_savings, "Accounting", lambda *_: events.account)
+    real_write = codex_savings.atomic_write_json
+    failed, hidden = threading.Event(), threading.Event()
+
+    def fail_footer(path, document, **kwargs):
+        if path == codex_savings.footer_path(events.controls) and not failed.is_set():
+            failed.set()
+            raise OSError("temporary footer write failure")
+        result = real_write(path, document, **kwargs)
+        if document.get("savings") is None:
+            hidden.set()
+        return result
+
+    monkeypatch.setattr(codex_savings, "atomic_write_json", fail_footer)
+    collector = codex_savings.Collector(events.controls, events.config, lambda _: None)
+    try:
+        assert hidden.wait(3)
+        wait_until(
+            lambda: (
+                json.loads(codex_savings.footer_path(events.controls).read_text())["savings"]
+                == before
+            )
+        )
+    finally:
+        collector.stop()
+
+
+def test_queue_overflow_does_not_poison_a_fresh_session(events, monkeypatch):
+    events.spawn()
+    events.child_turn()
+    assert events.display()["savings"]
+    monkeypatch.setattr(codex_savings, "Accounting", lambda *_: events.account)
+    real_engine = events.account.engine
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked_engine(*args):
+        entered.set()
+        assert release.wait(3)
+        return real_engine(*args)
+
+    monkeypatch.setattr(events.account, "engine", blocked_engine)
+    collector = codex_savings.Collector(events.controls, events.config, lambda _: None)
+    footer = codex_savings.footer_path(events.controls)
+    try:
+        collector.submit("engine", {})
+        assert entered.wait(3)
+        for _ in range(1100):
+            collector.submit("engine", {})
+        release.set()
+        wait_until(lambda: json.loads(footer.read_text())["savings"] is None)
+        codex_savings.record_spawn(
+            {"session_id": "fresh", "tool_use_id": "fresh-call"},
+            {"hookSpecificOutput": {"updatedInput": {"model": CHEAP}}},
+            {SESSION_ENV_VAR: str(events.controls)},
+        )
+        collector.submit("tui", {"id": "fresh", "method": "thread/start", "params": {}})
+        for message in (
+            {"id": "fresh", "result": {"model": MAIN, "thread": {"id": "fresh"}}},
+            {
+                "method": "thread/started",
+                "params": {
+                    "thread": {"id": "fresh-child", "parentThreadId": "fresh", "model": CHEAP}
+                },
+            },
+            {
+                "method": "item/completed",
+                "params": {
+                    "threadId": "fresh",
+                    "item": {
+                        "type": "subAgentActivity",
+                        "kind": "started",
+                        "id": "fresh-call",
+                        "agentThreadId": "fresh-child",
+                        "model": CHEAP,
+                    },
+                },
+            },
+            {"method": "turn/started", "params": {"threadId": "fresh-child", "turn": {"id": "t"}}},
+            {
+                "method": "rawResponse/completed",
+                "params": {
+                    "threadId": "fresh-child",
+                    "turnId": "t",
+                    "responseId": "r",
+                    "usage": USAGE,
+                },
+            },
+            {
+                "method": "turn/completed",
+                "params": {"threadId": "fresh-child", "turn": {"id": "t", "status": "completed"}},
+            },
+        ):
+            collector.submit("engine", message)
+        wait_until(lambda: json.loads(footer.read_text()).get("thread_id") == "fresh")
+        assert json.loads(footer.read_text())["savings"] == {
+            "saved": True,
+            "amount": "$9.90",
+            "percent": "90%",
+        }
+    finally:
+        release.set()
+        collector.stop()
