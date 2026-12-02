@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ucode import claude_answer_delivery, config_io, metrics
+from ucode.agents.desktop.claude import active_gateway_profile
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.databricks import ensure_pat_bearer, get_databricks_token
 from ucode.managed_config import load_managed_state
@@ -76,6 +77,14 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         "profile": state["profile"],
         "use_pat": bool(state.get("use_pat")),
         "models": models,
+        "model_display_names": {
+            entry["name"]: label
+            for entry in profile.get("inferenceModels", [])
+            if isinstance(entry, dict)
+            and entry.get("name") in models
+            and isinstance(label := entry.get("labelOverride"), str)
+            and label.strip()
+        },
         "router_name": routing.configured_router_name(),
         "headers": {
             name: value
@@ -142,7 +151,7 @@ def _orchestrator_output(payload: dict, config: dict) -> dict:
     context = orchestrator.DISABLED_CONTEXT
     path = _validation_path(config, payload)
     verdict = config_io.read_json_safe(path) if path is not None else {}
-    if _enabled(config) and verdict.get("routing_disabled") is not True:
+    if _enabled(config) and verdict.get("routing_disabled") is False:
         active = orchestrator.active_context(
             "claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE
         )
@@ -313,6 +322,8 @@ def hook_output(payload: object, config: dict) -> dict:
         return {}
     if route is None:
         return _selection_failure(selection_error)
+    display_model = (config.get("model_display_names") or {}).get(route.routed_model)
+    display_model = display_model or routing.unwrap_anthropic_gateway_model(route.routed_model)
     session_log.append_decision(
         "cowork",
         payload,
@@ -320,9 +331,14 @@ def hook_output(payload: object, config: dict) -> dict:
         route.decision,
         route.routed_model,
         routing_ms=round((time.monotonic() - started) * 1000),
+        display_model=display_model,
     )
     session_log.append_cowork_display(payload)
-    return {"model": route.routed_model, "rationale": route.decision.rationale}
+    return {
+        "model": route.routed_model,
+        "display_model": display_model,
+        "rationale": route.decision.rationale,
+    }
 
 
 def _eligible_spawn(payload: dict) -> bool:
@@ -345,6 +361,8 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
         if config.get("version") != 1 or config.get("workspace") != workspace:
+            return {}
+        if active_gateway_profile(workspace, config.get("workspace_id")) is None:
             return {}
         return hook_output(payload, config)
     except Exception as exc:  # noqa: BLE001 -- Routing hooks preserve normal delegation on failure.

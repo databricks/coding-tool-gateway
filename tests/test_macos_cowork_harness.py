@@ -1651,8 +1651,58 @@ def test_native_routing_display_matches_selected_model(tasks, tmp_path, label, v
     }
     rows = [] if label is None else [["AXButton", label, "", "", "", "1", "0"]]
     (tmp_path / "response-ui.json").write_text(json.dumps(rows))
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(
+        json.dumps(
+            {
+                "message": {
+                    "content": [
+                        {"id": "child-one", "name": "Agent", "input": {"description": label}}
+                    ]
+                }
+            }
+        )
+        + "\n"
+    )
     desktop = SimpleNamespace(EVIDENCE=tmp_path)
-    result = {"routingDecisions": [decision]}
+    result = {"routingDecisions": [decision], "transcript": str(transcript)}
+    if visible:
+        tasks.assert_routing_display(desktop, result)
+    else:
+        with pytest.raises(RuntimeError, match="child-one"):
+            tasks.assert_routing_display(desktop, result)
+
+
+@pytest.mark.parametrize("cards,visible", [(0, False), (1, False), (2, True)])
+def test_routing_display_requires_a_card_for_each_child(tasks, tmp_path, cards, visible):
+    model = "system.ai.claude-haiku-5-5"
+    label = "Read invoice · Team Haiku"
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(
+        json.dumps(
+            {
+                "message": {
+                    "content": [
+                        {"id": tool, "name": "Agent", "input": {"description": label}}
+                        for tool in ("child-one", "child-two")
+                    ]
+                }
+            }
+        )
+        + "\n"
+    )
+    snapshot = [["AXButton", label, "", "", "", "1", "0"]] * cards
+    snapshot.append(["AXStaticText", label, "", "", "", "1", "0"])
+    for filename in ("response-ui.json", "agent-activity-ui.json"):
+        (tmp_path / filename).write_text(json.dumps(snapshot))
+    result = {
+        "transcript": str(transcript),
+        "routingDecisions": [
+            {"tool_use_id": tool, "selected_model": model, "display_model": "Team Haiku"}
+            for tool in ("child-one", "child-two")
+        ],
+    }
+    desktop = SimpleNamespace(EVIDENCE=tmp_path)
     if visible:
         tasks.assert_routing_display(desktop, result)
     else:

@@ -1,13 +1,15 @@
 import type { On } from 'claude-code';
 
-type Decision = { model: string; rationale: string; title: string };
+type Decision = { model: string; display_model?: string; rationale: string; title: string };
 const clean = (value: string, limit: number): string => value
   .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
   .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit);
+const displayModel = (decision: Decision): string =>
+  typeof decision.display_model === 'string' && decision.display_model.trim() ? decision.display_model : decision.model;
 const label = (decision: Decision): string =>
-  `Smart Router · Selected: ${clean(decision.model, 240)} · Task: ${decision.title} · Reason: ${clean(decision.rationale, 1200) || 'No reason returned by router.'}`;
+  `Smart Router · Selected: ${clean(displayModel(decision), 240)} · Task: ${decision.title} · Reason: ${clean(decision.rationale, 1200) || 'No reason returned by router.'}`;
 const headerLabel = (original: string, decision: Decision): string => {
-  const model = clean(decision.model.replace(/^system\.ai\./, ''), 80);
+  const model = clean(displayModel(decision).replace(/^system\.ai\./, ''), 80);
   return `${clean(original || 'Subagent task', 80)} · ${model}`;
 };
 

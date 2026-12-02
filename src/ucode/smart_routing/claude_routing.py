@@ -7,7 +7,6 @@ notice, and the artifact paths. :mod:`ucode.smart_routing.v2` builds the request
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any
 
 from ucode.config_io import APP_DIR
@@ -15,7 +14,6 @@ from ucode.smart_routing import routing, session_log
 
 # Claude Code's subagent-spawn tool (renamed Task -> Agent); match both.
 SPAWN_AGENT_TOOL_NAMES = ("agent", "task")
-CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
 CANARY_PATH = APP_DIR / "claude-smart-routing-canary.json"
 AUDIT_PATH = APP_DIR / "claude-smart-routing-audit.jsonl"
 DECISIONS_PATH = APP_DIR / "claude-smart-routing-decisions.jsonl"
@@ -71,18 +69,6 @@ def is_spawn_agent_tool(tool_name: Any) -> bool:
     if not isinstance(tool_name, str):
         return False
     return tool_name.strip().lower() in SPAWN_AGENT_TOOL_NAMES
-
-
-def routed_agent_slug(model: str) -> str:
-    readable = model.rsplit("/", 1)[-1]
-    for prefix in ("databricks-", "system.ai."):
-        if readable.startswith(prefix):
-            readable = readable[len(prefix) :]
-            break
-    safe = "".join(character if character.isalnum() else "-" for character in readable.lower())
-    slug = "-".join(part for part in safe.split("-") if part)
-    digest = hashlib.sha256(model.encode()).hexdigest()[:8]
-    return f"{CLAUDE_ROUTED_AGENT_PREFIX}{slug[:36]}-{digest}"
 
 
 def record_session_start(payload: dict[str, Any]) -> None:

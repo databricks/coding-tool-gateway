@@ -27,7 +27,7 @@ from ucode.agents.desktop.claude_state import STATE_FILENAME
 from ucode.config_io import APP_DIR
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.system_cross_os import windows_system32_dir
-from ucode.workspace import workspace_headers
+from ucode.workspace import selector_headers, workspace_headers
 
 __all__ = [
     "STATE_FILENAME",
@@ -45,6 +45,7 @@ __all__ = [
     "claude_desktop_root_directory",
     "configure_claude_desktop",
     "desktop_mcp_configuration",
+    "active_gateway_profile",
     "render_profile",
     "revert_claude_desktop",
 ]
@@ -260,6 +261,38 @@ def _workspace_selectors(profile: Mapping[str, object]) -> dict[str, object]:
     }
 
 
+def _profile_matches_workspace(profile: dict, workspace: str, headers: dict) -> bool:
+    expected_selectors = {name.casefold(): value for name, value in headers.items()}
+    return (
+        profile.get("inferenceGatewayBaseUrl") == f"{workspace.rstrip('/')}/ai-gateway/anthropic"
+        and _workspace_selectors(profile) == expected_selectors
+    )
+
+
+def active_gateway_profile(workspace: str, workspace_id: str | None) -> dict | None:
+    paths = _resolve_paths(state_path=None, initialize=False)
+    with desktop_config.locked(paths.lock):
+        metadata = desktop_config.read_optional_bytes(paths.metadata)
+        if (
+            metadata is None
+            or desktop_config.parse_object(metadata, paths.metadata, "Claude Desktop metadata").get(
+                "appliedId"
+            )
+            != PROFILE_ID
+        ):
+            return None
+        profile_path = paths.directory / f"{PROFILE_ID}.json"
+        contents = desktop_config.read_optional_bytes(profile_path)
+        if contents is None:
+            return None
+        profile = desktop_config.parse_object(contents, profile_path, "Claude Desktop profile")
+        return (
+            profile
+            if _profile_matches_workspace(profile, workspace, selector_headers(workspace_id))
+            else None
+        )
+
+
 @contextmanager
 def desktop_mcp_configuration(workspace: str, mcp_config: dict) -> Iterator[dict | None]:
     """Keep native connector registration consistent with a Cowork plugin update."""
@@ -275,14 +308,7 @@ def desktop_mcp_configuration(workspace: str, mcp_config: dict) -> Iterator[dict
             yield None
             return
         profile = desktop_config.parse_object(before, profile_path, "Claude Desktop profile")
-        expected_selectors = {
-            name.casefold(): value for name, value in workspace_headers(workspace).items()
-        }
-        if (
-            profile.get("inferenceGatewayBaseUrl")
-            != f"{workspace.rstrip('/')}/ai-gateway/anthropic"
-            or _workspace_selectors(profile) != expected_selectors
-        ):
+        if not _profile_matches_workspace(profile, workspace, workspace_headers(workspace)):
             raise ClaudeDesktopConflictError(
                 "Claude Desktop is configured for another workspace. Run ug configure again."
             )

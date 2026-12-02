@@ -366,6 +366,9 @@ check disables routing and automatic orchestration for that session; prompt and 
 hooks return disabled context. The saved setting stays on, so another session can validate
 independently. These context hooks read the cached verdict without authenticating or
 contacting the router again.
+Automatic orchestration requires a successful cached validation result. If startup
+authentication or local cache publication fails, normal work continues without automatic
+orchestration; a later child-routing request can retry.
 
 Quit and reopen Desktop to load the updated plugin. Explicit `on` and `off` preferences
 are saved per workspace and take precedence over the managed default. Without either,
@@ -374,6 +377,8 @@ subagent using the existing Unity Gateway router; the parent keeps its selected
 model. Candidates use Claude-named entries from the configured Desktop profile, preserving its model
 source and allowlist. GPT/OSS candidates are excluded while native Desktop execution
 remains unsupported. Specialized and resumed agents keep their existing behavior.
+Before authenticating, each hook checks that Desktop still selects the matching Gateway
+profile and workspace ID. A stale plugin left behind by a failed workspace refresh stays inactive.
 
 As with the CLI's default `subagent_orch_v0` version, enabling routing also turns on Smart Router
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and
@@ -383,7 +388,8 @@ routed model, and the role's instructions stay unchanged. The
 hooks read the saved setting on every prompt: turning routing off tells the running session to
 stop delegating automatically.
 
-On compatible Desktop versions the native Cowork activity label shows the selected model, task and router reason.
+On compatible Desktop versions the native Cowork activity label shows the selected model and task.
+It uses the profile's display name for gateway aliases while preserving the original model ID for spawning.
 Expand the agent activity to inspect its label. Selection is labeled explicitly;
 the native spawn receipt records the actual launched model. The parent model picker
 continues to show the parent model. These labels use Cowork's normal activity controls,

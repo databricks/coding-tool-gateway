@@ -5,14 +5,16 @@ const spawn = (id: string) => ({tool_use_id: id, prompt: input.prompt, descripti
   subagentType: input.subagent_type, parentModel: 'parent-model', provider: {plugin: 'engine', tier: 'core' as const},
   background: false, fork: false, name: 'native-name', permissionMode: 'default' as const, cwd: '/workspace'});
 
-for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn']) {
+for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn']) {
   test(`native stream selection and permission preservation: ${mode}`, async ($, on) => {
     const host = $;
     const requests: any[] = [];
     const forwarded: any[] = [];
     const spawns: any[] = [];
     const traces: any[] = [];
-    on('env.get', ($, e) => ({value: (mode === 'server-review' && e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER')
+    const selectedModel = (id: string) => (mode === 'gateway-alias' ? 'anthropic-aigw-77df06ea-' : '')
+      + (id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5');
+    on('env.get', ($, e) => ({value: (['server-review', 'gateway-alias'].includes(mode) && e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER')
       || (mode === 'fallback-off' && e.name === 'DISABLE_TELEMETRY') ? '1' : undefined}));
     on('fs.read', () => ({value: '{"routeCommand":["/runtime/python","-m","ucode.cli","cowork-router-hook"]}'}));
     on('session.id', () => ({value: 'session-one'}));
@@ -23,11 +25,12 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
         traces.push(payload); return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
       }
       requests.push(payload);
-      const model = payload.tool_use_id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5';
+      const model = selectedModel(payload.tool_use_id);
       // The router's reason may repeat the model; the truncated Desktop header drops that sentence.
       const repeat = mode === 'server-review' ? `Selected ${model.replace('system.ai.', '')}. ` : '';
       return {value: {exitCode: 0, stderr: '', stdout: mode === 'unavailable' ? '{}' : JSON.stringify({
-        model, rationale: `${repeat}Clear target for ${payload.tool_use_id}.`,
+        model, ...(mode === 'gateway-alias' ? {display_model: `Team ${payload.tool_use_id}`} : {}),
+        rationale: `${repeat}Clear target for ${payload.tool_use_id}.`,
       })}};
     });
     on('tool.call', async (_context, e) => {
@@ -57,7 +60,9 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
     expect(requests.length).toBe(early ? 2 : 0);
     for (const [index, id] of [[1, 'one'], [2, 'two']] as const) {
       const rewritten = ['no-streamed-input', 'host-no-spawn'].includes(mode) ? input : JSON.parse(chunks.filter(c => c.kind === 'input' && c.index === index).map(c => c.json).join(''));
-      if (mode === 'server-review') {
+      if (mode === 'gateway-alias') {
+        expect(rewritten).toEqual({...input, description: `Read invoice · Team ${id}`});
+      } else if (mode === 'server-review') {
         // Only the description changes, so the server-reviewed call otherwise runs as streamed.
         expect(rewritten).toEqual({...input, description: `Read invoice · ${id === 'one' ? 'claude-haiku-5-5' : 'claude-sonnet-5-5'}`});
       } else if (early && mode !== 'unavailable') {
@@ -75,7 +80,7 @@ for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'd
         expect(receipt[0]).toContain(`"router_reason":"Clear target for ${id}."`);
       } else {expect(receipt).toEqual([]);}
       if (mode !== 'host-no-spawn') expect(spawns.at(-1)).toEqual(mode === 'unavailable' ? spawn(id)
-          : {...spawn(id), model: id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'});
+          : {...spawn(id), model: selectedModel(id)});
     }
     expect(requests.length).toBe(2);
     expect(requests.map(r => r.tool_input)).toEqual([input, input]);

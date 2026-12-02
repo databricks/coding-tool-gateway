@@ -6,14 +6,20 @@ child routing, status, policy refresh, agent/workspace isolation and explicit on
 precedence. Configure-switch round trips preserve each workspace's override or absence,
 including separate workspace IDs on one host. They exercise real state persistence and
 effective routing status; they do not establish a new live Desktop or workspace run.
-
-Codex hook journeys assert native catalog slugs, including `gpt-6.1-sol` for
-`system.ai.gpt-6-1-sol`; component mapping and catalog tests cover that translation.
+The configure journey also generates the real routing plugin from a saved managed policy.
+Retained-hook cases cover changed hosts, workspace IDs, selected profiles and missing profiles,
+plus failed MCP/skill refreshes, requiring no authentication for stale bindings. Startup
+auth/cache failures suppress orchestration until successful validation and still permit retries.
+The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
+HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.
 
 Cowork native stream display has component coverage for independent child labels,
 parent-context fallback after a confirmed child launch, local display traces,
 permission-review guards, denied calls, failed selections and unchanged assignments.
 The server-review header expectation requires task and model only, with no routing reason.
+Native alias coverage preserves the routed ID while showing its profile label. The macOS
+oracle matches each decision to its recorded description and requires enough distinct button
+rows, rejecting one card reused for two children or model text outside a card.
 The macOS probe requires each selected model in a routed activity label, accepting
 the shortened model name without `system.ai.` and requiring no reason. This is additional to
 strict child-model, hidden-file and disabled-control assertions. Native display

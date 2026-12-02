@@ -86,6 +86,7 @@ def append_decision(
     requested_model: str,
     *,
     routing_ms: int,
+    display_model: str | None = None,
 ) -> None:
     """Write a decision without allowing filesystem failures to block routing."""
     try:
@@ -106,6 +107,7 @@ def append_decision(
             "kind": "subagent",
             "session_id": payload["session_id"],
             "tool_use_id": payload.get("tool_use_id"),
+            **({"display_model": display_model[:240]} if display_model is not None else {}),
             # Only a bounded first-line preview is stored; the full prompt text
             # stays out of ~/.ucode (the decisions file already holds it).
             "prompt": {

@@ -6,9 +6,12 @@ policy refresh and explicit workspace overrides are checked. Configure-switch re
 check A-off → B-managed-on and A-on → B-explicit-off, persistence and round trips, also
 for workspace IDs sharing one host. A live Desktop journey for this configure-time
 activation path has not been run.
-
-Codex hook journeys assert native catalog slugs, including `gpt-6.1-sol` for
-`system.ai.gpt-6-1-sol`; component mapping and catalog tests cover that translation.
+Its component configure journey generates the actual plugin and checks retained hooks after
+MCP/skill refresh failures. Runtime host/selector/profile mismatches must stop before auth.
+Startup failures keep orchestration disabled until validation succeeds, without caching a
+permanent failure. Native-host cases cover readable alias labels with unchanged spawn IDs.
+The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream
+component test; live Desktop traffic recording and downstream usage remain separate verification.
 
 Cowork native stream display has component coverage for independent child labels,
 parent-context fallback after a confirmed child launch, local display traces,

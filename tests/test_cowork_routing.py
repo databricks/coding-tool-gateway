@@ -16,13 +16,14 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
+from tests.integration.utils.request_recorder import TuiRequestRecorder
 from ucode import claude_answer_delivery, cli, config_io, managed_config, state
 from ucode import databricks as db
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, cowork_routing
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.smart_routing import orchestrator, route_validation, routing, session_log
-from ucode.workspace import activate_state, workspace_key
+from ucode.workspace import activate_state, selector_headers, workspace_key
 
 WORKSPACE = "https://workspace.example"
 HAIKU = "system.ai.claude-haiku-4-5"
@@ -30,13 +31,22 @@ SONNET = "system.ai.claude-sonnet-4-6"
 
 
 @pytest.fixture
-def configured(monkeypatch):
+def configured(monkeypatch, tmp_path):
     saved = {
         "workspace": WORKSPACE,
         "profile": "chosen",
         cowork_routing.ENABLED_STATE_KEY: True,
     }
     state.save_state(saved)
+    directory = tmp_path / "native-profile/configLibrary"
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
+    desktop.configure_claude_desktop(
+        model_ids=[HAIKU, SONNET],
+        base_url=WORKSPACE + "/ai-gateway/anthropic",
+        helper_command=sys.executable,
+        helper_args=["helper"],
+    )
     config = cowork_routing.configuration(
         saved,
         {"inferenceModels": [{"name": HAIKU}, {"name": SONNET}]},
@@ -99,13 +109,25 @@ class _Response:
 @pytest.mark.parametrize("selected", [HAIKU, SONNET])
 def test_hook_routes_preserves_assignment_and_records_model(configured, selected, tool):
     payload = spawn(tool_name=tool)
+    payload["display"] = {
+        "phase": "selected",
+        "route_origin": "tool-call",
+        "display_guard": "server-review",
+    }
     original = copy.deepcopy(payload)
-    opener, requests = transport(selected)
+    opener, requests = transport(
+        body={
+            "route_selection": [{"route_option": {"model": selected, "harness": "claude"}}],
+            "rationale": "Clear task target.",
+        }
+    )
     with patch.object(routing.urllib.request, "urlopen", opener):
         output = cowork_routing.hook_output(payload, configured)
 
     assert output["model"] == selected
+    assert output["rationale"] == "Clear task target."
     assert payload == original
+    assert len(requests) == 1
     request, options = requests[0]
     body = json.loads(request.data)
     assert body["task"] == {"prompt": original["tool_input"]["prompt"]}
@@ -115,8 +137,13 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
     assert options["timeout"] == cowork_routing.ROUTE_TIMEOUT_SECONDS
     assert request.get_header("X-claude-code-session-id") == "session"
     records = session_log.read_decisions("cowork", "session")
+    assert len(records) == 1
     assert records[0]["selected_model"] == selected
     assert records[0]["tool_use_id"] == "spawn-1"
+    assert records[0]["rationale"] == output["rationale"]
+    traces = session_log.read_records("cowork", "session", "cowork_display")
+    assert len(traces) == 1
+    assert {key: traces[0][key] for key in payload["display"]} == payload["display"]
 
 
 def test_routes_when_classifier_takes_longer_than_ten_seconds(configured):
@@ -145,20 +172,42 @@ def test_routes_when_classifier_takes_longer_than_ten_seconds(configured):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Classifier)
     thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
-    workspace = f"http://127.0.0.1:{server.server_port}"
-    configured["workspace"] = workspace
-    saved = state.load_state()
-    saved["workspace"] = workspace
-    state.save_state(saved)
     try:
-        output = cowork_routing.hook_output(spawn(), configured)
+        with TuiRequestRecorder(f"http://127.0.0.1:{server.server_port}") as recorder:
+            configured["workspace"] = recorder.url
+            saved = state.load_state()
+            saved["workspace"] = recorder.url
+            state.save_state(saved)
+            payload = spawn()
+            output = cowork_routing.hook_output(payload, configured)
+            requests = recorder.requests_after(0)
+            assert requests
+            for request in requests:
+                response = recorder.response_for(request)
+                assert request.path.endswith("/routes:select")
+                assert request.payload["task"]["prompt"] == payload["tool_input"]["prompt"]
+                assert {option["model"] for option in request.payload["route_options"]} == {
+                    HAIKU,
+                    SONNET,
+                }
+                assert response.status_code == 200
+                assert (
+                    response.payload["route_selection"][0]["route_option"]["model"]
+                    == output["model"]
+                )
     finally:
         release_response.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
     assert output["model"] == SONNET
-    assert session_log.read_decisions("cowork", "session")[0]["selected_model"] == SONNET
+    decision = session_log.read_decisions("cowork", "session")[0]
+    assert decision["selected_model"] == SONNET
+    assert decision["tool_use_id"] == payload["tool_use_id"]
+    assert (
+        decision["prompt"]["sha256"]
+        == hashlib.sha256(requests[0].payload["task"]["prompt"].encode()).hexdigest()
+    )
 
 
 @pytest.mark.parametrize("agent_type", ["Explore", "Plan", "foreign:custom"])
@@ -248,17 +297,79 @@ def test_router_failure_reports_safe_reason_without_backend_contents(
     assert session_log.read_decisions("cowork", "session") == []
 
 
-def test_auth_failure_and_missing_config_fail_open(configured, tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["auth", "verdict-write"])
+def test_auth_failure_and_missing_config_fail_open(configured, tmp_path, monkeypatch, failure):
     path = tmp_path / "config.json"
     path.write_text(json.dumps(configured))
 
     def unavailable(*args):
         raise RuntimeError("credentials unavailable")
 
-    monkeypatch.setattr(cowork_routing, "get_databricks_token", unavailable)
-    assert cowork_routing.run_hook(spawn(), path, WORKSPACE) == {}
+    startup = {"hook_event_name": "SessionStart", "session_id": "session"}
+    with monkeypatch.context() as failed:
+        if failure == "auth":
+            failed.setattr(cowork_routing, "get_databricks_token", unavailable)
+        else:
+            failed.setattr(config_io, "atomic_write_json", unavailable)
+        assert cowork_routing.run_hook(startup, path, WORKSPACE) == {}
+        assert cowork_routing.run_hook(spawn(), path, WORKSPACE) == {}
+    with monkeypatch.context() as prompt:
+        prompt.setattr(cowork_routing, "get_databricks_token", unavailable)
+        for event in (
+            {"hook_event_name": "UserPromptSubmit"},
+            {"hook_event_name": "SessionStart", "source": "compact"},
+        ):
+            output = cowork_routing.run_hook({**event, "session_id": "session"}, path, WORKSPACE)
+            assert (
+                output["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
+            )
+    opener, _ = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        assert cowork_routing.run_hook(spawn(), path, WORKSPACE)["model"] == SONNET
+    active = cowork_routing.run_hook(
+        {"hook_event_name": "UserPromptSubmit", "session_id": "session"}, path, WORKSPACE
+    )
+    assert "Smart Router Orchestrator is on" in active["hookSpecificOutput"]["additionalContext"]
     assert cowork_routing.run_hook(spawn(), tmp_path / "missing.json", WORKSPACE) == {}
     assert cowork_routing.run_hook(spawn(), path, "https://other.example") == {}
+
+
+@pytest.mark.parametrize("mismatch", ["workspace", "workspace-id", "selection", "missing"])
+def test_stale_workspace_plugin_does_not_authenticate_or_send_assignment(
+    configured, tmp_path, monkeypatch, mismatch
+):
+    path = tmp_path / "retained-routing.json"
+    if mismatch == "workspace-id":
+        configured["workspace_id"] = "111"
+        source = state.load_state()
+        source["workspace_id"] = "111"
+        state.save_state(source)
+    path.write_text(json.dumps(configured))
+    directory = desktop.claude_desktop_directory()
+    if mismatch in {"workspace", "workspace-id"}:
+        desktop.configure_claude_desktop(
+            model_ids=[SONNET],
+            base_url=(WORKSPACE if mismatch == "workspace-id" else "https://another.example")
+            + "/ai-gateway/anthropic",
+            helper_command=sys.executable,
+            helper_args=["helper"],
+            custom_headers=selector_headers("222") if mismatch == "workspace-id" else {},
+        )
+    elif mismatch == "selection":
+        metadata = directory / desktop.META_FILENAME
+        data = json.loads(metadata.read_text())
+        data["appliedId"] = "another-profile"
+        metadata.write_text(json.dumps(data))
+    else:
+        (directory / f"{desktop.PROFILE_ID}.json").unlink()
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A stale routing hook must not authenticate or send an assignment")
+
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", unexpected)
+    monkeypatch.setattr(routing.urllib.request, "urlopen", unexpected)
+    assert cowork_routing.run_hook(spawn(), path, WORKSPACE) == {}
+    assert session_log.read_decisions("cowork", "session") == []
 
 
 @pytest.mark.parametrize(
@@ -326,9 +437,11 @@ def test_routes_with_provider_schema_and_workspace_context(configured):
 
 def test_config_uses_profile_models_without_persisting_auth(configured):
     saved = state.load_state()
+    alias = "anthropic-aigw-77df06ea-system.ai.claude-sonnet-4-6"
     profile = {
         "inferenceModels": [
             {"name": SONNET},
+            {"name": alias, "labelOverride": "Team Sonnet"},
             {"name": "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash"},
             {"name": HAIKU},
             {"name": SONNET},
@@ -339,9 +452,20 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
         },
     }
     config = cowork_routing.configuration(saved, profile)
-    assert config["models"] == [SONNET, HAIKU]
+    assert config["models"] == [SONNET, alias, HAIKU]
+    assert config["model_display_names"] == {alias: "Team Sonnet"}
     assert config["headers"] == {MODEL_PROVIDER_SERVICE_HEADER: "main.models.provider"}
     assert "private-value" not in json.dumps(config)
+    opener, requests = transport(alias)
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        result = cowork_routing.hook_output(spawn(), config)
+    assert result["model"] == alias
+    assert result["display_model"] == "Team Sonnet"
+    assert {option["model"] for option in json.loads(requests[0][0].data)["route_options"]} == {
+        SONNET,
+        alias,
+        HAIKU,
+    }
 
 
 def test_pat_profile_is_resolved_as_a_profile_not_used_as_bearer(configured, monkeypatch):
@@ -680,30 +804,6 @@ def test_hook_cli_preserves_utf8_assignment_on_windows(configured, tmp_path, mon
     assert decision["prompt"]["sha256"] == hashlib.sha256(assignment.encode("utf-8")).hexdigest()
 
 
-def test_native_route_uses_shared_validation_and_one_record(configured):
-    payload = spawn(hook_event_name="NativeRoute")
-    payload["display"] = {
-        "phase": "selected",
-        "route_origin": "tool-call",
-        "display_guard": "server-review",
-    }
-    opener, requests = transport(
-        body={
-            "route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}],
-            "rationale": "Clear task target.",
-        }
-    )
-    with patch.object(routing.urllib.request, "urlopen", opener):
-        output = cowork_routing.hook_output(payload, configured)
-    assert output == {"model": SONNET, "rationale": "Clear task target."}
-    assert len(requests) == 1
-    assert session_log.read_decisions("cowork", "session")[0]["rationale"] == output["rationale"]
-    trace = session_log.read_records("cowork", "session", "cowork_display")[0]
-    assert trace["phase"] == "selected"
-    assert trace["route_origin"] == "tool-call"
-    assert trace["display_guard"] == "server-review"
-
-
 def test_native_display_trace_is_local_and_excludes_sensitive_fields(configured, monkeypatch):
     def no_auth(*args):
         pytest.fail("Display diagnostics must not authenticate or call the router")
@@ -784,6 +884,9 @@ def test_native_display_trace_write_failure_preserves_delegation(configured, tmp
 def test_orchestrator_context_names_cowork_roles_and_follows_live_state(
     configured, payload, monkeypatch
 ):
+    cowork_routing.hook_output(
+        {"hook_event_name": "SessionStart", "session_id": payload["session_id"]}, configured
+    )
     monkeypatch.setattr(
         cowork_routing, "get_databricks_token", lambda *a: pytest.fail("unexpected auth")
     )

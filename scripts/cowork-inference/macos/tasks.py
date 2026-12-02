@@ -497,25 +497,53 @@ def capture_routing_activity(desktop, result):
 
 
 def assert_routing_display(desktop, result):
+    descriptions = {
+        block["id"]: (block.get("input") or {}).get("description")
+        for row in session_evidence["read_records"](Path(result["transcript"]))
+        for block in (row.get("message") or {}).get("content") or []
+        if isinstance(block, dict) and block.get("name") in {"Agent", "Task"}
+    }
+    required = {}
+    for decision in result["routingDecisions"]:
+        description = descriptions.get(decision["tool_use_id"])
+        model = (decision.get("display_model") or decision["selected_model"]).removeprefix(
+            "system.ai."
+        )
+        if (
+            not isinstance(description, str)
+            or " · " not in description
+            or not re.search(
+                rf"(?<![\w.-])(?:system\.ai\.)?{re.escape(model)}(?![\w.-])", description
+            )
+        ):
+            raise RuntimeError(
+                f"Native activity did not display selected model for {decision['tool_use_id']}"
+            )
+        label = description.rstrip(" .!?")
+        required[label] = required.get(label, 0) + 1
     snapshots = [
         desktop.EVIDENCE / "response-ui.json",
         desktop.EVIDENCE / "agent-activity-ui.json",
         *desktop.EVIDENCE.glob("agent*-ui.json"),
     ]
-    fields = [
-        field
-        for path in snapshots
-        if path.exists()
-        for row in json.loads(path.read_text())
-        for field in row[1:5]
-    ]
-    for decision in result["routingDecisions"]:
-        model = decision["selected_model"].removeprefix("system.ai.")
-        if not any(
-            " · " in field
-            and re.search(rf"(?<![\w.-])(?:system\.ai\.)?{re.escape(model)}(?![\w.-])", field)
-            for field in fields
-        ):
-            raise RuntimeError(
-                f"Native activity did not display selected model for {decision['tool_use_id']}"
+    visible = {}
+    for path in snapshots:
+        if not path.exists():
+            continue
+        counts = {}
+        for row in json.loads(path.read_text()):
+            if row[0] != "AXButton":
+                continue
+            label = next(
+                (field.rstrip(" .!?") for field in row[1:5] if field.rstrip(" .!?") in required),
+                None,
             )
+            if label is not None:
+                counts[label] = counts.get(label, 0) + 1
+        for label, count in counts.items():
+            visible[label] = max(visible.get(label, 0), count)
+    for tool_id, description in descriptions.items():
+        if isinstance(description, str) and description.rstrip(" .!?") in required:
+            label = description.rstrip(" .!?")
+            if visible.get(label, 0) < required[label]:
+                raise RuntimeError(f"Native activity did not display selected model for {tool_id}")

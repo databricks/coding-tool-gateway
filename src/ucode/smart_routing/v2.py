@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -128,7 +129,7 @@ OAUTH_TOKEN_ENV_VAR = "OAUTH_TOKEN"
 HEALTH_REQUEST_TIMEOUT_SECONDS = 1
 HEALTH_POLL_INTERVAL_SECONDS = 0.25
 CLAUDE_ROUTE_SELECTION_TIMEOUT_S = 20.0
-CLAUDE_ROUTED_AGENT_PREFIX = claude_routing.CLAUDE_ROUTED_AGENT_PREFIX
+CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
 # Omnigent matches the "ug-smart-router" plugin name exactly; update Omnigent if it changes.
 CLAUDE_ROUTING_PLUGIN_NAME = "ug-smart-router"
 # Native plugin options for the savings mod, at the values Claude fills in for a launch that omits
@@ -391,7 +392,16 @@ def _claude_model_overrides(model_ids: list[str]) -> dict[str, str]:
 
 
 def _routed_claude_agent_slug(model: str) -> str:
-    return claude_routing.routed_agent_slug(_canonical_claude_model_id(model))
+    canonical = _canonical_claude_model_id(model)
+    readable = canonical.rsplit("/", 1)[-1]
+    for prefix in ("databricks-", "system.ai."):
+        if readable.startswith(prefix):
+            readable = readable[len(prefix) :]
+            break
+    safe = "".join(character if character.isalnum() else "-" for character in readable.lower())
+    slug = "-".join(part for part in safe.split("-") if part)
+    digest = hashlib.sha256(canonical.encode()).hexdigest()[:8]
+    return f"{CLAUDE_ROUTED_AGENT_PREFIX}{slug[:36]}-{digest}"
 
 
 def _routed_claude_agent_name(model: str) -> str:
