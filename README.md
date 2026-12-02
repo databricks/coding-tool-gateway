@@ -292,11 +292,12 @@ Relayed launches are unaffected.
 
 ### Launch-model reporting for Claude Code
 
-For one smart-routed launch, `UG_CLAUDE_SEND_DEFAULT_MODEL=1 ug claude` adds the session's
-launch model to the request body as `default_model`, so the gateway can compare routed spend
-with the model the session would have used. Enable it only once every gateway accepts the
-field: one that predates `default_model` rejects the request with HTTP 400. The managed mod
-files changed, so run `ug configure` once after upgrading.
+A launch with `UG_CLAUDE_SEND_DEFAULT_MODEL=1` in its environment — a nested `ug claude`
+inherits the variable from its parent — gets its session's launch model added to the request
+body as `default_model`, so the gateway can compare routed spend with the model the session
+would have used. Enable it only once every gateway accepts the field: one that predates
+`default_model` rejects the request with HTTP 400. The managed mod files changed, so run
+`ug configure` once after upgrading.
 
 ### TLS certificates behind an inspection proxy
 
@@ -781,8 +782,10 @@ spawn hook. Repeating the current state leaves session controls unchanged.
 
 Backend attribution uses JSON in `x-codex-turn-metadata`. Every routed launch adds
 `smart_router_recipe_name` and, when known, `default_model` (the model the session starts
-on, fixed at launch as a static `-c` entry — a native `/model` switch never rewrites it); main turns add `smart_router_state` (`on` or `off`),
-except under a routed `ug codex app-server`, which has no interposer.
+on, fixed at launch as a static `-c` entry — a native `/model` switch never rewrites it —
+and, unlike Claude's field, always sent with no opt-in); main turns add
+`smart_router_state` (`on` or `off`), except under a routed `ug codex app-server`, which
+has no interposer.
 The hook stamps child task names with `__sr_on` or `__sr_off`, which Codex places in
 `agent_name`. Parse only the final path segment: `/root/old__sr_on/new__sr_off`
 means off for that grandchild. A child's marker takes precedence over main state.

@@ -13,16 +13,23 @@ import { isRoutingEnabled } from './routing-state.ts';
 // reloads, so neither a `/model` switch nor a plugin reload changes it.
 interface LaunchModel { value?: string; read?: boolean; gate?: boolean }
 
-// The store is one persistent file per plugin, so this single key — a ring of the newest
-// gated sessions' snapshots, like the routing mod's one stable key — keeps it from growing
-// with sessions.
+// One stable ring key — the store is a persistent per-plugin file — keeps the newest gated
+// sessions' snapshots without growing with sessions.
 const LAUNCH_MODEL_KEY = 'launch-model';
 const LAUNCH_MODEL_KEEP = 8;
 
 interface LaunchSnapshot {id: string; model: string}
 
 function launchSnapshots(raw: unknown): LaunchSnapshot[] {
-  const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  // Bad stored JSON reads as empty, so the next capture overwrites it.
+  let value = raw;
+  if (typeof raw === 'string') {
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
   return Array.isArray(value)
     ? value.filter(
         (entry): entry is LaunchSnapshot =>
@@ -72,26 +79,27 @@ async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
   const flags = await routingFlags($);
   if (flags === null) return;
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
-  let recipe: string;
+  let recipe: string | undefined;
   if (isRoutingEnabled(flags)) {
     const configured = await $.env.get('SMART_ROUTER_NAME');
     recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
   } else {
-    // Only replace a recipe that is already there: a session that never routed keeps its body.
+    // A body carrying neither of ug's fields is not ours: a session that never routed keeps
+    // it. A default-model-only body is still ours to clean — the stale field would reach
+    // older gateways — without gaining a recipe.
     try {
       const body = JSON.parse(current ?? '{}');
-      if (!body || typeof body !== 'object' || Array.isArray(body) || !(RECIPE_FIELD in body)) {
-        return;
-      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return;
+      if (RECIPE_FIELD in body) recipe = DISABLED_RECIPE;
+      else if (!(DEFAULT_MODEL_FIELD in body)) return;
     } catch {
       return;
     }
-    recipe = DISABLED_RECIPE;
   }
-  const fields: Record<string, unknown> = {[RECIPE_FIELD]: recipe};
-  // Only a gated launch sends the field: a nested one drops the gated parent's value (which
-  // older gateways reject outright) instead of forwarding it, and the JSON merge below
-  // omits the undefined entry. An ungated, unrouted body never reaches here.
+  const fields: Record<string, unknown> = {};
+  if (recipe !== undefined) fields[RECIPE_FIELD] = recipe;
+  // Only a gated launch sends the field; an undefined value is dropped by the JSON merge,
+  // so a nested launch never forwards the parent's stale one.
   fields[DEFAULT_MODEL_FIELD] = launch.gate ? launch.value : undefined;
   let merged: string;
   try {
@@ -119,6 +127,8 @@ export function register(on: On): void {
           launch.value = saved.model || undefined;
         } else {
           await captureLaunchModel($, launch);
+          // Read-modify-write is not atomic: two simultaneous starts can drop a snapshot,
+          // and that session then falls back to a plain capture on reload.
           await $.store.set(LAUNCH_MODEL_KEY, JSON.stringify(
             [{id, model: launch.value ?? ''}, ...snapshots].slice(0, LAUNCH_MODEL_KEEP),
           ));

@@ -53,6 +53,20 @@ test('a never-routed body does not gain a disabled recipe', async ($, on) => {
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(body);
 });
 
+test('a default-model-only body is cleared without gaining a recipe', async ($, on) => {
+  // Routing is off and the gate is off, but the inherited default_model is ug's field: a
+  // stale value would reach older gateways, so it is cleared without gaining a recipe.
+  const {env} = setup(
+    on,
+    {
+      ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0',
+      CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
+    },
+  );
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({caller_field: 'keep'});
+});
+
 test('invalid and non-object bodies are left alone', async ($, on) => {
   const {env} = setup(on, { ...routed });
   for (const value of ['not json', '[]', 'null']) {
@@ -170,18 +184,6 @@ test('an ungated launch drops an inherited default_model', async ($, on) => {
 // with the snapshot a previous module captured; only the store survives a reload.
 const SNAPSHOTS = JSON.stringify([{id: 'reload-session', model: 'system.ai.claude-opus-5-5'}]);
 
-test('the launch model is stored for a plugin reload', async ($, on) => {
-  const {env, store} = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
-  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
-  await $.session.start(start);
-  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
-    caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
-  });
-  expect(JSON.parse(String(store['launch-model']))[0]).toEqual({
-    id: 'session-one', model: 'system.ai.claude-opus-5-5',
-  });
-});
-
 test('a reloaded module keeps the first captured launch model', async ($, on) => {
   // The session's model has been switched since the capture the store still holds.
   const {env} = setup(
@@ -196,10 +198,8 @@ test('a reloaded module keeps the first captured launch model', async ($, on) =>
   });
 });
 
-test('an unreadable stored snapshot still starts and captures plainly', async ($, on) => {
-  // The stored ring is corrupt: the guard falls back to a plain capture so the recipe and
-  // the session start always proceed.
-  const {env} = setup(
+test('a corrupt stored snapshot still starts and is overwritten', async ($, on) => {
+  const {env, store} = setup(
     on,
     { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body },
     {store: {'launch-model': 'not json'}},
@@ -208,6 +208,10 @@ test('an unreadable stored snapshot still starts and captures plainly', async ($
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
     caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
+  // Bad JSON reads as empty, so this capture rewrites the ring instead of wedging it.
+  expect(JSON.parse(String(store['launch-model']))[0]).toEqual({
+    id: 'session-one', model: 'system.ai.claude-opus-5-5',
   });
 });
 
