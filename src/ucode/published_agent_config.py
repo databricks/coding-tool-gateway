@@ -49,6 +49,7 @@ from ucode.managed_files import (
     reconcile_privileged_files,
 )
 from ucode.managed_resolve import (
+    expand_managed_model_sources,
     managed_claude_family_models,
     managed_default_model,
     managed_otel_tracing_enabled,
@@ -819,6 +820,20 @@ def run(
             )
         except RuntimeError as exc:
             raise ManagedRunError(EXIT_FETCH, f"Could not resolve the MCP servers: {exc}") from exc
+
+    # The files hold concrete model ids: Claude Code and Codex take no wildcard in a model list.
+    # The saved policy copy below keeps the raw sources, so per-user runs expand them as before.
+    for agent in agents:
+        if agent in enabled:
+            try:
+                manifest, _live = expand_managed_model_sources(
+                    manifest,
+                    agent,
+                    host,
+                    lambda: token if token is not None else sign_in(host, profile),
+                )
+            except RuntimeError as exc:
+                raise ManagedRunError(EXIT_FETCH, str(exc)) from exc
 
     try:
         plans = plan_agents(

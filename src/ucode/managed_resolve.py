@@ -19,9 +19,15 @@ and handing the resolved state to the agent config writers, live in :mod:`ucode.
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Callable
 from typing import cast
 
-from ucode.agents.model_sources import SCHEMA_MODEL_CATALOGS
+from ucode.agents.model_sources import (
+    SCHEMA_MODEL_CATALOGS,
+    is_model_source_wildcard,
+    resolve_model_sources,
+)
 from ucode.databricks import ANTHROPIC_FAMILIES, classify_model_family
 from ucode.state import MANAGED_OVERLAY_KEY
 
@@ -251,6 +257,33 @@ def set_static_model_list(model_config: dict, models: list[str]) -> None:
     """Write the static model list to the key it was read from (``sources`` over the legacy
     ``model_services``), so a reader of :func:`static_model_list` sees the written list."""
     model_config[_static_model_list_key(model_config)] = models
+
+
+def expand_managed_model_sources(
+    managed: dict,
+    tool: str,
+    workspace: str,
+    get_token: Callable[[], str],
+    *,
+    fallbacks: dict[str, list[str]] | None = None,
+) -> tuple[dict, dict[str, list[str]]]:
+    sources = managed_static_models(managed, tool) or []
+    wildcards = [source for source in sources if is_model_source_wildcard(source)]
+    if tool not in SCHEMA_MODEL_CATALOGS or not wildcards:
+        return managed, {}
+    expanded, live_expansions = resolve_model_sources(
+        sources, tool, workspace, get_token(), fallbacks=fallbacks
+    )
+    if not expanded:
+        # Every wildcard failed to expand. An empty static list reads as unset, which would
+        # silently replace the admin's allow-list with workspace discovery; fail closed instead.
+        raise RuntimeError(
+            f"Could not expand managed model sources ({', '.join(wildcards)}); refusing to fall "
+            "back to workspace discovery. Check service access and compatible models, then retry."
+        )
+    managed = copy.deepcopy(managed)
+    set_static_model_list(managed["enabled_agents"][tool]["model_config"], expanded)
+    return managed, live_expansions
 
 
 def managed_default_model(managed: dict, tool: str) -> str | None:

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+import ucode.agents.model_sources as model_sources_mod
 import ucode.cli as cli_mod
 import ucode.config_io as config_io_mod
 import ucode.databricks as databricks_mod
@@ -564,6 +565,85 @@ class TestRun:
         marker = json.loads(written[managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH] or "{}")
         assert marker["workspace"] == WS
         assert set(marker["agents"]) == {"claude", "codex"}
+
+    @staticmethod
+    def _expansions(monkeypatch, expansions: dict[str, list[str]]):
+        monkeypatch.setattr(
+            model_sources_mod,
+            "_expand_wildcard_source",
+            lambda source, _tool, _workspace, _token: (expansions.get(source, []), "no access"),
+        )
+
+    def test_wildcard_sources_are_written_as_concrete_models(self, monkeypatch, writes):
+        written, saved = writes
+        self._expansions(
+            monkeypatch,
+            {
+                "system.ai.*": ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"],
+                "main.default.ks_ug_anthropic.*": ["main.default.ks_ug_anthropic.claude-x"],
+            },
+        )
+        sources = ["system.ai.*", "main.default.ks_ug_anthropic.*"]
+        raw = _raw_config(claude_config={"models": {"sources": sources}})
+        _run(raw, agents=["claude"])
+        doc = json.loads(written[claude.managed_settings_path()])
+        models = [
+            "system.ai.claude-opus-5-5",
+            "system.ai.claude-sonnet-5-5",
+            "main.default.ks_ug_anthropic.claude-x",
+        ]
+        assert doc["availableModels"] == models
+        assert [option["model"] for option in doc["modelPicker"]["options"]] == [
+            claude.maybe_add_gpt_1m_suffix(model) for model in models
+        ]
+        assert "*" not in json.dumps([doc["availableModels"], doc["modelPicker"]])
+        assert saved[0][0][1] == raw
+
+    def test_family_pins_name_listed_models(self, monkeypatch, writes):
+        written, _saved = writes
+        models = [
+            "system.ai.claude-opus-5-5",
+            "system.ai.claude-sonnet-5-5",
+            "system.ai.claude-haiku-5-5",
+        ]
+        self._expansions(monkeypatch, {"system.ai.*": models})
+        raw = _raw_config(claude_config={"models": {"sources": ["system.ai.*"]}})
+        _run(raw, agents=["claude"])
+        doc = json.loads(written[claude.managed_settings_path()])
+        pins = {
+            key: doc["env"][key]
+            for key in (
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            )
+        }
+        assert {pin.removesuffix("[1m]") for pin in pins.values()} == set(models)
+
+    def test_codex_catalog_lists_concrete_models(self, monkeypatch, writes):
+        written, _saved = writes
+        models = ["system.ai.gpt-a", "system.ai.gpt-b"]
+        self._expansions(monkeypatch, {"system.ai.*": models})
+
+        def prepare(binary, names, **kwargs):
+            return {"models": [{"slug": name} for name in names]}
+
+        monkeypatch.setattr(machine, "prepare_codex_catalog", prepare)
+        raw = _raw_config(codex_config={"models": {"sources": ["system.ai.*"]}})
+        _run(raw, agents=["codex"])
+        text = written[machine.CODEX_MANAGED_CATALOG_PATH]
+        assert [model["slug"] for model in json.loads(text)["models"]] == models
+        assert "*" not in text
+
+    def test_unexpanded_wildcard_sources_stop_the_run(self, monkeypatch, writes):
+        written, _saved = writes
+        self._expansions(monkeypatch, {})
+        raw = _raw_config(claude_config={"models": {"sources": ["system.ai.*"]}})
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw, agents=["claude"])
+        assert exc.value.code == machine.EXIT_FETCH
+        assert "system.ai.*" in str(exc.value)
+        assert written == {}
 
     def test_write_failure_is_exit_6(self, monkeypatch, writes):
         def fail(files, *, display):

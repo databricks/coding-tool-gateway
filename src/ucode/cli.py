@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import logging
 import os
@@ -62,11 +61,6 @@ from ucode.agents import (
 )
 from ucode.agents.args import has_explicit_model_arg
 from ucode.agents.codex import revert_legacy_shared_config
-from ucode.agents.model_sources import (
-    SCHEMA_MODEL_CATALOGS,
-    is_model_source_wildcard,
-    resolve_model_sources,
-)
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
 from ucode.codex_config import is_codex_app_server_launch, is_codex_interactive_launch
 from ucode.config_io import is_dry_run, restore_file, set_dry_run
@@ -163,6 +157,7 @@ from ucode.managed_files import (
 )
 from ucode.managed_resolve import (
     OTEL_TRACING_TOOLS,
+    expand_managed_model_sources,
     managed_claude_family_models,
     managed_default_model,
     managed_enabled_tools,
@@ -175,7 +170,6 @@ from ucode.managed_resolve import (
     managed_unservable_models,
     recommended_agent,
     resolve_state,
-    set_static_model_list,
 )
 from ucode.mcp import (
     CONFIG_WRITABLE_MCP_CLIENTS,
@@ -1128,24 +1122,13 @@ def _expand_managed_model_sources(
     *,
     fallbacks: dict[str, list[str]] | None = None,
 ) -> tuple[dict, dict[str, list[str]]]:
-    sources = managed_static_models(managed, tool) or []
-    wildcards = [source for source in sources if is_model_source_wildcard(source)]
-    if tool not in SCHEMA_MODEL_CATALOGS or not wildcards:
-        return managed, {}
-    token = get_databricks_token(state["workspace"], _get_catalog_profile(state))
-    expanded, live_expansions = resolve_model_sources(
-        sources, tool, state["workspace"], token, fallbacks=fallbacks
+    return expand_managed_model_sources(
+        managed,
+        tool,
+        state["workspace"],
+        lambda: get_databricks_token(state["workspace"], _get_catalog_profile(state)),
+        fallbacks=fallbacks,
     )
-    if not expanded:
-        # Every wildcard failed to expand. An empty static list reads as unset, which would
-        # silently replace the admin's allow-list with workspace discovery; fail closed instead.
-        raise RuntimeError(
-            f"Could not expand managed model sources ({', '.join(wildcards)}); refusing to fall "
-            "back to workspace discovery. Check service access and compatible models, then retry."
-        )
-    managed = copy.deepcopy(managed)
-    set_static_model_list(managed["enabled_agents"][tool]["model_config"], expanded)
-    return managed, live_expansions
 
 
 # The agents whose `ug configure --agent` reads and installs the policy and applies its MCP and skills.
