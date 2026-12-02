@@ -674,10 +674,11 @@ def configure_shared_state(
         destination = load_full_state().get("workspaces", {}).get(key, {})
         # managed_mcp_servers records what the source workspace delivered to user scope.
         # Keep it until reconciliation removes registrations the destination no longer wants.
-        # The web search choice and managed source expansions are likewise per workspace.
+        # Routing, web search and managed source expansions are likewise per workspace.
         for field in (
             "mcp_servers",
             "mcp_clients",
+            "cowork_smart_routing_enabled",
             CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
             MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
         ):

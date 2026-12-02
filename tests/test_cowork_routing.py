@@ -22,7 +22,7 @@ from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, cowork_routing
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.smart_routing import orchestrator, route_validation, routing, session_log
-from ucode.workspace import activate_state
+from ucode.workspace import activate_state, workspace_key
 
 WORKSPACE = "https://workspace.example"
 HAIKU = "system.ai.claude-haiku-4-5"
@@ -557,6 +557,63 @@ def test_managed_routing_defaults_and_explicit_workspace_controls(cowork_cli):
     assert cowork.configure_cowork(state.load_state(), [])
     assert (root / cowork_routing.CONFIG_FILENAME).exists()
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+
+
+@pytest.mark.parametrize(
+    ("source_override", "destination_override"),
+    [(False, None), (True, False)],
+    ids=["off-to-managed-on", "on-to-explicit-off"],
+)
+@pytest.mark.parametrize("shared_host", [False, True], ids=["different-hosts", "shared-host"])
+def test_configure_switch_keeps_workspace_routing_preferences(
+    cowork_cli, source_override, destination_override, shared_host
+):
+    runner, _, _ = cowork_cli
+    key = cowork_routing.ENABLED_STATE_KEY
+    source = {"workspace": WORKSPACE, "profile": "source", key: source_override}
+    destination = {
+        "workspace": WORKSPACE if shared_host else "https://another.example",
+        "profile": "destination",
+    }
+    if shared_host:
+        source["workspace_id"] = "111"
+        destination["workspace_id"] = "222"
+    if destination_override is not None:
+        destination[key] = destination_override
+    source_key = workspace_key(source["workspace"], source.get("workspace_id"))
+    destination_key = workspace_key(destination["workspace"], destination.get("workspace_id"))
+    state.save_state(destination)
+    state.save_state(source)
+    managed_config.save_managed_state(
+        destination_key,
+        {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_CLAUDE_CODE",
+                    "config": {"smart_routing": {"enabled": True}},
+                }
+            ]
+        },
+    )
+
+    for target_key, target, expected in (
+        (destination_key, destination, destination_override is not False),
+        (source_key, source, source_override),
+        (destination_key, destination, destination_override is not False),
+    ):
+        configured = cli.configure_shared_state(
+            target_key, profile=target["profile"], tools=["claude"], skip_preflight=True
+        )
+        assert configured.get(key) is target.get(key)
+        assert (key in configured) is (key in target)
+        assert cowork_routing.is_enabled(configured) is expected
+        status = runner.invoke(cli.app, ["cowork-smart-routing", "status"])
+        assert status.exit_code == 0, status.output
+        assert f"Smart Routing is {'on' if expected else 'off'}" in status.output
+        workspaces = state.load_full_state()["workspaces"]
+        assert workspaces[source_key][key] is source_override
+        assert workspaces[destination_key].get(key) is destination_override
+        assert (key in workspaces[destination_key]) is (destination_override is not None)
 
 
 def test_unsupported_routing_inventory_keeps_workspace_skill_sync(
