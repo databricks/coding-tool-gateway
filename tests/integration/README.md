@@ -103,7 +103,8 @@ failed TOML updates, failed rollback/revert, and later catalog edits. These comp
 exercise live sudo or Codex startup.
 
 The macOS Jamf npm-provisioning path has component coverage in
-`../test_macos_provision.py`, using redirected paths and stubbed installers. A real Jamf policy
+`../test_macos_provision.py`, and the Linux script in `../test_linux_provision.py`, using
+redirected paths and stubbed installers. A real Jamf policy
 run, npm agent installation and standard-user launch remain manual validation steps; these
 component checks are not integration coverage.
 
@@ -127,6 +128,8 @@ execution, all turns must finish without interruption, and root history must con
 only submitted user prompts. Main metadata stays unchanged during the toggle turn
 and changes on the next user turn. Timing assertions require a single persisted
 root and match its thread ID, excluding native temporary threads used for titles.
+The repeated-on journey checks the controls contents before native exit, since
+the launcher removes its temporary session files during shutdown.
 Windows uses UG's installed Python and native
 approval dialogs, preserving the sandbox.
 Toggle approvals accept only the requested command or its exact environment-variable guard
@@ -586,8 +589,8 @@ both Claude and Codex. Two parameterized tests run all six
 context in inference input, and a completed explicitly requested native subagent, and a
 Claude-only one checking the status band and hint row at launch and across off/on toggles.
 This is not automatic orchestrator-delegation coverage. No workspace configuration is modified.
-The new `subagent_orch_v2` Codex runtime path is not in this live CUJ; its preset and registry
-checks are offline-only, and it has no live run.
+The `subagent_orch_v2` selector is covered offline only as an alias of the V1 flag set; it has
+no live run in this CUJ.
 CUJ4 matches both Codex 0.154.0's top-level tools and 0.162.1's Responses Lite
 `additional_tools` input items. Encrypted child messages match the routed task name
 to the recipient. Codex 0.165.0 plaintext child messages match the exact `NEW_TASK`

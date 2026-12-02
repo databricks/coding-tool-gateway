@@ -295,12 +295,12 @@ def test_codex_routing_toggle_without_children_and_repeated_state(
         assert controls.stat().st_mtime_ns == before
         tui.submit(f"Reply with only {marker}. Use no tools.")
         tui.wait_for(lambda _: marker in _root_answers(session), "a final main answer", timeout=120)
+        assert json.loads(controls.read_text()) == {}
         tui.exit_normally()
     assert not _native_agents(session)
     assert len(_root_user_prompts(session)) == 3
     _assert_toggle_executed_once(session, False)
     _assert_toggle_executed_once(session, True)
-    assert json.loads(controls.read_text()) == {}
     records = [row for root in _root_sessions(session) for row in root]
     assert not any(
         row.get("type") == "event_msg" and row["payload"].get("type") == "turn_aborted"

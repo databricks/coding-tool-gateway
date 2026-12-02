@@ -375,7 +375,7 @@ class CodexSmartRouter:
             "message": f"{message} Feedback ID: {report_id}",
         }
 
-    def execute(self, params: dict) -> dict:
+    def execute(self, params: dict, verdict: dict[str, Any] | None = None) -> dict:
         thread_id = params.get("threadId")
         if (
             not isinstance(thread_id, str)
@@ -399,7 +399,8 @@ class CodexSmartRouter:
             return {"message": f"Canceled. Smart Router remains {'on' if enabled else 'off'}."}
         requested = action == "on"
         if requested:
-            verdict = self._check_model_list(thread_id)
+            if verdict is None:
+                verdict = self.check_model_list(thread_id)
             if verdict["routing_disabled"]:
                 set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env)
                 return {"message": "Smart Router is off for this session."}
@@ -459,7 +460,7 @@ class CodexSmartRouter:
         message = f"Smart Router is {'on' if requested else 'off'} for this session."
         return {**result, "message": message + (" " + result["message"] if result else "")}
 
-    def _check_model_list(self, thread_id: str) -> dict[str, Any]:
+    def check_model_list(self, thread_id: str) -> dict[str, Any]:
         verdict = self._model_list_verdict()
         if verdict["routing_disabled"]:
             self._publish_verdict(thread_id, verdict)
