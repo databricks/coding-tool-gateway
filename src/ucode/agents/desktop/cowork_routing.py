@@ -15,6 +15,7 @@ from typing import Any
 from ucode import claude_answer_delivery, config_io, metrics
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.databricks import ensure_pat_bearer, get_databricks_token
+from ucode.managed_config import load_managed_state
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import (
     claude_routing,
@@ -24,11 +25,11 @@ from ucode.smart_routing import (
     session_log,
 )
 from ucode.state_file import read_state_file
-from ucode.workspace import workspace_id_args, workspace_key
+from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
 
 ENABLED_STATE_KEY = "cowork_smart_routing_enabled"
 ORCHESTRATOR_NOTE = (
-    "In Claude Desktop, `ug cowork-smart-routing on` is this session's orchestration opt-in "
+    "In Claude Desktop, enabled Cowork Smart Routing is this session's orchestration opt-in "
     "(the CLI's ENABLE_SMART_ROUTER_ORCHESTRATOR=1), and its role agents are `ug:<role>`.\n"
 )
 CONFIG_FILENAME = "cowork-routing.json"
@@ -40,8 +41,17 @@ MAX_VALIDATION_SESSIONS = 128
 _CLAUDE_MODEL = re.compile(r"\bclaude-", re.IGNORECASE)
 
 
+def is_enabled(state: dict) -> bool:
+    override = state.get(ENABLED_STATE_KEY)
+    if isinstance(override, bool):
+        return override
+    managed = load_managed_state(state_workspace_key(state)) or {}
+    agent = (managed.get("enabled_agents") or {}).get("claude") or {}
+    return agent.get("smart_routing_enabled") is True
+
+
 def configuration(state: dict, profile: dict | None) -> dict | None:
-    if state.get(ENABLED_STATE_KEY) is not True:
+    if not is_enabled(state):
         return None
     if profile is None or state.get("custom_oauth"):
         raise RuntimeError("Configure a supported Unity Gateway Desktop profile before routing.")
@@ -121,7 +131,10 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
 def _enabled(config: dict) -> bool:
     full = read_state_file(config_io.APP_DIR / "state.json")
     key = workspace_key(config["workspace"], config.get("workspace_id"))
-    return full.get("workspaces", {}).get(key, {}).get(ENABLED_STATE_KEY) is True
+    saved = full.get("workspaces", {}).get(key, {})
+    return is_enabled(
+        {**saved, "workspace": config["workspace"], "workspace_id": config.get("workspace_id")}
+    )
 
 
 def _orchestrator_output(payload: dict, config: dict) -> dict:

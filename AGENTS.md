@@ -418,8 +418,11 @@ updated plugin and native connectors; reconfigure retries the cleanup.
 Claude setup also installs a generated Cowork plugin containing the current workspace's
 managed and user-downloaded home-level skills, connector guidance, and hooks. It contains
 no MCP declarations; reconfigure removes legacy plugin MCP files.
-`ug cowork-smart-routing on|off|status` controls a per-workspace, default-off
-`cowork_smart_routing_enabled` preference for routing and orchestration together. Enabled
+`ug cowork-smart-routing on|off|status` controls an explicit per-workspace
+`cowork_smart_routing_enabled` preference for routing and orchestration together. Without
+an override, Cowork inherits Claude's `smart_routing.enabled` from the saved managed config;
+without that policy it is off. Plugin generation, hooks and status share this resolution,
+and managed defaults are not persisted as explicit preferences. Enabled
 user plugins include the shared orchestration role agents, routing config with no bearer
 token, SessionStart validation, UserPromptSubmit context, and a native stream/spawn module.
 The module labels recorded activity with the selected model and task under server review;

@@ -351,7 +351,10 @@ in Cowork scope; Claude Code's existing configuration is unchanged.
 
 ### Smart Routing in Cowork
 
-After configuring Claude Desktop and starting Cowork once, run:
+When the workspace's managed configuration enables Claude's `smart_routing.enabled`,
+`ug configure` enables Cowork Smart Routing automatically. Open Cowork once before
+configuring, then quit and reopen Desktop to load the plugin. No separate enable command
+is needed. Without a managed default, enable it explicitly:
 
 ```bash
 ug cowork-smart-routing on
@@ -364,14 +367,15 @@ hooks return disabled context. The saved setting stays on, so another session ca
 independently. These context hooks read the cached verdict without authenticating or
 contacting the router again.
 
-Quit and reopen Desktop to load the updated plugin. Smart Routing is off by default
-and saved per workspace. It selects a Claude model for each fresh general-purpose
+Quit and reopen Desktop to load the updated plugin. Explicit `on` and `off` preferences
+are saved per workspace and take precedence over the managed default. Without either,
+routing is off. It selects a Claude model for each fresh general-purpose
 subagent using the existing Unity Gateway router; the parent keeps its selected
 model. Candidates use Claude-named entries from the configured Desktop profile, preserving its model
 source and allowlist. GPT/OSS candidates are excluded while native Desktop execution
 remains unsupported. Specialized and resumed agents keep their existing behavior.
 
-As with the CLI's default `subagent_orch_v0` version, `on` also turns on Smart Router
+As with the CLI's default `subagent_orch_v0` version, enabling routing also turns on Smart Router
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and
 Agent guidance, so the parent delegates substantive work to the workflow's `ug:explorer`,
 `ug:researcher`, `ug:worker`, `ug:tester` and `ug:reviewer` role agents. Each role child gets a

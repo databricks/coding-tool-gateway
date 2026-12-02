@@ -3158,7 +3158,7 @@ def cowork_smart_routing_cmd(
         raise typer.Exit(2)
     state = load_state()
     if action == "status":
-        enabled = state.get(cowork_routing.ENABLED_STATE_KEY) is True
+        enabled = cowork_routing.is_enabled(state)
         detail = ", with Smart Router Orchestrator on" if enabled else ""
         print_note(f"Cowork Smart Routing is {'on' if enabled else 'off'}{detail}.")
         return

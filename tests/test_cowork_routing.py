@@ -16,7 +16,7 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
-from ucode import claude_answer_delivery, cli, config_io, state
+from ucode import claude_answer_delivery, cli, config_io, managed_config, state
 from ucode import databricks as db
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, cowork_routing
@@ -500,6 +500,63 @@ def test_cli_controls_without_workspace_skills_or_connectors(cowork_cli, monkeyp
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
     assert not (root / cowork_routing.CONFIG_FILENAME).exists()
     assert not (root / "agents").exists()
+
+
+def test_managed_routing_defaults_and_explicit_workspace_controls(cowork_cli):
+    runner, root, _ = cowork_cli
+    saved = state.load_state()
+    saved.pop(cowork_routing.ENABLED_STATE_KEY)
+    state.save_state(saved)
+
+    def publish(enabled, *, workspace=WORKSPACE, agent="CODING_AGENT_CLAUDE_CODE"):
+        managed_config.save_managed_state(
+            workspace,
+            {
+                "enabled_agents": [
+                    {"agent": agent, "config": {"smart_routing": {"enabled": enabled}}}
+                ]
+            },
+        )
+
+    assert not cowork.configure_cowork(saved, [])
+    for workspace, agent in (
+        (WORKSPACE, "CODING_AGENT_CODEX"),
+        ("https://another.example", "CODING_AGENT_CLAUDE_CODE"),
+    ):
+        publish(True, workspace=workspace, agent=agent)
+        assert not cowork.configure_cowork(saved, [])
+
+    publish(True)
+    assert cowork.configure_cowork(saved, [])
+    config = json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())
+    assert config["models"] == [HAIKU, SONNET]
+    assert {path.stem for path in (root / "agents").glob("*.md")} == set(orchestrator.role_names())
+    status = runner.invoke(cli.app, ["cowork-smart-routing", "status"])
+    assert status.exit_code == 0, status.output
+    assert "Smart Routing is on" in status.output
+    assert cowork_routing.ENABLED_STATE_KEY not in state.load_state()
+    opener, _ = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        assert cowork_routing.hook_output(spawn(), config)["model"] == SONNET
+
+    publish(False)
+    assert cowork.configure_cowork(saved, [])
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+    assert cowork_routing.hook_output(spawn(tool_use_id="managed-off"), config) == {}
+
+    publish(True)
+    disabled = runner.invoke(cli.app, ["cowork-smart-routing", "off"])
+    assert disabled.exit_code == 0, disabled.output
+    assert cowork.configure_cowork(state.load_state(), [])
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+    assert cowork_routing.hook_output(spawn(tool_use_id="explicit-off"), config) == {}
+
+    enabled = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
+    assert enabled.exit_code == 0, enabled.output
+    publish(False)
+    assert cowork.configure_cowork(state.load_state(), [])
+    assert (root / cowork_routing.CONFIG_FILENAME).exists()
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
 
 
 def test_unsupported_routing_inventory_keeps_workspace_skill_sync(

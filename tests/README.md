@@ -1,5 +1,10 @@
 # Test suites and user journeys
 
+Cowork inherits Claude's saved managed Smart Routing default without a separate enable
+command. The component journey in `test_cowork_routing.py` checks real plugin generation,
+child routing, status, policy refresh, agent/workspace isolation and explicit on/off
+precedence. It does not establish a new live Desktop or workspace run.
+
 Codex hook journeys assert native catalog slugs, including `gpt-6.1-sol` for
 `system.ai.gpt-6-1-sol`; component mapping and catalog tests cover that translation.
 

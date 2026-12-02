@@ -1,5 +1,10 @@
 # Integration tests
 
+Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
+the saved Claude policy enables plugin generation and routing without an enable command;
+policy refresh and explicit workspace overrides are checked. A live Desktop journey for
+this configure-time activation path has not been run.
+
 Codex hook journeys assert native catalog slugs, including `gpt-6.1-sol` for
 `system.ai.gpt-6-1-sol`; component mapping and catalog tests cover that translation.
 
