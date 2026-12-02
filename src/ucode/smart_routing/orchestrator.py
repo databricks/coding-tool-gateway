@@ -12,6 +12,7 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from ucode import claude_answer_delivery, skills
 from ucode.constants import (
@@ -138,15 +139,39 @@ def sync_hooks(doc: dict, *, agent: str) -> None:
     sync_managed_hooks(doc, HOOK_MODULE, groups)
 
 
-def _codex_owner_contract(workflow: str) -> str:
-    """The marked owner contract this harness hands to the controlling Codex session.
+_OWNER_CONTRACT_BEGIN = "<!-- DELEGATED_OWNER_CONTRACT_BEGIN -->"
+_OWNER_CONTRACT_END = "<!-- DELEGATED_OWNER_CONTRACT_END -->"
 
-    No relay delivers the contract to children as a trusted developer message, so the
-    hook states that and re-emits the hash-bound contract: the parent includes it in
-    every child brief, which is the plaintext form the router can also classify.
+
+def bound_owner_contract(binding: Mapping[str, Any]) -> str | None:
+    """The marked owner contract inside a bundled skill, or None without markers.
+
+    ``binding`` carries the skill body and its sha256, so a caller that received them
+    separately still fails closed on a mismatch. Malformed marker pairs raise ValueError:
+    the skill is corrupt and must not be activated.
     """
-    from ucode.smart_routing.codex_runtime import bound_owner_contract
+    body = binding.get("body")
+    if not isinstance(body, str) or hashlib.sha256(body.encode("utf-8")).hexdigest() != binding.get(
+        "sha256"
+    ):
+        raise ValueError("owner contract requires the complete hash-bound skill")
+    if _OWNER_CONTRACT_BEGIN not in body and _OWNER_CONTRACT_END not in body:
+        return None
+    if (
+        body.count(_OWNER_CONTRACT_BEGIN) != 1
+        or body.count(_OWNER_CONTRACT_END) != 1
+        or body.index(_OWNER_CONTRACT_BEGIN) >= body.index(_OWNER_CONTRACT_END)
+    ):
+        raise ValueError("owner contract markers must form exactly one ordered pair")
+    contract = body.split(_OWNER_CONTRACT_BEGIN, 1)[1].split(_OWNER_CONTRACT_END, 1)[0].strip()
+    if not contract:
+        raise ValueError("owner contract must not be empty")
+    digest = hashlib.sha256(contract.encode("utf-8")).hexdigest()
+    return f'<delegated_owner_contract sha256="{digest}">\n{contract}\n</delegated_owner_contract>'
 
+
+def _codex_owner_contract(workflow: str) -> str:
+    """Build the marked owner-contract appendix for parent forwarding."""
     contract = bound_owner_contract(
         {
             "body": workflow,
@@ -155,10 +180,12 @@ def _codex_owner_contract(workflow: str) -> str:
     )
     if contract is None:
         return ""
+    # The workflow above already carries the marked contract once; this states how it
+    # reaches children now that no relay delivers it as a trusted developer message.
     return (
         "This harness does not deliver the owner contract to children directly. "
-        "Include the marked owner contract below in every child brief, alongside "
-        f"the execution contract.\n{contract}"
+        "Include the marked owner contract in the workflow above in every child "
+        "brief, alongside the execution contract."
     )
 
 
@@ -176,7 +203,10 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         try:
             entrypoint = skills.skill_entrypoint(directory, agent)
             workflow = entrypoint.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
+            appendix = _codex_owner_contract(workflow) if agent == AGENT_CODEX else ""
+        except (OSError, UnicodeError, ValueError):
+            # An unreadable skill or corrupt owner-contract markers never activate a
+            # half-trusted workflow.
             return None
         guidance = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
         context = (
@@ -186,10 +216,8 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             f"{entrypoint.name} in that directory before proceeding.\n\n"
             f"{guidance}{workflow}"
         )
-        if agent == AGENT_CODEX:
-            contract = _codex_owner_contract(workflow)
-            if contract:
-                context = f"{context}\n\n{contract}"
+        if appendix:
+            context = f"{context}\n\n{appendix}"
         if agent == AGENT_CLAUDE:
             marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
             delivery = (

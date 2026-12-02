@@ -1332,6 +1332,38 @@ class TestCustomCatalogModels:
         assert calls[0]["start_model"] == "gpt-6-astra"
 
 
+def test_app_server_that_never_becomes_ready_is_terminated(monkeypatch):
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setattr(codex, "agent_version", lambda binary: "0.171.0")
+    monkeypatch.setattr(codex, "ug_version", lambda: "test")
+    monkeypatch.setattr(v2, "launch_token", lambda state, workspace, **kwargs: "token")
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: False)
+    processes = []
+
+    class Child:
+        def __init__(self, argv, **kwargs):
+            self.terminated = False
+            processes.append(self)
+
+        def wait(self, timeout=None):
+            return 0
+
+        def terminate(self):
+            self.terminated = True
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
+    with pytest.raises(RuntimeError, match="did not become ready"):
+        v2.launch_codex(
+            {"workspace": "https://workspace.example", "codex_models": ["test-model"]},
+            [],
+            binary="codex",
+            start_model="test-model",
+            render_overlay=codex.render_overlay,
+        )
+    assert len(processes) == 1
+    assert processes[0].terminated
+
+
 def test_interposer_startup_failure_is_propagated(monkeypatch):
     async def fail_to_serve(*args, **kwargs):
         raise OSError("bind failed")

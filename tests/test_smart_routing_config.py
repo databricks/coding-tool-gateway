@@ -98,18 +98,10 @@ _EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY] = _EXPEC
     config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0
 ]
 # subagent_orch_v2 is an alias of subagent_orch_v1 for both agents: the Codex
-# orchestration runtime relay it selected was removed.
+# orchestration runtime relay it selected was removed. The precedence grid above asserts
+# the v1 flag set for every agent under the v2 selector.
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V2] = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V1]
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_CLAUDE_ONLY] = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0]
-
-
-@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_subagent_orch_v2_expands_to_the_v1_flag_set(agent):
-    source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V2}
-
-    resolved = config.resolve_environment(source, agent=agent)
-
-    assert resolved == _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V1]
 
 
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY] = _EXPECTED_PRESETS[

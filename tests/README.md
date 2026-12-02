@@ -785,11 +785,11 @@ They also cover the `subagent_orch_v2` alias of the V1 mapping, Claude's preserv
 mapping, unknown-selector no-op behavior, and routing/environment restoration. These checks
 do not establish live agent coverage.
 
-The Codex orchestration component suite is `test_codex_runtime.py`. It covers the
-hash-bound owner contract the orchestrator hook delivers on every Codex turn, the marked
-form the parent carries into each child brief, the truncation self-heal instruction with
-the complete bundled skill, and the marker validation the contract library enforces.
-The actual bundled skill
+The Codex orchestration component suite is `test_codex_owner_contract.py`. It covers the
+forwarding instruction the orchestrator hook appends when the bundled skill carries
+delegated-owner markers, the complete workflow with its truncation self-heal, compact-hook
+delivery, the fail-closed behavior for unreadable or marker-corrupt skills, and the
+hash-bound contract the library extracts. The actual bundled skill
 is checked for both contract delivery and the absence of an unsupported capability claim.
 The proxy tests exercise a local relay with a simulated upstream gateway;
 none of these component checks is a live Codex, gateway, or quality run.
