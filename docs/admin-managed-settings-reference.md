@@ -8,6 +8,12 @@ and keys that Unity Gateway owns. For why it works this way, see
 
 The supported agents are Claude Code and Codex.
 
+On Linux and macOS, ordinary `ug configure` also applies native settings, requesting sudo when
+needed. It merges into existing system settings and tracks the values it owns for removal and
+revert. Claude Code's new field takes precedence over overlapping legacy settings. `--global`
+continues to rebuild the complete managed files and leaves a marker that makes subsequent
+ordinary runs leave those files unchanged.
+
 ## Files
 
 | Agent | File | Developers can override |

@@ -1458,3 +1458,103 @@ def test_published_claude_auto_aliases_follow_exact_version(monkeypatch, enabled
     assert [row["model"] for row in document["modelPicker"]["options"]] == (
         [alias, "real"] if enabled else ["real"]
     )
+
+
+class TestOrdinaryCodexNativeConfig:
+    @pytest.fixture(autouse=True)
+    def native_writes(self, monkeypatch):
+        # Keep composition, backup and withdrawal real; replace only the privileged OS write.
+        def replace(path, text):
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+
+        monkeypatch.setattr(managed_files_mod, "_privileged_replace", replace)
+        monkeypatch.setattr(managed_files_mod, "managed_writes_allowed", lambda **kwargs: True)
+        monkeypatch.setattr(managed_files_mod, "_sudo_may_prompt", lambda: False)
+
+    def state(self, **native):
+        return {
+            "workspace": WS,
+            "codex_native_config_manifest": _manifest(_raw_config(codex_config={"codex": native})),
+        }
+
+    def test_ordinary_writer_delivers_native_defaults_and_requirements(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        state = self.state(
+            config={"tui": {"animations": False}, "model_provider": "other"},
+            requirements={"allowed_sandbox_modes": ["read-only"], "model_provider": "other"},
+        )
+        codex.write_tool_config(state)
+        config = tomllib.loads(managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text())
+        requirements = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        assert config["tui"]["animations"] is False
+        assert "model_provider" not in config
+        assert requirements["allowed_sandbox_modes"] == ["read-only"]
+        assert requirements["model_provider"] == "Databricks"
+        assert not managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH.exists()
+
+    def test_refresh_and_removal_restore_baseline_and_keep_unrelated_settings(self):
+        path = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        path.parent.mkdir(parents=True)
+        path.write_text("[tui]\nanimations = true\nshow_tooltips = false\n")
+        machine.reconcile_codex_native_config(self.state(config={"tui": {"animations": False}}))
+        assert tomllib.loads(path.read_text())["tui"]["animations"] is False
+        machine.reconcile_codex_native_config(self.state(config={"tui": {"animations": True}}))
+        assert tomllib.loads(path.read_text())["tui"]["animations"] is True
+        machine.reconcile_codex_native_config({"workspace": WS})
+        assert tomllib.loads(path.read_text())["tui"] == {
+            "animations": True,
+            "show_tooltips": False,
+        }
+
+    def test_removal_preserves_later_external_edits(self):
+        path = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        machine.reconcile_codex_native_config(self.state(config={"model_reasoning_effort": "low"}))
+        path.write_text('model_reasoning_effort = "high"\n')
+        machine.reconcile_codex_native_config({"workspace": WS})
+        assert tomllib.loads(path.read_text())["model_reasoning_effort"] == "high"
+
+    def test_revert_removes_native_files(self):
+        machine.reconcile_codex_native_config(self.state(config={"tui": {"animations": False}}))
+        codex.revert_managed_config()
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+
+    @pytest.mark.parametrize("scope", ["user", "mdm", "opt-out", "windows"])
+    def test_other_scopes_do_not_write_native_files(self, monkeypatch, scope):
+        if scope == "user":
+            managed_files_mod.set_config_scope("user")
+        elif scope == "mdm":
+            monkeypatch.setattr(managed_files_mod, "published_agent_config_used", lambda: True)
+        elif scope == "windows":
+            monkeypatch.setattr(
+                managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS
+            )
+        else:
+            monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        machine.reconcile_codex_native_config(self.state(config={"tui": {"animations": False}}))
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+
+    def test_missing_native_config_writes_nothing(self):
+        machine.reconcile_codex_native_config({"workspace": WS})
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+
+    def test_null_values_are_omitted(self):
+        machine.reconcile_codex_native_config(self.state(config={"tui": {"status_line": None}}))
+        assert "status_line" not in tomllib.loads(
+            managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text()
+        ).get("tui", {})
+
+    def test_failed_privileged_write_is_reported(self, monkeypatch):
+        def denied(path, text):
+            raise PermissionError("sudo denied")
+
+        monkeypatch.setattr(managed_files_mod, "_privileged_replace", denied)
+        with pytest.raises(managed_files_mod.ManagedFileWriteUnavailable):
+            machine.reconcile_codex_native_config(self.state(config={"tui": {"animations": False}}))

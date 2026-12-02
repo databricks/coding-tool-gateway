@@ -676,6 +676,10 @@ def write_tool_config(
         relayed=relayed,
         catalog=catalog if managed_catalog_path is not None else None,
     )
+    if not relayed:
+        from ucode.published_agent_config import reconcile_codex_native_config
+
+        reconcile_codex_native_config(state)
     # Persisted so launch() wires the relay proxy and ChatGPT login; cleared on a non-relayed run.
     if relayed:
         state["codex_relayed"] = True
@@ -765,6 +769,14 @@ def revert_managed_config() -> str:
     )
     if result == "unchanged":
         _remove_managed_catalog()
+    from ucode.published_agent_config import CODEX_NATIVE_FILE_TOOLS
+
+    for tool in CODEX_NATIVE_FILE_TOOLS:
+        native_result = revert_managed_file(
+            tool, display="Codex", parser=_parse_managed_config, dumper=tomlkit.dumps
+        )
+        if native_result != "unchanged":
+            result = native_result
     return result
 
 

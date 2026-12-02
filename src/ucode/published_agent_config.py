@@ -16,7 +16,6 @@ the machine-wide files alone.
 
 from __future__ import annotations
 
-import copy
 import json
 import subprocess
 import tomllib
@@ -31,7 +30,7 @@ from ucode import managed_files, ownership
 from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents.codex_catalog import prepare_codex_catalog
-from ucode.config_io import deep_merge_dict, is_dry_run
+from ucode.config_io import is_dry_run
 from ucode.databricks import get_databricks_token, get_model_provider_service
 from ucode.managed_config import (
     _is_feature_disabled,
@@ -49,12 +48,16 @@ from ucode.managed_files import (
     reconcile_privileged_files,
 )
 from ucode.managed_resolve import (
+    claude_native_settings,
     managed_claude_family_models,
     managed_default_model,
     managed_otel_tracing_enabled,
     managed_provider_service,
     managed_static_models,
     managed_unity_catalog_location,
+)
+from ucode.managed_resolve import (
+    native_config_section as _native,
 )
 from ucode.managed_setup import claude_family_candidates, validate_manifest
 from ucode.os_compatibility import subprocess_cross_os
@@ -142,14 +145,6 @@ def _agent_entry(manifest: dict, tool: str) -> dict:
     return entry if isinstance(entry, dict) else {}
 
 
-def _native(entry: dict, variant: str, field: str) -> dict | None:
-    """``field`` of the entry's ``agent_native_config`` variant, e.g. ``codex.requirements``.
-
-    The normalized entry keeps each variant under its own key."""
-    value = (entry.get(variant) or {}).get(field)
-    return value if isinstance(value, dict) else None
-
-
 def _http_headers(manifest: dict, tool: str) -> dict[str, str] | None:
     headers = _agent_entry(manifest, tool).get("http_headers")
     return headers if isinstance(headers, dict) and headers else None
@@ -207,19 +202,6 @@ def claude_ug_values(
     if root is not None:
         claude_agent.enable_managed_mods(overlay, root, (claude_agent.CLAUDE_ROUTER_MOD_ID,))
     return overlay
-
-
-def claude_native_settings(entry: dict) -> dict | None:
-    """The admin's Claude Code settings: ``agent_native_settings`` and
-    ``agent_native_config.claude_code.managed_settings``. An entry may set both; the newer field
-    wins key by key."""
-    legacy = entry.get("agent_native_settings")
-    current = _native(entry, "claude_code", "managed_settings")
-    if not isinstance(current, dict):
-        return legacy if isinstance(legacy, dict) else None
-    if not isinstance(legacy, dict):
-        return current
-    return deep_merge_dict(copy.deepcopy(legacy), current)
 
 
 def build_claude(
@@ -316,6 +298,60 @@ def build_codex(
         ug_table_names=names,
     )
     return requirements, settings
+
+
+CODEX_NATIVE_FILE_TOOLS = ("codex-native-requirements", "codex-native-config")
+
+
+def reconcile_codex_native_config(state: dict) -> None:
+    """Apply native files during ordinary configure without claiming MDM ownership."""
+    if managed_files.managed_settings_skipped() or managed_files.current_os() not in (
+        managed_files.OS.LINUX,
+        managed_files.OS.MACOS,
+    ):
+        return
+    manifest = state.get("codex_native_config_manifest")
+    documents = ({}, {})
+    if isinstance(manifest, dict):
+        entries = None
+        native = _native(_agent_entry(manifest, "codex"), "codex", "requirements") or {}
+        if isinstance(native.get("mcp_servers"), dict):
+            from ucode import mcp
+
+            token = get_databricks_token(state["workspace"], state.get("profile"))
+            resolved, _ = mcp.resolve_machine_mcp_entries(manifest, state["workspace"], token=token)
+            entries = resolved.get("codex")
+        composed = build_codex(manifest, split_workspace_key(state["workspace"])[0], entries)
+        for section in composed:
+            for item in section.items:
+                if item.outcome == ownership.SKIPPED:
+                    print_warning(f"Skipped managed Codex setting {item.path}: {item.note}")
+        documents = tuple(section.doc for section in composed)
+    paths = (managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH, managed_files.CODEX_SYSTEM_CONFIG_PATH)
+    for tool, path, native in zip(CODEX_NATIVE_FILE_TOOLS, paths, documents, strict=True):
+        snapshots = managed_files.managed_file_snapshots(tool, codex_agent._parse_managed_config)
+        if not isinstance(manifest, dict) and not snapshots.settings_passthrough:
+            continue
+        for key in _strip_nulls(native):
+            print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
+        plan = managed_files.plan_settings_passthrough(native, reserved_paths=[])
+        text = read_managed_file(path)
+        base = codex_agent._parse_managed_config(text) if text is not None else {}
+        desired = managed_files.apply_settings_passthrough(
+            base,
+            plan,
+            previous_leaves=snapshots.settings_passthrough or [],
+            snapshots=snapshots,
+        )
+        managed_files.reconcile_managed_file(
+            path,
+            tomlkit.dumps(desired),
+            tool=tool,
+            display="Codex",
+            owned_paths=plan.paths,
+            parser=codex_agent._parse_managed_config,
+        )
+        managed_files.record_settings_passthrough(tool, plan.record())
 
 
 def _strip_nulls(doc: dict, prefix: tuple[str, ...] = ()) -> list[str]:

@@ -2744,3 +2744,9 @@ CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable t
 request before following a successful retry. Session-title traffic repeating the
 marker cannot satisfy model/provider checks. The shared matcher has component
 coverage in `test_cuj_evidence.py`; a live CUJ run is still required.
+
+Ordinary-configure native pass-through currently has component coverage described in
+`../README.md`. The live check uses an installed CLI and a real published configuration on a
+clean Linux host, without `--global`: inspect the generated Claude managed settings and both
+Codex native files, reconfigure after a published edit, and complete real Claude and Codex turns.
+This check is not an automated integration-suite case.
