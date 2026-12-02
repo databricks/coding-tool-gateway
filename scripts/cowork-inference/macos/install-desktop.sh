@@ -11,6 +11,8 @@ pointer_pid=$!
 trap 'kill "$swift_pid" "$pointer_pid" 2>/dev/null || true' EXIT
 evidence="$RUNNER_TEMP/macos-cowork-evidence"
 mkdir -p "$evidence"
+sudo /usr/bin/defaults write "/Library/Managed Preferences/com.anthropic.claudefordesktop" disableAutoUpdates -bool true
+sudo /usr/bin/defaults read "/Library/Managed Preferences/com.anthropic.claudefordesktop" disableAutoUpdates > "$evidence/update-policy.txt"
 if [ "${COWORK_VERIFIED_APP_CACHE_HIT:-}" = true ]; then
   test -d /Applications/Claude.app
 else
