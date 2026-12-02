@@ -364,10 +364,12 @@ function feedbackSession(on: On, extra: Record<string, string> = {}, offExitCode
     ...extra,
   });
   const runs: (readonly string[])[] = [];
+  const feedbackInputs: (string | undefined)[] = [];
   const logs: string[] = [];
   const panes: string[] = [];
   on('process.run', ($, e) => {
     runs.push(e.argv);
+    if (e.argv.includes('--with-evidence')) feedbackInputs.push(e.init?.stdin);
     const exitCode = e.argv.includes('--disable-smart-routing') ? offExitCode : 0;
     return { value: { exitCode, stdout: e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '', stderr: '' } };
   });
@@ -381,7 +383,7 @@ function feedbackSession(on: On, extra: Record<string, string> = {}, offExitCode
     return { value: { isPlaced: true } };
   });
   on('ui.close', () => ({ value: undefined }));
-  return { env, writes, runs, logs, panes };
+  return { env, writes, runs, feedbackInputs, logs, panes };
 }
 
 test('an omni launch skips the form only for an off marked --feedback-collected', { options: ROUTED }, async ($, on) => {
@@ -453,7 +455,7 @@ test('cancelling an omni off form keeps routing on without a reply', { options: 
 });
 
 test('an off form rejects blank input and submits a short reason', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, runs } = feedbackSession(on);
+  const { env, runs, feedbackInputs } = feedbackSession(on);
   await $.command.run({ command: 'smart-router', args: 'off' });
   const form = await $.ui.mount(FEEDBACK_PANE);
 
@@ -464,6 +466,7 @@ test('an off form rejects blank input and submits a short reason', { options: WI
   await form.input({ key: 'reason', text: 'too slow' });
   expect(runs.some((argv) => argv.includes('--with-evidence'))).toBe(true);
   expect(runs).toContainEqual([...CLI_OFF, '--smart-router-feedback', 'too slow']);
+  expect(feedbackInputs).toEqual(['too slow']);
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
   await form.unmount();
 });
