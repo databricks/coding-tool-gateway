@@ -312,7 +312,7 @@ access token and requests a short `gpt-6-luna` reply, asserting the completed an
 HTTP 200 through the relay. Its dedicated protected Linux CI job maps `CODEX_OAUTH_TOKEN`
 to `CODEX_ACCESS_TOKEN`; `test_cuj_session.py` covers credential redaction from evidence.
 File tools, desktop configure/revert, desktop inference, and browser sign-in are not covered. Set
-`UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE` locally or as a repository variable to run the journey against a seat-backed model
+`UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE` locally to run the journey against a seat-backed model
 service. The recorder checks the UC model name, both credential headers, absence of the local
 session header and provider pin, and a paired successful response at the workspace boundary. `UG_INTEGRATION_LITESWAP_ID` sends the test requests to the named gateway swap.
 

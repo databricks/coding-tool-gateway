@@ -1409,11 +1409,7 @@ jobs:
       - *budget-check
 
   codex-relay:
-    name: Codex relay login and inference${{ matrix.source == 'model-service' && ' · model service' || '' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        source: ${{ fromJSON(vars.UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE && '["provider","model-service"]' || '["provider"]') }}
+    name: Codex relay login and inference
     needs: workspace
     runs-on:
       group: databricks-protected-runner-group
@@ -1421,7 +1417,6 @@ jobs:
     timeout-minutes: 20
     env:
       BUDGET_WORKFLOW: integration
-      # Use the provider budget until the separately named model-service job has timing samples.
       BUDGET_JOB_NAME: Codex relay login and inference
       PACKAGE_INDEX: https://pypi-proxy.cloud.databricks.com/simple
       NPM_REGISTRY: https://npm-proxy.cloud.databricks.com
@@ -1431,8 +1426,7 @@ jobs:
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: codex
       TEST_MARKER: live and codex and codex_relay
-      UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE: ${{ matrix.source == 'model-service' && vars.UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE || '' }}
-      ARTIFACT_NAME: integration-codex-relay-${{ matrix.source }}
+      ARTIFACT_NAME: integration-codex-relay
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
