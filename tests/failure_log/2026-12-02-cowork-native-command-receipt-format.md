@@ -1,7 +1,7 @@
 - date: 2026-12-02
 - test: macOS Cowork on/off/on session journey, run 46886892130
 - kind: test bug
-- PR: #1957
+- PR: #1998
 
 With real keystrokes, Desktop dispatched `/ug:smart-router off` and displayed
 `ug: Smart Router is off` without inference. The harness incorrectly expected

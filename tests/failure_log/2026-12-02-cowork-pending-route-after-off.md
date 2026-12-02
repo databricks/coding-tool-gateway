@@ -1,7 +1,7 @@
 - date: 2026-12-02
 - test: `tests/native_claude/test_cowork_display.py::test_native_cowork_stream_display`
 - kind: caught regression
-- PR: #1957
+- PR: #1998
 
 A deferred native router-process response repopulated the decision map after the
 off command had cleared it. The child could then launch on a selected model while

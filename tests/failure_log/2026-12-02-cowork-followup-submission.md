@@ -1,7 +1,7 @@
 - date: 2026-12-02
 - test: macOS Cowork Smart Routing session controls, run 46880615090
 - kind: test bug
-- PR: #1957
+- PR: #1998
 
 The first native routing task completed, but the follow-up slash command remained
 in the composer after AXPress reported success. Follow-up sends now use the same

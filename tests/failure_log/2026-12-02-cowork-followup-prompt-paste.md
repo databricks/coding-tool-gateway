@@ -1,7 +1,7 @@
 - date: 2026-12-02
 - test: macOS Cowork Smart Routing off follow-up, run 46889725771
 - kind: test bug
-- PR: #1957
+- PR: #1998
 
 Desktop successfully disabled routing, launched an unrouted Sonnet child, and
 returned the exact new hidden-file value in the same native session. System Events

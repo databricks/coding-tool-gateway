@@ -1,7 +1,7 @@
 - date: 2026-12-02
 - test: `tests/test_cowork_session_evidence.py::test_followup_routing_checks_only_the_checkpointed_turn`
 - kind: test bug
-- PR: #1957
+- PR: #1998
 
 Linux shard 16/24 in CI run 46895958830 returned pending despite complete fixture
 evidence. The test used datetime.now() as its start boundary and depended on the
