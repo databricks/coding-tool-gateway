@@ -654,8 +654,8 @@ def test_default_model_is_the_opus_alias_and_ignores_model_switches(native_binar
         session.send("/model haiku")
         session.send("Reply OK.", expect_error=True)
         switched = session.observe()
-    # With no `--model`, Default resolves through the Opus family alias that ug pins. Claude
-    # versions differ on keeping its `[1m]` context hint; the gateway strips it either way.
+    # With no `--model`, Default resolves through the Opus default this test pins; Claude
+    # versions differ on keeping its `[1m]` context hint, which the gateway strips either way.
     body = dict(launched["body"])
     assert body.pop("default_model") in {
         "system.ai.claude-opus-9-9[1m]",
@@ -679,10 +679,8 @@ def test_default_model_follows_a_pinned_anthropic_model(native_binary, tmp_path)
 
 def test_default_model_reaches_the_gateway_request_body(native_binary, tmp_path):
     """The gate does not just write the environment: the launch model rides the request body
-    the gateway receives, beside the recipe.
-
-    This mirrors the savings tests' proven messages_api recipe exactly — a plain session with
-    no bwrap'd managed policy, which is the only recorder configuration CI has green.
+    the gateway receives, beside the recipe. Uses a plain session, matching the savings tests'
+    messages_api recorder.
     """
     replies = [
         {

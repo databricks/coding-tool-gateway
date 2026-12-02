@@ -218,8 +218,8 @@ The gateway must support body-recipe parsing.
 With `UG_CLAUDE_SEND_DEFAULT_MODEL=1` in the launch environment, the mod also merges the
 session's launch model into the body as `default_model`, so the gateway can compare routed spend
 with the model the session would have used. Claude resolves that model itself: `--model`, a pinned
-`ANTHROPIC_MODEL`, or else the Default family alias (Opus). Depending on the Claude version it
-keeps or drops a `[1m]` context hint, which the gateway strips.
+`ANTHROPIC_MODEL`, or else its Default alias. Depending on the Claude version and plan it keeps
+or drops a `[1m]` context hint, which the gateway strips.
 The mod reads it once, at session start, so a later `/model` switch does not change it; a report
 that is empty then leaves the field out. Auto launches send no `default_model`: the session
 reports UG's synthetic picker alias, and the real model behind it — the session's main model —

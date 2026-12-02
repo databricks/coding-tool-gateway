@@ -10,7 +10,7 @@ import { isRoutingEnabled } from './routing-state.ts';
 // so a `/smart-router` toggle reaches the next request, and every other field is preserved.
 // The launch model is read once, at session start — routing off included — and never re-read,
 // so neither a later `/model` switch nor a later `/smart-router on` changes it.
-interface LaunchModel { value?: string; read?: boolean }
+interface LaunchModel { value?: string; read?: boolean; gate?: boolean }
 
 async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Promise<void> {
   if (launch.read) return;
@@ -70,9 +70,7 @@ async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
   // Only a gated launch sends the field: a nested one drops the gated parent's value (which
   // older gateways reject outright) instead of forwarding it, and the JSON merge below
   // omits the undefined entry. An ungated, unrouted body never reaches here.
-  fields[DEFAULT_MODEL_FIELD] = envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'))
-    ? launch.value
-    : undefined;
+  fields[DEFAULT_MODEL_FIELD] = launch.gate ? launch.value : undefined;
   let merged: string;
   try {
     merged = mergeExtraBody(current, fields);
@@ -85,10 +83,10 @@ async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
 export function register(on: On): void {
   const launch: LaunchModel = {};
   on('session.start', async ($, e, next) => {
-    // Ahead of apply: an unrouted body is left untouched, but the launch model is still read.
-    if (envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'))) {
-      await captureLaunchModel($, launch);
-    }
+    // The gate is a launch property with no mid-session writer (unlike the routing flags),
+    // so it is read once here, ahead of apply's early returns, together with the model.
+    launch.gate = envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'));
+    if (launch.gate) await captureLaunchModel($, launch);
     await apply($, launch);
     return next(e);
   });

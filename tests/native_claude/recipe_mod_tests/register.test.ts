@@ -146,6 +146,21 @@ test('a gated session with no model drops an inherited default_model', async ($,
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
 });
 
+test('the gate is read once at launch, not per turn', async ($, on) => {
+  const env = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
+  const { event, chunk, result } = turn(on);
+  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
+  await $.session.start(start);
+  const sent = { caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5' };
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(sent);
+  // The gate is a launch property, so a turn keeps sending the model even if the variable
+  // vanishes from the environment mid-session.
+  env.UG_CLAUDE_SEND_DEFAULT_MODEL = undefined;
+  env.CLAUDE_CODE_EXTRA_BODY = body;
+  await step($.turn.step(event), chunk, result);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual(sent);
+});
+
 test('an ungated launch drops an inherited default_model', async ($, on) => {
   // Without the opt-in the field is never ours to forward: older gateways reject it outright.
   const env = setup(on, {
