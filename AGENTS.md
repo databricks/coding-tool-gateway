@@ -395,17 +395,16 @@ Old random-ID and workspace-derived profiles are left untouched.
 Desktop setup is configure-only and best-effort. Writes retain atomic replacement,
 failure rollback, and the Desktop-only five-second lock timeout.
 Desktop preserves recognizable Claude model names so the native harness can select model
-metadata and context limits. Non-Claude entries in its fixed inventory are encoded locally as
-`anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`, including GPT/OSS
-models and custom catalog/schema names. Encode each UTF-8 byte as three decimal digits,
-keeping dots between components. Provider targets can have a different number of components.
-This numeric payload pattern is reserved for aliases; no version or checksum field is added.
-Canonical and legacy catalog IDs produce the same numeric IDs.
-Reuse Claude Code's GPT `[1m]` helper before encoding, excluding GPT-OSS. Keep context hints
-outside the numeric payload so the harness can read them. GPT entries carrying this hint also
-set `prefer1m: true` in profiles and MDM policy to show only the 1M option in Desktop.
-Existing Claude hints stay unchanged; literal bracket suffixes in custom service names
-remain encoded as part of the target name.
+metadata and context limits. Only non-Claude `system.ai.*` model IDs outside provider catalogs
+are encoded locally as `anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`.
+Encode each UTF-8 byte as three decimal digits, keeping dots between components. This numeric
+payload pattern is reserved for aliases; no version or checksum field is added. Canonical,
+legacy and numeric hosted-model inputs produce the same numeric IDs. All custom service and
+provider routing IDs stay as supplied, including existing aliases and literal bracket suffixes.
+Reuse Claude Code's GPT `[1m]` helper only for the hosted models before encoding, excluding
+GPT-OSS. Keep context hints outside the numeric payload so the harness can read them. Hosted
+GPT entries carrying this hint also set `prefer1m: true` in profiles and MDM policy to show
+only the 1M option in Desktop. Existing Claude hints stay unchanged.
 Static allowlists preserve their model selection, order, and duplicates; configuration does
 not add catalog models to an allowlist. Deploy the backend's dual-format decoder before
 upgrading the client; no alias-version header or advertisement flag is used. Shared discovery

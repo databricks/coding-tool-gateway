@@ -522,13 +522,18 @@ def test_target_model_label_is_unambiguous(harness, label):
     ("model", "wire_id"),
     [
         ("system.ai.gpt-5", "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"),
-        ("main.models.custom", "anthropic-aigw-109097105110.109111100101108115.099117115116111109"),
+        ("main.models.custom", "main.models.custom"),
         ("claude-haiku-4-5", "claude-haiku-4-5"),
     ],
 )
-def test_canonical_model_selects_its_desktop_wire_id(harness, monkeypatch, model, wire_id):
+@pytest.mark.parametrize("provider", ["", "main.models.provider"])
+def test_canonical_model_selects_its_desktop_wire_id(
+    harness, monkeypatch, model, wire_id, provider
+):
     monkeypatch.setattr(harness.probe, "MODEL", model)
-    profile = {"inferenceModels": [{"name": wire_id, "labelOverride": "Requested model"}]}
+    monkeypatch.setattr(harness.probe, "PROVIDER", provider)
+    target_id = model if provider else wire_id
+    profile = {"inferenceModels": [{"name": target_id, "labelOverride": "Requested model"}]}
 
     assert harness.probe.configured_model_label(profile) == "Requested model"
     converted = subprocess.run(

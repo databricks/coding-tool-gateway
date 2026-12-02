@@ -319,7 +319,7 @@ def test_windows_setup_without_managed_config_discovers_models(
         setup,
         "list_anthropic_model_catalog",
         lambda *a, **kw: AnthropicModelCatalog(
-            model_ids=["system.ai.claude-haiku-4-5", "system.ai.gpt-5"],
+            model_ids=["system.ai.claude-haiku-4-5", "system.ai.gpt-5", "main.models.custom"],
             model_id_to_display_name={},
         ),
     )
@@ -335,6 +335,7 @@ def test_windows_setup_without_managed_config_discovers_models(
             "labelOverride": "GPT 5",
             "prefer1m": True,
         },
+        {"name": "main.models.custom", "labelOverride": "main.models.custom"},
     ]
     assert json.loads(policy["managedMcpServers"][0]) == []
     assert "otlpEndpoint" not in policy

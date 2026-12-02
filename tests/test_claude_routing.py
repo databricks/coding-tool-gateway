@@ -51,15 +51,15 @@ def test_claude_discovery_model_id(model, expected):
         ("us.anthropic.claude-sonnet-4-5-v1:0", "us.anthropic.claude-sonnet-4-5-v1:0"),
         (
             "main.models.custom_39887",
-            "anthropic-aigw-109097105110.109111100101108115.099117115116111109095051057056056055",
+            "main.models.custom_39887",
         ),
         (
             "main.models.custom[1m]",
-            "anthropic-aigw-109097105110.109111100101108115.099117115116111109091049109093",
+            "main.models.custom[1m]",
         ),
         (
             "claude.models.gpt-5",
-            "anthropic-aigw-099108097117100101.109111100101108115.103112116045053",
+            "claude.models.gpt-5",
         ),
     ],
 )
@@ -72,9 +72,8 @@ def test_desktop_model_id_matches_backend_wire_format(model, expected):
     ("model", "expected_model"),
     [
         ("system.ai.gpt-5", "system.ai.gpt-5[1m]"),
-        ("gpt-5", "gpt-5[1m]"),
-        ("us.anthropic.claude-sonnet-4-5-v1:0", "us.anthropic.claude-sonnet-4-5-v1:0"),
-        ("gpt_catalog.模型.claude[1m]", "gpt_catalog.模型.claude[1m]"),
+        ("system.ai.glm-5-2", "system.ai.glm-5-2"),
+        ("system.ai.claude-sonnet-5", "system.ai.claude-sonnet-5"),
     ],
 )
 def test_desktop_model_id_encodes_canonical_legacy_and_numeric_ids_once(model, expected_model):
@@ -82,6 +81,26 @@ def test_desktop_model_id_encodes_canonical_legacy_and_numeric_ids_once(model, e
     assert routing.claude_desktop_model_id(routing.claude_discovery_model_id(model)) == alias
     assert routing.claude_desktop_model_id(alias) == alias
     assert routing.unwrap_anthropic_gateway_model(alias) == expected_model
+    assert claude_desktop_model_id(routing.claude_discovery_model_id(model)) == alias
+    assert claude_desktop_model_id(alias) == alias
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "main.models.custom",
+        "main.models.custom[1m]",
+        "gpt_catalog.模型.claude[1m]",
+        "us.anthropic.claude-sonnet-4-5-v1:0",
+        "gpt-5",
+        "gpt-5[1m]",
+        "anthropic-aigw-42886d28-main.models.custom",
+        "anthropic-aigw-109097105110.109111100101108115.099117115116111109",
+    ],
+)
+def test_desktop_preserves_non_hosted_routing_ids(model):
+    assert routing.claude_desktop_model_id(model) == model
+    assert claude_desktop_model_id(model) == model
 
 
 @pytest.mark.parametrize("suffix", ["[1m]", "[200k]"])
@@ -92,9 +111,9 @@ def test_desktop_numeric_context_hint_stays_outside_custom_target(suffix):
 
 def test_desktop_normalizes_previously_encoded_gpt_hint():
     alias = "anthropic-aigw-115121115116101109.097105.103112116045053091049109093"
-    assert routing.claude_desktop_model_id(alias) == (
-        "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"
-    )
+    expected = "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"
+    assert routing.claude_desktop_model_id(alias) == expected
+    assert claude_desktop_model_id(alias) == expected
 
 
 @pytest.mark.parametrize("gateway_hash", ["c442a48", "bf79c578", "BF79C578"])

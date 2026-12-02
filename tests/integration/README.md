@@ -126,8 +126,9 @@ journey retains its known-old-client fallback without an interactive prompt.
 
 Desktop-safe numeric alias component coverage is described in `../README.md`. It retains
 a fixed Desktop inventory with live discovery disabled, preserving Claude names and locally
-encoding non-Claude canonical or legacy IDs without an alias-version header. GPT context hints
-remain outside the numeric payload; GPT-OSS gains no inferred `[1m]`. Native context-window
+encoding only non-Claude `system.ai.*` IDs outside provider catalogs, without an alias-version
+header. Custom and provider IDs stay as supplied. GPT context hints on hosted models remain
+outside the numeric payload; GPT-OSS gains no inferred `[1m]`. Native context-window
 recognition still needs validation. CUJ1 requires `prefer1m: true` on its hinted GPT entries;
 component checks also require it in local profiles and MDM policy. Native verification that
 Desktop shows a single 1M picker row remains outstanding. Native GPT/OSS inference and parent/child
@@ -1433,12 +1434,12 @@ CUJ2 verifies provider target handling and CUJ3 verifies
 custom entity labels alongside the existing metadata/reader MCP registrations. The custom-service lifecycle
 exercises interactive location selection and reconfiguration.
 
-Model-source tests locally encode non-Claude canonical and legacy IDs for GPT, OSS and custom
-services, while preserving Claude names. They check inferred GPT `[1m]` hints outside the
-payload and exact routing for literal custom-service suffixes.
+Model-source tests locally encode only non-Claude `system.ai.*` canonical and legacy IDs for
+GPT and OSS, while preserving Claude names and all custom/provider routing IDs. They check
+inferred GPT `[1m]` hints outside the payload and exact routing for literal custom-service suffixes.
 Static allowlists preserve selection and never gain catalog models. Tests preserve
 ordering, duplicates, labels, input lists and disabled live discovery. No new header or server
-advertisement is required; the backend dual-format decoder must deploy before the client.
+advertisement is required; new hosted aliases require the backend decoder and workspace alias gate.
 Component checks do not establish native inference or which model backs a service.
 The lifecycle journey compares the entire mixed inventory against the catalog's expected
 Desktop IDs rather than requiring Claude IDs to be aliases. Native Windows and macOS

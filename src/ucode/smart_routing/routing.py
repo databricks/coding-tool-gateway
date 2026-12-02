@@ -210,10 +210,12 @@ def claude_discovery_model_id(model_id: str) -> str:
 
 
 def claude_desktop_model_id(model_id: str) -> str:
-    """Preserve Claude names and context hints while hiding non-Claude vendor names."""
+    """Encode non-Claude system.ai IDs for Desktop, preserving all other routing IDs."""
     from ucode.databricks import maybe_add_gpt_1m_suffix
 
     original = unwrap_anthropic_gateway_model(model_id)
+    if not original.startswith("system.ai."):
+        return model_id
     name = unqualified_model_name(original).lower().removeprefix("databricks-")
     if name.startswith(("claude-", "claude_")):
         return original
@@ -222,17 +224,7 @@ def claude_desktop_model_id(model_id: str) -> str:
     hint = re.search(r"\[(?:1m|200k)\]$", model)
     suffix = ""
     if hint:
-        target = model[: hint.start()]
-        numeric_alias = _ANTHROPIC_AIGW_DESKTOP_MODEL_RE.fullmatch(model_id)
-        # Custom service names can contain literal brackets; only an outer alias hint is metadata.
-        has_context_hint = (
-            model.startswith("system.ai.")
-            or len(target.split(".")) < 3
-            or maybe_add_gpt_1m_suffix(target) != target
-            or (numeric_alias is not None and numeric_alias.group(2) is not None)
-        )
-        if has_context_hint:
-            model, suffix = target, hint.group()
+        model, suffix = model[: hint.start()], hint.group()
     encoded_parts = (
         "".join(f"{byte:03d}" for byte in part.encode("utf-8")) for part in model.split(".")
     )

@@ -76,7 +76,7 @@ def device(system_source, monkeypatch, tmp_path):
         setup,
         "list_anthropic_model_catalog",
         lambda *a, **kw: AnthropicModelCatalog(
-            model_ids=["system.ai.claude-sonnet-4-6", "system.ai.gpt-5"],
+            model_ids=["system.ai.claude-sonnet-4-6", "system.ai.gpt-5", "main.models.custom"],
             model_id_to_display_name={},
         ),
     )
@@ -114,6 +114,7 @@ def test_provision_without_account_has_no_admin_credentials_or_user_writes(devic
             "labelOverride": "GPT 5",
             "prefer1m": True,
         },
+        {"name": "main.models.custom", "labelOverride": "main.models.custom"},
     ]
     assert policy["modelDiscoveryEnabled"] == "false"
     assert policy["toolSearchEnabled"] == "true"
@@ -242,6 +243,7 @@ def test_provision_without_managed_config(device, monkeypatch, reason):
             "labelOverride": "GPT 5",
             "prefer1m": True,
         },
+        {"name": "main.models.custom", "labelOverride": "main.models.custom"},
     ]
     assert not (device.source / ".mcp.json").exists()
 

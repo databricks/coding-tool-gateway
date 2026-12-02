@@ -27,13 +27,26 @@ def claude_discovery_model_id(model_id: str) -> str:
 
 
 def claude_desktop_model_id(model_id: str) -> str:
-    """Expected Desktop wire ID for canonical or legacy gateway catalog entries."""
-    if re.fullmatch(r"anthropic-aigw-[0-9]+(?:\.[0-9]+)*(?:\[(?:1m|200k)\])?", model_id):
-        return model_id
+    """Expected Desktop wire ID for hosted system.ai entries outside a provider catalog."""
+    supplied_id = model_id
+    numeric = re.fullmatch(r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[(?:1m|200k)\])?", model_id)
+    if numeric:
+        parts = numeric.group(1).split(".")
+        if any(len(part) % 3 for part in parts):
+            return model_id
+        try:
+            model_id = ".".join(
+                bytes(int(part[index : index + 3]) for index in range(0, len(part), 3)).decode()
+                for part in parts
+            ) + (numeric.group(2) or "")
+        except ValueError:
+            return supplied_id
     if match := _CLAUDE_GATEWAY_ALIAS.fullmatch(model_id):
         original = match.group("model")
         assert claude_discovery_model_id(original) == model_id, model_id
         model_id = original
+    if not model_id.startswith(_SYSTEM_AI_PREFIX):
+        return supplied_id
     name = re.split(r"\.(?!\d)", model_id)[-1].lower().removeprefix("databricks-")
     if name.startswith(("claude-", "claude_")):
         return model_id
@@ -42,11 +55,7 @@ def claude_desktop_model_id(model_id: str) -> str:
         model_id += "[1m]"
     hint = re.search(r"\[(?:1m|200k)\]$", model_id)
     suffix = ""
-    if hint and (
-        model_id.startswith("system.ai.")
-        or len(model_id.split(".")) < 3
-        or re.fullmatch(gpt, model_id[: hint.start()])
-    ):
+    if hint:
         suffix = hint.group()
         model_id = model_id[: hint.start()]
     encoded = "".join(

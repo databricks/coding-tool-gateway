@@ -78,7 +78,8 @@ def render_profile(
         model: dict[str, str | bool] = {"name": model_id}
         canonical_model = unwrap_anthropic_gateway_model(model_id)
         if (
-            canonical_model.endswith("[1m]")
+            canonical_model.startswith("system.ai.")
+            and canonical_model.endswith("[1m]")
             and maybe_add_gpt_1m_suffix(canonical_model.removesuffix("[1m]")) == canonical_model
         ):
             model["prefer1m"] = True

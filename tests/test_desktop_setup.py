@@ -78,10 +78,47 @@ def numeric_alias(model):
     )
 
 
+@pytest.mark.parametrize("source", ["static", "discovery", "schema", "provider"])
+def test_desktop_migrates_only_hosted_non_claude_models(desktop, monkeypatch, source):
+    models = [
+        "system.ai.gpt-5",
+        "main.models.custom",
+        "gpt_catalog.models.gpt-5",
+        "gpt-5[1m]",
+        "main.models.custom[1m]",
+        "system.ai.claude-sonnet-5[1m]",
+    ]
+    monkeypatch.setattr(
+        desktop_setup,
+        "list_anthropic_model_catalog",
+        lambda *a, **kw: AnthropicModelCatalog(models, {}),
+    )
+    state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
+    if source == "static":
+        state["claude_static_models"] = models
+    elif source == "schema":
+        state["model_locations"] = {"claude": "main.models"}
+    elif source == "provider":
+        state["provider_services"] = {"claude": "main.models.provider"}
+
+    expected = [
+        "system.ai.gpt-5"
+        if source == "provider"
+        else "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
+        *models[1:],
+    ]
+    for _ in range(2):
+        desktop_setup.configure_claude_desktop(state)
+        inventory = configured_profile(desktop)["inferenceModels"]
+        assert [model["name"] for model in inventory] == expected
+        assert all("prefer1m" not in model for model in inventory[1:])
+    assert models[0] == "system.ai.gpt-5"
+
+
 @pytest.mark.parametrize("wire_format", ["canonical", "legacy", "numeric"])
 @pytest.mark.parametrize("source", ["discovery", "static", "schema", "provider"])
 def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, source, wire_format):
-    models = ["system.ai.gpt-5", "system.ai.glm-5-2", "gpt_catalog.models.claude-sonnet-1"]
+    models = ["system.ai.gpt-5", "system.ai.glm-5-2", "gpt_catalog.models.custom"]
     aliases = [numeric_alias(model) for model in models]
     wire_ids = {
         "canonical": models,
@@ -109,7 +146,8 @@ def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, so
     desktop_setup.configure_claude_desktop(state)
 
     profile = configured_profile(desktop)
-    expected = [desktop_alias(model) for model in (models[:2] if source == "static" else models)]
+    selected = models[:2] if source == "static" else wire_ids
+    expected = selected if source == "provider" else [desktop_alias(model) for model in selected]
     assert [model["name"] for model in profile["inferenceModels"]] == expected
     assert profile["modelDiscoveryEnabled"] is False
     assert all("alias_version" not in call for call in calls)
@@ -177,7 +215,7 @@ def test_desktop_keeps_claude_metadata_names_and_gpt_context_hints(desktop, monk
         "anthropic-aigw-115121115116101109.097105.103112116045111115115045049050048098",
         "system.ai.claude-haiku-4-5",
         "anthropic-aigw-115121115116101109.097105.103112116045053[200k]",
-        numeric_alias("main.models.custom[1m]"),
+        "main.models.custom[1m]",
     ]
     assert inventory[1]["labelOverride"] == "GPT configured label"
     assert inventory[1]["prefer1m"] is True
@@ -487,20 +525,8 @@ def test_configure_preserves_claude_names_and_model_order_and_duplicates(
 
     desktop_setup.configure_claude_desktop(state)
 
-    entities = [
-        "system.ai.claude-opus-5",
-        "main.models.claude_haiku",
-        "main.models.custom",
-        "system.ai.gpt-5-6-luna",
-        "system.ai.glm-5-3",
-        "system.ai.kimi-k3-1-pro",
-        "system.ai.gemini-4-argon",
-        "main.models.claude-gpt-route",
-        "main.models.claudecode",
-        "main.models.claude_haiku",
-    ]
     assert [model["name"] for model in configured_profile(desktop)["inferenceModels"]] == [
-        desktop_alias(entity) for entity in entities
+        desktop_alias(model) for model in original_ids
     ]
     assert model_ids == original_ids
 
@@ -525,12 +551,14 @@ def test_custom_service_labels_use_entity_names(desktop, monkeypatch, source):
 
     desktop_setup.configure_claude_desktop(state)
 
+    expected_ids = list(services.values()) if source == "static" else list(services)
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": desktop_alias(entity), "labelOverride": entity} for entity in services.values()
+        {"name": wire_id, "labelOverride": entity}
+        for wire_id, entity in zip(expected_ids, services.values(), strict=True)
     ]
 
 
-def test_static_custom_models_encode_only_the_configured_allowlist(desktop, monkeypatch):
+def test_static_custom_models_preserve_the_configured_allowlist(desktop, monkeypatch):
     models = ["main.models.custom", "main.models.other", "main.models.claude_haiku"]
     alias = "anthropic-aigw-42886d28-main.models.custom"
     calls = []
@@ -563,7 +591,7 @@ def test_static_custom_models_encode_only_the_configured_allowlist(desktop, monk
     assert state["claude_static_models"] == models
 
 
-def test_static_custom_models_encode_when_gateway_alias_unavailable(desktop, monkeypatch):
+def test_static_custom_models_keep_raw_ids_when_gateway_alias_unavailable(desktop, monkeypatch):
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
     desktop_setup.configure_claude_desktop(state)
     monkeypatch.setattr(

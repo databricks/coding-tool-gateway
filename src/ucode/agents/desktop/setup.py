@@ -228,7 +228,7 @@ def resolve_gateway_profile(
         for model, label in catalog.model_id_to_display_name.items()
     }
     canonical_names = [unwrap_anthropic_gateway_model(model) for model in model_ids]
-    model_ids = [claude_desktop_model_id(model) for model in model_ids]
+    model_ids = [model if provider else claude_desktop_model_id(model) for model in model_ids]
     entity_names = dict(zip(model_ids, canonical_names, strict=True))
     # Desktop resolves effort levels from its own catalog, keyed by Anthropic model IDs, and
     # doesn't recognize gateway routing IDs. Taken from the ID, not the label, which can fall

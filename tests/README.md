@@ -1235,29 +1235,28 @@ complete profile assertion includes its existing metadata/reader MCP registratio
 The custom-service lifecycle exercises `--model-location` reaching Desktop for selected
 agents; component checks cover both single-agent and selected-agent configure paths.
 
-Model-source component tests cover Desktop-safe numeric aliases for GPT, OSS, and custom
-services across fixed inventories, static allowlists, schemas, and providers on simulated
-macOS, Windows, and Linux. Claude names and existing context hints remain recognizable.
-The shared GPT rule adds an outer `[1m]` before numeric encoding, excluding GPT-OSS.
-Hinted GPT entries set `prefer1m: true` in local profiles and MDM policy, while Claude,
-GPT-OSS and explicit `[200k]` hints retain their settings. Literal custom-service suffixes
-retain their routing identity. Frozen wire vectors and generated
-profile checks cover these behaviors and label preservation after hint inference.
-Canonical, legacy, and numeric catalog inputs produce the same Desktop IDs without negotiation.
-Static lists cannot gain models outside the allowlist. The backend decoder must
-be deployed before the updated client. Tests preserve
-ordering, duplicates, labels, input lists, and disabled live discovery. CLI custom-location
-and MDM policy checks require the same local encoding and complete selected inventory. Shared decoder tests
-pin the backend's dotted numeric wire format and reject malformed byte groups and invalid
-UTF-8. These checks do not establish native inference, native context-window recognition,
+Model-source component tests cover numeric aliases only for non-Claude `system.ai.*` models
+outside provider catalogs, across static allowlists, schema discovery and simulated macOS,
+Windows and Linux. Custom service and provider IDs remain as supplied, including vendor names,
+legacy aliases and literal brackets. Repeated configure with no advertised aliases preserves
+raw custom/provider routes. Both MDM policy writers retain raw custom IDs alongside encoded
+hosted GPT entries. Claude names and existing context hints remain recognizable.
+The shared GPT rule adds an outer `[1m]` before hosted-model encoding, excluding GPT-OSS.
+Hinted hosted GPT entries set `prefer1m: true`; Claude and explicit `[200k]` hints retain their
+settings. Frozen wire vectors check hosted canonical/legacy/numeric normalization and
+custom/provider preservation in the independent native-runner helper too.
+Tests preserve static selection, ordering, duplicates, labels, input lists and disabled live
+discovery. The decoder and existing workspace alias flag are prerequisites for newly encoded
+hosted models. Shared decoder tests reject malformed byte groups and invalid UTF-8.
+These checks do not establish native inference, native context-window recognition,
 or prove which model backs a service.
 `test_cowork_session_evidence.py` also rejects missing or mismatched response model IDs for
 explicit-model native file/skill tasks, including successful tasks that silently used Claude.
 It recognizes the provider's dotted numeric versions, such as `glm-5.3-flash`, while rejecting
 different versions and variants. Synthetic recovery records do not count as inference;
 missing or wrong real model identities still fail. MCP task results retain the same verified
-identity ledger. Native runner model lookups accept canonical names and select their encoded
-profile entries through the independent discovery-evidence helper.
+identity ledger. Native runner model lookups encode hosted names through the independent
+evidence helper and retain provider targets unchanged.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
 decoded model identity and order/duplicates, and readable fallback labels for missing/empty names

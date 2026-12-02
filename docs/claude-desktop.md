@@ -449,27 +449,31 @@ New native-module Windows and Apple Silicon validation remain pending.
 UG uses an admin's static model list when supplied. Otherwise it obtains the
 Anthropic-compatible gateway catalog, scoped to the same provider service or
 Unity Catalog location when applicable. Claude model names stay recognizable so the native
-harness can infer model metadata and context limits. UG encodes non-Claude models locally as
+harness can infer model metadata and context limits. Only non-Claude `system.ai.*` models
+outside provider catalogs are encoded locally as
 `anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`. Each UTF-8 byte becomes
-three decimal digits, with dots preserved between components. Provider targets can have a
-different number of components. No version or checksum field is added; the numeric pattern
-is reserved for aliases. This hides vendor names throughout the ID, including custom
-catalog/schema names. Canonical and legacy discovery IDs produce the same Desktop-safe ID.
-Static allowlists preserve their selected models, order and duplicates. Backend discovery and Claude Code's model list stay unchanged.
+three decimal digits, with dots preserved between components. No version or checksum field
+is added; the numeric pattern is reserved for aliases. Canonical, legacy and numeric hosted
+IDs produce the same Desktop-safe ID.
 
-Desktop reuses Claude Code's GPT context-hint rule before encoding: versioned GPT models
-gain `[1m]`, while GPT-OSS does not. The hint stays outside the numeric payload, for example
-`system.ai.gpt-5` becomes `anthropic-aigw-115121115116101109.097105.103112116045053[1m]`.
+Custom service and provider routing IDs stay as supplied, including existing aliases.
+UG adds no numeric alias or context hint to those IDs. For example, `main.models.custom`
+and provider target `gpt-5` retain those exact names. Static allowlists preserve their selected
+models, order and duplicates. Backend discovery and Claude Code's model list stay unchanged.
+
+For the hosted `system.ai` entries, Desktop reuses Claude Code's GPT context-hint rule before
+encoding: versioned GPT models gain `[1m]`, while GPT-OSS does not. The hint stays outside
+the numeric payload, for example `system.ai.gpt-5` becomes
+`anthropic-aigw-115121115116101109.097105.103112116045053[1m]`.
 Those GPT entries also set [`prefer1m: true`](https://claude.com/docs/third-party/claude-desktop/configuration#models)
 so Desktop shows only the 1M option instead of separate standard-context and 1M rows.
-The same preference is included in MDM policy.
-`system.ai.claude-sonnet-5[1m]` stays unchanged. Literal bracket suffixes in custom service
-names remain part of the encoded target rather than becoming context hints.
+The same preference is included in MDM policy. `system.ai.claude-sonnet-5[1m]` stays unchanged.
+Literal brackets in custom service names stay unchanged.
 
-Deploy the backend's dual-format decoder before upgrading UG and reconfiguring Desktop.
-Enable the existing `enableClaudeCodeModelAliases` gate for every affected workspace; deploying
-the decoder alone does not activate it. The gate accepts both old and new IDs. No additional
-header or advertisement flag is required. Keep decoding enabled for existing profiles.
+The new hosted-model aliases require the backend's dual-format decoder and existing
+`enableClaudeCodeModelAliases` gate enabled in that workspace. No additional header or
+advertisement flag is required. Keep decoding enabled for existing profiles. Raw custom and
+provider IDs do not gain an alias prerequisite from this change.
 
 Interactive custom-location selections and later configure runs reuse Claude Code's saved
 model location. An explicit location, provider service, or managed static model list takes
@@ -666,8 +670,8 @@ orchestration; they do not prove GUI inference on every app version.
   Inheriting a particular Claude Code default needs further native evidence; UG
   does not guess a field or claim that list order selects the default.
 - Desktop rejects model IDs containing other vendors' names before inference. UG's numeric IDs
-  encode non-Claude names while labels and Claude names stay readable. Underlying services keep their
-  names. Native OSS acceptance remains a rollout gate until the decoder reaches a workspace
+  encode non-Claude `system.ai` names while labels and Claude names stay readable.
+  Custom/provider IDs retain their existing naming behavior. Underlying services keep their names. Native OSS acceptance remains a rollout gate until the decoder reaches a workspace
   with working OSS routes.
 - Component checks verify context hints in generated profiles. Native Desktop context-window
   recognition for the revised IDs still needs validation; successful inference alone does not prove it.
