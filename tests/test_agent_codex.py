@@ -2013,12 +2013,7 @@ class TestCodexLaunch:
         process.wait.return_value = 0
         popen = Mock(return_value=process)
         start = Mock(return_value=(server, cache, client))
-        monkeypatch.setattr(
-            gateway_proxy,
-            "start_relay_proxy" if provider and not saved else "start_codex_model_service_proxy",
-            start,
-        )
-        monkeypatch.delenv("UG_CODEX_SESSION_SECRET", raising=False)
+        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start)
         monkeypatch.setattr(codex.subprocess_cross_os, "popen", popen)
         login_status = Mock(return_value=bool(provider))
         login = Mock()
@@ -2055,20 +2050,15 @@ class TestCodexLaunch:
         assert start.call_args.args[1](False) == "tok"
         assert "OAUTH_TOKEN" not in os.environ
         argv = popen.call_args.args[0]
+        assert start.call_args.kwargs["agent"] == "codex"
+        lookup = start.call_args.kwargs["routes_to_subscription_relay"]
         if provider and not saved:
-            assert start.call_args.kwargs == {"agent": "codex"}
+            assert lookup is None
         else:
-            assert "UG_CODEX_SESSION_SECRET" not in os.environ
-            secret = popen.call_args.kwargs["env"]["UG_CODEX_SESSION_SECRET"]
-            assert start.call_args.kwargs == {
-                "session_secret": secret,
-                "default_provider": provider,
-            }
-            assert 'shell_environment_policy.set.UG_CODEX_SESSION_SECRET=""' in argv
-            assert any(
-                "env_http_headers" in arg and "UG_CODEX_SESSION_SECRET" in arg for arg in argv
-            )
-            assert all(secret not in arg for arg in argv)
+            detection = Mock(return_value=databricks.RelayLookup.RELAYED)
+            monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", detection)
+            assert lookup("cat.s.seat", "token")
+            detection.assert_called_once_with(WS, "token", "cat.s.seat", use_cache=True)
         assert any("http://127.0.0.1:54321/v1" in arg for arg in argv)
         assert argv[-2:] == ["exec", "hi"]
         cache.stop.assert_called_once_with()

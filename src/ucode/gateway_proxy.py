@@ -725,7 +725,6 @@ class _RelayProxyHandler(_ProxyHandler):
     # includes a subscription-relay destination for this agent.
     routes_to_subscription_relay: Callable[[str, str], bool] | None = None
 
-    relay_strip: frozenset[str] = frozenset()
     gateway_strip = _DATABRICKS_ROUTE_STRIP
 
     def _use_provider_relay(self, model: str | None) -> bool:
@@ -739,43 +738,10 @@ class _RelayProxyHandler(_ProxyHandler):
     def _forward_target(self, body: bytes | None) -> tuple[str, frozenset[str], str]:
         model = _request_model(body)
         if self._is_relay_backed_model_service(model):
-            return (
-                self.token_header,
-                self.relay_strip | _MODEL_SERVICE_ROUTE_STRIP,
-                "relay-model-service",
-            )
+            return self.token_header, _MODEL_SERVICE_ROUTE_STRIP, "relay-model-service"
         if self._use_provider_relay(model):
-            return self.token_header, self.relay_strip, "relay"
+            return self.token_header, frozenset(), "relay"
         return AUTHORIZATION_HEADER, self.gateway_strip, "databricks"
-
-
-CODEX_SESSION_HEADER = "X-UG-Codex-Session"
-
-
-class _CodexModelServiceProxyHandler(_RelayProxyHandler):
-    relay_strip = frozenset({CODEX_SESSION_HEADER.lower()})
-    gateway_strip = _DATABRICKS_ROUTE_STRIP | relay_strip | {"chatgpt-account-id"}
-    session_secret: str
-    default_provider: str | None = None
-
-    def _handle(self) -> None:
-        # This proxy can attach workspace Authorization. Keep it on the Codex API surface.
-        if not _is_allowed_gateway_path(self.path, ("/v1/",)):
-            self._safe_send_error(404, "Not found")
-            return
-        presented = self.headers.get(CODEX_SESSION_HEADER, "")
-        if not hmac.compare_digest(presented.encode(), self.session_secret.encode()):
-            self._safe_send_error(401, "Invalid Codex session credential")
-            return
-        super()._handle()
-
-    def _use_provider_relay(self, model: str | None) -> bool:
-        if (
-            not self.default_provider
-            or self.headers.get(MODEL_PROVIDER_SERVICE_HEADER) != self.default_provider
-        ):
-            return False
-        return _uses_openai_provider_model(model)
 
 
 # Gateway model routes a gateway-auth proxy session may reach. Everything else
@@ -1224,14 +1190,25 @@ def start_relay_proxy(
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start ``agent``'s subscription relay proxy (see ``_RELAY_ROUTES``).
 
-    ``routes_to_subscription_relay(model, databricks_token)`` tells Claude's proxy which UC model
+    ``routes_to_subscription_relay(model, databricks_token)`` tells the relay which UC model
     services keep the relay credentials."""
     upstream_path, handler_type = _RELAY_ROUTES[agent]
     handler_attrs = (
         {"routes_to_subscription_relay": staticmethod(routes_to_subscription_relay)}
         if routes_to_subscription_relay
-        else None
+        else {}
     )
+    if agent == AGENT_CODEX and routes_to_subscription_relay:
+        handler_type = _RelayProxyHandler
+        handler_attrs.update(
+            {
+                "_use_provider_relay": lambda self, model: (
+                    bool(self.headers.get(MODEL_PROVIDER_SERVICE_HEADER))
+                    and _uses_openai_provider_model(model)
+                ),
+                "gateway_strip": _DATABRICKS_ROUTE_STRIP | {"chatgpt-account-id"},
+            }
+        )
     return _start_proxy(
         workspace,
         token_provider,
@@ -1242,38 +1219,6 @@ def start_relay_proxy(
         force_refresh_near_expiry=False,
         fallback_on_bind_error=fallback_on_bind_error,
         handler_attrs=handler_attrs,
-        metrics_proxy_mode="relay",
-    )
-
-
-def start_codex_model_service_proxy(
-    workspace: str,
-    token_provider: Callable[[bool], str],
-    *,
-    session_secret: str,
-    default_provider: str | None,
-) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
-    from ucode.databricks import RelayLookup, codex_model_service_relay_lookup
-
-    def relayed(model: str, token: str) -> bool:
-        return (
-            codex_model_service_relay_lookup(workspace, token, model, use_cache=True)
-            is RelayLookup.RELAYED
-        )
-
-    return _start_proxy(
-        workspace,
-        token_provider,
-        0,
-        upstream_path=_RELAY_ROUTES[AGENT_CODEX][0],
-        token_header=AI_GATEWAY_TOKEN_HEADER,
-        handler_type=_CodexModelServiceProxyHandler,
-        force_refresh_near_expiry=False,
-        handler_attrs={
-            "session_secret": session_secret,
-            "routes_to_subscription_relay": staticmethod(relayed),
-            "default_provider": default_provider,
-        },
         metrics_proxy_mode="relay",
     )
 

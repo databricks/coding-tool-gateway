@@ -8,7 +8,6 @@ import json
 import os
 import plistlib
 import re
-import secrets
 import shutil
 import signal
 import socket
@@ -2102,7 +2101,6 @@ def _launch_codex_with_otel_proxy(
     *,
     otel_tracing: bool,
     relay: tuple | None,
-    child_env: dict[str, str] | None,
 ) -> None:
     """Run the loopback proxies for the session (OTLP refresh and/or the started ChatGPT
     ``relay``), with Codex as a child.
@@ -2124,7 +2122,7 @@ def _launch_codex_with_otel_proxy(
             endpoint = f"http://{LOOPBACK_HOST}:{otel[0].server_address[1]}/v1/traces"
             otel_args = codex_config_args(_otel_proxy_overlay(endpoint))
         metrics.agent_handoff()
-        proc = subprocess_cross_os.popen([*base_argv, *otel_args, *tool_args], env=child_env)
+        proc = subprocess_cross_os.popen([*base_argv, *otel_args, *tool_args])
         try:
             returncode = proc.wait()
         except KeyboardInterrupt:
@@ -2342,7 +2340,6 @@ def _run_codex(
     otel_tracing: bool,
     workspace: str | None,
     relay: tuple | None,
-    child_env: dict[str, str] | None,
 ) -> None:
     """Launch Codex — via loopback proxies when OTLP tracing or a relay is on, else exec-replace."""
     if tool_args[:1] == ["update"]:
@@ -2356,7 +2353,6 @@ def _run_codex(
             workspace,
             otel_tracing=otel_tracing,
             relay=relay,
-            child_env=child_env,
         )
     else:
         exec_or_spawn([*base_argv, *tool_args])
@@ -2434,7 +2430,6 @@ def launch(
             otel_tracing=otel_tracing,
             workspace=workspace,
             relay=None,
-            child_env=None,
         )
         return
     # Layer ucode's named profile as ordinary config overrides. Unlike
@@ -2511,7 +2506,6 @@ def launch(
         )
         return
     relay = None
-    child_env = None
     if relayed and workspace and not updating:
         if not state.get("_codex_launch_login_checked"):
             _ensure_chatgpt_login(binary)
@@ -2520,19 +2514,22 @@ def launch(
 
         provider_config = profile_doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]
         token_provider = _otel_token_provider(state, workspace)
-        if pinned_provider:
-            relay = gateway_proxy.start_relay_proxy(workspace, token_provider, 0, agent=AGENT_CODEX)
-        else:
-            secret = secrets.token_urlsafe(32)
-            child_env = {**os.environ, "UG_CODEX_SESSION_SECRET": secret}
-            # Shell tools must not inherit the credential even if default secret filtering is off.
-            profile_doc["shell_environment_policy.set.UG_CODEX_SESSION_SECRET"] = ""
-            provider_config.setdefault("env_http_headers", {})[
-                gateway_proxy.CODEX_SESSION_HEADER
-            ] = "UG_CODEX_SESSION_SECRET"
-            relay = gateway_proxy.start_codex_model_service_proxy(
-                workspace, token_provider, session_secret=secret, default_provider=provider
-            )
+        relay = gateway_proxy.start_relay_proxy(
+            workspace,
+            token_provider,
+            0,
+            agent=AGENT_CODEX,
+            routes_to_subscription_relay=(
+                None
+                if pinned_provider
+                else lambda model, token: (
+                    databricks.codex_model_service_relay_lookup(
+                        workspace, token, model, use_cache=True
+                    )
+                    is RelayLookup.RELAYED
+                )
+            ),
+        )
         threading.Thread(target=relay[0].serve_forever, daemon=True).start()
         port = relay[0].server_address[1]
         provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
@@ -2543,7 +2540,6 @@ def launch(
         otel_tracing=otel_tracing,
         workspace=workspace,
         relay=relay,
-        child_env=child_env,
     )
 
 

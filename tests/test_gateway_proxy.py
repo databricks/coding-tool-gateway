@@ -999,17 +999,20 @@ class TestCodexRelayProxy:
             )
 
         monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", lookup)
-        if pinned:
-            server, _cache, upstream = gateway_proxy.start_relay_proxy(
-                "https://w", lambda _: "t", 0, agent="codex"
-            )
-        else:
-            server, _cache, upstream = gateway_proxy.start_codex_model_service_proxy(
-                "https://w",
-                lambda _f: "t",
-                session_secret="test-session",
-                default_provider="cat.s.mps" if saved else None,
-            )
+        server, _cache, upstream = gateway_proxy.start_relay_proxy(
+            "https://w",
+            lambda _f: "t",
+            0,
+            agent="codex",
+            routes_to_subscription_relay=(
+                None
+                if pinned
+                else lambda model, token: (
+                    lookup("https://w", token, model, use_cache=True)
+                    is databricks.RelayLookup.RELAYED
+                )
+            ),
+        )
         server.server_close()
         upstream.close()
         # The handler requests the client's path minus its leading slash.
@@ -1039,8 +1042,7 @@ class TestCodexRelayProxy:
             h.headers = {
                 "Authorization": "Bearer chatgpt-token",
                 "ChatGPT-Account-ID": "acct",
-                **({} if pinned else {gateway_proxy.CODEX_SESSION_HEADER: "test-session"}),
-                "Databricks-Model-Provider-Service": "cat.s.mps",
+                **({"Databricks-Model-Provider-Service": "cat.s.mps"} if saved or pinned else {}),
                 "Content-Length": str(len(body)),
             }
             h.rfile = io.BytesIO(body)
@@ -1059,27 +1061,6 @@ class TestCodexRelayProxy:
             assert sent.get("Databricks-Model-Provider-Service") == (
                 "cat.s.mps" if "mps" in expected else None
             )
-            assert gateway_proxy.CODEX_SESSION_HEADER not in sent
-
-    @pytest.mark.parametrize(
-        ("path", "secret", "status"),
-        [
-            ("/api/2.0/clusters/list", "test-session", 404),
-            ("/v1/../api", "test-session", 404),
-            ("/v1/responses", "", 401),
-            ("/v1/responses", "wrong", 401),
-        ],
-    )
-    def test_rejects_before_forwarding(self, path, secret, status):
-        handler = object.__new__(gateway_proxy._CodexModelServiceProxyHandler)
-        handler.path = path
-        handler.session_secret = "test-session"
-        handler.headers = {gateway_proxy.CODEX_SESSION_HEADER: secret}
-        handler._safe_send_error = Mock()
-        handler._forward = Mock()
-        handler._handle()
-        assert handler._safe_send_error.call_args.args[0] == status
-        handler._forward.assert_not_called()
 
 
 class TestProxyMetrics:

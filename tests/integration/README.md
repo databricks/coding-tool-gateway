@@ -2991,3 +2991,7 @@ TLS/refused-connect recovery sends one POST, while write/read EOF, resets, certi
 and HTTP errors never replay it. Proxy selection/bypass and restored response timeouts remain
 covered; `test_mcp_web_search_concurrency.py` retains dispatch/cancellation coverage.
 These checks do not establish live staging recovery or native MCP proxy retry coverage.
+
+Codex model-service relay component tests reuse the existing subscription relay factory,
+including saved-provider and stored-auth model switching. No separate model-service listener
+or local session credential is configured. Live gateway fallback remains a separate check.
