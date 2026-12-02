@@ -1558,18 +1558,28 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
     )
     copied = []
     pasted = []
+    focused = False
 
     def native_input(args, **kwargs):
-        if args == ["/usr/bin/pbcopy"]:
+        nonlocal focused
+        if Path(args[0]).name == "desktop-pointer":
+            assert args[3:5] == ["AXTextArea", "Write your prompt to Claude"]
+            focused = True
+        elif args == ["/usr/bin/pbcopy"]:
             copied.append(kwargs["input"])
         else:
             assert args[0] == "/usr/bin/osascript"
             assert args[-2:] == ["paste", ""]
-            pasted.extend(copied)
+            if focused:
+                pasted.extend(copied)
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     # macOS input is external; verify the complete prompt crosses its clipboard boundary unchanged.
     monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
-    desktop = SimpleNamespace(ui=lambda *args: "123" if args == ("pid",) else "")
+    desktop = SimpleNamespace(
+        TEMP=Path("/runtime"),
+        ui=lambda *args: "123" if args == ("pid",) else "",
+        wait_for=lambda *args, **kwargs: None,
+    )
     tasks.type_followup(desktop, prompt)
     assert pasted == [prompt]
