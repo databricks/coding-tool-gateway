@@ -185,7 +185,6 @@ def configure():
             "desktop-ci",
             "--agents",
             "claude",
-            "--user",
             "--disable-databricks-ai-tools",
             "--skip-upgrade",
             *(["--provider", PROVIDER] if PROVIDER else []),
