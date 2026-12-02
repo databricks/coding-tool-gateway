@@ -19,14 +19,9 @@ from tests.integration.utils.evidence import (
 from ucode.smart_routing import routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
-    SUBAGENT_AUTO_V0,
-    SUBAGENT_AUTO_V0_CLAUDE_ONLY,
-    SUBAGENT_ONLY_V0,
-    SUBAGENT_ONLY_V1,
+    SUBAGENT_AUTO_SAVINGS_V0,
+    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
     SUBAGENT_ORCH_V0,
-    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
-    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
-    SUBAGENT_ORCH_V0_CLAUDE_ONLY,
     resolve_environment,
     subagent_model_visible,
 )
@@ -52,14 +47,16 @@ pytestmark = pytest.mark.harness_latest
 ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
 AGENTS = (CLAUDE, CODEX)
 ORCHESTRATOR_CONTEXT = "Smart Router Orchestrator is on for this session."
+# Supported orchestration presets: default, blinded savings, and Auto with blinded savings.
 SMART_ROUTER_CONFIG_VERSIONS = (
-    FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
-    SUBAGENT_ONLY_V0,
-    SUBAGENT_ONLY_V1,
     SUBAGENT_ORCH_V0,
-    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
-    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
-    SUBAGENT_ORCH_V0_CLAUDE_ONLY,
+    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+    SUBAGENT_AUTO_SAVINGS_V0,
+)
+# Each supported preset for both agents, plus one Claude case that routes the first prompt.
+PRESET_CASES = (
+    (FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, CLAUDE),
+    *((version, agent) for version in SMART_ROUTER_CONFIG_VERSIONS for agent in AGENTS),
 )
 
 
@@ -275,7 +272,7 @@ class TestCujAutoModelPicker(BaseCujTest):
         After switching to a manual model, selecting Auto opens the main-model chooser again.
         The synthetic Auto ID never reaches gateway inference.
         """
-        with smart_router_preset(cuj, SUBAGENT_AUTO_V0) as (session, _, recorder, configs):
+        with smart_router_preset(cuj, SUBAGENT_AUTO_SAVINGS_V0) as (session, _, recorder, configs):
             default = configs[CODEX]["default_models"]["default_model"]
             alternate = next(
                 model for model in configs[CODEX]["models"]["model_services"] if model != default
@@ -379,7 +376,7 @@ class TestCujAutoModelPicker(BaseCujTest):
         Claude without a model override. The existing
         preset journey also exercises Auto main/subagent inference and routing decisions.
         """
-        with smart_router_preset(cuj, SUBAGENT_AUTO_V0_CLAUDE_ONLY) as (
+        with smart_router_preset(cuj, SUBAGENT_AUTO_SAVINGS_V0) as (
             session,
             workspace,
             recorder,
@@ -540,10 +537,7 @@ class TestCujAutoModelPicker(BaseCujTest):
 class TestCujSmartRouting(BaseCujTest):
     WORKSPACE_URL = "https://dbc-1a9622fc-2e91.cloud.databricks.com/"
 
-    @pytest.mark.parametrize("agent", AGENTS)
-    @pytest.mark.parametrize(
-        "SMART_ROUTER_CONFIG_VERSION", (*SMART_ROUTER_CONFIG_VERSIONS, SUBAGENT_AUTO_V0_CLAUDE_ONLY)
-    )
+    @pytest.mark.parametrize(("SMART_ROUTER_CONFIG_VERSION", "agent"), PRESET_CASES)
     def test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent(
         self, cuj, agent, SMART_ROUTER_CONFIG_VERSION
     ):
@@ -798,13 +792,7 @@ class TestCujSmartRouting(BaseCujTest):
 
     @pytest.mark.parametrize(
         "SMART_ROUTER_CONFIG_VERSION",
-        (
-            FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
-            SUBAGENT_ONLY_V0,
-            SUBAGENT_ONLY_V1,
-            SUBAGENT_ORCH_V0,
-            SUBAGENT_ORCH_V0_CLAUDE_ONLY,
-        ),
+        (SUBAGENT_ORCH_V0, SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL),
     )
     def test_smart_router_preset_claude_status_band_and_hint_row_follow_launch_and_toggles(
         self, cuj, SMART_ROUTER_CONFIG_VERSION
@@ -878,7 +866,7 @@ class TestCujSmartRouting(BaseCujTest):
                 tui.exit_normally()
 
     @pytest.mark.parametrize(
-        ("agent", "version"), [(CLAUDE, SUBAGENT_ORCH_V0_CLAUDE_ONLY), (CODEX, SUBAGENT_ORCH_V0)]
+        ("agent", "version"), [(CLAUDE, SUBAGENT_ORCH_V0), (CODEX, SUBAGENT_ORCH_V0)]
     )
     def test_supported_model_list_passes_startup_route_validation_and_routing_stays_on(
         self, cuj, agent, version
