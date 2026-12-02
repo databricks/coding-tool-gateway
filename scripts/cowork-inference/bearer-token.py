@@ -8,8 +8,12 @@ import base64
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
+
+ATTEMPTS = 3
 
 
 def main():
@@ -22,8 +26,20 @@ def main():
         ).encode(),
         headers={"Authorization": f"Basic {base64.b64encode(credentials.encode()).decode()}"},
     )
-    with urllib.request.urlopen(request, timeout=10) as response:
-        print(json.load(response)["access_token"])
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                print(json.load(response)["access_token"])
+            return
+        except urllib.error.HTTPError:
+            raise
+        except urllib.error.URLError as error:
+            # Windows runners intermittently drop the TLS handshake to the workspace; a
+            # client-credentials grant has no side effects, so retrying is safe.
+            if attempt == ATTEMPTS:
+                raise
+            print(f"Token request failed ({error.reason}); retrying.", file=sys.stderr)
+            time.sleep(2 * attempt)
 
 
 if __name__ == "__main__":
