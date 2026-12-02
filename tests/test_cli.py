@@ -6444,7 +6444,7 @@ class TestConfigureAgentsSelection:
 
         assert result.exit_code == 0, result.output
         assert "(Provider: Databricks)" in _strip_ansi(result.output)
-        refresh.assert_called_once_with(state, force_refresh=True)
+        refresh.assert_called_once_with(state, force_refresh=True, fail_on_incompatible_spec=True)
         configure.assert_called_once_with(
             "codex", state, parent_schema="main.models", provider=None, with_vscode=True
         )
@@ -6513,7 +6513,7 @@ class TestConfigureAgentsSelection:
 
         assert result.exit_code == 0, result.output
         assert "(Provider: Databricks)" in _strip_ansi(result.output)
-        refresh.assert_called_once_with(state, force_refresh=True)
+        refresh.assert_called_once_with(state, force_refresh=True, fail_on_incompatible_spec=True)
         configure.assert_called_once_with(
             "copilot", state, parent_schema="main.models", provider=None, with_vscode=True
         )
@@ -9124,7 +9124,9 @@ class TestConfigureOtherAgentReadsPolicyOnly:
         monkeypatch.setattr(
             cli_mod,
             "refresh_managed_config",
-            lambda state, force_refresh=False: calls.append(force_refresh) or (None, False),
+            lambda state, force_refresh=False, **kwargs: (
+                calls.append(force_refresh) or (None, False)
+            ),
         )
         monkeypatch.setattr(cli_mod, "configure_single_tool", lambda tool, state, **k: state)
         monkeypatch.setattr(cli_mod, "_record_unmanaged_configured_agents", lambda s, t: s)
