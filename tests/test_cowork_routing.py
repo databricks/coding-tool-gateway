@@ -460,7 +460,11 @@ def cowork_cli(configured, tmp_path, monkeypatch):
     saved[cowork_routing.ENABLED_STATE_KEY] = False
     state.save_state(saved)
     root = config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
-    return CliRunner(), root, next(directory.glob("*.json"))
+    return (
+        CliRunner(),
+        root,
+        next(path for path in directory.glob("*.json") if path.stem != "_meta"),
+    )
 
 
 @pytest.mark.parametrize(
