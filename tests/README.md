@@ -1,5 +1,10 @@
 # Test suites and user journeys
 
+CI's agent and integration rollups skip draft pull requests with their underlying jobs.
+`test_integration_contract.py` checks draft/ready scheduling, security failures,
+cancellation, scheduled runs and merge-group behavior. Ready pull requests retain
+the strict success requirements and complete launch-shard coverage checks.
+
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks
 verify subscription credential precedence, user-scope exclusion, MCP forwarding,
