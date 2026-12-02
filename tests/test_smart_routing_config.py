@@ -57,7 +57,7 @@ _EXPECTED_PRESETS = {
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     },
     config.SUBAGENT_ORCH_V0: {
-        ENABLE_SMART_ROUTING_ENV_VAR: "0",
+        ENABLE_SMART_ROUTING_ENV_VAR: "1",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
@@ -67,7 +67,7 @@ _EXPECTED_PRESETS = {
     },
     config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL: {
         ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_ENV_VAR: "0",
+        ENABLE_SMART_ROUTING_ENV_VAR: "1",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
@@ -76,7 +76,7 @@ _EXPECTED_PRESETS = {
     },
     config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL: {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
-        ENABLE_SMART_ROUTING_ENV_VAR: "0",
+        ENABLE_SMART_ROUTING_ENV_VAR: "1",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
@@ -87,7 +87,7 @@ _EXPECTED_PRESETS = {
 # Claude's Auto mapping uses the V0 routing flags and hides model details.
 _EXPECTED_PRESETS[config.SUBAGENT_AUTO_V0_CLAUDE_ONLY] = {
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
-    ENABLE_SMART_ROUTING_ENV_VAR: "0",
+    ENABLE_SMART_ROUTING_ENV_VAR: "1",
     ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "1",
@@ -106,6 +106,9 @@ _EXPECTED_PRESETS[config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_AUTO_V0_CLAUDE_ONLY],
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
 }
+_EXPECTED_PRESETS[config.SUBAGENT_AUTO_SAVINGS_V0] = _EXPECTED_PRESETS[
+    config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY
+]
 _EXPECTED_CODEX_ROUTING_OFF = {
     **dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
@@ -123,6 +126,7 @@ _EXPECTED_CODEX_PRESETS = {
 _HIDDEN_MODEL_DETAIL_AGENTS = {
     config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL: {AGENT_CLAUDE, AGENT_CODEX},
     config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY: {AGENT_CLAUDE},
+    config.SUBAGENT_AUTO_SAVINGS_V0: {AGENT_CLAUDE, AGENT_CODEX},
     config.SUBAGENT_AUTO_V0_CLAUDE_ONLY: {AGENT_CLAUDE},
     config.SUBAGENT_AUTO_V0: {AGENT_CLAUDE, AGENT_CODEX},
     config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL: {AGENT_CLAUDE, AGENT_CODEX},
@@ -177,6 +181,7 @@ def test_absent_or_unknown_selector_is_a_no_op(selector):
         config.SUBAGENT_ONLY_V1,
         config.SUBAGENT_ORCH_V0,
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+        config.SUBAGENT_AUTO_SAVINGS_V0,
         config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
         config.SUBAGENT_ORCH_V0_CLAUDE_ONLY,
         config.SUBAGENT_AUTO_V0_CLAUDE_ONLY,
@@ -225,6 +230,33 @@ def test_smart_routing_config_precedence(agent, legacy_values, SMART_ROUTER_CONF
     assert applied == expected
     v2.restore_smart_routing_env(previous, applied)
     assert applied == original
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+@pytest.mark.parametrize(
+    ("version", "auto", "visible", "savings"),
+    [
+        (config.SUBAGENT_ORCH_V0, "0", "1", "0"),
+        (config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, "0", "0", "1"),
+        (config.SUBAGENT_AUTO_SAVINGS_V0, "1", "0", "1"),
+    ],
+)
+def test_shared_orchestration_preset_flags(agent, version, auto, visible, savings):
+    source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}
+    resolved = config.resolve_environment(source, agent=agent)
+    assert resolved == {
+        ENABLE_SMART_ROUTING_ENV_VAR: "1",
+        ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
+        ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
+        ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: auto,
+        ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: visible,
+        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: savings,
+        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "1",
+    }
+    assert config.auto_mode_enabled(source) is (auto == "1")
+    assert v2.smart_routing_enabled(source, default=False, agent=agent)
+    assert not v2.first_prompt_routing_enabled(source, agent=agent)
+    assert orchestrator.feature_enabled(source, agent=agent)
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
@@ -426,6 +458,8 @@ def test_enabled_version_keeps_a_known_version(agent, version):
             (config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY, AGENT_CLAUDE),
             (config.SUBAGENT_AUTO_V0, AGENT_CLAUDE),
             (config.SUBAGENT_AUTO_V0, AGENT_CODEX),
+            (config.SUBAGENT_AUTO_SAVINGS_V0, AGENT_CLAUDE),
+            (config.SUBAGENT_AUTO_SAVINGS_V0, AGENT_CODEX),
         }
         else "0"
     )
@@ -505,7 +539,7 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
     )
     source = {"SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0"}
     expected = {
-        "ENABLE_SMART_ROUTING_V2": "0",
+        "ENABLE_SMART_ROUTING_V2": enabled,
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": enabled,
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": enabled,
         "ENABLE_SMART_ROUTING_SAVINGS": "0",
@@ -577,6 +611,7 @@ def test_unreadable_controls_fallback_is_silent(tmp_path, capsys, agent):
         (config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY, (AGENT_CLAUDE,)),
         (config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY, (AGENT_CLAUDE,)),
         (config.SUBAGENT_AUTO_V0_CLAUDE_ONLY, (AGENT_CLAUDE,)),
+        (config.SUBAGENT_AUTO_SAVINGS_V0, (AGENT_CLAUDE, AGENT_CODEX)),
     ],
 )
 def test_describe_routing_reports_each_version_over_shell_flags(version, harnesses, shell_value):
@@ -671,6 +706,7 @@ def test_auto_requires_exact_version(version, legacy_flag):
         version
         in (
             config.SUBAGENT_AUTO_V0,
+            config.SUBAGENT_AUTO_SAVINGS_V0,
             config.SUBAGENT_AUTO_V0_CLAUDE_ONLY,
             config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
         )
@@ -755,6 +791,7 @@ def test_only_savings_presets_enable_accounting_over_inherited_flags(version):
     }
     enabled = version in {
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+        config.SUBAGENT_AUTO_SAVINGS_V0,
         config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
     }
     assert v2.savings_enabled(source) is enabled

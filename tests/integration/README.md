@@ -586,8 +586,8 @@ both Claude and Codex. Two parameterized tests run all six
 context in inference input, and a completed explicitly requested native subagent, and a
 Claude-only one checking the status band and hint row at launch and across off/on toggles.
 This is not automatic orchestrator-delegation coverage. No workspace configuration is modified.
-The updated orchestration-enabled Codex runtime is covered by offline preset, session-control,
-and registry checks; those checks are not a live runtime validation.
+The updated orchestration-enabled Codex runtime and shared Auto savings preset have offline
+preset, session-control, picker and registry checks; those checks are not live validation.
 CUJ4 matches both Codex 0.154.0's top-level tools and 0.162.1's Responses Lite
 `additional_tools` input items. Encrypted child messages match the routed task name
 to the recipient. Codex 0.165.0 plaintext child messages match the exact `NEW_TASK`

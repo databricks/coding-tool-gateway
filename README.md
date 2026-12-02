@@ -608,7 +608,8 @@ SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug claude
 ```
 
 Use an Auto version for both configure and launch. `subagent_auto_v0_claude_only`
-also supports Claude, and `subagent_auto_savings_v0_claude_only` adds its savings estimate.
+also supports Claude. `subagent_auto_savings_v0` adds the Claude savings estimate while
+keeping Auto available to both agents; `subagent_auto_savings_v0_claude_only` opts Codex out.
 The version derives
 `ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
 Managed smart routing alone does not opt into Auto.
@@ -819,11 +820,13 @@ versions disable routing for Codex:
 | `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Off | Hidden | Off |
 | `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Off | Hidden | Off |
 | `subagent_auto_v0` | Claude, Codex | On | Off | On | On | On | Hidden | Off |
+| `subagent_auto_savings_v0` | Claude, Codex | On | Off | On | On | On | Hidden | On |
 | `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Off | Shown | Off |
 | `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | On | Hidden | On |
 | `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Off | Hidden | On |
 
-For Codex Auto, launch with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug codex`.
+For Codex Auto, launch with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug codex`
+or select `subagent_auto_savings_v0` for the shared savings preset.
 The native `/model` menu shows Auto first. Selecting it opens a main-model choice followed
 by that model's supported reasoning efforts. Canceling either choice keeps the current model,
 effort, and routing state. Shift+Tab still switches native modes without opening the picker.
@@ -838,7 +841,9 @@ from the first prompt with the orchestrator workflow. A routed `ug codex app-ser
 subagent routing and orchestrator but, as with any preset, no first-prompt routing.
 `first_prompt_and_subagent_orch_v0_claude_only` keeps those flags for Claude and turns all
 routing flags off for Codex. Every other version routes subagents only;
-`subagent_only_v1` routes the same way as its `_v0` version.
+`subagent_only_v1` routes the same way as its `_v0` version. The orchestration
+subagent presets set both routing flags to `1`; the subagent-only flag takes precedence,
+so the first prompt remains unrouted.
 
 All orchestration-enabled preset mappings set `ENABLE_CODEX_ORCHESTRATOR_RUNTIME=1`,
 including mappings for Claude. This UG-owned flag is not a native Codex setting and does
@@ -854,7 +859,7 @@ directly to children. Without those markers, the runtime does not advertise or i
 a child contract; the parent's existing delegation instructions still apply. Offline component coverage is
 available; no live equivalence, quality, or savings claim is established.
 
-`subagent_orch_v0_claude_only` keeps Claude's `subagent_orch_v0` flags (`0`, `1`, `1`)
+`subagent_orch_v0_claude_only` keeps Claude's `subagent_orch_v0` flags (`1`, `1`, `1`)
 and sets all routing flags to `"0"` for Codex, including the runtime flag. Codex uses its
 ordinary launch and managed default model, without routing or orchestration.
 `--enable-smart-routing` and workspace smart routing keep this version, so Codex stays
@@ -868,9 +873,10 @@ selected subagent models are unchanged. `subagent_orch_v0_blind_subagent_model_c
 that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 
 `subagent_orch_savings_v0_blind_subagent_model` preserves blinded subagent routing
-and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Claude Auto, use
-`subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
-in Auto, including a saved static-catalog choice. It leaves Codex routing off.
+and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. The shared
+`subagent_auto_savings_v0` adds Auto for both agents;
+`subagent_auto_savings_v0_claude_only` leaves Codex routing off. Claude Auto uses the
+real main model selected in Auto as its baseline, including a saved static-catalog choice.
 Savings tracking, endpoint-price refresh, pricing, and the above-prompt row are
 implemented for Claude. All other presets set savings to `"0"`, overriding an
 inherited `"1"`. Without a selector, `ENABLE_SMART_ROUTING_SAVINGS=1` works with

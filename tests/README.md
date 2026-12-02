@@ -775,8 +775,9 @@ the early startup draft is insufficient. These offline PTY checks do not run nat
 Agent-specific smart-routing preset component checks cover shared base presets, explicit agent mappings,
 complete per-agent validation, session precedence, and preserving the preset selector
 until managed-default agent selection.
-They also cover the runtime flag for all presets and agents, unknown-selector no-op
-behavior, and routing/environment restoration. These checks do not
+They also cover the runtime flag for all presets and agents, the shared Auto savings
+preset and Codex Auto picker activation, unknown-selector no-op behavior, and
+routing/environment restoration. These checks do not
 establish live agent coverage; runtime activation, child completion, and provider-relay behavior
 have no live run.
 
