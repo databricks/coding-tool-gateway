@@ -1544,8 +1544,8 @@ smart routing overrides individual routing env vars. The shared Claude fixtures 
 `test_smart_router_routes_claude_subagent_at_launch[subagent_only_v0-glm]` loads
 `claude_smart_routing_glm.json`, which offers only GLM, so that case's parent and routed child run
 on GLM; the off and back-on journeys keep their six cases.
-Claude's toggle variants are temporarily non-blocking on both CI platforms; see
-[Soft-fail tests](#soft-fail-tests). Their assertions and local
+Claude's toggle variants run in the required Soft-fail journeys lane on both CI
+platforms; see [Soft-fail tests](#soft-fail-tests). Their assertions and local
 selection are unchanged. Codex toggles and the direct hook journeys remain required.
 Explicit-model selection, command forwarding, app-server initialization, and catalog fallback
 retain their original legacy flags and on/off coverage; preset-specific behavior there is not
@@ -1612,14 +1612,15 @@ MPS CUJs select preprovisioned services:
 
 - Claude (direct API key): `main.ucode.dont_delete_ci_company_anthropic_mps` in
   `https://dbc-1bb9e8f5-bf3a.staging.cloud.databricks.com`
-  (workspace `4168069418041172`). The `anthropic-mps` job uses one agent/OS matrix
-  for Claude and Copilot on Linux and Windows. The workflow defines the URL and
+  (workspace `4168069418041172`). The `anthropic-mps` job runs Claude and the
+  `anthropic-mps-copilot` job runs Copilot, each on its own Linux/Windows matrix.
+  The workflow defines the URL and
   `ug-ci-sp` client ID as constants; only `UG_ANTHROPIC_MPS_CLIENT_SECRET` is a
   GitHub secret. The runner mints a short-lived OAuth bearer for this workspace.
   The service resolves `databricks-staging-shared-key://anthropic` server-side, exposes only
   `claude-haiku-4-5-20251001` on `anthropic/v1/messages`, and disables all three
-  forwarding options. CI never reads the provider key. Claude runs are required on
-  Linux and Windows; Copilot retains its advisory status on both platforms.
+  forwarding options. CI never reads the provider key. Claude and Copilot runs are
+  both required on Linux and Windows.
   All four lanes use `databricks-protected-runner-group`, with
   `linux-ubuntu-latest` / `windows-server-latest` labels and internal Python/npm
   package proxies. These managed runners can reach staging ingress.
@@ -1943,28 +1944,28 @@ On pull requests, integration jobs enforce the unchanged run and total limits in
 assertion steps, including post-suite version checks recorded in `versions.json`. Package/agent installation and interpreter bootstrap are outside pytest
 work. Checkout, setup, artifact uploads and between-step runner stalls are outside this clock. Setup time
 and setup-limit overruns remain visible separately; setup overruns produce notices.
-Test-work overruns fail blocking jobs; advisory jobs retain their non-blocking status.
+Test-work overruns fail every integration job.
 A PR changing `uv.lock` or `pyproject.toml` receives a notice instead.
 Live shard coverage reports each artifact-download interval in the job summary to distinguish
 storage delays from other setup work.
 The required installation and live jobs run directly on fresh GitHub Ubuntu VMs,
-not inside the optional Docker image. An advisory `windows-latest` job runs
+not inside the optional Docker image. A `windows-latest` job runs
 the five credential-free checks in `test_installation.py` (installation, CLI,
 auth-helper, and local MCP) and
-uploads `integration-installation-windows` evidence. It uses `continue-on-error`
-and is not part of `All integration tests` until the initial Windows issues are fixed.
+uploads `integration-installation-windows` evidence. It is part of
+`All integration tests`.
 It installs from public PyPI and npm, needs no credentials, and also runs on
 fork PRs. Its actual OS image is recorded in `versions.json`; GitHub can update
 the image behind the runner label. The two POSIX version-floor journeys are outside this Windows subset.
 It installs only Claude as the runner prerequisite; the five selected checks
 exercise ug and its local helpers, not either agent's inference path.
-An advisory **Windows headless journey · Claude** job installs the temporary Windows-pinned
+A **Windows headless journey · Claude** job installs the temporary Windows-pinned
 Claude version (currently 2.1.278)
 on a native Windows runner from public PyPI and npm,
 reuses the existing e2e workspace/bearer,
 and requires the unpredictable file value in the agent's structured final answer.
-It uploads `integration-headless-windows-claude` evidence and remains outside
-the required gate while native failures are diagnosed. Codex's Windows CI
+It uploads `integration-headless-windows-claude` evidence and is part of the
+required gate. Codex's Windows CI
 journey is deferred while the npm proxy rejects its package metadata; the runner
 still supports explicitly selecting it once the requested package is available.
 The required **Codex desktop inference · macOS** job installs the ChatGPT desktop app from
@@ -2072,19 +2073,19 @@ The managed smart-routing lane splits into two balanced shards from recorded cas
 managed-workspace GPT-6 Sol/Luna ITPM of at least 1M; each shard still validates its own
 observed model ledger, and the lane's model set stays disjoint from the basic managed lanes.
 
-A non-blocking **OpenCode** job (`live and opencode`, one case) runs alongside them with
-`continue-on-error` and is not part of the required `cujs` gate until it is stable.
-A second non-blocking job, **Managed OpenCode self-managed** (`managed_fixture and opencode`, two cases
+An **OpenCode** job (`live and opencode`, one case) runs alongside them and is part of
+the required `cujs` gate.
+A second job, **Managed OpenCode self-managed** (`managed_fixture and opencode`, two cases
 in `test_ug_agents_self_managed.py`), installs Claude, Codex and OpenCode and runs against the
 managed e2e workspace (`E2E_ADMIN_WORKSPACE`) with the injected `managed_workspace_default` config,
-which enables Claude/Codex but not OpenCode. It is likewise outside `cujs`.
-A non-blocking **Copilot** job (`live and copilot`, seventeen cases) runs on Linux and Windows the
-same way and is likewise outside `cujs` until it is stable.
+which enables Claude/Codex but not OpenCode. It is likewise part of `cujs`.
+A **Copilot** job (`live and copilot`, seventeen cases) runs on Linux and Windows the
+same way and is likewise part of `cujs`.
 A blocking **Antigravity** job (`live and antigravity`, eight cases) runs on Linux only with
 the pinned `ANTIGRAVITY_BUILD`; it is part of the `cujs` gate.
-A non-blocking **VS Code** job (`live and vscode`, four cases) runs on Linux and Windows with the
-pinned `VSCODE_VERSION` and `COPILOT_VERSION`, installs `xvfb` first on Linux, and is outside
-`cujs` until it is stable.
+A **VS Code** job (`live and vscode`, four cases) runs on Linux and Windows with the
+pinned `VSCODE_VERSION` and `COPILOT_VERSION`, installs `xvfb` first on Linux, and is part of
+`cujs`.
 
 Each lane installs only the agent CLIs it needs (one, except the managed OpenCode lane's
 three), once, and runs all its configure, headless,
@@ -2116,33 +2117,34 @@ all full rows, and all **Managed config** rows to pass for full/live runs. Each 
 journey is included in its agent's Full lane. The managed lanes do not use `continue-on-error`:
 a failure, cancellation, or unexpected skip fails the aggregate check. Manual smoke, TUI,
 and installation subsets do not select managed tests and do not require them.
-The required `e2e` context waits for the blocking integration jobs. Advisory jobs run in a
-separate gated workflow call after the blocking call, so their checks remain visible without
-holding up `e2e`. Manual and authorized fork runs retain both sets in one call. Full coverage
+The required `e2e` context waits for the whole integration workflow: every lane,
+including the former advisory ones, runs in the one gated call and gates `e2e`.
+Manual and authorized fork runs use the same single call. Full coverage
 on PRs needs no label or opt-in.
 
 ### Soft-fail tests
 
-Use `@pytest.mark.soft_fail` to move a flaky integration test out of required CI without
-changing its assertions. Smoke, Full, and Managed config selectors exclude `soft_fail`;
-the advisory lane selects `live and <agent> and soft_fail`. The marker is generic, not
-Smart Router-specific, and does not change local pytest outcomes: failures still fail.
+Use `@pytest.mark.soft_fail` to split flaky integration tests into their own lane without
+changing their assertions. Smoke, Full, and Managed config selectors exclude `soft_fail`;
+the Soft-fail journeys lane selects `live and <agent> and soft_fail`. The marker is generic,
+not Smart Router-specific, and does not change local pytest outcomes: failures still fail.
 
-The advisory matrix currently supports live Claude cases on Linux and Windows using the
-existing e2e workspace/bearer. Before marking another agent's cases or tests requiring a
-different workspace/setup, extend the advisory lanes to run them. The marker alone does
-not provide that setup or affect unit tests, installation checks, or dedicated CUJs.
+The Soft-fail journeys matrix currently supports live Claude cases on Linux and Windows using
+the existing e2e workspace/bearer. Before marking another agent's cases or tests requiring a
+different workspace/setup, extend that lane to run them. The marker alone does not
+provide that setup or affect unit tests, installation checks, or dedicated CUJs.
 
 Only the three Claude Smart Router toggle tests (`test_smart_router_routes_claude_subagent_at_launch`,
 `test_smart_router_skill_turns_claude_subagent_routing_off` and
 `test_smart_router_skill_turns_claude_subagent_routing_back_on`) carry `soft_fail`: six variants
-each, plus the launch test's `subagent_only_v0-glm` case. The **Soft-fail journeys · claude · Linux/Windows (non-blocking)** jobs run those cases
-unchanged, with the pinned Claude version and existing e2e workspace/bearer. They run after
-Full and Managed config finish, one OS at a time, to avoid adding concurrent inference load.
-They use `continue-on-error`, stay outside `All integration tests`, and upload separate
+each, plus the launch test's `subagent_only_v0-glm` case. The **Soft-fail journeys · claude · Linux/Windows** jobs run those cases
+unchanged, with the pinned Claude version and existing e2e workspace/bearer. They run
+one OS at a time (`max-parallel: 1`) alongside the other workspace lanes, adding their
+inference load to the same run.
+They are part of `All integration tests`, and upload separate
 `integration-soft-fail-claude-<os>` artifacts even when tests fail.
 No skip, xfail, task retry, weaker assertion, or production routing change is involved.
-The separate advisory harness-latest workflow still selects these cases too.
+The separate harness-latest workflow still selects these cases too.
 
 Evidence: [the original Windows failure](https://github.com/databricks/unity-gateway/actions/runs/39822847395/job/119982066996)
 and [a matching Linux failure](https://github.com/databricks/unity-gateway/actions/runs/39736474661/job/119684849649)
@@ -2151,11 +2153,11 @@ roughly 20 seconds after the Agent call suggests route-selection timeout followe
 the router's exact error was not retained. This is a shared reliability issue, not an
 established Windows-specific defect.
 
-Restore required coverage after route-selection outcome/error diagnostics identify the
+Restore split-out coverage after route-selection outcome/error diagnostics identify the
 failure, the underlying routing/fallback issue is addressed, and repeated first-attempt
-advisory runs pass on both platforms. Remove `soft_fail` from the recovered cases; keep
-all existing routing and child-completion assertions. Keep the shared marker/selectors
-and advisory lanes while other tests still use them.
+Soft-fail journeys runs pass on both platforms. Remove `soft_fail` from the recovered
+cases; keep all existing routing and child-completion assertions. Keep the shared
+marker/selectors and the Soft-fail journeys lane while other tests still use them.
 
 ### Opting into harness-latest
 
