@@ -162,7 +162,7 @@ def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp
     path = directory / "session-id.jsonl"
     task.update(
         capability="routing",
-        startedAfter=datetime.now(UTC).isoformat(),
+        startedAfter="2020-01-01T00:00:00+00:00",
         prompt="Read current invoice",
         routingEnabled=False,
         candidates=task["candidates"],
