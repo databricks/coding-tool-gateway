@@ -18,6 +18,45 @@ inspect_sessions = session_evidence["inspect_sessions"]
 evaluate_routing = session_evidence["evaluate_routing"]
 
 
+@pytest.mark.parametrize("audit", [False, True])
+@pytest.mark.parametrize(
+    "invalid", [None, "command", "action", "model", "unbacked", "stderr", "malformed"]
+)
+def test_native_command_receipts_require_matching_local_execution(audit, invalid):
+    run = {"command": "ug:smart-router", "args": "off"}
+    output = "ug: Smart Router is off"
+    row = (
+        {
+            "type": "assistant",
+            "local_command_run": run,
+            "message": {"model": "<synthetic>", "content": [{"type": "text", "text": output}]},
+        }
+        if audit
+        else {
+            "type": "system",
+            "subtype": "local_command",
+            "commandRun": run,
+            "content": f"<local-command-stdout>{output}</local-command-stdout>",
+        }
+    )
+    if invalid in {"command", "action"}:
+        run["command" if invalid == "command" else "args"] = "other"
+    elif invalid == "model":
+        row.update(type="assistant", message={"model": "real-model", "content": output})
+    elif invalid == "unbacked":
+        row.pop("local_command_run" if audit else "commandRun")
+    elif invalid == "malformed":
+        row["local_command_run" if audit else "commandRun"] = ["invalid"]
+    elif invalid == "stderr":
+        row = {
+            "type": "system",
+            "subtype": "local_command",
+            "commandRun": run,
+            "content": f"<local-command-stderr>{output}</local-command-stderr>",
+        }
+    assert session_evidence["command_output"](row, "off") == (None if invalid else output)
+
+
 @pytest.fixture
 def routed_evidence():
     import hashlib
