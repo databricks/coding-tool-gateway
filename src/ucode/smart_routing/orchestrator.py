@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -16,7 +17,6 @@ from ucode import claude_answer_delivery, skills
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
-    ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
 )
 from ucode.smart_routing.config import resolve_environment
@@ -114,13 +114,6 @@ def skill_version(*, agent: str) -> str | None:
     return None
 
 
-def codex_runtime_enabled(env: Mapping[str, str] | None = None) -> bool:
-    source = effective_environment(env, agent=AGENT_CODEX)
-    return source.get(ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR) == "1" and enabled(
-        source, agent=AGENT_CODEX
-    )
-
-
 def add_claude_agents(plugin_dir: Path) -> None:
     """Load roles alongside the router's exact-model agents, only for this launch."""
     if feature_enabled(agent=AGENT_CLAUDE):
@@ -143,6 +136,30 @@ def sync_hooks(doc: dict, *, agent: str) -> None:
             "SessionStart": [{"matcher": "compact", "hooks": [hook]}],
         }
     sync_managed_hooks(doc, HOOK_MODULE, groups)
+
+
+def _codex_owner_contract(workflow: str) -> str:
+    """The marked owner contract this harness hands to the controlling Codex session.
+
+    No relay delivers the contract to children as a trusted developer message, so the
+    hook states that and re-emits the hash-bound contract: the parent includes it in
+    every child brief, which is the plaintext form the router can also classify.
+    """
+    from ucode.smart_routing.codex_runtime import bound_owner_contract
+
+    contract = bound_owner_contract(
+        {
+            "body": workflow,
+            "sha256": hashlib.sha256(workflow.encode("utf-8")).hexdigest(),
+        }
+    )
+    if contract is None:
+        return ""
+    return (
+        "This harness does not deliver the owner contract to children directly. "
+        "Include the marked owner contract below in every child brief, alongside "
+        f"the execution contract.\n{contract}"
+    )
 
 
 def hook_output(payload: object, *, agent: str) -> dict | None:
@@ -169,6 +186,10 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             f"{entrypoint.name} in that directory before proceeding.\n\n"
             f"{guidance}{workflow}"
         )
+        if agent == AGENT_CODEX:
+            contract = _codex_owner_contract(workflow)
+            if contract:
+                context = f"{context}\n\n{contract}"
         if agent == AGENT_CLAUDE:
             marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
             delivery = (
