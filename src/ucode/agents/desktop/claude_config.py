@@ -76,8 +76,6 @@ def render_profile(
         model = {"name": model_id}
         if label := display_names.get(model_id):
             model["labelOverride"] = label
-        # Desktop takes a model's effort levels from its own catalog, keyed by Anthropic model
-        # IDs; behavesAs names the catalog model behind a routing ID.
         if behavior := behaves_as.get(model_id):
             model["behavesAs"] = behavior
         models.append(model)
