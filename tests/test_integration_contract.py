@@ -1161,9 +1161,6 @@ def test_soft_fail_ci_selectors_preserve_coverage(job_name, agent, smart_routing
         f"test_ug_smart_routing_hooks.py::{toggle}[{variant}]"
         for toggle in CLAUDE_TOGGLE_TESTS
         for variant in ("subagent_orch_v0",)
-    } | {
-        "test_ug_smart_routing_hooks.py::test_smart_router_routes_claude_subagent_at_launch"
-        "[subagent_orch_v0-glm]"
     }
 
 

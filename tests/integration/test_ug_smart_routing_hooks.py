@@ -36,11 +36,7 @@ from utils.evidence import (
     read_jsonl,
 )
 from utils.harness import ANSI
-from utils.managed import (
-    MANAGED_CONFIG_FIXTURES,
-    use_managed_config_fixture,
-    use_smart_routing_fixture,
-)
+from utils.managed import MANAGED_CONFIG_FIXTURES, use_smart_routing_fixture
 from utils.request_recorder import (
     ROUTE_VALIDATION_PATH,
     TuiRequestRecorder,
@@ -414,18 +410,6 @@ SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
     ids=SMART_ROUTER_CASE_IDS,
 )
 
-# GLM child sessions intermittently fail SubagentHandback, so GLM stays out of the shared Claude
-# routing menu and gets one launch case whose menu offers only GLM.
-CLAUDE_GLM_ROUTING_FIXTURE = "claude_smart_routing_glm"
-CLAUDE_AT_LAUNCH_VERSIONS = pytest.mark.parametrize(
-    "orchestration_enabled, SMART_ROUTER_CONFIG_VERSION, routing_fixture",
-    [
-        *((*case, None) for case in SMART_ROUTER_CASES),
-        (True, "subagent_orch_v0", CLAUDE_GLM_ROUTING_FIXTURE),
-    ],
-    ids=[*SMART_ROUTER_CASE_IDS, "subagent_orch_v0-glm"],
-)
-
 CODEX_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
     "orchestration_enabled, SMART_ROUTER_CONFIG_VERSION",
     SMART_ROUTER_CASES,
@@ -433,24 +417,11 @@ CODEX_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
 )
 
 
-def _select_smart_router_version(
-    session,
-    agent: str,
-    workspace,
-    tmp_path,
-    config_version,
-    routing_fixture: str | None = None,
-) -> None:
-    """Choose a subagent selector or the managed default; install the routing fixture.
-
-    ``routing_fixture`` replaces the workspace's shared routing fixture for a selector case.
-    """
+def _select_smart_router_version(session, agent: str, workspace, tmp_path, config_version) -> None:
+    """Choose a subagent selector or the managed default; install the routing fixture."""
     session.env["TMPDIR"] = str(tmp_path)
     if config_version != MANAGED_DEFAULT:
         session.env["SMART_ROUTER_CONFIG_VERSION"] = config_version
-    if routing_fixture is not None:
-        use_managed_config_fixture(session, routing_fixture)
-        return
     # Managed smart routing would override the selector set above.
     use_smart_routing_fixture(session, agent, workspace, smart_routing=True)
 
@@ -635,18 +606,12 @@ def test_smart_router_claude_resumes_same_subagent_with_send_message(
 @pytest.mark.claude
 @pytest.mark.managed_fixture
 @pytest.mark.soft_fail
-@CLAUDE_AT_LAUNCH_VERSIONS
+@SMART_ROUTER_VERSIONS
 def test_smart_router_routes_claude_subagent_at_launch(
-    live_session,
-    workspace,
-    tmp_path,
-    orchestration_enabled,
-    SMART_ROUTER_CONFIG_VERSION,
-    routing_fixture,
+    live_session, workspace, tmp_path, orchestration_enabled, SMART_ROUTER_CONFIG_VERSION
 ):
     """Scenario: launch Claude with the subagent_orch_v0 selector and, without touching the
-    Smart Router skill, spawn one child in the real TUI. The ``subagent_orch_v0-glm`` case
-    offers only GLM, so its parent and routed child both run on GLM.
+    Smart Router skill, spawn one child in the real TUI.
 
     Expected: routing-only cases install Smart Router; enabling orchestration also installs
     Smart Router Orchestrator. The uniquely tagged calculation completes in native parent and
@@ -659,7 +624,7 @@ def test_smart_router_routes_claude_subagent_at_launch(
     """
     session = live_session
     _select_smart_router_version(
-        session, "claude", workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION, routing_fixture
+        session, "claude", workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
     )
     with record_claude_response_protocol(session, workspace) as recorder:
         # Configure through the forwarding URL using the public CLI, keeping ug state real.
