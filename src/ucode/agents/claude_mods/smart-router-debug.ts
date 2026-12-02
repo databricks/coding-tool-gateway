@@ -11,10 +11,10 @@ type Result = {
 type Saved = {
   id: string; sessionId: string; turnId: string; model: string; question: string;
   history: string; revision: number; executing: boolean; executingQuestion?: string;
-  pending?: Result; environment: Record<string, string>;
+  pending?: Result; environment: Record<string, string>; context?: string;
 };
 type Investigation = Saved & {
-  context?: string; busy: boolean; cancelled: boolean; abort?: AbortController; persistedPending?: boolean;
+  busy: boolean; cancelled: boolean; abort?: AbortController; persistedPending?: boolean;
   note: string; answer: string; displayQuestion?: string; captureMs?: number; answerMs?: number; outputTokens?: number;
 };
 
@@ -22,8 +22,22 @@ const clean = (text: string): string => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x
 const key = (sessionId: string): string => `smart-router-debug:${sessionId}`;
 
 async function checkpoint($: EngineInterface, s: Investigation): Promise<void> {
-  const { id, sessionId, turnId, model, question, history, revision, executing, executingQuestion, pending, environment } = s;
-  await $.store.set(key(sessionId), { id, sessionId, turnId, model, question, history, revision, executing, executingQuestion, pending, environment });
+  const { id, sessionId, turnId, model, question, history, revision, executing, executingQuestion, pending, environment, context } = s;
+  await $.store.set(key(sessionId), { id, sessionId, turnId, model, question, history, revision, executing, executingQuestion, pending, environment, context });
+}
+
+function validPending(value: unknown, revision: number): value is Result {
+  const r = value as Result | undefined;
+  const bytes = (text: string) => new TextEncoder().encode(text).length;
+  return Boolean(r && typeof r === 'object' && !Array.isArray(r)
+    && Object.keys(r).every(k => ['schema_version', 'revision', 'status', 'question', 'result', 'model', 'elapsed_ms'].includes(k))
+    && r.revision === revision && revision > 0 && revision <= 2147483647
+    && ['completed', 'cancelled', 'failed'].includes(r.status)
+    && typeof r.result === 'string' && bytes(r.result) <= 32768 && (r.status !== 'completed' || r.result.trim())
+    && typeof r.model === 'string' && r.model.length > 0 && r.model.length <= 256 && !/[^\S ]|\p{C}/u.test(r.model)
+    && Number.isFinite(r.elapsed_ms) && r.elapsed_ms >= 0 && r.elapsed_ms <= 2 ** 53
+    && (r.schema_version === 1 && !('question' in r)
+      || r.schema_version === 2 && typeof r.question === 'string' && bytes(r.question) <= 16384));
 }
 
 function restore(value: unknown, sessionId: string): Investigation | undefined {
@@ -31,7 +45,9 @@ function restore(value: unknown, sessionId: string): Investigation | undefined {
   if (!s || !UUID.test(s.id) || s.sessionId !== sessionId || typeof s.turnId !== 'string'
       || typeof s.model !== 'string' || typeof s.question !== 'string' || typeof s.history !== 'string'
       || !s.environment || s.environment.CLAUDE_CODE_SESSION_ID !== sessionId
-      || !Number.isSafeInteger(s.revision) || s.revision < 0) return;
+      || !Number.isSafeInteger(s.revision) || s.revision < 0
+      || s.context !== undefined && (typeof s.context !== 'string' || s.context.length > 65536)
+      || s.pending !== undefined && !validPending(s.pending, s.revision)) return;
   return { ...s, busy: false, cancelled: false, persistedPending: Boolean(s.pending),
     note: 'Saved investigation. Ask a follow-up to continue.', answer: s.history };
 }
@@ -174,6 +190,7 @@ async function submit($: EngineInterface, state: DebugSession, question: string)
         turnId = JSON.parse(selected.stdout).message_id ?? null;
       }
       const selectedModel = await $.session.model();
+      // Claude 2.1.290 requires literal environment reads in the caller's module.
       const environment = await freezeFeedbackEnvironment(sessionId, {
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
@@ -235,7 +252,12 @@ export function registerSmartRouterDebug(
     if (!state.current) {
       const sessionId = await $.session.id();
       // A cancelled capture may still be saving when the user resumes this session.
-      state.current = state.active.get(sessionId) ?? restore(await $.store.get(key(sessionId)), sessionId);
+      state.current = state.active.get(sessionId);
+      if (!state.current) {
+        const saved = await $.store.get(key(sessionId));
+        state.current = restore(saved, sessionId);
+        if (saved && !state.current) state.note = 'Saved investigation could not be restored. Enter a question to start a new one.';
+      }
     }
     const pane = await $.ui.open({ id: PANE, title: 'Smart Router debug', focus: true, closeOnEscape: true,
       rows: 24, columns: 64 });
@@ -296,6 +318,8 @@ export function registerSmartRouterDebug(
       try {
         await $.store.delete(key(s.sessionId));
         if (state.current === s) { state.current = undefined; state.input = ''; }
+      } catch {
+        s.note = 'Could not start a new investigation. Your current investigation is still available.';
       } finally {
         state.active.delete(s.sessionId);
         s.busy = false;

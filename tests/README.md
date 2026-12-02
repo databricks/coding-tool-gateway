@@ -2,11 +2,14 @@
 
 `native_claude/mod_tests/smart-router-debug.test.ts` checks the opt-in diagnostic pane:
 nonblocking capture, feedback identity and evidence reuse, complete question/answer exchanges, interrupted follow-up questions, cancellation and session resume,
-failed model calls, result retries after storage failures and unchanged main-session controls. The existing
+failed capture and result retries, restored context, invalid saved results, reset failures,
+missing Isaac, and unchanged main-session controls. The existing
 native plugin validation runner executes these with controlled model and Isaac boundaries;
 these are component checks, not live feedback delivery or inference coverage.
 The native launch-option check includes the packaged diagnostic guide while verifying
 that separate sessions retain their own launch settings.
+The direct Codex routing-hook journeys expect the dotted native `gpt-6.1-sol`
+alias for the gateway's `system.ai.gpt-6-1-sol` service, as the catalog tests do.
 
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks

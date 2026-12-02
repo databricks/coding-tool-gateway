@@ -96,7 +96,7 @@ when Isaac sets `ISAAC_SMART_ROUTER_FEEDBACK` to `1`, `true`, `yes`, or `on`
 Claude's opt-in native `/smart-router debug <question>` opens an independent diagnostic
 pane and automatically submits Isaac feedback. The native client handles it without a
 main-model turn. It uses the latest task and linked children automatically, following
-the [local investigation guide](https://github.com/databricks/unity-gateway/blob/main/src/ucode/agents/claude_mods/smart-router-debug.md).
+its packaged investigation guide.
 The guide needs only captured local evidence, not feedback-workspace or Secfood access.
 Each question and answer is queued under the same feedback ID; upload runs in the background.
 If `debug` reaches this skill, say that the native preview is unavailable

@@ -291,13 +291,15 @@ spacing between the question, answer and follow-up controls.
 The pane discloses automatic Isaac feedback before investigation. Each investigation
 saves one feedback ID and a bounded evidence snapshot, then uploads in the background.
 Answers and follow-up questions append results under that ID without recapturing the task.
+The checkpoint retains the captured context across session resume. Older checkpoints
+reload the original local snapshot through the same feedback ID.
 The companion Isaac `feedback --debug-start` and `--debug-result` commands are required.
-Each immutable result revision stores the most recent 6,000 characters of the diagnostic
-questions and answers. All revisions remain local; background
-delivery may coalesce them to the latest revision. The companion intake stores accepted
+Each immutable result revision stores its own complete question and answer. The model's
+prior conversation context is bounded to the most recent 6,000 characters. Background
+delivery sends all revisions in bounded batches. The companion intake stores accepted
 updates as authenticated `client_hypothesis` attachments under the report's `diagnostics/`
 directory, including updates to already-processed reports. They do not overwrite the
-original capture or independent analysis, and are not yet shown in the dashboard summary.
+original capture or independent analysis; the report summary shows the latest exchange.
 
 Diagnostics use the session's selected model, resolving Auto to its real model at the
 start. The request has no tools or inherited conversation, uses medium effort, and is
