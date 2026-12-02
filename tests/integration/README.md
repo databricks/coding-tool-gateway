@@ -2073,8 +2073,8 @@ The managed smart-routing lane splits into two balanced shards from recorded cas
 managed-workspace GPT-6 Sol/Luna ITPM of at least 1M; each shard still validates its own
 observed model ledger, and the lane's model set stays disjoint from the basic managed lanes.
 
-An **OpenCode** job (`live and opencode`, one case) runs alongside them and is part of
-the required `cujs` gate.
+An **OpenCode** job (`live and opencode`, one case) runs on Linux and Windows
+alongside them and is part of the required `cujs` gate.
 A second job, **Managed OpenCode self-managed** (`managed_fixture and opencode`, two cases
 in `test_ug_agents_self_managed.py`), installs Claude, Codex and OpenCode and runs against the
 managed e2e workspace (`E2E_ADMIN_WORKSPACE`) with the injected `managed_workspace_default` config,
@@ -2124,10 +2124,15 @@ on PRs needs no label or opt-in.
 
 ### Soft-fail tests
 
-Use `@pytest.mark.soft_fail` to split flaky integration tests into their own lane without
-changing their assertions. Smoke, Full, and Managed config selectors exclude `soft_fail`;
-the Soft-fail journeys lane selects `live and <agent> and soft_fail`. The marker is generic,
-not Smart Router-specific, and does not change local pytest outcomes: failures still fail.
+Use `@pytest.mark.soft_fail` to split known-flaky integration tests into their own lane
+without changing their assertions. The marker predates the lane's promotion: since the
+Soft-fail journeys lane became a required part of `All integration tests`, marking a test
+`soft_fail` no longer removes it from required CI — it only moves it out of the Smoke,
+Full, and Managed config lanes into the Soft-fail journeys lane, which selects
+`live and <agent> and soft_fail` and gates `e2e` like every other lane. The marker is
+generic, not Smart Router-specific, and does not change local pytest outcomes: failures
+still fail, and a failing Soft-fail journeys run fails the PR until the case is fixed or
+restored per the criteria below.
 
 The Soft-fail journeys matrix currently supports live Claude cases on Linux and Windows using
 the existing e2e workspace/bearer. Before marking another agent's cases or tests requiring a
@@ -2142,7 +2147,10 @@ unchanged, with the pinned Claude version and existing e2e workspace/bearer. The
 one OS at a time (`max-parallel: 1`) alongside the other workspace lanes, adding their
 inference load to the same run.
 They are part of `All integration tests`, and upload separate
-`integration-soft-fail-claude-<os>` artifacts even when tests fail.
+`integration-soft-fail-claude-<os>` artifacts even when tests fail. Promoting the lane
+to the required gate is deliberate: its current Smart Router failures (route-selection
+fallback under 429 load) fail PR CI visibly until the underlying routing issue is fixed,
+instead of hiding behind a non-blocking lane.
 No skip, xfail, task retry, weaker assertion, or production routing change is involved.
 The separate harness-latest workflow still selects these cases too.
 

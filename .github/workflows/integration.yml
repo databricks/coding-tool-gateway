@@ -28,11 +28,11 @@ on:
         default: 0.156.0
         required: true
       opencode_version:
-        description: Exact OpenCode version (non-blocking lane)
+        description: Exact OpenCode version
         default: 1.18.31
         required: true
       copilot_version:
-        description: Exact GitHub Copilot CLI version (non-blocking lane)
+        description: Exact GitHub Copilot CLI version
         default: 1.0.91
         required: true
       antigravity_build:
@@ -40,7 +40,7 @@ on:
         default: 1.5.4-5037094733742080
         required: true
       vscode_version:
-        description: Exact VS Code version, which pins its bundled Copilot Chat (non-blocking Linux and Windows lane)
+        description: Exact VS Code version, which pins its bundled Copilot Chat (Linux and Windows lane)
         default: 1.147.0
         required: true
       dependency:
@@ -1676,9 +1676,6 @@ jobs:
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Managed OpenCode self-managed
-      UCODE_TEST_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}
-      DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
-      DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
       DEPENDENCY: ${{ inputs.dependency }}
       TEST_MARKER: managed_fixture and opencode
       ARTIFACT_NAME: integration-managed-opencode
@@ -1710,6 +1707,11 @@ jobs:
       - name: Run the self-managed OpenCode journey against the managed workspace
         shell: bash
         env:
+          # Scoped to the run step, like the managed lane, so the admin SP never
+          # reaches the npm-backed dependency prep steps.
+          UCODE_TEST_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
           UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
         run: |
           # Bare `ug configure` applies the admin's Claude/Codex agents, and the journey launches
