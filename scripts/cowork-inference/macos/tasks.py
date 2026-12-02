@@ -207,7 +207,7 @@ end run"""
 
 
 def type_followup(desktop, text):
-    desktop.ui("type", "Write your prompt to Claude", "")
+    pointer_click(desktop, "AXTextArea", "Write your prompt to Claude")
     if text.startswith("/"):
         keyboard(desktop, "text", text)
         return
@@ -370,6 +370,7 @@ def run_task(desktop, task, report, deadline=None):
     if deadline is not None and time.monotonic() >= deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
     if task.get("followup"):
+        desktop.save("prompt-before-send-ui.json", desktop.ui("snapshot"))
         pointer_click(desktop, "AXButton", "Send message")
     else:
         desktop.ui("click", "Start task")
