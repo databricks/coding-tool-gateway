@@ -123,7 +123,7 @@ def _wait_for_result(path):
 def _run_check(workspace, tmp_path, available_harness=ROUTER_HARNESS_CLAUDE_CODE):
     controls = tmp_path / "env.json"
     controls.write_text("{}")
-    worker = validation.start(
+    verdict = validation.start(
         workspace,
         "test-token",
         [("custom.model", "claude")],
@@ -131,8 +131,7 @@ def _run_check(workspace, tmp_path, available_harness=ROUTER_HARNESS_CLAUDE_CODE
         session_controls=controls,
         available_harness=available_harness,
     )
-    assert worker is not None
-    worker.join()
+    verdict.result(timeout=10)
     return controls, _wait_for_result(validation_result_path(controls))
 
 
@@ -166,15 +165,14 @@ def test_publication_replaces_a_snapshot_held_open_by_a_reader(document, tmp_pat
         snapshot = reader.submit(read, controls)
         try:
             assert opened.wait(3), "reader did not open its snapshot"
-            worker = validation.start(
+            verdict = validation.start(
                 "https://example.com",
                 "test-token",
                 [("m", "claude")],
                 router_name="stable",
                 session_controls=controls,
             )
-            assert worker is not None
-            worker.join()
+            verdict.result(timeout=10)
         finally:
             release.set()
         assert snapshot.result() == (True if document == "controls" else {"pending": True})
@@ -296,7 +294,7 @@ def test_failed_check_turns_routing_off_except_for_a_flag_off_404(
 def test_request_uses_existing_http_auth_and_workspace_selection(tmp_path, router):
     activate(router.url, "111")
     controls = tmp_path / "env.json"
-    worker = validation.start(
+    verdict = validation.start(
         f"{router.url}?w=111",
         "test-token",
         [("original.model", "claude")],
@@ -304,8 +302,7 @@ def test_request_uses_existing_http_auth_and_workspace_selection(tmp_path, route
         session_controls=controls,
         provider="main.default.mps",
     )
-    assert worker is not None
-    worker.join()
+    verdict.result(timeout=10)
     assert _wait_for_result(validation_result_path(controls)) == {"routing_disabled": False}
     [(path, headers)] = router.requests
     assert path == "/ai-gateway/routing/v1/routes:validate"
@@ -631,7 +628,7 @@ class _SynchronousThread:
 def test_failed_write_is_isolated_and_keeps_the_result_honest(
     failing, tmp_path, monkeypatch, router
 ):
-    # start() returns no handle; an inline worker lets the test assert the publish without sleeping.
+    # An inline worker lets the test assert the publish without waiting on the verdict.
     monkeypatch.setattr(validation, "threading", SimpleNamespace(Thread=_SynchronousThread))
     router.body = b'{"is_supported": false}'
     controls = tmp_path / "env.json"

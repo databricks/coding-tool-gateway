@@ -1572,6 +1572,7 @@ def launch_codex(
             f"Could not enable plaintext Codex task routing: {exc} "
             "Encrypted subagent assignments will keep their requested model."
         )
+    startup_verdict = None
     # On POSIX an app-server launch execs Codex in place of ug, which ends the background check.
     if route_validation.is_route_validation_enabled(os.environ) and not (
         app_server_launch and os.name != "nt"
@@ -1579,7 +1580,7 @@ def launch_codex(
         # The footer shows a pending state until the check publishes its result.
         with suppress(OSError):
             config_io.atomic_write_json(validation_result_path(session_env_path), {"pending": True})
-        route_validation.start(
+        startup_verdict = route_validation.start(
             workspace,
             os.environ[OAUTH_TOKEN_ENV_VAR],
             codex_routing.codex_route_options(available_models),
@@ -1637,6 +1638,7 @@ def launch_codex(
                 log_path=CODEX_INTERPOSER_LOG,
                 session_controls=session_env_path,
                 **({"auto_picker": True} if auto_picker else {}),
+                startup_verdict=startup_verdict,
                 validate_model_list=(
                     (
                         lambda: codex_routing.validate_codex_model_list(
