@@ -419,6 +419,50 @@ def run_task(desktop, task, report, deadline=None):
     raise RuntimeError("No completed native task with successful tool evidence within 300 seconds")
 
 
+def run_session_command(desktop, transcript, action, expected, name="command"):
+    before = session_evidence["read_records"](transcript)
+    type_followup(desktop, f"/smart-router {action}")
+    desktop.save(f"{name}-before-ui.json", desktop.ui("snapshot"))
+    pointer_click(desktop, "AXButton", "Send message")
+    deadline = time.monotonic() + 60
+    command = None
+    while time.monotonic() < deadline:
+        rows = session_evidence["read_records"](transcript)[len(before) :]
+        command = next(
+            (
+                row
+                for row in rows
+                if session_evidence["command_output"](row, action) is not None
+            ),
+            None,
+        )
+        if command is not None:
+            break
+        time.sleep(1)
+    snapshot = desktop.ui("snapshot")
+    desktop.save(f"{name}-ui.json", snapshot)
+    output = session_evidence["command_output"](command, action) if command else ""
+    if command is None or any(value not in output for value in expected):
+        raise RuntimeError(f"Native /smart-router {action} did not complete locally")
+    visibility_deadline = time.monotonic() + 15
+    while True:
+        visible = "\n".join(
+            field
+            for row in json.loads(snapshot)
+            if row[0] in {"AXStaticText", "AXHeading"}
+            for field in row[1:5]
+        )
+        if all(value in visible for value in expected):
+            break
+        if time.monotonic() >= visibility_deadline:
+            raise RuntimeError(f"Desktop did not display /smart-router {action} output")
+        time.sleep(1)
+        snapshot = desktop.ui("snapshot")
+        desktop.save(f"{name}-ui.json", snapshot)
+    if any(row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows):
+        raise RuntimeError("Smart Router command unexpectedly invoked inference")
+
+
 def run_session_toggles(desktop, task, report):
     session = report["session"]
     transcript = Path(session["transcript"])
@@ -431,34 +475,7 @@ def run_session_toggles(desktop, task, report):
         phase_dir.mkdir()
         desktop.EVIDENCE = phase_dir
         try:
-            before = session_evidence["read_records"](transcript)
-            type_followup(desktop, f"/smart-router {action}")
-            desktop.save("command-before-ui.json", desktop.ui("snapshot"))
-            pointer_click(desktop, "AXButton", "Send message")
-            deadline = time.monotonic() + 60
-            command = None
-            while time.monotonic() < deadline:
-                rows = session_evidence["read_records"](transcript)[len(before) :]
-                command = next(
-                    (
-                        row
-                        for row in rows
-                        if session_evidence["command_output"](row, action) is not None
-                    ),
-                    None,
-                )
-                if command is not None:
-                    break
-                time.sleep(1)
-            desktop.save("command-ui.json", desktop.ui("snapshot"))
-            if command is None or f"Smart Router is {action}" not in session_evidence[
-                "command_output"
-            ](command, action):
-                raise RuntimeError(f"Native /smart-router {action} did not complete locally")
-            if any(
-                row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows
-            ):
-                raise RuntimeError("Smart Router command unexpectedly invoked inference")
+            run_session_command(desktop, transcript, action, [f"Smart Router is {action}"])
             checkpoint = session_evidence["read_records"](transcript)[-1]["uuid"]
             expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
             Path(task["expectedFile"]).write_text(expected)
@@ -479,6 +496,22 @@ def run_session_toggles(desktop, task, report):
             phases.append(phase_report)
             run_task(desktop, phase, phase_report)
             capture_sessions(desktop, phase)
+            decision = session["routingDecisions"][0]
+            prefix = decision["decision_id"][:8]
+            run_session_command(
+                desktop, transcript, "logs", ["routed subagents this session", prefix], "logs"
+            )
+            run_session_command(
+                desktop,
+                transcript,
+                f"logs --id {prefix}",
+                [
+                    f"Routing decision {prefix}",
+                    decision["selected_model"].removeprefix("system.ai."),
+                ],
+                "logs-detail",
+            )
+            phase_report["logsDisplayVerified"] = True
             desktop.save("result.json", json.dumps(phase_report, indent=2))
         finally:
             desktop.EVIDENCE = original_evidence
