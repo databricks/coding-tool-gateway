@@ -282,6 +282,11 @@ class TestHelperArgv:
             assert argv[argv.index("--workspace-id") + 1] == WSID
             assert argv[argv.index("--provider") + 1] == "new.schema.provider"
             assert argv[argv.index("--model") + 1] == "system.ai.claude-opus-4-8"
+            # The launch bearer is delivered by file path, never the environment.
+            assert "--token-file" not in argv
+        state["_router_token_file"] = "/tmp/ug-session/env.token"
+        argv = routing_hook_argv(state, ROUTE_SUBAGENT_MOD_EVENT)
+        assert argv[argv.index("--token-file") + 1] == "/tmp/ug-session/env.token"
         assert "--provider" not in routing_hook_argv(state, "session-start")
         del state["_claude_launch_provider"]
         assert "--provider" not in routing_hook_argv(state, ROUTE_SUBAGENT_MOD_EVENT)
@@ -291,6 +296,10 @@ class TestHelperArgv:
         argv = _routing_hook_argv(state, "route-subagent")
         assert argv[argv.index("--workspace-id") + 1] == WSID
         assert argv[argv.index("--provider") + 1] == "new.schema.provider"
+        # Keep random session paths out of Codex's hook command so its trust hash stays stable.
+        assert "--token-file" not in argv
+        state["_router_token_file"] = "/tmp/ug-session/env.token"
+        assert _routing_hook_argv(state, "route-subagent") == argv
         assert "--provider" not in _routing_hook_argv(state, "session-start")
         del state["_codex_launch_provider"]
         assert "--provider" not in _routing_hook_argv(state, "route-subagent")

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import tomllib
 from pathlib import Path
@@ -14,7 +15,7 @@ import pytest
 from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
-from ucode.smart_routing import codex_interposer, codex_routing, v2
+from ucode.smart_routing import codex_interposer, codex_routing, session_env, v2
 
 WS = "https://example.databricks.com"
 
@@ -444,6 +445,7 @@ class TestLaunchCodex:
         self, tmp_path, monkeypatch, platform_name, first_prompt, model_args, omnigent
     ):
         processes = []
+        spawned_token_files = []
         interposer_args = {}
         stopped = []
         token_calls = []
@@ -476,6 +478,9 @@ class TestLaunchCodex:
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1" if first_prompt else "0")
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "0" if first_prompt else "1")
         monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        # The launch must not deliver its bearer through the environment; an ambient
+        # variable from the test runner would mask that contract.
+        monkeypatch.delenv(v2.OAUTH_TOKEN_ENV_VAR, raising=False)
         monkeypatch.setattr(v2, "os", SimpleNamespace(name=platform_name, environ=os.environ))
         monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.148.0")
@@ -488,6 +493,13 @@ class TestLaunchCodex:
                 self.kwargs = kwargs
                 self.terminated = False
                 processes.append(self)
+                if argv[1:2] == ["app-server"]:
+                    # The launch deletes the owner-only token file once the session
+                    # ends, so capture its path, content, and permissions at spawn.
+                    path = Path(kwargs["env"][session_env.SESSION_ENV_VAR]).with_suffix(".token")
+                    spawned_token_files.append(
+                        (path, path.read_text(encoding="utf-8"), path.stat().st_mode & 0o777)
+                    )
 
             def wait(self, timeout=None):
                 return 0 if timeout is not None else 7
@@ -608,8 +620,29 @@ class TestLaunchCodex:
             "--listen",
             "ws://127.0.0.1:41001",
         ]
-        assert processes[0].kwargs["env"][v2.OAUTH_TOKEN_ENV_VAR] == "token-1"
-        assert processes[0].kwargs["env"]["CODEX_HOME"] == str(tmp_path)
+        app_server_env = processes[0].kwargs["env"]
+        # The launch bearer reaches Codex only through an owner-only file named on
+        # the routing hook's argv; it must never ride the inherited environment,
+        # where every hook and tool subprocess Codex spawns would receive it.
+        assert v2.OAUTH_TOKEN_ENV_VAR not in app_server_env
+        [(token_path, token_content, token_mode)] = spawned_token_files
+        assert token_path == Path(app_server_env[session_env.SESSION_ENV_VAR]).with_suffix(".token")
+        assert token_content == "token-1"
+        if os.name != "nt":
+            # POSIX: the credential file is owner-only.
+            assert token_mode == 0o600
+        else:
+            # Windows has no owner-only mode mask; the credential sits inside the
+            # user-private temp directory that holds the session controls. The
+            # file is gone by this point, so compare the raw temp-root form both
+            # mkstemp and gettempdir derive from the same TMP value.
+            assert Path(tempfile.gettempdir()) in token_path.parents
+        assert "--token-file" not in hook_override
+        # Codex hashes the hook command for trust; keep the random session path
+        # out of it and let the hook derive the token file from session controls.
+        [spawn_group] = tomllib.loads("value=" + hook_override.partition("=")[2])["value"]
+        assert str(token_path) not in spawn_group["hooks"][0]["command"]
+        assert app_server_env["CODEX_HOME"] == str(tmp_path)
         tui_argv = processes[1].argv
         expected_tui_args = [
             "--remote",
@@ -680,7 +713,7 @@ class TestLaunchCodex:
         else:
             assert interposer_args["kwargs"]["token_provider"] is None
         assert os.environ[v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == ("0" if first_prompt else "1")
-        assert os.environ[v2.OAUTH_TOKEN_ENV_VAR] == "token-1"
+        assert v2.OAUTH_TOKEN_ENV_VAR not in os.environ
         assert interposer_args["kwargs"]["switch_message_fn"] is v2.format_routing_notice
         if omnigent:
             assert interposer_args["kwargs"]["validate_model_list"] is None
@@ -727,6 +760,9 @@ class TestLaunchCodex:
         state = {"workspace": WS, "profile": "myprof", "codex_models": ["system.ai.gpt-5-6-sol"]}
         if managed_model:
             state["codex_default_model"] = managed_model
+        # The launch must not deliver its bearer through the environment; an ambient
+        # variable from the test runner would mask that contract.
+        monkeypatch.delenv(v2.OAUTH_TOKEN_ENV_VAR, raising=False)
 
         with pytest.raises(SystemExit):
             v2.launch_codex(
@@ -749,6 +785,7 @@ class TestLaunchCodex:
         assert config["features"]["hooks"] is True
         [spawn_hook] = config["hooks"]["PreToolUse"]
         assert "codex-router-hook route-subagent" in spawn_hook["hooks"][0]["command"]
+        assert "--token-file" not in spawn_hook["hooks"][0]["command"]
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
@@ -756,8 +793,32 @@ class TestLaunchCodex:
             "UCODE_SESSION_ENV_FILE": os.environ["UCODE_SESSION_ENV_FILE"],
             "UCODE_SMART_ROUTER_PYTHON": os.environ["UCODE_SMART_ROUTER_PYTHON"],
         }
-        assert os.environ[v2.OAUTH_TOKEN_ENV_VAR] == "token"
+        assert v2.OAUTH_TOKEN_ENV_VAR not in os.environ
         assert len(validations) == (platform_name == "nt")
+        token_file = session_env.router_token_path(Path(os.environ[session_env.SESSION_ENV_VAR]))
+        assert not token_file.exists()
+
+    def test_app_server_launch_cleans_token_file_when_setup_raises(self, monkeypatch):
+        monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
+        monkeypatch.setattr(codex, "agent_version", lambda _binary: "0.171.0")
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
+
+        def fail_config(overlay):
+            raise RuntimeError("config build failed")
+
+        monkeypatch.setattr(v2, "codex_config_args", fail_config)
+
+        with pytest.raises(RuntimeError, match="config build failed"):
+            v2.launch_codex(
+                {"workspace": WS, "codex_models": ["system.ai.gpt-5-6-sol"]},
+                ["app-server"],
+                binary="codex",
+                start_model="gpt-start",
+                render_overlay=codex.render_overlay,
+            )
+
+        token_file = session_env.router_token_path(Path(os.environ[session_env.SESSION_ENV_VAR]))
+        assert not token_file.exists()
 
     def _run_app_server_launch_case(
         self,

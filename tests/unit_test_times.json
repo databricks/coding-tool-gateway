@@ -158,8 +158,8 @@
     24
    ],
    "tests/test_codex_smart_routing_v2.py": [
-    0.01,
-    90
+    50.86,
+    138
    ],
    "tests/test_comment_command_authorization.py": [
     0.01,
@@ -776,8 +776,8 @@
     24
    ],
    "tests/test_codex_smart_routing_v2.py": [
-    1.07,
-    90
+    62.35,
+    138
    ],
    "tests/test_comment_command_authorization.py": [
     2.38,
