@@ -16,6 +16,7 @@ from ucode.ui import print_warning
 
 CODEX_PROFILE_NAME = "ucode"
 _CONFIG_OPTIONS = {"-c", "--config"}
+_HELP_AND_VERSION_OPTIONS = {"-h", "--help", "-V", "--version"}
 # `-i`/`--image` takes every word after it, so it isn't here.
 _SINGLE_VALUE_OPTIONS = _CONFIG_OPTIONS | {
     "--enable",
@@ -232,7 +233,7 @@ def is_codex_interactive_launch(tool_args: list[str]) -> bool:
         arg = tool_args[index]
         if arg == "--":
             return index == len(tool_args) - 1
-        if arg.partition("=")[0] in {"-h", "--help", "-V", "--version", "--remote"}:
+        if arg.partition("=")[0] in {*_HELP_AND_VERSION_OPTIONS, "--remote"}:
             return False
         if not arg.startswith("-") or arg == "-":
             return False
@@ -250,9 +251,12 @@ def is_codex_app_server_launch(tool_args: list[str]) -> bool:
     """Whether the arguments run Codex's app-server, after any leading options and their values."""
     index = 0
     while index < len(tool_args):
-        if tool_args[index] in _SINGLE_VALUE_OPTIONS and index + 1 < len(tool_args):
+        arg = tool_args[index]
+        if arg in _HELP_AND_VERSION_OPTIONS:
+            return False
+        if arg in _SINGLE_VALUE_OPTIONS and index + 1 < len(tool_args):
             index += 2
-        elif tool_args[index].startswith("-") and tool_args[index] not in {"-", "--"}:
+        elif arg.startswith("-") and arg not in {"-", "--"}:
             index += 1
         else:
             break
