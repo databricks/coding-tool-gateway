@@ -2225,7 +2225,7 @@ def use_model_service_relay(
                 if selected_relay:
                     raise
                 print_note(f"Using Databricks authentication for this model list: {exc}")
-                return LaunchAuth(relayed=False, login_checked=False, routing_unavailable=None)
+                return workspace_auth
             if conflicts:
                 if selected_relay:
                     raise RuntimeError(
@@ -2237,7 +2237,7 @@ def use_model_service_relay(
                 print_note(
                     f"Codex managed authentication at {policy} takes precedence over your ChatGPT seat."
                 )
-                return LaunchAuth(relayed=False, login_checked=False, routing_unavailable=None)
+                return workspace_auth
     return LaunchAuth(relayed=True, login_checked=not selected_relay, routing_unavailable=None)
 
 

@@ -1409,7 +1409,7 @@ jobs:
       - *budget-check
 
   codex-relay:
-    name: Codex relay login and inference
+    name: Codex relay login and inference${{ matrix.source == 'model-service' && ' · model service' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1421,6 +1421,7 @@ jobs:
     timeout-minutes: 20
     env:
       BUDGET_WORKFLOW: integration
+      # Use the provider budget until the separately named model-service job has timing samples.
       BUDGET_JOB_NAME: Codex relay login and inference
       PACKAGE_INDEX: https://pypi-proxy.cloud.databricks.com/simple
       NPM_REGISTRY: https://npm-proxy.cloud.databricks.com

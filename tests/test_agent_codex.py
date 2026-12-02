@@ -1974,6 +1974,7 @@ class TestCodexLaunch:
             ("cat.s.mps", False, False),
             ("cat.s.mps", False, True),
         ],
+        ids=["model-service-saved-login", "model-service-browser-login", "pinned-mps", "saved-mps"],
     )
     def test_relayed_launch_checks_login_and_routes_through_relay_proxy(
         self, tmp_path, monkeypatch, provider, checked, saved

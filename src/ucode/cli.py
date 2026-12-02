@@ -1458,8 +1458,11 @@ def _provider_summary(tool: str, state: dict) -> str:
     """Short label for the Configuration Complete box: 'Databricks' when no
     Model Provider Service is configured, otherwise the external provider type
     backing this tool (claude routes to Anthropic, codex to OpenAI)."""
-    if not get_provider_service(state, tool):
-        location = get_model_location(state, tool)
+    return _source_summary(tool, get_provider_service(state, tool), get_model_location(state, tool))
+
+
+def _source_summary(tool: str, provider: str | None, location: str | None) -> str:
+    if not provider:
         return f"Databricks, {location}" if location else "Databricks"
     return {"claude": "Anthropic", "codex": "OpenAI"}.get(tool, "Model Provider Service")
 
@@ -5362,7 +5365,10 @@ def _launch_tool(
                 write_config,
                 check_availability=not (provider or parent_schema or relayed),
             )
-            _print_first_run_summary(tool, state, provider or parent_schema or "Databricks")
+            source = _source_summary(tool, provider, parent_schema)
+            if relayed:
+                source += " (ChatGPT subscription)"
+            _print_first_run_summary(tool, state, source)
         else:
             state = write_config()
         # A plain launch keeps Claude Code's own starting model, as its own picker did.

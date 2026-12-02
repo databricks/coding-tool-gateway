@@ -5612,6 +5612,7 @@ class TestAutoConfigureOnFirstRun:
         assert result.exit_code == 0, result.output
         run_codex.assert_called_once()
         assert "Configuration Complete" in result.output
+        assert ("ChatGPT subscription" in result.output) is relay
         assert proxy.called is relay
         assert native_login.called is (relay and not signed_in)
         if native_login.called:
