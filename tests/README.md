@@ -5,6 +5,8 @@ nonblocking capture, feedback identity and evidence reuse, complete question/ans
 failed model calls, result retries after storage failures and unchanged main-session controls. The existing
 native plugin validation runner executes these with controlled model and Isaac boundaries;
 these are component checks, not live feedback delivery or inference coverage.
+The native launch-option check includes the packaged diagnostic guide while verifying
+that separate sessions retain their own launch settings.
 
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks

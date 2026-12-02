@@ -6,6 +6,7 @@ check a diagnostic answer and follow-up while the original session remains usabl
 cancellation, and the same feedback ID reaching Isaac's original and result outboxes.
 The component checks also verify that each revision retains its own question and
 answer, including an interrupted follow-up. The model and Isaac CLI are controlled in the component tests.
+The native launch-option check also covers the packaged diagnostic guide and session isolation.
 
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,

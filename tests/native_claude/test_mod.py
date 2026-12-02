@@ -184,11 +184,15 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
         Session(native_binary, tmp_path / "a", env, options=savings_options) as a,
         Session(native_binary, tmp_path / "b", {}) as b,
     ):
+        debug_instructions = json.loads((a.plugin / ".claude-plugin/plugin.json").read_text())[
+            "userConfig"
+        ]["debugInstructions"]["default"]
         assert a.observe()["options"] == {
             **_claude_mod_launch_options(env),
             **savings_options,
             "autoPicker": "",
             "validateCommand": [],
+            "debugInstructions": debug_instructions,
         }
         # Claude fills in the declared defaults for options a launch omits.
         assert b.observe()["options"] == {
@@ -196,6 +200,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
             **CLAUDE_SAVINGS_OPTION_DEFAULTS,
             "autoPicker": "",
             "validateCommand": [],
+            "debugInstructions": debug_instructions,
         }
         assert not (a.plugin / "hooks/launch.json").exists()
 
