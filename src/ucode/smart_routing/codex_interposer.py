@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -223,6 +224,7 @@ async def _handle_tui(
     provider: str | None = None,
     auto_picker: bool = False,
     validate_model_list: ValidateModelList | None = None,
+    startup_verdict: Future[dict] | None = None,
 ) -> None:
     path = getattr(getattr(tui, "request", None), "path", "/") or "/"
     uri = upstream_uri.rstrip("/") + path
@@ -263,7 +265,7 @@ async def _handle_tui(
         )
         feedback_input = CodexFeedbackInput(tui.send)
         picker = (
-            CodexAutoPicker(smart_router, feedback_input, upstream.send, tui.send)
+            CodexAutoPicker(smart_router, feedback_input, upstream.send, tui.send, startup_verdict)
             if auto_picker and smart_router is not None
             else None
         )
@@ -457,6 +459,11 @@ async def _handle_tui(
                     for inj in sess.on_engine_frame(frame):
                         await tui.send(json.dumps(inj))
 
+        if picker is not None and picker.checking:
+            watch = asyncio.create_task(picker.watch_startup())
+            tool_tasks.add(watch)
+            watch.add_done_callback(tool_done)
+
         a = asyncio.create_task(tui_to_app())
         b = asyncio.create_task(app_to_tui())
         tasks = {a, b}
@@ -496,6 +503,7 @@ async def _serve(
     provider: str | None = None,
     auto_picker: bool = False,
     validate_model_list: ValidateModelList | None = None,
+    startup_verdict: Future[dict] | None = None,
 ):
     async def handler(tui):
         try:
@@ -513,6 +521,7 @@ async def _serve(
                 provider,
                 auto_picker,
                 validate_model_list,
+                startup_verdict,
             )
         except Exception as exc:  # noqa: BLE001
             log(f"[ERR] session: {exc!r}")
@@ -539,6 +548,7 @@ def start_interposer_thread(
     provider: str | None = None,
     auto_picker: bool = False,
     validate_model_list: ValidateModelList | None = None,
+    startup_verdict: Future[dict] | None = None,
 ) -> tuple[int, Callable[[], None]]:
     def log(message: str) -> None:
         if log_path is None:
@@ -573,6 +583,7 @@ def start_interposer_thread(
                     provider,
                     auto_picker,
                     validate_model_list,
+                    startup_verdict,
                 )
             )
             holder["port"] = holder["server"].sockets[0].getsockname()[1]

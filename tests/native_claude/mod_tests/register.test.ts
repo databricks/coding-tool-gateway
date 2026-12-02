@@ -9,7 +9,6 @@ const ROUTED = {
   ENABLE_SMART_ROUTING_V2: '0',
   ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
   ENABLE_SMART_ROUTER_ORCHESTRATOR: '1',
-  ENABLE_CODEX_ORCHESTRATOR_RUNTIME: '0',
   unset: [],
 };
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
@@ -26,7 +25,6 @@ function setup(on: On, { launched = true } = {}) {
     ENABLE_SMART_ROUTING_V2: launched ? ROUTED.ENABLE_SMART_ROUTING_V2 : '0',
     ENABLE_SMART_ROUTING_SUBAGENT_ONLY: launched ? ROUTED.ENABLE_SMART_ROUTING_SUBAGENT_ONLY : '0',
     ENABLE_SMART_ROUTER_ORCHESTRATOR: launched ? ROUTED.ENABLE_SMART_ROUTER_ORCHESTRATOR : '0',
-    ENABLE_CODEX_ORCHESTRATOR_RUNTIME: ROUTED.ENABLE_CODEX_ORCHESTRATOR_RUNTIME,
   };
   const writes: string[] = [];
   on('env.get', ($, e) => ({ value: env[e.name] }));
