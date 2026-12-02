@@ -115,6 +115,11 @@ def test_state_write_mock_does_not_leak_to_cowork_controls():
 def no_gateway_catalog_fetch(monkeypatch):
     """Keep plain Claude launches off real auth and the network; an empty catalog falls back."""
     monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(
+        agents.claude,
+        "fetch_anthropic_gateway_models",
+        lambda *_args, **_kwargs: ([{"id": "test-model"}], None),
+    )
     # The launch's speculation fetches on a background thread; stub it too so no test
     # shells out to a real `databricks auth token` from there.
     monkeypatch.setattr(

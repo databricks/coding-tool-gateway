@@ -23,6 +23,8 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -715,7 +717,10 @@ def _http_get_json(
     )
     if body is None:
         return None, reason
-    text = body.decode("utf-8")
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "response was not valid UTF-8"
     if _debug_enabled():
         _debug("body", text[:4000])
     try:
@@ -4594,19 +4599,88 @@ def _get_anthropic_models_json(
     *,
     parent_schema: str | None = None,
     provider: str | None = None,
+    headers: dict[str, str] | None = None,
+    params: dict[str, str] | None = None,
+    timeout: float = 10,
+    max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
 ) -> tuple[dict | list | None, str | None]:
-    origin = workspace_origin(workspace)
-    headers = None
     if provider is not None:
-        headers = {MODEL_PROVIDER_SERVICE_HEADER: provider}
+        headers = {**(headers or {}), MODEL_PROVIDER_SERVICE_HEADER: provider}
     elif parent_schema is not None:
-        headers = {MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
+        headers = {**(headers or {}), MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
+    url = f"{workspace_origin(workspace)}{ANTHROPIC_MODELS_PATH}?{urlencode(params or {'limit': '1000'})}"
     return _http_get_json(
-        f"{origin}{ANTHROPIC_MODELS_PATH}?limit=1000",
+        url,
         token,
-        max_retries=_ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
+        max_retries=max_retries,
+        **({"timeout": timeout} if timeout != 10 else {}),
         **({"headers": headers} if headers is not None else {}),
     )
+
+
+@metrics.timed(
+    metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS,
+    reason_result=True,
+    continued_with_fallback=True,
+)
+def fetch_anthropic_gateway_models(
+    workspace: str, token: str, *, headers: dict[str, str]
+) -> tuple[list[dict] | None, str | None]:
+    """Fetch every page without holding launch beyond the refresh deadline."""
+    deadline = time.monotonic() + 2.0
+    result: Future[tuple[list[dict] | None, str | None]] = Future()
+
+    def fetch() -> None:
+        if result.set_running_or_notify_cancel():
+            try:
+                result.set_result(
+                    _fetch_anthropic_gateway_models(workspace, token, headers, deadline)
+                )
+            except BaseException as exc:
+                result.set_exception(exc)
+
+    context = contextvars.copy_context()
+    threading.Thread(target=context.run, args=(fetch,), daemon=True).start()
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except FutureTimeoutError:
+        return None, "Claude gateway model catalog refresh deadline exceeded"
+
+
+def _fetch_anthropic_gateway_models(
+    workspace: str, token: str, headers: dict[str, str], deadline: float
+) -> tuple[list[dict] | None, str | None]:
+    models: list[dict] = []
+    cursors: set[str] = set()
+    params = {"limit": "1000"}
+    for _ in range(100):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "Claude gateway model catalog refresh deadline exceeded"
+        payload, reason = _get_anthropic_models_json(
+            workspace, token, headers=headers, params=params, timeout=remaining, max_retries=0
+        )
+        if payload is None:
+            return None, reason
+        data = payload if isinstance(payload, dict) else {}
+        page = data.get("data")
+        if not isinstance(page, list):
+            return None, "AI Gateway returned an invalid Anthropic model catalog"
+        # Skip malformed entries, as list_anthropic_model_catalog does.
+        models.extend(
+            model
+            for model in page
+            if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
+        )
+        if not data.get("has_more"):
+            return (models, None) if models else (None, "AI Gateway returned no Anthropic models")
+        cursor = data.get("last_id")
+        if not isinstance(cursor, str) or not cursor or cursor in cursors:
+            return None, "AI Gateway returned an invalid Anthropic pagination cursor"
+        cursors.add(cursor)
+        params["after_id"] = cursor
+
+    return None, "Unity Gateway Anthropic model catalog exceeded 100 pages"
 
 
 def list_anthropic_models(workspace: str, token: str) -> tuple[list[str], str | None]:
@@ -4645,12 +4719,17 @@ def list_anthropic_model_catalog(
         return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)
 
     data = cast(dict, payload) if isinstance(payload, dict) else {}
+    return anthropic_model_catalog_from_models(data.get("data", []))
+
+
+def anthropic_model_catalog_from_models(models: list) -> AnthropicModelCatalog:
+    """Convert gateway model entries into the catalog used by routed launches."""
     model_ids: list[str] = []
     display_names: dict[str, str] = {}
     descriptions: dict[str, str] = {}
     limits: dict[str, tuple[int, int]] = {}
     seen: set[str] = set()
-    for model in data.get("data", []):
+    for model in models:
         if not isinstance(model, dict):
             continue
         model_id = model.get("id")

@@ -2410,6 +2410,8 @@ overrides. This checks desktop startup configuration and cleanup, not GUI render
 Codex state comparisons exclude `.codex/tmp/arg0` and `.codex/tmp/arg0-linux`, the disposable
 executable links recreated by version checks. The links can point to hundreds of MB, so they
 are excluded before reading file contents. Persistent agent files stay compared byte for byte.
+The configured Claude Case 1 also restarts in the same home, requires a fresh gateway cache
+timestamp, and reopens the model picker. This checks cache refresh, not inference.
 In addition, `test_ug_configure_managed_codex_catalog_fallback` injects the intentionally nonexistent
 `system.ai.gpt-99`, keeping it out of the real workspace while launching Codex through that
 workspace on the valid default model `system.ai.gpt-5-6-terra`, with `system.ai.gpt-6-luna` as a
