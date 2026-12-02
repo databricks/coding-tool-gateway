@@ -2,7 +2,8 @@
 
 Cowork logs have local reader and native command coverage for overview/detail, session
 isolation, history after off and rejected arguments. Native process checks require zero
-model turns for logs. Live Desktop log rendering remains a separate verification step.
+model turns for logs. The macOS session journey also requires visible list/detail output after each toggle,
+with zero model turns. Live Desktop verification of these additions is pending.
 
 Cowork session controls have component coverage for on/off/on, session isolation and
 immutable attribution per main turn and child, including resume. The native process check
