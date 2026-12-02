@@ -82,7 +82,8 @@ Comment-triggered `/integration-test` runs require authorization and a successfu
 Security Scan for the same pinned PR commit before CI secrets are supplied. The gate verifies
 that the scan came from main's `workflow_run` producer for the matching CI request. The gate, runner
 selection and failure-reporting component tests are documented in the [main test guide](../README.md).
-They do not exercise live GitHub comment delivery or credentialed integration runs.
+The guide also covers trusted PR authors' event-based polling bypass, which does not apply to comments.
+These checks do not exercise live GitHub comment delivery, event/API freshness or credentialed runs.
 
 Custom Codex service metadata is currently covered by the component tests listed in the
 [main test guide](../README.md): destination resolution, credential selection, unchanged request
