@@ -2,6 +2,8 @@
 
 Use mobile device management (MDM) to install Unity Gateway on a pilot device, apply the
 workspace's coding-agent configuration, and let developers sign in with their own accounts.
+The provisioning scripts pin a `spec_version 2`-capable ug commit by default. For a tested
+replacement, set `UG_REF` when running the macOS or Linux script, or pass `-UgRef` on Windows.
 
 ## 1. Publish the workspace configuration
 

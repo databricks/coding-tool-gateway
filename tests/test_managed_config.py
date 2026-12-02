@@ -525,6 +525,18 @@ class TestManagedConfigStub:
 
 
 class TestUnsupportedSpecFallback:
+    def test_explicit_configure_rejects_newer_spec_before_writing(self, monkeypatch):
+        reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "token")
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, token: (None, reason))
+        monkeypatch.setattr(
+            mc_mod,
+            "save_managed_state",
+            lambda *args, **kwargs: pytest.fail("incompatible policy must not be written"),
+        )
+        with pytest.raises(RuntimeError, match="spec_version 3"):
+            refresh_managed_config(_state(), force_refresh=True, fail_on_incompatible_spec=True)
+
     def test_unsupported_spec_warns_on_cold_launch(self, monkeypatch):
         # No cache + a too-new spec_version is proof a policy exists, so surface it rather than
         # silently treating the workspace as having no managed config.

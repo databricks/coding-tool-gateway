@@ -1037,7 +1037,7 @@ def _refresh_configured_policy(state: dict) -> ManagedConfigResult:
     the saved selection back on it: launches keep working there, and the error explains the switch.
     """
     try:
-        return refresh_managed_config(state, force_refresh=True)
+        return refresh_managed_config(state, force_refresh=True, fail_on_incompatible_spec=True)
     except ManagedPolicyInstallDenied:
         _keep_installed_workspace_selected(state)
         raise

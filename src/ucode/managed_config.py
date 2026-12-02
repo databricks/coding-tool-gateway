@@ -1046,7 +1046,9 @@ def _record_refresh(
         print_warning(f"Could not save the workspace policy refresh record: {exc}")
 
 
-def refresh_managed_config(state: dict, *, force_refresh: bool = False) -> ManagedConfigResult:
+def refresh_managed_config(
+    state: dict, *, force_refresh: bool = False, fail_on_incompatible_spec: bool = False
+) -> ManagedConfigResult:
     """Read the workspace policy; a launch replays what ``ug configure`` saved.
 
     A launch reads the control plane only when nothing is saved for the workspace yet; it never
@@ -1081,7 +1083,12 @@ def refresh_managed_config(state: dict, *, force_refresh: bool = False) -> Manag
         return ManagedConfigResult(saved, False)
     host = split_workspace_key(workspace)[0]
     if not _machine_policy_installable() and _installed_config(workspace) is None:
-        return _refresh_user_cache(state, workspace, force_refresh=force_refresh)
+        return _refresh_user_cache(
+            state,
+            workspace,
+            force_refresh=force_refresh,
+            fail_on_incompatible_spec=fail_on_incompatible_spec,
+        )
     if config_io.is_dry_run() and not force_refresh:
         return ManagedConfigResult(load_managed_state(workspace), False)
     if not force_refresh:
@@ -1094,6 +1101,8 @@ def refresh_managed_config(state: dict, *, force_refresh: bool = False) -> Manag
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
     if reason is not None:
+        if fail_on_incompatible_spec and _is_unsupported_spec(reason):
+            raise RuntimeError(reason)
         if not _is_feature_disabled(reason):
             fallback = _persisted_fallback(workspace, reason, refused=_is_permission_denied(reason))
             return ManagedConfigResult(fallback, False)
@@ -1194,7 +1203,9 @@ def _can_install_policy(explicit_configure: bool) -> bool:
     return _machine_policy_installable() and explicit_configure
 
 
-def _refresh_user_cache(state: dict, workspace: str, *, force_refresh: bool) -> ManagedConfigResult:
+def _refresh_user_cache(
+    state: dict, workspace: str, *, force_refresh: bool, fail_on_incompatible_spec: bool = False
+) -> ManagedConfigResult:
     """Cache policy per user when machine installation is unavailable.
 
     A launch replays the saved read and only reads the control plane when none is saved,
@@ -1211,6 +1222,8 @@ def _refresh_user_cache(state: dict, workspace: str, *, force_refresh: bool) -> 
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(split_workspace_key(workspace)[0], token)
     if reason is not None:
+        if fail_on_incompatible_spec and _is_unsupported_spec(reason):
+            raise RuntimeError(reason)
         if _is_feature_disabled(reason):
             _save_user_cache(workspace, {}, outcome=_OUTCOME_FEATURE_DISABLED)
             return ManagedConfigResult(None, True)
