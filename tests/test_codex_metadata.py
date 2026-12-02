@@ -102,7 +102,12 @@ def test_hook_controls_failure_never_stamps_inherited_launch_state(tmp_path, mon
         ),
     )
     assert result.exit_code == 0, result.output
-    assert result.stderr == ""
+    reason = (
+        "Smart Routing is off for this session"
+        if failure == "transient"
+        else "session controls are unreadable"
+    )
+    assert result.stderr == f"Smart Router fallback: {reason}\n"
     if failure == "transient":
         updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
         assert updated == {"task_name": "nested__sr_off", "message": "work"}

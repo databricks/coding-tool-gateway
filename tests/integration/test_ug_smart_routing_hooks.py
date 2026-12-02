@@ -412,7 +412,9 @@ def test_smart_routing_codex_route_subagent_hook(
     hook = output["hookSpecificOutput"]
     assert hook["hookEventName"] == "PreToolUse", output
     assert hook["permissionDecision"] == "allow", output
-    assert SMART_ROUTING_SUBAGENT_NOTICE in output["systemMessage"], output
+    assert SMART_ROUTING_SUBAGENT_NOTICE in output.get("systemMessage", ""), (
+        f"Hook made no routing decision: {output}; stderr: {result.stderr}"
+    )
     updated = hook["updatedInput"]
     assert updated["model"] in CODEX_MODEL_SLUGS, updated
     assert updated["message"] == payload["tool_input"]["message"], updated
