@@ -8951,6 +8951,8 @@ class TestDeniedMachineWorkspaceSwitch:
         import ucode.managed_config as mc_mod
 
         state = {"workspace": self.SELECTED, "profile": None}
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *_a, **_kw: True)
         monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **kw: None)
         monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
         monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
@@ -8975,6 +8977,8 @@ class TestDeniedMachineWorkspaceSwitch:
         import ucode.managed_config as mc_mod
 
         state = {"workspace": self.SELECTED, "profile": None}
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *_a, **_kw: True)
         monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
         monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
         monkeypatch.setattr(
