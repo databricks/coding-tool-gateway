@@ -3144,10 +3144,44 @@ def fetch_model_recommendation(workspace: str, token: str) -> tuple[dict, str | 
 
 
 # The gateway's external-provider model catalog (pricing in USD per million tokens, context
-# windows, and capabilities), used to populate agent model metadata.
+# windows, and capabilities), sourced from the same Zippy data the server uses to bill
+# external-model spend.
 _EXTERNAL_PROVIDER_MODELS_API_PATH = "/api/ai-gateway/v2/external-provider-models"
 _EXTERNAL_PROVIDER_MODELS_PAGE_SIZE = 1000
 _EXTERNAL_PROVIDER_MODELS_MAX_PAGES = 20
+
+
+def fetch_external_model_prices(workspace: str, token: str) -> tuple[list[dict], str | None]:
+    """List external-provider models and their `base_pricing` (USD per million tokens) via the gateway.
+
+    Returns ``(models, reason)`` with each model the raw API entry; ``reason`` is non-None on failure
+    (callers omit cost rather than fail).
+    """
+    origin = workspace_origin(workspace)
+    base_url = f"{origin}{_EXTERNAL_PROVIDER_MODELS_API_PATH}"
+    models: list[dict] = []
+    page_token: str | None = None
+    seen_tokens: set[str] = set()
+    for _ in range(_EXTERNAL_PROVIDER_MODELS_MAX_PAGES):
+        params: dict[str, str] = {"page_size": str(_EXTERNAL_PROVIDER_MODELS_PAGE_SIZE)}
+        if page_token:
+            params["page_token"] = page_token
+        payload, reason = _http_get_json(f"{base_url}?{urlencode(params)}", token, timeout=30)
+        if payload is None:
+            # Return what we have if a later page blips; only the first-page failure is fatal.
+            return (models, None) if models else ([], reason or "unknown error")
+        if not isinstance(payload, dict):
+            return [], "external-provider-models returned an unexpected response shape"
+        for entry in payload.get("models") or []:
+            if isinstance(entry, dict) and entry.get("model_name"):
+                models.append(entry)
+        page_token = payload.get("next_page_token") or None
+        if not page_token or page_token in seen_tokens:
+            break
+        seen_tokens.add(page_token)
+    if not models:
+        return [], "external-provider-models listing returned no models"
+    return models, None
 
 
 class ModelCost(TypedDict):
@@ -3233,29 +3267,49 @@ def fetch_model_metadata(
     ids = list(dict.fromkeys(model_ids))
     if not ids:
         return {}
-
-    base_url = f"{workspace_origin(workspace)}{_EXTERNAL_PROVIDER_MODELS_API_PATH}"
-    entries: list[dict[str, Any]] = []
-    page_token: str | None = None
-    seen_tokens: set[str] = set()
-
     try:
-        for _ in range(_EXTERNAL_PROVIDER_MODELS_MAX_PAGES):
-            params = {"page_size": str(_EXTERNAL_PROVIDER_MODELS_PAGE_SIZE)}
-            if page_token:
-                params["page_token"] = page_token
-            payload, _ = _http_get_json(f"{base_url}?{urlencode(params)}", token, timeout=30)
-            if not isinstance(payload, dict):
-                break
-            entries.extend(payload.get("models") or ())
-            page_token = payload.get("next_page_token") or None
-            if not page_token or page_token in seen_tokens:
-                break
-            seen_tokens.add(page_token)
+        entries, _ = fetch_external_model_prices(workspace, token)
     except Exception:
         return {}
-
     return build_model_metadata(entries, ids)
+
+
+# Per-token rates for Databricks-hosted (`system.ai`) model services from the gateway's
+# pay-per-token endpoint-rates API, which the smart-routing savings estimate prices usage with.
+# The model names travel as repeated `databricks_hosted_model_services` query parameters.
+_ENDPOINT_RATES_API_PATH = "/api/ai-gateway/v2/endpoint-rates:batchGet"
+_SYSTEM_AI_MODEL_PREFIX = "system.ai."
+
+
+def fetch_endpoint_rates(
+    workspace: str, token: str, model_services: list[str]
+) -> tuple[list[dict], str | None]:
+    """Batch-fetch per-token rates for ``system.ai`` model services.
+
+    Returns ``(rates, reason)`` with each rate the raw ``EndpointRate`` entry; models the caller
+    can't see are absent rather than errors. Names outside ``system.ai`` are dropped because the
+    API rejects them. ``reason`` is non-None on failure so callers omit the estimate, not fail.
+    """
+    names = sorted({name for name in model_services if name.startswith(_SYSTEM_AI_MODEL_PREFIX)})
+    if not names:
+        return [], "no system.ai model services to price"
+    query = urlencode([("databricks_hosted_model_services", name) for name in names])
+    url = f"{workspace_origin(workspace)}{_ENDPOINT_RATES_API_PATH}?{query}"
+    payload, reason = _http_get_json(url, token, timeout=30)
+    if reason is not None:
+        return [], reason
+    if not isinstance(payload, dict):
+        return [], "endpoint-rates returned an unexpected response shape"
+    rates = payload.get("model_service_rates", [])
+    # An unidentifiable entry cannot establish which cached prices should be removed.
+    if not isinstance(rates, list) or any(
+        not isinstance(rate, dict)
+        or not isinstance(rate.get("model_service"), str)
+        or not rate["model_service"].strip()
+        for rate in rates
+    ):
+        return [], "endpoint-rates returned an unexpected response shape"
+    return rates, None
 
 
 # The `update_mask` paths a config PATCH sends. The server rejects paths outside its mutable set,

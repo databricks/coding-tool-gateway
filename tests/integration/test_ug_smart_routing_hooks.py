@@ -67,7 +67,7 @@ def _fixture_routing_models(agent: str) -> list[str]:
 CLAUDE_MODELS = _fixture_routing_models("claude")
 CODEX_MODELS = _fixture_routing_models("codex")
 # Expected native Codex slugs, independently of the application's model mapper.
-CODEX_MODEL_SLUGS = {"gpt-6-sol", "gpt-6-1-sol", "gpt-6-luna"}
+CODEX_MODEL_SLUGS = {"gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"}
 SKILL_ROOTS = {"claude": ".claude/skills", "codex": ".codex/skills"}
 
 
@@ -229,8 +229,8 @@ def _toggle_with_skill(
             "ENABLE_SMART_ROUTING_V2": "0",
             "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
             "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
+            "ENABLE_SMART_ROUTING_SAVINGS": "0",
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
-            "ENABLE_CODEX_ORCHESTRATOR_RUNTIME": "0",
             "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0",
         }
     )

@@ -8296,6 +8296,7 @@ class TestModelMetadata:
                 {
                     "models": [
                         {
+                            "model_name": "claude-opus-5-5",
                             "canonical_model": "claude-opus-5-5",
                             "base_pricing": {
                                 "input_per_million_tokens": 4.0,
@@ -8312,6 +8313,7 @@ class TestModelMetadata:
                 {
                     "models": [
                         {
+                            "model_name": "gpt-5-4",
                             "canonical_model": "gpt-5-4",
                             "base_pricing": {
                                 "input_per_million_tokens": 2.5,

@@ -103,7 +103,8 @@ failed TOML updates, failed rollback/revert, and later catalog edits. These comp
 exercise live sudo or Codex startup.
 
 The macOS Jamf npm-provisioning path has component coverage in
-`../test_macos_provision.py`, using redirected paths and stubbed installers. A real Jamf policy
+`../test_macos_provision.py`, and the Linux script in `../test_linux_provision.py`, using
+redirected paths and stubbed installers. A real Jamf policy
 run, npm agent installation and standard-user launch remain manual validation steps; these
 component checks are not integration coverage.
 
@@ -586,8 +587,8 @@ both Claude and Codex. Two parameterized tests run all six
 context in inference input, and a completed explicitly requested native subagent, and a
 Claude-only one checking the status band and hint row at launch and across off/on toggles.
 This is not automatic orchestrator-delegation coverage. No workspace configuration is modified.
-The new `subagent_orch_v2` Codex runtime path is not in this live CUJ; its preset and registry
-checks are offline-only, and it has no live run.
+The `subagent_orch_v2` selector is covered offline only as an alias of the V1 flag set; it has
+no live run in this CUJ.
 CUJ4 matches both Codex 0.154.0's top-level tools and 0.162.1's Responses Lite
 `additional_tools` input items. Encrypted child messages match the routed task name
 to the recipient. Codex 0.165.0 plaintext child messages match the exact `NEW_TASK`
@@ -1016,7 +1017,10 @@ is on screen first (both open the Language Models editor, which it closes, as of
 including one already open on the first read after the last one closed), and picks a model by
 its label in the picker. `../test_integration_vscode_picker.py` covers that second editor
 offline. The picked model has to hold for a few seconds, since ug's extension switches the chat
-to its default model once Copilot Chat is on. The chat must be a Copilot session (Copilot Chat's
+to its default model once Copilot Chat is on. The reconfigure journey's reopened window also picks its model
+from the picker's rows (`from_picker`): the Copilot session drops the extension's own model id on
+send and asks for a GitHub sign-in until the extension swaps in the session's copy, which the
+session lists some seconds later and the picker lists only once it has it. The chat must be a Copilot session (Copilot Chat's
 agent host, which the pinned VS Code opens by default, also signed out). That session shows
 nothing when it can run on the added models, only a sign-in notice when it can't, so the pick
 also waits a few seconds with no such notice, and holds again from when the session starts, which
@@ -1568,10 +1572,9 @@ selected model and rationale and matches the decision log. The native mod applie
 that model at spawn without rewriting the reviewed tool input. Native task-header
 rendering is outside that CLI-contract check.
 
-The unit/component `../test_smart_routing_config.py` includes a Cartesian oracle over
-both agents, the three legacy routing flags (`None`, `0`, `1`), all supported presets,
-and an absent selector. Separate no-op cases cover absent, blank, whitespace and
-unknown selectors. The oracle independently hardcodes preset values and asserts exact
+The unit/component `../test_smart_routing_config.py` checks unset, disabled, enabled, and
+conflicting routing, orchestration, runtime, display, and savings flags against the supported presets for both agents. It independently
+hardcodes preset values and asserts exact
 `resolve_environment` and `apply_config` settings, true-unset omission, unrelated-key and
 input preservation, valid-selector consumption, and environment restoration.
 Absent/unknown selectors are no-ops; CLI checks cover auth, revert, and launch dispatch.
@@ -2092,7 +2095,9 @@ except ordinary Codex Windows: its own job balances all cases across three runne
 once. That requires managed-workspace GPT-6 Sol/Luna ITPM of at least 1M: the replayed
 3-shard Luna peak is 492,113 tokens per 60 s. Each shard has about 185 s of recorded tests,
 so one wave replaces the two; the replay estimated the lane's case time going from 368.75 s
-to 185.34 s. The Full Claude legs remain fully parallel (Windows four shards, Linux two).
+to 185.34 s. The Full Claude legs remain fully parallel (Windows six shards, Linux two).
+Windows weights use each of the 36 cases' maximum duration across runs 46576959447,
+46581021523 and 46581303711; six shards keep recorded work at 168–174 s before setup.
 The native-usage replay and its partial-coverage caveat
 are documented in the [test guide](../README.md).
 Ordinary Full Codex Linux also runs two time-balanced shards using run 46561132535's
@@ -2728,3 +2733,14 @@ refresh without workspace configuration, including the feature-disabled response
 assert discovered Claude models, removal of obsolete managed connectors/tracing/hooks,
 retained connectors for unrestricted managed configs, and preserved policy on fetch errors
 or explicit Claude exclusion. This additional coverage is not a native Windows UI run.
+
+## Smart Routing savings
+
+See the [component and native coverage](../README.md#smart-routing-savings).
+
+## CUJ2 request matching
+
+CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable task
+request before following a successful retry. Session-title traffic repeating the
+marker cannot satisfy model/provider checks. The shared matcher has component
+coverage in `test_cuj_evidence.py`; a live CUJ run is still required.

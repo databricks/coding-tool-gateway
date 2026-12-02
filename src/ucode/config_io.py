@@ -13,7 +13,6 @@ import tomlkit.exceptions
 import yaml
 
 from ucode.os_compatibility.file_io_cross_os import replace_file
-from ucode.ui import console
 
 
 class ToolSpec(TypedDict):
@@ -45,7 +44,7 @@ def ensure_parent_dir(path: Path) -> None:
         raise RuntimeError(f"Failed to create directory for {path}") from exc
 
 
-def atomic_write_json(path: Path, payload: object) -> None:
+def atomic_write_json(path: Path, payload: object, *, create_parent: bool = True) -> None:
     """Write ``payload`` as indented JSON to ``path`` with a closed temp file + atomic rename.
 
     The temp file is created in the destination directory and renamed into place, so a crash, a
@@ -53,7 +52,8 @@ def atomic_write_json(path: Path, payload: object) -> None:
     ``write_json_file`` it does not honor dry-run, so callers that should be skipped under dry-run
     must guard the call themselves.
     """
-    ensure_parent_dir(path)
+    if create_parent:
+        ensure_parent_dir(path)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -96,6 +96,8 @@ def restore_file(config_path: Path, backup_path: Path, managed: bool) -> bool:
 
 def write_text_file(path: Path, content: str, *, encoding: str = "utf-8") -> None:
     if _dry_run:
+        from ucode.ui import console
+
         console.print(f"\n[bold]\\[dry run] {path}[/bold]\n{content}")
         return
     ensure_parent_dir(path)
@@ -108,6 +110,8 @@ def write_text_file(path: Path, content: str, *, encoding: str = "utf-8") -> Non
 def write_json_file(path: Path, payload: dict) -> None:
     content = json.dumps(payload, indent=2) + "\n"
     if _dry_run:
+        from ucode.ui import console
+
         console.print(f"\n[bold]\\[dry run] {path}[/bold]\n{content}")
         return
     ensure_parent_dir(path)
@@ -219,6 +223,8 @@ def read_toml_safe(path: Path) -> tomlkit.TOMLDocument:
 def write_toml_file(path: Path, doc: tomlkit.TOMLDocument) -> None:
     content = tomlkit.dumps(doc)
     if _dry_run:
+        from ucode.ui import console
+
         console.print(f"\n[bold]\\[dry run] {path}[/bold]\n{content}")
         return
     ensure_parent_dir(path)
@@ -243,6 +249,8 @@ def read_yaml_safe(path: Path) -> dict:
 def write_yaml_file(path: Path, payload: dict) -> None:
     content = yaml.safe_dump(payload, sort_keys=False)
     if _dry_run:
+        from ucode.ui import console
+
         console.print(f"\n[bold]\\[dry run] {path}[/bold]\n{content}")
         return
     ensure_parent_dir(path)

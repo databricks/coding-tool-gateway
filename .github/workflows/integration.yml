@@ -1207,20 +1207,28 @@ jobs:
             shard_index: 2
           - os: windows-latest
             agent: claude
-            shard: "1/4"
+            shard: "1/6"
             shard_index: 1
           - os: windows-latest
             agent: claude
-            shard: "2/4"
+            shard: "2/6"
             shard_index: 2
           - os: windows-latest
             agent: claude
-            shard: "3/4"
+            shard: "3/6"
             shard_index: 3
           - os: windows-latest
             agent: claude
-            shard: "4/4"
+            shard: "4/6"
             shard_index: 4
+          - os: windows-latest
+            agent: claude
+            shard: "5/6"
+            shard_index: 5
+          - os: windows-latest
+            agent: claude
+            shard: "6/6"
+            shard_index: 6
           - os: ubuntu-22.04
             agent: codex
             smart_routing: true
