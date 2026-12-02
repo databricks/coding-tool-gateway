@@ -1070,7 +1070,8 @@ def _read_policy_for_other_agent(state: dict) -> ManagedConfigResult:
             f"`ug configure --workspace {state['workspace']}` from a terminal where you can use sudo "
             "to switch the machine, or ask your IT team or an administrator."
         )
-    # --user must see a managed config for every agent, so it reads fresh; global keeps the cache.
+    # --user applies the latest policy. --global applies the installed cache after a live
+    # compatibility check, so agent settings stay aligned with the machine policy.
     return refresh_managed_config(
         state,
         force_refresh=config_scope() == "user",
