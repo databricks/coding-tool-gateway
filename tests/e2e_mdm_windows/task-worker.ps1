@@ -38,6 +38,18 @@ public static class MdmProcessJob {
         // Keep the handle open for the worker lifetime. Windows closes it when the task exits.
     }
 }
+public static class MdmOutputCapture {
+    // Line-by-line capture: an incomplete ReadToEnd cannot be harvested, so this keeps whatever
+    // the child printed before a timeout or an orphaned descendant holding the redirected handles.
+    public static System.Threading.Tasks.Task Capture(
+        System.IO.StreamReader reader,
+        System.Collections.Concurrent.ConcurrentQueue<string> lines) {
+        return System.Threading.Tasks.Task.Run(delegate {
+            string line;
+            while ((line = reader.ReadLine()) != null) lines.Enqueue(line);
+        });
+    }
+}
 '@
 
 $pipe = New-Object IO.Pipes.NamedPipeClientStream('.', $PipeName, [IO.Pipes.PipeDirection]::InOut)
@@ -86,8 +98,10 @@ try {
   $process.StartInfo = $start
   if (-not $process.Start()) { throw 'Child process did not start.' }
   $process.StandardInput.Close()
-  $stdout = $process.StandardOutput.ReadToEndAsync()
-  $stderr = $process.StandardError.ReadToEndAsync()
+  $stdoutLines = New-Object System.Collections.Concurrent.ConcurrentQueue[string]
+  $stderrLines = New-Object System.Collections.Concurrent.ConcurrentQueue[string]
+  $stdoutTask = [MdmOutputCapture]::Capture($process.StandardOutput, $stdoutLines)
+  $stderrTask = [MdmOutputCapture]::Capture($process.StandardError, $stderrLines)
   if ($request.readyFile) {
     $startupDeadline = [DateTime]::UtcNow.AddSeconds($request.startupTimeout)
     while (-not (Test-Path -LiteralPath $request.readyFile -PathType Leaf)) {
@@ -97,18 +111,38 @@ try {
     }
   }
   $deadline = [DateTime]::UtcNow.AddSeconds($request.timeout)
-  while (-not ($process.HasExited -and $stdout.IsCompleted -and $stderr.IsCompleted)) {
-    if ([DateTime]::UtcNow -ge $deadline) { throw 'Child process timed out; terminating task job.' }
+  $streamGrace = $null
+  while (-not ($process.HasExited -and $stdoutTask.IsCompleted -and $stderrTask.IsCompleted)) {
+    $now = [DateTime]::UtcNow
+    if ($now -ge $deadline) { throw 'Child process timed out; terminating task job.' }
+    if ($process.HasExited) {
+      # A descendant that inherited the redirected handles can keep the streams open after the
+      # child exits; do not spend the whole task budget waiting for it.
+      if (-not $streamGrace) { $streamGrace = $now.AddSeconds(30) }
+      elseif ($now -ge $streamGrace) { break }
+    }
     Start-Sleep -Milliseconds 100
+  }
+  $stdoutText = ($stdoutLines.ToArray() -join "`n")
+  $stderrText = ($stderrLines.ToArray() -join "`n")
+  if (-not ($stdoutTask.IsCompleted -and $stderrTask.IsCompleted)) {
+    $stderrText = "$stderrText`n[mdm-e2e] output incomplete: a descendant still held the streams."
   }
   $writer.WriteLine((@{
     code = $process.ExitCode
-    stdout = Protect-Output $stdout.Result
-    stderr = Protect-Output $stderr.Result
+    stdout = Protect-Output $stdoutText
+    stderr = Protect-Output $stderrText
   } | ConvertTo-Json -Compress))
 } catch {
   if ($writer) {
-    $writer.WriteLine((@{ code = -1; stdout = ''; stderr = Protect-Output $_.Exception.Message } | ConvertTo-Json -Compress))
+    $partialOut = ''
+    if ($stdoutLines -and $stdoutLines.Count) { $partialOut = ($stdoutLines.ToArray() -join "`n") }
+    $partialErr = Protect-Output $_.Exception.Message
+    if ($stderrLines -and $stderrLines.Count) {
+      $extraErr = Protect-Output ($stderrLines.ToArray() -join "`n")
+      $partialErr = "$partialErr`n$extraErr"
+    }
+    $writer.WriteLine((@{ code = -1; stdout = Protect-Output $partialOut; stderr = $partialErr } | ConvertTo-Json -Compress))
   }
   exit 1
 } finally {

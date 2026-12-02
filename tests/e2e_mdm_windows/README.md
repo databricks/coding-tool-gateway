@@ -83,7 +83,10 @@ the controller verifies that the pipe client is the user worker it started.
 The worker clears the inherited process environment, supplies the selected OS/network settings,
 closes stdin, captures stdout/stderr separately and bounds execution. The timeout self-test first
 allows up to 60 seconds for its grandchild PID receipt, then starts the unchanged five-second
-execution deadline. Missing readiness fails separately. The worker assigns itself to a
+execution deadline. Missing readiness fails separately. Capture is line-based, so a timed-out or
+stream-blocked task returns the lines printed so far instead of discarding them; a child that has
+exited while a descendant still holds the redirected streams ends after a short grace rather than
+spending the whole task budget. The worker assigns itself to a
 kill-on-close Windows Job Object before spawning children. Ending or timing out a task kills its
 remaining descendants, including processes whose immediate parent has exited. Output is scrubbed
 for known credentials and JWT-shaped tokens; raw output, environments, user homes and secret-bearing
