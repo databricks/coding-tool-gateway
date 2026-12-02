@@ -3,4 +3,4 @@
 - kind: test bug
 - PR: this PR
 
-Floating-point rounding pushed the measured three-second budget just above the limit on Windows; the test now uses a fixed clock for the deadline calculation.
+Floating-point rounding pushed the measured three-second budget just above the limit on Windows; the test now allows a one-nanosecond rounding tolerance.
