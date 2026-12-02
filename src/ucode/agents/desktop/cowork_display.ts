@@ -14,6 +14,7 @@ const headerLabel = (original: string, decision: Decision): string => {
 };
 
 type RoutingState = {
+  enabled?: boolean;
   decisions: Map<string, Decision>; attempted: Set<string>;
   guards: Map<string, string>; origins: Map<string, {route_origin: string; display_guard: string}>;
 };
@@ -27,6 +28,7 @@ async function controls($: any, state: RoutingState, applied: Set<string>, actio
   const result = await hook($, {hook_event_name: 'NativeControl', action});
   const response = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
   if (typeof response?.enabled !== 'boolean') throw new Error('Controls unavailable');
+  state.enabled = response.enabled;
   if (typeof response.controls_path === 'string') {
     await $.env.set('UCODE_SESSION_ENV_FILE', response.controls_path);
     await $.env.set('ENABLE_SMART_ROUTING_SUBAGENT_ONLY', response.enabled ? '1' : '0');
@@ -46,6 +48,7 @@ async function route($: any, state: RoutingState, tool: string, id: string, inpu
       hook_event_name: 'NativeRoute', agent_id: agentId, tool_name: tool,
       tool_use_id: id, tool_input: input, display: {phase: 'selected', ...state.origins.get(id)},
     });
+    if (state.enabled === false) return;
     const decision = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
     if (typeof decision?.model !== 'string' || !decision.model || typeof decision.rationale !== 'string') return;
     const record: Decision = {...decision, title: clean(typeof input.prompt === 'string' ? input.prompt : 'Subagent task', 80)};

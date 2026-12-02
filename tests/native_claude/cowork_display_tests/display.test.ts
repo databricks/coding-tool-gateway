@@ -125,3 +125,35 @@ for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 
     if (mode === 'denied') expect(spawns).toEqual([]);
   });
 }
+
+test('off discards a selection still returning from the router process', async ($, on) => {
+  let started!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  const selected = new Promise<void>(resolve => { release = resolve; });
+  const launched: any[] = [];
+  on('session.id', () => ({value: 'session-one'}));
+  on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"]}'}));
+  on('env.set', () => ({value: undefined}));
+  on('process.run', async ($, e) => {
+    const payload = JSON.parse(e.init.stdin);
+    if (payload.hook_event_name === 'NativeRoute') {
+      started();
+      await selected;
+      return {value: {exitCode: 0, stderr: '', stdout: '{"model":"system.ai.claude-haiku-5-5","rationale":"Simple task"}'}};
+    }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":false,"text":"Smart Router is off"}'}};
+  });
+  const host = $;
+  on('tool.call', async ($, e) => {
+    await host.agent.spawn(spawn(e.tool_use_id));
+    return {result: 'Started'};
+  });
+  on('agent.spawn', ($, e) => {launched.push(e); return {agentId: 'child', model: e.model ?? e.parentModel};});
+  const call = $.tool.call({tool: 'Agent', tool_use_id: 'one', ...input});
+  await waiting;
+  await $.command.run({command: 'smart-router', args: 'off'});
+  release();
+  await call;
+  expect(launched).toEqual([spawn('one')]);
+});
