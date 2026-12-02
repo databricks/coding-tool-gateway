@@ -11,6 +11,8 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -22,7 +24,12 @@ from tests.conftest import metric_observations
 from ucode import databricks, metrics
 from ucode.constants import AGENT_CODEX, ROUTER_HARNESS_CLAUDE_CODE
 from ucode.smart_routing import route_validation as validation
-from ucode.smart_routing.session_env import session_routing_enabled, validation_result_path
+from ucode.smart_routing import session_env
+from ucode.smart_routing.session_env import (
+    read_validation_result,
+    session_routing_enabled,
+    validation_result_path,
+)
 from ucode.workspace import activate
 
 UNREACHABLE = "unreachable"
@@ -102,17 +109,21 @@ def real_transport(monkeypatch):
 
 def _wait_for_result(path):
     deadline = time.monotonic() + 3
+    last_error = None
     while time.monotonic() < deadline:
-        if path.exists():
+        try:
             return json.loads(path.read_text())
+        except (FileNotFoundError, PermissionError) as error:
+            # Windows can briefly deny a reader while the worker atomically replaces the file.
+            last_error = error
         time.sleep(0.01)
-    pytest.fail("validation worker did not publish a result")
+    pytest.fail(f"validation worker result could not be read: {last_error}")
 
 
 def _run_check(workspace, tmp_path, available_harness=ROUTER_HARNESS_CLAUDE_CODE):
     controls = tmp_path / "env.json"
     controls.write_text("{}")
-    validation.start(
+    verdict = validation.start(
         workspace,
         "test-token",
         [("custom.model", "claude")],
@@ -120,7 +131,55 @@ def _run_check(workspace, tmp_path, available_harness=ROUTER_HARNESS_CLAUDE_CODE
         session_controls=controls,
         available_harness=available_harness,
     )
+    verdict.result(timeout=10)
     return controls, _wait_for_result(validation_result_path(controls))
+
+
+@pytest.mark.parametrize("document", ["controls", "result"])
+def test_publication_replaces_a_snapshot_held_open_by_a_reader(document, tmp_path, monkeypatch):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    result_path = validation_result_path(controls)
+    result_path.write_text('{"pending": true}')
+    # Keep publication and readers real; the HTTP verdict is irrelevant to file sharing.
+    monkeypatch.setattr(
+        validation, "_http_post_json", lambda *_args, **_kw: ({"is_supported": False}, None)
+    )
+    path = controls if document == "controls" else result_path
+    opened = threading.Event()
+    release = threading.Event()
+    open_snapshot = session_env.open_text_read_shared
+
+    @contextmanager
+    def hold_snapshot(requested):
+        with open_snapshot(requested) as handle:
+            # Keep the OS handle alive across publication without changing other JSON readers.
+            if requested == path:
+                opened.set()
+                release.wait()
+            yield handle
+
+    monkeypatch.setattr(session_env, "open_text_read_shared", hold_snapshot)
+    read = session_env.session_routing_enabled if document == "controls" else read_validation_result
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        snapshot = reader.submit(read, controls)
+        try:
+            assert opened.wait(3), "reader did not open its snapshot"
+            verdict = validation.start(
+                "https://example.com",
+                "test-token",
+                [("m", "claude")],
+                router_name="stable",
+                session_controls=controls,
+            )
+            verdict.result(timeout=10)
+        finally:
+            release.set()
+        assert snapshot.result() == (True if document == "controls" else {"pending": True})
+    result = read_validation_result(controls)
+    assert result is not None and result["routing_disabled"] is True
+    assert "validation_ms" in result
+    assert session_routing_enabled(controls) is False
 
 
 def _failed(reason):
@@ -235,7 +294,7 @@ def test_failed_check_turns_routing_off_except_for_a_flag_off_404(
 def test_request_uses_existing_http_auth_and_workspace_selection(tmp_path, router):
     activate(router.url, "111")
     controls = tmp_path / "env.json"
-    validation.start(
+    verdict = validation.start(
         f"{router.url}?w=111",
         "test-token",
         [("original.model", "claude")],
@@ -243,6 +302,7 @@ def test_request_uses_existing_http_auth_and_workspace_selection(tmp_path, route
         session_controls=controls,
         provider="main.default.mps",
     )
+    verdict.result(timeout=10)
     assert _wait_for_result(validation_result_path(controls)) == {"routing_disabled": False}
     [(path, headers)] = router.requests
     assert path == "/ai-gateway/routing/v1/routes:validate"
@@ -568,7 +628,7 @@ class _SynchronousThread:
 def test_failed_write_is_isolated_and_keeps_the_result_honest(
     failing, tmp_path, monkeypatch, router
 ):
-    # start() returns no handle; an inline worker lets the test assert the publish without sleeping.
+    # An inline worker lets the test assert the publish without waiting on the verdict.
     monkeypatch.setattr(validation, "threading", SimpleNamespace(Thread=_SynchronousThread))
     router.body = b'{"is_supported": false}'
     controls = tmp_path / "env.json"
@@ -708,3 +768,78 @@ def test_validate_disables_routing_with_the_unsupported_details(monkeypatch):
 )
 def test_enabled_skips_omnigent(source, expected):
     assert validation.is_route_validation_enabled(source) is expected
+
+
+@pytest.mark.parametrize("recovers", [False, True], ids=["persistent-denial", "transient-denial"])
+def test_result_reader_retries_denial_only_within_its_deadline(monkeypatch, recovers):
+    clock = [0.0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(
+        sys.modules[__name__], "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
+    )
+    # Windows file replacement can deny a read; preserve the real helper's three-second budget.
+    reader = Mock()
+    reader.read_text.side_effect = (
+        [PermissionError("file in use"), '{"routing_disabled":false}']
+        if recovers
+        else PermissionError("file in use")
+    )
+    if recovers:
+        assert _wait_for_result(reader) == {"routing_disabled": False}
+        assert reader.read_text.call_count == 2
+    else:
+        with pytest.raises(pytest.fail.Exception, match="file in use"):
+            _wait_for_result(reader)
+        assert 3 <= clock[0] < 3.02
+
+
+def test_late_validation_does_not_recreate_an_exited_launch(tmp_path, monkeypatch):
+    launch = tmp_path / "launch"
+    launch.mkdir()
+    controls = launch / "env.json"
+    controls.write_text("{}")
+
+    def late_response(*_args, **_kwargs):
+        controls.unlink()
+        launch.rmdir()
+        return {"is_supported": False}, None
+
+    # Complete the HTTP response after launch cleanup; run the publisher inline to observe it.
+    monkeypatch.setattr(validation, "threading", SimpleNamespace(Thread=_SynchronousThread))
+    monkeypatch.setattr(validation, "_http_post_json", late_response)
+    validation.start(
+        "https://workspace.example",
+        "test-token",
+        [("m", "claude")],
+        router_name="stable",
+        session_controls=controls,
+    )
+    assert not launch.exists()
+
+
+def test_closed_launch_rejects_late_validation_without_changing_existing_files(
+    tmp_path, monkeypatch
+):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    writer = validation.SessionFileWrites()
+
+    def late_response(*_args, **_kwargs):
+        writer.close()
+        return {"is_supported": False}, None
+
+    monkeypatch.setattr(validation, "threading", SimpleNamespace(Thread=_SynchronousThread))
+    monkeypatch.setattr(validation, "_http_post_json", late_response)
+    validation.start(
+        "https://workspace.example",
+        "test-token",
+        [("m", "claude")],
+        router_name="stable",
+        session_controls=controls,
+        file_writes=writer,
+    )
+    assert controls.read_text() == "{}"
+    assert not validation_result_path(controls).exists()

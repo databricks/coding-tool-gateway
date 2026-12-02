@@ -3,7 +3,12 @@ import re
 
 
 def redact(text):
-    for key in ("DATABRICKS_BEARER", "CLAUDE_CODE_OAUTH_TOKEN", "UG_COWORK_PAT"):
+    for key in (
+        "DATABRICKS_BEARER",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "DATABRICKS_CLIENT_SECRET",
+        "UG_COWORK_PAT",
+    ):
         secret = os.environ.get(key)
         if secret:
             text = text.replace(secret, "[REDACTED]")

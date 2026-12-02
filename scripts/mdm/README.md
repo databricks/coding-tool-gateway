@@ -15,6 +15,7 @@ MCP servers and skills as well. Use a dedicated OAuth secret with the `ai-gatewa
 | Platform | Provisioning script | Deployment instructions |
 | --- | --- | --- |
 | macOS | [macos-provision.sh](macos-provision.sh) | [Jamf Pro setup](macos-setup.md) |
+| Linux | [linux-provision.sh](linux-provision.sh) | [Linux](#linux) below |
 | Windows | [windows-provision.ps1](windows-provision.ps1) | [Intune Win32 setup](windows-setup.md) |
 
 For Windows, follow the numbered Intune guide in order: prepare the package, create a one-device
@@ -30,6 +31,10 @@ before checking Intune delivery.
 | Service principal client ID | Policy parameter 5 | `-ClientId` |
 | Service principal secret | Policy parameter 6 | `-ClientSecret` or process environment |
 | Installation context | root | SYSTEM, 64-bit Windows PowerShell |
+
+On macOS, the script authenticates `ug configure` with a short-lived token for a service principal
+whose client id and secret come in as policy parameters; neither the credentials nor the token are
+written to disk. See [macos-setup.md](macos-setup.md) for the full setup.
 
 Intune install arguments can expose the secret through management or process logs; they are not
 secure secret injection. Review the [Windows credential requirements](windows-setup.md#before-you-start)
@@ -85,3 +90,25 @@ and profile blocks, while leaving shared Git and execution policy unchanged.
 
 For which settings a managed configure run owns, see the
 [admin-managed agent settings reference](../../docs/admin-managed-settings-reference.md).
+
+## Linux
+
+`linux-provision.sh` does the same as the macOS script for an MDM or configuration management tool
+that runs it as root. It takes the same arguments (`$4` workspace URL, `$5` client id, `$6` client
+secret; `$1`-`$3` are ignored), installs `ug` and the Databricks CLI under `/usr/local`, and
+installs Node.js 22 (checksum-pinned, under `/usr/local/unity-gateway/node`) if `node` or `npm` is
+missing. `ug configure --global --mdm` then installs any missing Claude Code or Codex with
+`npm install -g` into `/usr/local`, and writes the machine-wide files under `/etc/unitygateway/`,
+`/etc/claude-code/` and `/etc/codex/`. Agents already on the `PATH` are reused, not migrated to
+npm; remove an earlier native install before rerunning if npm should own it. It adds the same
+`claude` and `codex` aliases to whichever of `/etc/bash.bashrc`, `/etc/bashrc`, `/etc/zsh/zshrc`
+and `/etc/zshrc` exist. It installs any missing `curl`, `git`,
+`python3`, `tar` or `unzip` with `apt-get` or `dnf`. For example:
+
+```bash
+sudo bash linux-provision.sh _ _ _ https://myws.cloud.databricks.com "$CLIENT_ID" "$CLIENT_SECRET"
+```
+
+The client secret is visible to other local users in the process list while the script runs, as
+with any tool that passes it as an argument. The service principal setup in
+[macos-setup.md](macos-setup.md) applies unchanged.
