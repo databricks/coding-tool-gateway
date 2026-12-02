@@ -97,12 +97,6 @@ def test_worker_receives_credentials_through_a_restricted_pipe_not_task_argument
     assert "EnvironmentVariables.Clear()" in worker
     assert "RedirectStandardInput = $true" in worker
     assert "StandardInput.Close()" in worker
-    # Line capture, not ReadToEndAsync: an incomplete read cannot be harvested, so a timeout or an
-    # orphaned descendant holding the redirected handles would discard every captured line.
-    assert "ReadToEndAsync()" not in worker
-    assert "[MdmOutputCapture]::Capture($process.StandardOutput, $stdoutLines)" in worker
-    assert "[MdmOutputCapture]::Capture($process.StandardError, $stderrLines)" in worker
-    assert "ConcurrentQueue[string]" in worker
     assert "[MdmProcessJob]::Attach()" in worker
     assert "limits.Basic.Flags = 0x2000" in worker
 

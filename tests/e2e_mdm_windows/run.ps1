@@ -64,6 +64,7 @@ try {
   Assert-Mdm ($identity.code -eq 0) 'standard-user task starts without UAC or a password prompt'
   $userHome = $identity.home
   $timeoutCommand = @'
+Write-Output 'stdout before the timed-out worker exits'
 $child = Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -PassThru -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 120'
 Set-Content -LiteralPath (Join-Path $env:USERPROFILE 'mdm-timeout-child.txt') -Value $child.Id
 Start-Sleep -Seconds 120
@@ -71,6 +72,7 @@ Start-Sleep -Seconds 120
   $receipt = Join-Path $userHome 'mdm-timeout-child.txt'
   $timed = Invoke-MdmTask $machine 'USER' $timeoutCommand -Timeout 5 -ReadyFile $receipt
   Assert-Mdm ($timed.code -eq -1 -and $timed.stderr -match 'timed out') 'worker timeouts fail rather than passing'
+  Assert-Mdm ($timed.stdout -match 'stdout before the timed-out worker exits') 'a timed-out task still returns the output it captured'
   $descendant = Get-Process -Id ([int](Get-Content -LiteralPath $receipt)) -ErrorAction SilentlyContinue
   if ($descendant) { $null = $descendant.WaitForExit(5000) }
   Assert-Mdm (-not $descendant -or $descendant.HasExited) 'timed-out worker leaves no running descendant'
