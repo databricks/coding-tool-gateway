@@ -861,9 +861,7 @@ def test_smart_router_skill_turns_codex_subagent_routing_off(
     model selection stays disabled; the metadata interposer remains active.
     """
     session = live_session
-    _select_smart_router_version(
-        session, "codex", workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
-    )
+    _select_smart_router_version(session, "codex", workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION)
     session.run(
         "configure",
         "--workspace",
@@ -910,9 +908,7 @@ def test_smart_router_skill_turns_codex_subagent_routing_back_on(
     remains active.
     """
     session = live_session
-    _select_smart_router_version(
-        session, "codex", workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
-    )
+    _select_smart_router_version(session, "codex", workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION)
     recorder = TuiRequestRecorder(workspace)
     try:
         with recorder:
