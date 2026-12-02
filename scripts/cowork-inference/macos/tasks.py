@@ -464,7 +464,6 @@ def run_session_toggles(desktop, task, report):
         desktop.EVIDENCE = phase_dir
         try:
             run_session_command(desktop, transcript, action, [f"Smart Router is {action}"])
->>>>>>> 82dac0ea (AIGTWY-5431 Verify Cowork logs through native Desktop commands)
             checkpoint = session_evidence["read_records"](transcript)[-1]["uuid"]
             expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
             Path(task["expectedFile"]).write_text(expected)
