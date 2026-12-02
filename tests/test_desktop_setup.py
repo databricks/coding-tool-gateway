@@ -143,7 +143,7 @@ def test_encoded_catalog_ids_are_not_used_as_display_labels(desktop, monkeypatch
     )
 
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": desktop_alias(entity), "labelOverride": "GPT 5"}
+        {"name": desktop_alias(entity), "labelOverride": "GPT 5", "prefer1m": True}
     ]
 
 
@@ -154,6 +154,8 @@ def test_desktop_keeps_claude_metadata_names_and_gpt_context_hints(desktop, monk
         "system.ai.gpt-5",
         "system.ai.gpt-oss-120b",
         "system.ai.claude-haiku-4-5",
+        "system.ai.gpt-5[200k]",
+        "main.models.custom[1m]",
     ]
     monkeypatch.setattr(
         desktop_setup,
@@ -174,8 +176,12 @@ def test_desktop_keeps_claude_metadata_names_and_gpt_context_hints(desktop, monk
         "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
         "anthropic-aigw-115121115116101109.097105.103112116045111115115045049050048098",
         "system.ai.claude-haiku-4-5",
+        "anthropic-aigw-115121115116101109.097105.103112116045053[200k]",
+        numeric_alias("main.models.custom[1m]"),
     ]
     assert inventory[1]["labelOverride"] == "GPT configured label"
+    assert inventory[1]["prefer1m"] is True
+    assert all("prefer1m" not in model for model in [inventory[0], *inventory[2:]])
 
 
 def test_configure_uses_claude_catalog_and_absolute_helper(desktop, tmp_path, capsys):
@@ -190,8 +196,16 @@ def test_configure_uses_claude_catalog_and_absolute_helper(desktop, tmp_path, ca
     assert profile["inferenceModels"] == [
         {"name": desktop_alias("system.ai.claude-haiku-4-5"), "labelOverride": "Claude Haiku 4.5"},
         {"name": desktop_alias("system.ai.oss-model"), "labelOverride": "Oss Model"},
-        {"name": desktop_alias("system.ai.gpt-5-6-luna"), "labelOverride": "GPT 5.6 Luna"},
-        {"name": desktop_alias("system.ai.gpt-5-6-sol"), "labelOverride": "GPT 5.6 Sol"},
+        {
+            "name": desktop_alias("system.ai.gpt-5-6-luna"),
+            "labelOverride": "GPT 5.6 Luna",
+            "prefer1m": True,
+        },
+        {
+            "name": desktop_alias("system.ai.gpt-5-6-sol"),
+            "labelOverride": "GPT 5.6 Sol",
+            "prefer1m": True,
+        },
     ]
     assert profile["inferenceGatewayBaseUrl"] == "https://workspace.example/ai-gateway/anthropic"
     assert profile["inferenceCredentialHelper"] == str(tmp_path / "venv with spaces" / "python")
@@ -757,7 +771,7 @@ def test_configure_refreshes_model_labels_from_discovery(desktop, monkeypatch):
 
     assert configured_profile(desktop)["inferenceModels"] == [
         {"name": desktop_alias(sonnet), "labelOverride": "Claude Sonnet 5"},
-        {"name": desktop_alias(gpt), "labelOverride": "GPT"},
+        {"name": desktop_alias(gpt), "labelOverride": "GPT", "prefer1m": True},
         {"name": desktop_alias(opus), "labelOverride": "Claude Opus 5"},
         {"name": desktop_alias(haiku), "labelOverride": "Claude Haiku 4.5"},
         {"name": desktop_alias(sonnet), "labelOverride": "Claude Sonnet 5"},
@@ -770,7 +784,7 @@ def test_configure_refreshes_model_labels_from_discovery(desktop, monkeypatch):
     desktop_setup.configure_claude_desktop(state)
     assert configured_profile(desktop)["inferenceModels"] == [
         {"name": desktop_alias(sonnet), "labelOverride": "Sonnet — Updated label"},
-        {"name": desktop_alias(gpt), "labelOverride": "GPT"},
+        {"name": desktop_alias(gpt), "labelOverride": "GPT", "prefer1m": True},
         {"name": desktop_alias(opus), "labelOverride": "Claude Opus 5"},
         {"name": desktop_alias(haiku), "labelOverride": "Claude Haiku 4.5"},
         {"name": desktop_alias(sonnet), "labelOverride": "Sonnet — Updated label"},
@@ -781,7 +795,7 @@ def test_configure_refreshes_model_labels_from_discovery(desktop, monkeypatch):
     desktop_setup.configure_claude_desktop(state)
     assert configured_profile(desktop)["inferenceModels"] == [
         {"name": desktop_alias(sonnet), "labelOverride": "Claude Sonnet 5"},
-        {"name": desktop_alias(gpt), "labelOverride": "GPT"},
+        {"name": desktop_alias(gpt), "labelOverride": "GPT", "prefer1m": True},
         {"name": desktop_alias(opus), "labelOverride": "Claude Opus 5"},
         {"name": desktop_alias(haiku), "labelOverride": "Claude Haiku 4.5"},
         {"name": desktop_alias(sonnet), "labelOverride": "Claude Sonnet 5"},
@@ -1240,8 +1254,16 @@ def test_reconfigure_recreates_deleted_profile_with_fixed_id(desktop, capsys):
     assert configured_profile(desktop)["inferenceModels"] == [
         {"name": desktop_alias("system.ai.claude-haiku-4-5"), "labelOverride": "Claude Haiku 4.5"},
         {"name": desktop_alias("system.ai.oss-model"), "labelOverride": "Oss Model"},
-        {"name": desktop_alias("system.ai.gpt-5-6-luna"), "labelOverride": "GPT 5.6 Luna"},
-        {"name": desktop_alias("system.ai.gpt-5-6-sol"), "labelOverride": "GPT 5.6 Sol"},
+        {
+            "name": desktop_alias("system.ai.gpt-5-6-luna"),
+            "labelOverride": "GPT 5.6 Luna",
+            "prefer1m": True,
+        },
+        {
+            "name": desktop_alias("system.ai.gpt-5-6-sol"),
+            "labelOverride": "GPT 5.6 Sol",
+            "prefer1m": True,
+        },
     ]
     assert {path.name for path in desktop.glob("*.json")} == {
         "_meta.json",
@@ -1329,8 +1351,16 @@ def test_windows_configure_claude_desktop(desktop, installation, monkeypatch, ca
                 "labelOverride": "Claude Haiku 4.5",
             },
             {"name": desktop_alias("system.ai.oss-model"), "labelOverride": "Oss Model"},
-            {"name": desktop_alias("system.ai.gpt-5-6-luna"), "labelOverride": "GPT 5.6 Luna"},
-            {"name": desktop_alias("system.ai.gpt-5-6-sol"), "labelOverride": "GPT 5.6 Sol"},
+            {
+                "name": desktop_alias("system.ai.gpt-5-6-luna"),
+                "labelOverride": "GPT 5.6 Luna",
+                "prefer1m": True,
+            },
+            {
+                "name": desktop_alias("system.ai.gpt-5-6-sol"),
+                "labelOverride": "GPT 5.6 Sol",
+                "prefer1m": True,
+            },
         ]
         return
     output = " ".join(capsys.readouterr().out.split())

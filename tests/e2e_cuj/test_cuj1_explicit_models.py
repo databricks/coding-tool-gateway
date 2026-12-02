@@ -430,6 +430,7 @@ class TestCujManagedConfiguration(BaseCujTest):
                     "labelOverride": desktop_labels[
                         claude_desktop_model_id(option["model"].removesuffix("[1m]"))
                     ],
+                    **({"prefer1m": True} if option["model"].endswith("[1m]") else {}),
                 }
                 for option in CLAUDE_PICKER_OPTIONS
             ],

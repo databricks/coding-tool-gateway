@@ -315,17 +315,26 @@ def test_windows_setup_without_managed_config_discovers_models(
     )
     monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(setup, "machine_wide_only", lambda: True)
+    monkeypatch.setattr(
+        setup,
+        "list_anthropic_model_catalog",
+        lambda *a, **kw: AnthropicModelCatalog(
+            model_ids=["system.ai.claude-haiku-4-5", "system.ai.gpt-5"],
+            model_id_to_display_name={},
+        ),
+    )
 
     setup.configure_claude_desktop({"workspace": "https://workspace.example", "profile": "admin"})
 
     policy = machine.registry.values
     assert policy["inferenceProvider"] == ("gateway", 1)
     assert json.loads(policy["inferenceModels"][0]) == [
+        {"name": "system.ai.claude-haiku-4-5", "labelOverride": "Claude Haiku 4.5", "behavesAs": "claude-haiku-4-5"},
         {
-            "name": "system.ai.claude-haiku-4-5",
-            "labelOverride": "Claude Haiku 4.5",
-            "behavesAs": "claude-haiku-4-5",
-        }
+            "name": "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
+            "labelOverride": "GPT 5",
+            "prefer1m": True,
+        },
     ]
     assert json.loads(policy["managedMcpServers"][0]) == []
     assert "otlpEndpoint" not in policy

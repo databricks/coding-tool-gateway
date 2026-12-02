@@ -13,10 +13,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
+from ucode.databricks import maybe_add_gpt_1m_suffix
 from ucode.os_compatibility.file_lock_cross_os import (
     acquire_exclusive_file_lock,
     release_file_lock,
 )
+from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 
 META_FILENAME = "_meta.json"
 PROFILE_NAME = "Unity Gateway"
@@ -73,7 +75,13 @@ def render_profile(
     behaves_as = model_id_to_behaves_as or {}
     models = []
     for model_id in model_ids:
-        model = {"name": model_id}
+        model: dict[str, str | bool] = {"name": model_id}
+        canonical_model = unwrap_anthropic_gateway_model(model_id)
+        if (
+            canonical_model.endswith("[1m]")
+            and maybe_add_gpt_1m_suffix(canonical_model.removesuffix("[1m]")) == canonical_model
+        ):
+            model["prefer1m"] = True
         if label := display_names.get(model_id):
             model["labelOverride"] = label
         if behavior := behaves_as.get(model_id):

@@ -460,6 +460,9 @@ Static allowlists preserve their selected models, order and duplicates. Backend 
 Desktop reuses Claude Code's GPT context-hint rule before encoding: versioned GPT models
 gain `[1m]`, while GPT-OSS does not. The hint stays outside the numeric payload, for example
 `system.ai.gpt-5` becomes `anthropic-aigw-115121115116101109.097105.103112116045053[1m]`.
+Those GPT entries also set [`prefer1m: true`](https://claude.com/docs/third-party/claude-desktop/configuration#models)
+so Desktop shows only the 1M option instead of separate standard-context and 1M rows.
+The same preference is included in MDM policy.
 `system.ai.claude-sonnet-5[1m]` stays unchanged. Literal bracket suffixes in custom service
 names remain part of the encoded target rather than becoming context hints.
 

@@ -402,8 +402,10 @@ keeping dots between components. Provider targets can have a different number of
 This numeric payload pattern is reserved for aliases; no version or checksum field is added.
 Canonical and legacy catalog IDs produce the same numeric IDs.
 Reuse Claude Code's GPT `[1m]` helper before encoding, excluding GPT-OSS. Keep context hints
-outside the numeric payload so the harness can read them. Existing Claude hints stay unchanged;
-literal bracket suffixes in custom service names remain encoded as part of the target name.
+outside the numeric payload so the harness can read them. GPT entries carrying this hint also
+set `prefer1m: true` in profiles and MDM policy to show only the 1M option in Desktop.
+Existing Claude hints stay unchanged; literal bracket suffixes in custom service names
+remain encoded as part of the target name.
 Static allowlists preserve their model selection, order, and duplicates; configuration does
 not add catalog models to an allowlist. Deploy the backend's dual-format decoder before
 upgrading the client; no alias-version header or advertisement flag is used. Shared discovery

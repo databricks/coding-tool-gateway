@@ -1238,8 +1238,10 @@ agents; component checks cover both single-agent and selected-agent configure pa
 Model-source component tests cover Desktop-safe numeric aliases for GPT, OSS, and custom
 services across fixed inventories, static allowlists, schemas, and providers on simulated
 macOS, Windows, and Linux. Claude names and existing context hints remain recognizable.
-The shared GPT rule adds an outer `[1m]` before numeric encoding, excluding GPT-OSS;
-literal custom-service suffixes retain their routing identity. Frozen wire vectors and generated
+The shared GPT rule adds an outer `[1m]` before numeric encoding, excluding GPT-OSS.
+Hinted GPT entries set `prefer1m: true` in local profiles and MDM policy, while Claude,
+GPT-OSS and explicit `[200k]` hints retain their settings. Literal custom-service suffixes
+retain their routing identity. Frozen wire vectors and generated
 profile checks cover these behaviors and label preservation after hint inference.
 Canonical, legacy, and numeric catalog inputs produce the same Desktop IDs without negotiation.
 Static lists cannot gain models outside the allowlist. The backend decoder must

@@ -109,7 +109,11 @@ def test_provision_without_account_has_no_admin_credentials_or_user_writes(devic
             "labelOverride": "Claude Sonnet 4.6",
             "behavesAs": "claude-sonnet-4-6",
         },
-        {"name": claude_desktop_model_id("system.ai.gpt-5"), "labelOverride": "GPT 5"},
+        {
+            "name": claude_desktop_model_id("system.ai.gpt-5"),
+            "labelOverride": "GPT 5",
+            "prefer1m": True,
+        },
     ]
     assert policy["modelDiscoveryEnabled"] == "false"
     assert policy["toolSearchEnabled"] == "true"
@@ -233,7 +237,11 @@ def test_provision_without_managed_config(device, monkeypatch, reason):
             "labelOverride": "Claude Sonnet 4.6",
             "behavesAs": "claude-sonnet-4-6",
         },
-        {"name": claude_desktop_model_id("system.ai.gpt-5"), "labelOverride": "GPT 5"},
+        {
+            "name": claude_desktop_model_id("system.ai.gpt-5"),
+            "labelOverride": "GPT 5",
+            "prefer1m": True,
+        },
     ]
     assert not (device.source / ".mcp.json").exists()
 

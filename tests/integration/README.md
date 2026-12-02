@@ -128,7 +128,9 @@ Desktop-safe numeric alias component coverage is described in `../README.md`. It
 a fixed Desktop inventory with live discovery disabled, preserving Claude names and locally
 encoding non-Claude canonical or legacy IDs without an alias-version header. GPT context hints
 remain outside the numeric payload; GPT-OSS gains no inferred `[1m]`. Native context-window
-recognition still needs validation. Native GPT/OSS inference and parent/child
+recognition still needs validation. CUJ1 requires `prefer1m: true` on its hinted GPT entries;
+component checks also require it in local profiles and MDM policy. Native verification that
+Desktop shows a single 1M picker row remains outstanding. Native GPT/OSS inference and parent/child
 model correlation require the real Desktop runner checks; component passes do not establish them.
 Native file/skill evidence accepts dotted provider versions while rejecting other model identities.
 
