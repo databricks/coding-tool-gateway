@@ -13,10 +13,9 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from dataclasses import asdict, dataclass
 from enum import StrEnum
-from functools import partial
 from importlib import metadata
 from pathlib import Path
 from typing import Annotated, Any
@@ -35,8 +34,8 @@ from ucode.agents import (
     TOOL_ALIASES,
     TOOL_SPECS,
     LaunchOptions,
+    _availability_failure_detail,
     check_gateway_endpoint,
-    configure_and_record_tool,
     configure_selected_tools,
     configure_single_tool,
     configure_tool,
@@ -5344,33 +5343,37 @@ def _launch_tool(
                 launch_model=model or forwarded_model or route_root_model,
                 discovered_catalog=picker_catalog,
             )
-        write_config = partial(
-            configure_tool,
-            tool,
-            state,
-            resolved_model,
-            provider=provider,
-            provider_models=provider_models,
-            picker_catalog=picker_catalog,
-            relayed=relayed,
-            route_root_model=route_root_model,
-            custom_model=None,
-            coding_agent_config_defaults=coding_agent_config_defaults,
-            parent_schema=parent_schema,
-        )
-        if first_codex_launch:
-            state = configure_and_record_tool(
+        if first_codex_launch and not (provider or parent_schema or relayed):
+            with spinner("Checking Codex availability..."):
+                ok = check_gateway_endpoint(state, tool)
+            if not ok:
+                detail = _availability_failure_detail(tool, state)
+                raise RuntimeError(f"Codex is not available on this workspace.{detail}")
+        with (
+            managed_files.managed_write_batch([TOOL_SPECS[tool]["display"]])
+            if first_codex_launch
+            else nullcontext()
+        ):
+            state = configure_tool(
                 tool,
                 state,
-                write_config,
-                check_availability=not (provider or parent_schema or relayed),
+                resolved_model,
+                provider=provider,
+                provider_models=provider_models,
+                picker_catalog=picker_catalog,
+                relayed=relayed,
+                route_root_model=route_root_model,
+                custom_model=None,
+                coding_agent_config_defaults=coding_agent_config_defaults,
+                parent_schema=parent_schema,
             )
+        if first_codex_launch:
+            state["available_tools"] = list(set((state.get("available_tools") or []) + [tool]))
+            save_state(state)
             source = _source_summary(tool, provider, parent_schema)
             if relayed:
                 source += " (ChatGPT subscription)"
             _print_first_run_summary(tool, state, source)
-        else:
-            state = write_config()
         # A plain launch keeps Claude Code's own starting model, as its own picker did.
         if (
             picker_catalog
