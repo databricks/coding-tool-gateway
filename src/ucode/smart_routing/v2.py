@@ -482,6 +482,16 @@ _MAIN_MODEL_ENV_KEYS = (
 )
 
 
+def _savings_model_service(model: str) -> str | None:
+    """Resolve native model aliases to endpoint-rate service names."""
+    name = _unwrapped_claude_model_id(model.strip()).removesuffix("[1m]")
+    if re.match(r"(?:databricks-)?gpt-\d", name):
+        return "system.ai." + pricing.model_key(name)
+    if name.startswith("databricks-"):
+        return "system.ai." + name.removeprefix("databricks-")
+    return name if len(name.split(".")) == 3 else None
+
+
 def _savings_model_services(models: list[str | None], settings: dict) -> list[str]:
     """The ``system.ai`` model services a session's responses can be priced against.
 
@@ -495,9 +505,8 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     for model in candidates:
         if not isinstance(model, str) or not model:
             continue
-        name = _canonical_claude_model_id(_unwrapped_claude_model_id(model.strip()))
-        name = name.removesuffix("[1m]")
-        if name.startswith("system.ai."):
+        name = _savings_model_service(model)
+        if name and name.startswith("system.ai."):
             services.add(name)
     return sorted(services)
 
@@ -604,18 +613,13 @@ def _codex_savings_launch(
             },
             create_parent=False,
         )
-        services = set()
-        for model in models:
-            if re.match(r"(?:databricks-)?gpt-\d", model):
-                services.add("system.ai." + pricing.model_key(model))
-            elif len(model.split(".")) == 3:
-                services.add(model)
+        services = {service for model in models if (service := _savings_model_service(model))}
         _start_savings_price_refresh(
             workspace, token, sorted(services), price_cache, file_writes=file_writes
         )
     except (OSError, RuntimeError, ValueError) as exc:
         metrics.failure(
-            metrics.SAVINGS_PRICE_REFRESH_OPERATION,
+            metrics.SAVINGS_SETUP_OPERATION,
             exc,
             continued_with_fallback=True,
             workspace=workspace,

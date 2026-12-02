@@ -263,7 +263,11 @@ class Accounting:
         method = message.get("method")
         params, result = _object(message.get("params")), _object(message.get("result"))
         request = message.get("id")
-        requested = self.requests.pop(request, None) if type(request) in (str, int) else None
+        requested = (
+            self.requests.pop(request, None)
+            if method is None and type(request) in (str, int)
+            else None
+        )
         thread_info = _object(result.get("thread") or params.get("thread"))
         tid = _text(thread_info.get("id"))
         parent = _text(thread_info.get("parentThreadId"))

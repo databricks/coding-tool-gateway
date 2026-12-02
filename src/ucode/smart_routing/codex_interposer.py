@@ -439,7 +439,11 @@ async def _handle_tui(
                     result = result if isinstance(result, dict) else {}
                     thread = result.get("thread") or params.get("thread")
                     request = message.get("id")
-                    requested = type(request) in (str, int) and request in native_raw_requests
+                    requested = (
+                        message.get("method") is None
+                        and type(request) in (str, int)
+                        and request in native_raw_requests
+                    )
                     if requested:
                         native_raw_requests.discard(request)
                     if isinstance(thread, dict) and isinstance(thread.get("id"), str):

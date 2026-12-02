@@ -326,6 +326,13 @@ def test_native_usage_opt_in_and_forwarding_survive_stalled_accounting(
                 )
                 forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
                 assert forwarded["params"]["experimentalRawEvents"] is (savings or native_raw)
+                approval = {
+                    "id": "start",
+                    "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": "main", "turnId": "t", "itemId": "command"},
+                }
+                upstream.incoming.put_nowait(approval)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == approval
                 opened = {"id": "start", "result": {"thread": {"id": "main"}}}
                 upstream.incoming.put_nowait(opened)
                 assert await asyncio.wait_for(tui.outgoing.get(), 2) == opened

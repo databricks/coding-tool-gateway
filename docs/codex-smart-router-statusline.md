@@ -45,6 +45,8 @@ children add their actual cost to both totals. First-prompt routing keeps the or
 main model as the baseline until a manual model switch. A turn must start with savings
 enabled to count, and responses accepted while routing or savings are off are excluded.
 Turning routing off hides the estimate immediately.
+If the adapter cannot establish whether earlier work ran with routing enabled,
+it keeps that session's estimate hidden. A new conversation starts fresh accounting.
 
 Prices refresh asynchronously using the launch's existing workspace token. Pricing and
 snapshot writes run outside native request forwarding and make no model calls.

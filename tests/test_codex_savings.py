@@ -155,6 +155,21 @@ def test_cached_input_is_subtracted_and_reasoning_is_not_added_twice():
     }
 
 
+def test_server_request_cannot_consume_pending_session_start(events):
+    events.account.tui({"id": "open", "method": "thread/start", "params": {}})
+    events.account.engine(
+        {"id": "open", "method": "item/commandExecution/requestApproval", "params": {}}, True
+    )
+    events.account.engine(
+        {"id": "open", "result": {"model": MAIN, "thread": {"id": "fresh"}}}, True
+    )
+    events.root = "fresh"
+    events.spawn(parent="fresh")
+    events.child_turn()
+    assert events.display()["thread_id"] == "fresh"
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
+
+
 @pytest.mark.parametrize("model", [MAIN, f"system.ai.{MAIN}", f"databricks-{MAIN}"])
 def test_native_gpt_cache_writes_use_shared_base_rates(events, model):
     write_price_cache(
@@ -601,7 +616,7 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
             {"workspace": WORKSPACE},
             controls,
             "existing-token",
-            [MAIN, "system.ai.gpt-6-luna"],
+            [MAIN, "system.ai.gpt-6-luna", "databricks-glm-5-3-flash", "catalog.schema.custom"],
             interactive=interactive,
             file_writes=writes,
         ),
@@ -618,12 +633,19 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
             assert read_price_cache(cache) == {
                 MAIN: ModelPrice(input=Decimal(1)),
                 CHEAP: ModelPrice(input=Decimal(1)),
+                "glm-5-3-flash": ModelPrice(input=Decimal(1)),
+                "catalog-schema-custom": ModelPrice(input=Decimal(1)),
             }
             assert requests == [
                 (
                     WORKSPACE,
                     "existing-token",
-                    {"system.ai.gpt-6-astra", "system.ai.gpt-6-luna"},
+                    {
+                        "system.ai.gpt-6-astra",
+                        "system.ai.gpt-6-luna",
+                        "system.ai.glm-5-3-flash",
+                        "catalog.schema.custom",
+                    },
                 )
             ]
         else:
@@ -640,6 +662,12 @@ def test_delayed_controls_read_cannot_enable_past_usage(events):
     events.spawn()
     events.child_turn(enabled=codex_savings.enabled(events.controls, at_ns=received_at))
     assert events.display()["savings"] is None
+    events.child_turn(turn="later-known-turn")
+    assert events.display()["savings"] is None
+    events.open(root="fresh")
+    events.spawn(child="fresh-child", parent="fresh")
+    events.child_turn(child="fresh-child")
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
 
 
 def test_collector_discards_prompt_and_delta_payloads():
