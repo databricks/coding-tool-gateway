@@ -2,7 +2,8 @@
 
 Cowork session controls have component coverage for on/off/on, session isolation and
 immutable attribution per main turn and child, including resume. The native process check
-asserts actual Messages bodies against controlled upstream responses. It is not live
+asserts actual parent and fresh-child Messages bodies across on/off/on against controlled
+upstream responses, including the parent continuation after each child. It is not live
 gateway inference. The macOS routing-on task now adds same-task `/smart-router off` and
 `on` phases with exact hidden-file and child/model assertions. Checkpoints exclude earlier
 turns while still rejecting any new routing decision during the off phase. Usage-table

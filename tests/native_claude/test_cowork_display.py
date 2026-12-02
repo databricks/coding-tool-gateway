@@ -37,18 +37,19 @@ def test_native_cowork_stream_display(native_binary, tmp_path):
 
 
 def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_path):
-    """Inspect actual native parent HTTP bodies across local off/on commands.
+    """Inspect native parent and child requests across local off/on commands.
 
     The upstream model is controlled; this is protocol coverage, not Desktop UI
     or live gateway inference. The managed mod runs in an isolated policy directory.
     """
     selected = "claude-haiku-4-5"
+    parent = "claude-sonnet-4-6"
     usage = {"input_tokens": 10, "output_tokens": 2}
 
     def reply(text):
         return {"content": [{"type": "text", "text": text}], "usage": usage}
 
-    replies = [reply("on"), reply("off"), reply("back-on")]
+    replies = []
     with messages_api(replies) as (base, requests):
         root = tmp_path / "session"
         plugin = tmp_path / "cowork"
@@ -61,7 +62,7 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
             "workspace": base,
             "profile": "fixture",
             "use_pat": False,
-            "models": [selected, "claude-sonnet-4-6"],
+            "models": [selected, parent],
             "headers": {},
             "router_name": "task_v3",
         }
@@ -78,6 +79,7 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
         env = {
             "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
             "DATABRICKS_BEARER": "fixture-token",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": selected,
         }
         with Session(
             native_binary,
@@ -88,7 +90,10 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
             managed_settings=policy,
             user_settings={"permissions": {"allow": ["Agent"]}},
         ) as session:
-            for action in (None, "off", "on"):
+            expected_recipes = []
+            for phase, (action, recipe) in enumerate(
+                [(None, "task_v3"), ("off", "DISABLED"), ("on", "task_v3")]
+            ):
                 if action:
                     result = session.send(f"/smart-router {action}")
                     assert f"Smart Router is {action}" in result["result"], (
@@ -96,12 +101,34 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                         "".join(session.errors),
                     )
                     assert result["num_turns"] == 0
-                session.send("Reply with the current phase.")
+                assignment = {
+                    "description": "Read the child assignment",
+                    "prompt": "Reply with child done.",
+                    "subagent_type": "general-purpose",
+                    "model": "haiku",
+                    "run_in_background": False,
+                }
+                replies.extend(
+                    [
+                        {
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": f"toolu_phase_{phase}",
+                                    "name": "Agent",
+                                    "input": assignment,
+                                }
+                            ],
+                            "usage": usage,
+                        },
+                        reply("child done"),
+                        reply("parent done"),
+                    ]
+                )
+                result = session.send("Delegate to the child, then say parent done.")
+                assert result["result"] == "parent done", result
+                assert [request["model"] for request in requests[-3:]] == [parent, selected, parent]
+                expected_recipes.extend([recipe, recipe, recipe])
         assert len(requests) == len(replies)
-        assert [request.get("smart_router_recipe_name") for request in requests] == [
-            "task_v3",
-            "DISABLED",
-            "task_v3",
-        ]
+        assert [request.get("smart_router_recipe_name") for request in requests] == expected_recipes
         assert all(request["caller_field"] == "keep" for request in requests)
-        assert requests[0]["model"] == requests[2]["model"] == "claude-sonnet-4-6"
