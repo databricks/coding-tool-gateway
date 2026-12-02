@@ -1,5 +1,9 @@
 # Integration tests
 
+Cowork logs have local reader and native command coverage for overview/detail, session
+isolation, history after off and rejected arguments. Native process checks require zero
+model turns for logs. Live Desktop log rendering remains a separate verification step.
+
 Cowork session controls have component coverage for on/off/on, session isolation and
 immutable attribution per main turn and child, including resume. The native process check
 asserts actual parent and fresh-child Messages bodies across on/off/on against controlled

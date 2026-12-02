@@ -33,6 +33,25 @@ test('native smart-router skill toggles this session without forwarding to infer
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBeUndefined();
 });
 
+test('logs use the local Cowork reader and native command output without inference', async ($, on) => {
+  const runs: string[][] = [];
+  on('session.id', () => ({value: 'session-one'}));
+  on('fs.read', () => ({value: '{"logsCommand":["/runtime/python","-m","ucode.cli","smart-router-logs","--harness","cowork"]}'}));
+  on('process.run', ($, e) => {
+    runs.push(e.argv);
+    return {value: {exitCode: 0, stderr: '', stdout: 'routing table\nShow one: $smart-router logs --id <ID>\n'}};
+  });
+  const list = await $.command.run({command: 'smart-router', args: 'logs'});
+  expect(list.text).toBe('```text\nrouting table\nShow one: /smart-router logs --id <ID>\n```');
+  await $.command.run({command: 'smart-router', args: 'logs --id abcd1234'});
+  expect(runs).toEqual([
+    ['/runtime/python', '-m', 'ucode.cli', 'smart-router-logs', '--harness', 'cowork', '--session', 'session-one', '--format', 'table'],
+    ['/runtime/python', '-m', 'ucode.cli', 'smart-router-logs', '--harness', 'cowork', '--session', 'session-one', '--format', 'table', '--decision', 'abcd1234'],
+  ]);
+  expect((await $.command.run({command: 'smart-router', args: 'logs --id invalid; command'})).text).toContain('Usage:');
+  expect(runs.length).toBe(2);
+});
+
 for (const mode of ['normal', 'server-review', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn']) {
   test(`native stream selection and permission preservation: ${mode}`, async ($, on) => {
     const host = $;
