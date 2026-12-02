@@ -1,7 +1,7 @@
 # Test suites and user journeys
 
 CI's agent and integration rollups skip draft pull requests with their underlying jobs.
-`test_integration_contract.py` checks draft/ready scheduling, security failures,
+`test_ci_live_contract.py` checks draft/ready scheduling, security failures,
 cancellation, scheduled runs and merge-group behavior. Ready pull requests retain
 the strict success requirements and complete launch-shard coverage checks.
 

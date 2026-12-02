@@ -3,7 +3,7 @@
 Draft pull requests skip agent/integration jobs and their rollups. Moving a PR to
 ready schedules the full journeys; required checks still reject failed or skipped
 execution on ready PRs. Component coverage of this scheduling lives in
-`../test_integration_contract.py`; it does not imply live inference coverage.
+`../test_ci_live_contract.py`; it does not imply live inference coverage.
 
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,

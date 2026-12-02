@@ -3722,41 +3722,6 @@ def test_live_shard_coverage_gate_downloads_every_shard_artifact():
     assert "live-shard-times" in re.search(r"(?m)^    needs: \[([^\]]+)\]$", gate).group(1)
 
 
-@pytest.mark.parametrize(
-    "event,draft,cancelled,security,agent_runs,required_runs",
-    [
-        ("pull_request", True, False, "success", False, False),
-        ("pull_request", False, False, "success", True, True),
-        ("pull_request", False, False, "failure", False, True),
-        ("pull_request", False, True, "success", False, True),
-        ("push", False, False, "success", True, True),
-        ("push", False, False, "failure", False, True),
-        ("schedule", False, False, "success", True, True),
-        ("schedule", False, True, "success", False, False),
-        ("merge_group", False, False, "success", False, True),
-    ],
-)
-def test_e2e_rollups_follow_intentional_draft_skips(
-    event, draft, cancelled, security, agent_runs, required_runs
-):
-    workflow = _workflow("ci.yml")
-    bindings = {
-        "github.event_name": repr(event),
-        "github.event.pull_request.draft": repr(draft),
-        "needs.security-gate.result": repr(security),
-        "cancelled()": repr(cancelled),
-        "always()": "True",
-    }
-    for name, expected in (("e2e", agent_runs), ("required-e2e", required_runs)):
-        job = re.split(r"(?m)^  [\w-]+:", workflow.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0]
-        expression = re.search(r"(?m)^    if: \$\{\{ (.*) \}\}$", job)[1]
-        for source, value in bindings.items():
-            expression = expression.replace(source, value)
-        expression = expression.replace("&&", " and ").replace("||", " or ")
-        expression = re.sub(r"!(?!=)", "not ", expression)
-        assert bool(eval(expression.strip(), {"__builtins__": {}})) is expected, name
-
-
 JUNIT_CASE = (
     '<?xml version="1.0" encoding="utf-8"?><testsuite name="x" tests="{count}">{cases}</testsuite>'
 )

@@ -53,6 +53,27 @@ def _condition(name, event, draft, gate="success", *, cancelled=False):
     return eval(compile(tree, "<workflow condition>", "eval"), {"__builtins__": {}})
 
 
+@pytest.mark.parametrize(
+    "event,draft,cancelled,security,agent_runs,required_runs",
+    [
+        ("pull_request", True, False, "success", False, False),
+        ("pull_request", False, False, "success", True, True),
+        ("pull_request", False, False, "failure", False, True),
+        ("pull_request", False, True, "success", False, True),
+        ("push", False, False, "success", True, True),
+        ("push", False, False, "failure", False, True),
+        ("schedule", False, False, "success", True, True),
+        ("schedule", False, True, "success", False, False),
+        ("merge_group", False, False, "success", False, True),
+    ],
+)
+def test_e2e_rollups_follow_intentional_draft_skips(
+    event, draft, cancelled, security, agent_runs, required_runs
+):
+    for name, expected in (("e2e", agent_runs), ("required-e2e", required_runs)):
+        assert _condition(name, event, draft, security, cancelled=cancelled) is expected, name
+
+
 def test_pull_request_subscriptions_include_ready_and_draft_transitions():
     triggers = CI.read_text().split("\npermissions:", 1)[0]
     assert (
@@ -142,9 +163,7 @@ def test_agent_rollup_requires_every_shard(tmp_path, shards):
 def test_required_rollup_fails_closed(tmp_path, event, gate, agent, integration):
     required = _job("required-e2e")
     assert "needs: [security-gate, e2e, integration]" in required
-    assert (
-        "if: ${{ always() && (github.event_name == 'pull_request' || !cancelled()) }}" in required
-    )
+    assert _condition("required-e2e", event, False, gate)
     script = textwrap.dedent(required.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
     result = subprocess.run(
         ["/bin/bash", "-c", script],

@@ -1,5 +1,5 @@
 - date: 2026-12-02
-- test: `tests/test_integration_contract.py::test_e2e_rollups_follow_intentional_draft_skips`
+- test: `tests/test_ci_live_contract.py::test_e2e_rollups_follow_intentional_draft_skips`
 - kind: test bug
 - PR: #1998
 
