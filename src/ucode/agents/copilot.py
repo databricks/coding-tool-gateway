@@ -178,6 +178,8 @@ _CLAUDE_HAIKU_MAJOR_PATTERN = re.compile(r"^claude-haiku-(\d+)")
 _DOTTED_VERSION_PATTERN = re.compile(r"(?<=\d)\.(?=\d)")
 _O_SERIES_PATTERN = re.compile(r"^o(?=\d)")
 _CLAUDE_CATALOG_VERSION_PATTERN = re.compile(r"^claude-([a-z]+)-(\d+)(?:\.(\d+))?$")
+# A Claude model ID as Anthropic catalogs spell it, e.g. `claude-opus-5-5`.
+_CLAUDE_VERSIONED_NAME_PATTERN = re.compile(r"claude-[a-z]+-\d+(?:-\d{1,2})?")
 
 # (max_input_tokens, max_tokens) of Claude models the gateway lists no limits for.
 _CLAUDE_1M_TOKENS = (1_000_000, 128_000)
@@ -282,6 +284,21 @@ def claude_model_name(model: str) -> str:
     if not name.startswith("claude-"):
         return name
     return _CLAUDE_RELEASE_SUFFIX_PATTERN.sub("", name, count=1)
+
+
+def system_ai_claude_model(model_id: str) -> str | None:
+    """The Claude model ID behind a Databricks-hosted ``system.ai`` discovery ID, or None.
+
+    Claude Desktop resolves effort levels from its own catalog keyed by Anthropic model IDs, and
+    it does not recognize routing IDs such as ``system.ai.claude-opus-5-5``. Anything not hosted
+    under ``system.ai`` — custom services, Bedrock, Vertex — returns None, as does a
+    ``system.ai`` Claude name that isn't a versioned model ID.
+    """
+    entity = unwrap_anthropic_gateway_model(model_id).lower()
+    if not entity.startswith(f"{SYSTEM_AI_PREFIX}claude-"):
+        return None
+    name = claude_model_name(entity)
+    return name if _CLAUDE_VERSIONED_NAME_PATTERN.fullmatch(name) else None
 
 
 def copilot_catalog_model_id(model: str) -> str | None:

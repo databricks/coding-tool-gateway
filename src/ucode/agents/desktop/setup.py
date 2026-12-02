@@ -16,7 +16,12 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from ucode.agents.copilot import CopilotModel, claude_model_name
+from ucode.agents.copilot import (
+    SYSTEM_AI_PREFIX,
+    CopilotModel,
+    claude_model_name,
+    system_ai_claude_model,
+)
 from ucode.agents.desktop import copilot_app, copilot_app_plugin, copilot_app_tracing
 from ucode.agents.desktop.claude import (
     can_initialize_claude_desktop_directory,
@@ -225,8 +230,8 @@ def resolve_gateway_profile(
         entity_name = unwrap_anthropic_gateway_model(model_id)
         if (
             not provider
-            and entity_name.startswith("system.ai.")
-            and not entity_name.startswith("system.ai.claude-")
+            and entity_name.startswith(SYSTEM_AI_PREFIX)
+            and not entity_name.startswith(f"{SYSTEM_AI_PREFIX}claude-")
         ):
             continue
         candidate = claude_discovery_model_id(model_id) if static_models else model_id
@@ -246,6 +251,14 @@ def resolve_gateway_profile(
     if not desktop_ids:
         raise RuntimeError("No Claude models are available for Claude Desktop")
     model_ids = desktop_ids
+    # Desktop resolves effort levels from its own catalog, keyed by Anthropic model IDs, and
+    # doesn't recognize `system.ai` routing IDs. Taken from the ID, not the label, which can
+    # fall back to the full ID when labels collide.
+    behaves_as = {
+        model_id: name
+        for model_id in model_ids
+        if (name := system_ai_claude_model(model_id)) is not None
+    }
 
     display_names = {}
     custom_service_ids = set()
@@ -254,7 +267,7 @@ def resolve_gateway_profile(
         if (
             not provider
             and is_valid_catalog_schema_name(entity_name)
-            and not entity_name.startswith("system.ai.")
+            and not entity_name.startswith(SYSTEM_AI_PREFIX)
         ):
             display_names[model_id] = entity_name
             custom_service_ids.add(model_id)
@@ -288,6 +301,7 @@ def resolve_gateway_profile(
     return {
         "model_ids": model_ids,
         "model_id_to_display_name": display_names,
+        "model_id_to_behaves_as": behaves_as,
         "base_url": build_tool_base_url("claude", workspace.rstrip("/")),
         "custom_headers": headers,
         "otel_endpoint": (

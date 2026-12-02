@@ -930,7 +930,8 @@ including relocated/default Windows Local AppData, missing apps, invalid paths, 
 failures, and parent-metadata preservation.
 
 Rendering tests cover the exact profile fields (manual import enabled, no `_comment`),
-complete model IDs, order/duplicates, literal helper arguments, and copied headers. Omitted optional fields
+complete model IDs, order/duplicates, literal helper arguments, copied headers, and
+per-model `behavesAs` mapped from the resolved model list. Omitted optional fields
 are removed on replacement. Shared managed-header parsing retains its pre-Desktop behavior;
 the extra header-validation tests were removed with that out-of-scope parser change.
 The default-model warning assertion was removed because that limitation is documented
@@ -1185,7 +1186,10 @@ routing IDs and order/duplicates, and readable fallback labels for missing/empty
 or display names that echo the routing ID.
 Cases include Anthropic release IDs, Bedrock regional/global IDs, Mantle-style IDs,
 and Databricks/UC names. Distinct IDs with colliding labels show full IDs, including
-collisions between catalog and fallback labels. Static managed lists retain their model
+collisions between catalog and fallback labels. Databricks-hosted `system.ai` Claude IDs
+also get `behavesAs` with their Claude model ID, including gateway-alias spellings and
+rows whose colliding labels show full IDs; every other ID gets none. Machine-wide MDM
+policies carry the same field. Static managed lists retain their model
 selection and get fallback labels even when discovery fails. Repeat configure refreshes
 catalog labels or restores fallback labels. Source lists/maps remain unchanged.
 These checks use temporary files on simulated platforms, not the native model picker.

@@ -534,6 +534,39 @@ class TestCopilotCatalogModelId:
         assert copilot.copilot_catalog_model_id(GPT) is None
 
 
+class TestSystemAiClaudeModel:
+    @pytest.mark.parametrize(
+        ("model", "expected"),
+        [
+            ("system.ai.claude-opus-5-5", "claude-opus-5-5"),
+            ("system.ai.claude-sonnet-5[1m]", "claude-sonnet-5"),
+            ("system.ai.claude-opus-4-7[foo.bar]", "claude-opus-4-7"),
+            ("anthropic-aigw-1234abcd-system.ai.claude-haiku-5-5", "claude-haiku-5-5"),
+            ("system.ai.claude-haiku-4-5-20251001", "claude-haiku-4-5"),
+            ("System.AI.Claude-Opus-5-5", "claude-opus-5-5"),
+            ("system.ai.claude-mythos-1", "claude-mythos-1"),
+        ],
+    )
+    def test_returns_the_claude_model_behind_system_ai_ids(self, model, expected):
+        assert copilot.system_ai_claude_model(model) == expected
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "system.ai.claude-sonnet",
+            "system.ai.claude-opus-9-admin",
+            "system.ai.claude-fable-old",
+            "main.models.claude-sonnet-5",
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "claude-haiku-4-5",
+            "system.ai.gpt-5",
+            "databricks-claude-haiku-4-5",
+        ],
+    )
+    def test_other_models_behave_as_themselves(self, model):
+        assert copilot.system_ai_claude_model(model) is None
+
+
 class TestClassifyProviderModel:
     @pytest.mark.parametrize(
         ("model", "provider_type", "wire"),

@@ -2705,6 +2705,19 @@ def classify_model_family(model_id: str) -> str | None:
     return None
 
 
+def _newest_claude_model_per_family(model_ids: list[str]) -> dict[str, str]:
+    """Each Claude family's newest id from a listing, as both discovery paths pick it."""
+    newest: dict[str, str] = {}
+    for family in ANTHROPIC_FAMILIES:
+        candidates = sorted(
+            [m for m in model_ids if f"claude-{family}-" in m],
+            reverse=True,
+        )
+        if candidates:
+            newest[family] = candidates[0]
+    return newest
+
+
 # Per-family token limits (context window + max output tokens). These are a
 # property of the model + its `/ai-gateway/mlflow/v1` route (the gateway rejects
 # requests whose output exceeds the cap), not of any one agent — so every agent
@@ -3039,14 +3052,7 @@ def discover_model_services(
     if not ids:
         return {}, [], [], [], reason
 
-    claude_models: dict[str, str] = {}
-    for family in ANTHROPIC_FAMILIES:
-        candidates = sorted(
-            [m for m in ids if f"claude-{family}-" in m],
-            reverse=True,
-        )
-        if candidates:
-            claude_models[family] = candidates[0]
+    claude_models = _newest_claude_model_per_family(ids)
 
     codex_models = sorted([m for m in ids if "gpt-" in m], key=model_version_sort_key)
     gemini_models = sorted([m for m in ids if "gemini-" in m], key=model_version_sort_key)
@@ -4606,14 +4612,7 @@ def discover_claude_models(workspace: str, token: str) -> tuple[dict[str, str], 
         if isinstance(m.get("id"), str) and not m["id"].endswith("-anthropic")
     ]
 
-    result: dict[str, str] = {}
-    for family in ANTHROPIC_FAMILIES:
-        candidates = sorted(
-            [m for m in raw_ids if f"claude-{family}-" in m],
-            reverse=True,
-        )
-        if candidates:
-            result[family] = candidates[0]
+    result = _newest_claude_model_per_family(raw_ids)
     if result:
         return result, None
     if not raw_ids:
