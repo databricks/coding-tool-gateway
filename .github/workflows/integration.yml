@@ -1527,7 +1527,16 @@ jobs:
       - *budget-setup-done
       - name: Check Windows PowerShell harness helpers
         shell: powershell
-        run: ./tests/mdm/windows-e2e.Tests.ps1
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
+          try {
+            ./tests/mdm/windows-e2e.Tests.ps1
+          } finally {
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
+              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - name: Provision as SYSTEM and launch both agents as a standard user
         shell: powershell
         env:
@@ -1536,9 +1545,17 @@ jobs:
           UG_MDM_E2E_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
           UG_MDM_E2E_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
         run: |
-          $ref = git rev-parse HEAD
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve checkout commit.' }
-          ./tests/e2e_mdm_windows/run.ps1 -UgRef $ref
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
+          try {
+            $ref = git rev-parse HEAD
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve checkout commit.' }
+            ./tests/e2e_mdm_windows/run.ps1 -UgRef $ref
+          } finally {
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
+              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - *budget-check
 
   dedicated-cuj-plan:

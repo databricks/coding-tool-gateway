@@ -1006,27 +1006,50 @@ def test_step_clock_accumulates_only_pr_work_and_preserves_failure(tmp_path, exi
         assert not output.exists()
 
 
+@pytest.mark.parametrize(
+    ("workflow", "step_name", "work_lines"),
+    [
+        (
+            "ci.yml",
+            "Windows provisioning helpers (PowerShell 7)",
+            ["./tests/mdm/windows-provision.Tests.ps1", "./tests/mdm/windows-e2e.Tests.ps1"],
+        ),
+        (
+            "integration.yml",
+            "Check Windows PowerShell harness helpers",
+            ["./tests/mdm/windows-e2e.Tests.ps1"],
+        ),
+        (
+            "integration.yml",
+            "Provision as SYSTEM and launch both agents as a standard user",
+            ["./tests/e2e_mdm_windows/run.ps1 -UgRef $ref"],
+        ),
+    ],
+)
 @pytest.mark.parametrize("event", ["pull_request", "issue_comment", "merge_group"])
 @pytest.mark.parametrize("failure", ["exit", "native", "throw"])
-def test_powershell_clock_preserves_native_exit_and_error_semantics(tmp_path, event, failure):
+def test_powershell_clock_preserves_native_exit_and_error_semantics(
+    tmp_path, workflow, step_name, work_lines, event, failure
+):
     pwsh = shutil.which("pwsh")
     assert pwsh is not None
-    source = (WORKFLOWS / "ci.yml").read_text()
-    step = source.split("name: Windows provisioning helpers (PowerShell 7)\n", 1)[1]
+    source = (WORKFLOWS / workflow).read_text()
+    step = source.split(f"name: {step_name}\n", 1)[1]
     body = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
     command = {
         "exit": "exit 7",
         "native": '& $env:CLOCK_CHILD -c "import sys; sys.exit(7)"',
         "throw": 'throw "expected failure"',
     }[failure]
-    body = body.replace("./tests/mdm/windows-provision.Tests.ps1", command)
+    for work_line in work_lines:
+        body = body.replace(work_line, command)
     # These are the runner's native PowerShell preamble and exit-code suffix.
     body = "$ErrorActionPreference = 'stop'\n" + body
     body += "\nif (Test-Path variable:LASTEXITCODE) { exit $LASTEXITCODE }"
     output = tmp_path / "env"
     result = subprocess.run(
         [pwsh, "-NoLogo", "-NoProfile", "-Command", body],
-        cwd=tmp_path,
+        cwd=ROOT,
         env={
             **os.environ,
             "CLOCK_CHILD": sys.executable,
