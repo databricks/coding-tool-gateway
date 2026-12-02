@@ -78,7 +78,6 @@ PROVIDER_NAMES = (
 
 PROVIDER_KEYS: list[list[str]] = [["providers", name] for name in PROVIDER_NAMES]
 
-# Legacy provider names kept out of models.yml so stale routes never linger.
 LEGACY_PROVIDER_NAMES = ("databricks-anthropic", "databricks-codex")
 
 

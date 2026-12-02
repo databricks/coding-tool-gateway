@@ -235,8 +235,6 @@ def write_toml_file(path: Path, doc: tomlkit.TOMLDocument) -> None:
 
 
 def read_yaml_safe(path: Path) -> dict:
-    # Keep `path.exists()` inside try so a PermissionError on a locked parent dir
-    # reads as absent/unreadable rather than crashing a launch.
     try:
         if not path.exists():
             return {}

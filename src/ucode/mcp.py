@@ -138,8 +138,6 @@ MCP_CLIENTS = {
         "list_command": "agy mcp list",
     },
     "omp": {
-        # No list_command: omp publishes no `mcp list` subcommand; live status
-        # reads configured entries from OMP_MCP_PATH without claiming health.
         "binary": "omp",
         "display": "Oh My Pi",
     },
@@ -290,11 +288,10 @@ def available_mcp_clients() -> list[str]:
 
 
 def _mcp_cli_available(client: str) -> bool:
-    if shutil.which(str(MCP_CLIENTS[client]["binary"])) is not None:
-        return True
-    if client == "omp":
-        return omp.resolve_binary() is not None
-    return False
+    return (
+        shutil.which(str(MCP_CLIENTS[client]["binary"]))
+        or (omp.resolve_binary() if client == "omp" else None)
+    ) is not None
 
 
 def _config_only_mcp_client(client: str) -> bool:

@@ -736,7 +736,6 @@ class TestBuildRuntimeEnvAndLaunch:
         omp._configure_launch(state)
         assert len(fetches) == 1
         assert state["omp_model_metadata"]["system.ai.claude-opus-5-5"]["cost"]["input"] == 4.0
-        # Second launch reuses populated cache without fetching again.
         omp._configure_launch(state)
         assert len(fetches) == 1
 
