@@ -5,10 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import threading
+import time
 
 import pytest
 
+from tests.conftest import metric_observations
 from ucode import claude_answer_delivery as output
+from ucode import metrics
 from ucode.ui import redirect_output_to_stderr
 
 _SELECTION = '{"use_agent_answer":"a"}'
@@ -276,3 +280,49 @@ def test_nonzero_exit_is_preserved_and_capability_is_cleaned_up(tmp_path, capfd)
     )
     assert rc == 7 and "no terminal result" in capfd.readouterr().err
     assert not (tmp_path / output.CAPABILITY_FILE).exists()
+
+
+def test_run_ends_startup_at_the_spawn_before_claude_exits(tmp_path, metrics_recorder):
+    # The orchestrator print-mode launch spawns Claude here, so the startup phase
+    # must end at that spawn; otherwise the whole headless session is reported
+    # as ug startup time when the CLI exits.
+    source = tmp_path / "source.jsonl"
+    source.write_text(_stdout(_transcript()), encoding="utf-8")
+    release = tmp_path / "release-claude"
+    script = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "assert sys.stdin.buffer.read() == b'caller input'\n"
+        f"sys.stdout.write(Path({str(source)!r}).read_text(encoding='utf-8'))\n"
+        f"while not Path({str(release)!r}).exists():\n"
+        "    time.sleep(0.01)"
+    )
+    metrics.start_agent("claude")
+    result = {}
+
+    def launch():
+        result["rc"] = output.run(
+            [sys.executable, "-c", script],
+            session_path=tmp_path / "env.json",
+            stdin_prompt=b"caller input",
+        )
+
+    caller = threading.Thread(target=launch)
+    caller.start()
+    try:
+        deadline = time.monotonic() + 30
+        while caller.is_alive() and not metric_observations(
+            metrics_recorder, metrics.UG_STARTUP_DURATION_MS
+        ):
+            assert time.monotonic() < deadline, "startup duration was never recorded"
+            time.sleep(0.01)
+        assert metric_observations(metrics_recorder, metrics.UG_STARTUP_DURATION_MS), (
+            "startup duration was recorded only after Claude exited, not at the spawn"
+        )
+    finally:
+        release.touch()
+        caller.join(timeout=30)
+    assert result["rc"] == 0
+    assert not metrics_recorder.startup
+    assert metrics_recorder.phase == "agent_session"
+    assert len(metric_observations(metrics_recorder, metrics.UG_STARTUP_DURATION_MS)) == 1

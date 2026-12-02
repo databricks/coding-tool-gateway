@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Any
 
+from ucode import metrics
 from ucode.config_io import atomic_write_json
 from ucode.os_compatibility import subprocess_cross_os
 
@@ -432,6 +433,9 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
         marker.touch()
     try:
         with TemporaryFile() as captured:
+            # This spawn is the agent handoff; ending startup here keeps the whole
+            # headless session from being reported as ug startup time.
+            metrics.agent_handoff()
             proc = subprocess_cross_os.popen(
                 argv,
                 stdin=subprocess.PIPE if stdin_prompt is not None else None,
