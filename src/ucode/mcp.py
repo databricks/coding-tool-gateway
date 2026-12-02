@@ -1353,10 +1353,13 @@ def resolve_machine_mcp_entries(
     return entries, claude_names
 
 
-def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]:
+def reconcile_managed_mcp_servers(
+    managed: dict, agents: set[str], *, user_only: bool = False
+) -> list[dict]:
     """Register the managed config's ``mcp_servers`` for ``agents`` and reconcile removals.
 
-    Called from ``ug configure`` once the enabled agents are configured. Resolves the managed
+    Called from ``ug configure`` once the enabled agents are configured, or in ``user_only`` mode
+    on a developer's first launch after MDM setup. Resolves the managed
     ``mcp_servers`` selector (see :func:`_resolve_managed_mcp_servers`) into server entries, then
     delivers each server through one of two mechanisms per agent:
 
@@ -1417,10 +1420,11 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
         )
 
     eligible = set()
-    if "claude" in scope and claude.managed_mcp_uses_managed_file(workspace, use_pat=use_pat):
-        eligible.add("claude")
-    if "codex" in scope and codex.managed_mcp_uses_managed_file():
-        eligible.add("codex")
+    if not user_only:
+        if "claude" in scope and claude.managed_mcp_uses_managed_file(workspace, use_pat=use_pat):
+            eligible.add("claude")
+        if "codex" in scope and codex.managed_mcp_uses_managed_file():
+            eligible.add("codex")
 
     # Write each configured agent's managed file (resolved entries when eligible, else empty to clear
     # a prior run). Only a successful write counts as delivered; a failure leaves it on the fallback.
@@ -1428,6 +1432,8 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
     # servers fall back to the proxy.
     delivered: set[tuple[str, str]] = set()
     for agent, module in _MANAGED_FILE_AGENTS.items():
+        if user_only:
+            continue  # A first launch may update this user's MCP config, never MDM-owned files.
         if agent not in configured:
             continue
         is_eligible = agent in eligible
@@ -1468,16 +1474,20 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
         if is_eligible and written:
             delivered.update((name, agent) for name in entries)
 
-    if published_agent_config_used() and "claude" in configured:
-        # The managed run delivers these through Claude's managed file; registering them again at
-        # user scope would shadow them. Servers it couldn't deliver still fall back below.
-        in_managed_file = claude.read_managed_mcp_urls()
-        delivered.update(
-            (name, "claude")
-            for server in working
-            if (name := _server_name(server)) in in_managed_file
-            and "claude" in _mcp_server_clients(server)
-        )
+    if user_only or published_agent_config_used():
+        # MDM may already have installed native entries. A user's fallback must not shadow them,
+        # and a same-named entry from another workspace is not proof of delivery.
+        for agent, module in _MANAGED_FILE_AGENTS.items():
+            if agent not in configured:
+                continue
+            in_managed_file = module.read_managed_mcp_urls()
+            delivered.update(
+                (name, agent)
+                for server in working
+                if (name := _server_name(server)) in in_managed_file
+                and in_managed_file[name] == server.get("url")
+                and agent in _mcp_server_clients(server)
+            )
 
     if machine_wide_only():
         # `ug configure --global` leaves per-user MCP registrations alone, so neither the fallback

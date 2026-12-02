@@ -3815,6 +3815,26 @@ def _auto_configure_tool(
     )
 
 
+def _register_managed_mcp_on_first_launch(state: dict, managed: dict | None, tool: str) -> None:
+    """Finish a developer's MCP setup after MDM without touching machine-wide files."""
+    if (
+        managed is None
+        or not managed.get("mcp_servers")
+        or tool not in MCP_CLIENTS
+        or "managed_mcp_servers" in state
+    ):
+        return
+    try:
+        reconcile_managed_mcp_servers(
+            managed,
+            {a for a in managed_enabled_tools(managed) if a in MCP_CLIENTS},
+            user_only=True,
+        )
+        state["managed_mcp_servers"] = load_state().get("managed_mcp_servers", [])
+    except (RuntimeError, McpServiceListingRateLimited) as exc:
+        print_warning(f"Could not register your workspace's MCP servers: {exc}")
+
+
 CAN_USE_CACHED_CONFIG_AGENTS = frozenset({"claude", "codex"})
 
 
@@ -4955,8 +4975,10 @@ def _launch_tool(
             )
         if recommendation is not None:
             _print_budget_panel(recommendation, tool, managed)
-        # The managed config's MCP servers and skills are both applied at `ug configure`, not here,
-        # so the launch hot path makes no per-launch discovery calls for them.
+        # MDM can install native HTTP MCP entries, but Claude's proxy entries need the developer's
+        # user config. Reconcile once on that user's first launch, after sign-in; a failed attempt
+        # leaves the state marker absent so the next launch retries. Never rewrite MDM-owned files.
+        _register_managed_mcp_on_first_launch(state, managed, tool)
         if tool == AGENT_CLAUDE:
             if provider:
                 state["_claude_launch_provider"] = provider

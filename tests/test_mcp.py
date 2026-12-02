@@ -4044,6 +4044,50 @@ class TestReconcileManagedMcpServers:
         assert applied["prev"] == [] and applied["working"] == out
         assert saved["managed_mcp_servers"] == out
 
+    @pytest.mark.parametrize("same_url", [True, False])
+    def test_first_launch_registers_only_entries_missing_from_machine_file(
+        self, monkeypatch, same_url
+    ):
+        native_url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        static_url = f"{WS}/ai-gateway/mcp-services/system.ai.web_search"
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": []}
+        applied: dict = {}
+        saved: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["claude"],
+            resolved=[
+                {"name": "system-ai-github", "url": native_url},
+                {"name": "system-ai-web_search", "url": static_url},
+            ],
+            applied=applied,
+            saved=saved,
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(
+            mcp.claude,
+            "read_managed_mcp_urls",
+            lambda: {"system-ai-github": native_url if same_url else f"{WS}/other"},
+        )
+        monkeypatch.setattr(
+            mcp.claude,
+            "reconcile_managed_mcp",
+            lambda *args, **kwargs: pytest.fail("first launch must not write machine settings"),
+        )
+        result = mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github", "system.ai.web_search"]}},
+            {"claude"},
+            user_only=True,
+        )
+        assert len(result) == 2
+        expected = (
+            ["system-ai-web_search"] if same_url else ["system-ai-github", "system-ai-web_search"]
+        )
+        assert [entry["name"] for entry in applied["working"]] == expected
+        assert [entry["name"] for entry in saved["managed_mcp_servers"]] == expected
+
     def test_global_flag_skips_user_scope_fallback(self, monkeypatch, capsys):
         # `ug configure --global` writes no per-user MCP registrations: a server that no managed file
         # delivers is reported, and the saved fallback list stays as the last run left it.
