@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import tomllib
+import traceback
 from importlib import metadata
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
@@ -10009,9 +10010,17 @@ class TestChildStdoutLaunch:
             result = runner.invoke(app, [tool, *separator, *tool_args])
 
         captured = capfd.readouterr()
+        diagnostics = (
+            f"exit code: {result.exit_code}\n"
+            f"output: {result.output}\n"
+            f"stderr: {result.stderr}\n"
+            f"captured stderr: {captured.err}\n"
+            f"traceback: {''.join(traceback.format_exception(result.exception)) if result.exception else 'None'}"
+        )
+        assert result.exception is None, diagnostics
+        assert result.exit_code == 0, diagnostics
         assert captured.out == child_output.decode()
         assert captured.err == ""
-        assert result.exit_code == 0, result.output
         assert result.stdout == ""
         stderr = _strip_ansi(result.stderr)
         assert "Checking agent dependencies" in stderr
