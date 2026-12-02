@@ -1550,3 +1550,26 @@ def test_native_routing_display_matches_selected_model(tasks, tmp_path, label, v
     else:
         with pytest.raises(RuntimeError, match="child-one"):
             tasks.assert_routing_display(desktop, result)
+
+
+def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypatch):
+    prompt = (
+        "Next task abc123. Use the Agent or Task tool.  Keep both spaces.\nReturn only its value."
+    )
+    copied = []
+    pasted = []
+
+    def native_input(args, **kwargs):
+        if args == ["/usr/bin/pbcopy"]:
+            copied.append(kwargs["input"])
+        else:
+            assert args[0] == "/usr/bin/osascript"
+            assert args[-2:] == ["paste", ""]
+            pasted.extend(copied)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    # macOS input is external; verify the complete prompt crosses its clipboard boundary unchanged.
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
+    desktop = SimpleNamespace(ui=lambda *args: "123" if args == ("pid",) else "")
+    tasks.type_followup(desktop, prompt)
+    assert pasted == [prompt]
