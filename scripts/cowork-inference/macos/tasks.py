@@ -180,14 +180,16 @@ def keyboard(desktop, action, text=""):
     script = """on run argv
     tell application "System Events"
         set frontmost of (first process whose unix id is (item 1 of argv as integer)) to true
+        if item 2 of argv is "text" or item 2 of argv is "paste" then
+            keystroke "a" using {command down}
+            key code 51
+        end if
         if item 2 of argv is "go-to-folder" then
             keystroke "g" using {command down, shift down}
         else if item 2 of argv is "path" or item 2 of argv is "text" then
-            if item 2 of argv is "text" then
-                keystroke "a" using {command down}
-                key code 51
-            end if
             keystroke (item 3 of argv)
+        else if item 2 of argv is "paste" then
+            keystroke "v" using {command down}
         else if item 2 of argv is "return" then
             key code 36
         end if
@@ -206,10 +208,19 @@ end run"""
 
 def type_followup(desktop, text):
     desktop.ui("type", "Write your prompt to Claude", "")
-    keyboard(desktop, "text", text)
+    if text.startswith("/"):
+        keyboard(desktop, "text", text)
+        return
+    result = process.run(
+        ["/usr/bin/pbcopy"], input=text, capture_output=True, text=True, timeout=30
+    )
+    if result.returncode:
+        raise RuntimeError("Could not copy the follow-up prompt: " + result.stderr.strip())
+    keyboard(desktop, "paste")
 
 
 def pointer_click(desktop, role, label):
+    desktop.wait_for(label, enabled=True)
     result = process.run(
         [
             str(desktop.TEMP / "desktop-pointer"),
