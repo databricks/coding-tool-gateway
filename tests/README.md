@@ -1,5 +1,14 @@
 # Test suites and user journeys
 
+Cowork session controls have on/off/on component journeys checking routing decisions,
+prompt/compaction context, workspace/session isolation and no authentication for off.
+Native extension tests exercise local commands, immutable main-turn/child attribution and
+resumed children. A real native process with controlled upstream responses checks actual
+Messages request bodies across on/off/on, including first-request attribution. These are
+protocol checks, not live workspace or Desktop UI proof. The macOS routing-on journey also
+exercises local off/on commands in the same Desktop task, with separate hidden-file tasks
+and checkpointed transcript/decision assertions; live results must be checked per run.
+
 Codex hook journeys assert native catalog slugs, including `gpt-6.1-sol` for
 `system.ai.gpt-6-1-sol`; component mapping and catalog tests cover that translation.
 

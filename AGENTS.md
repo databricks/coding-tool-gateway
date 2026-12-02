@@ -430,6 +430,11 @@ CLI controls do not authenticate routing or call the shared route validator. Des
 the candidate list at session start. Prompt and compaction hooks honor a cached rejected verdict
 by returning disabled orchestration context for that session, without making validation requests.
 Routing needs no downloaded skills or connectors. This control does not enable CLI routing or MDM.
+Enabled Cowork plugins include their own `smart-router` skill and native on/off commands.
+Session toggles write only hashed, workspace/config/session-scoped `.cowork.json` controls,
+not workspace preferences, and require no feedback. The managed recipe plugin consumes those
+controls and freezes attribution per main turn and per child, persisting child snapshots in
+its native store. Its environment-set observer initializes attribution when Cowork loads late.
 Downloaded skill additions and removals resync the plugin; project-local,
 user-authored, and other-workspace skills are excluded. The user-scope source lives at
 `~/.ucode/claude-cowork-marketplace`. Default configure and `--user` both write only

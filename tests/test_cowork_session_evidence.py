@@ -115,6 +115,53 @@ def test_native_routing_requires_correlated_models_and_real_child_read(routed_ev
     assert evaluate_routing(*routed_evidence)["status"] == "passed"
 
 
+def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp_path):
+    parent, children, decisions, task = copy.deepcopy(routed_evidence)
+    root = tmp_path / "sessions"
+    directory = root / "account/org/run/.claude/projects/session"
+    directory.mkdir(parents=True)
+    path = directory / "session-id.jsonl"
+    task.update(
+        capability="routing",
+        startedAfter=datetime.now(UTC).isoformat(),
+        prompt="Read current invoice",
+        routingEnabled=False,
+        candidates=task["candidates"],
+        routerLogDirectory=str(tmp_path / "router"),
+        sessionId="session-id",
+        afterParentUuid="checkpoint",
+        routingHistoryOffset=1,
+    )
+    old = {
+        "uuid": "checkpoint",
+        "message": {
+            "role": "assistant",
+            "model": task["parentModel"],
+            "stop_reason": "end_turn",
+            "content": "old invoice",
+        },
+    }
+    parent.insert(0, {"message": {"role": "user", "content": task["prompt"]}})
+    parent[2]["toolUseResult"]["agentType"] = "general-purpose"
+    path.write_text("\n".join(map(json.dumps, [old, *parent])))
+    child_dir = directory / path.stem / "subagents"
+    child_dir.mkdir(parents=True)
+    (child_dir / "agent-child.jsonl").write_text(
+        "\n".join(json.dumps({**row, "agentId": "child"}) for row in children["child"])
+    )
+    logs = Path(task["routerLogDirectory"])
+    logs.mkdir()
+    history = logs / f"cowork-{path.stem}.jsonl"
+    history.write_text(json.dumps({"type": "decision", **decisions[0]}) + "\n")
+    assert inspect_sessions(root, task)["status"] == "passed"
+    history.write_text(
+        history.read_text() + json.dumps({"type": "decision", **decisions[0]}) + "\n"
+    )
+    result = inspect_sessions(root, task)
+    assert result["status"] == "failed"
+    assert result["error"] == "Disabled routing produced a classifier decision"
+
+
 def test_native_routing_waits_for_a_nonblank_answer(routed_evidence):
     parent, children, decisions, task = routed_evidence
     parent[-1]["message"]["content"] = []

@@ -1,5 +1,13 @@
 # Integration tests
 
+Cowork session controls have component coverage for on/off/on, session isolation and
+immutable attribution per main turn and child, including resume. The native process check
+asserts actual Messages bodies against controlled upstream responses. It is not live
+gateway inference. The macOS routing-on task now adds same-task `/smart-router off` and
+`on` phases with exact hidden-file and child/model assertions. Checkpoints exclude earlier
+turns while still rejecting any new routing decision during the off phase. Usage-table
+correlation is a separate live verification step; no live result is implied here.
+
 Codex hook journeys assert native catalog slugs, including `gpt-6.1-sol` for
 `system.ai.gpt-6-1-sol`; component mapping and catalog tests cover that translation.
 

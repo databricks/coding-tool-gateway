@@ -13,7 +13,11 @@ from pathlib import Path
 from typing import Any
 
 from ucode import claude_answer_delivery, config_io, metrics
-from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
+from ucode.constants import (
+    ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+    MODEL_PROVIDER_SERVICE_HEADER,
+    MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+)
 from ucode.databricks import ensure_pat_bearer, get_databricks_token
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import (
@@ -97,6 +101,9 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
     shutil.copytree(
         orchestrator.skill_directory() / "agents", plugin_root / "agents", dirs_exist_ok=True
     )
+    skill = plugin_root / "skills/smart-router"
+    skill.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(__file__).with_name("cowork_smart_router.md"), skill / "SKILL.md")
     (plugin_root / "hooks").mkdir(exist_ok=True)
     (plugin_root / "hooks/cowork-display.ts").write_text(
         Path(__file__).with_name("cowork_display.ts").read_text(encoding="utf-8"),
@@ -118,7 +125,16 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
     )
 
 
-def _enabled(config: dict) -> bool:
+def _controls_path(config: dict, payload: dict) -> Path | None:
+    validation = _validation_path(config, payload)
+    return validation.with_suffix(".cowork.json") if validation is not None else None
+
+
+def _enabled(config: dict, payload: dict) -> bool:
+    path = _controls_path(config, payload)
+    controls = config_io.read_json_safe(path) if path is not None else {}
+    if controls.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) in {"0", "1"}:
+        return controls[ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
     full = read_state_file(config_io.APP_DIR / "state.json")
     key = workspace_key(config["workspace"], config.get("workspace_id"))
     return full.get("workspaces", {}).get(key, {}).get(ENABLED_STATE_KEY) is True
@@ -129,7 +145,7 @@ def _orchestrator_output(payload: dict, config: dict) -> dict:
     context = orchestrator.DISABLED_CONTEXT
     path = _validation_path(config, payload)
     verdict = config_io.read_json_safe(path) if path is not None else {}
-    if _enabled(config) and verdict.get("routing_disabled") is not True:
+    if _enabled(config, payload) and verdict.get("routing_disabled") is not True:
         active = orchestrator.active_context(
             "claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE
         )
@@ -141,6 +157,48 @@ def _orchestrator_output(payload: dict, config: dict) -> dict:
             "hookEventName": payload["hook_event_name"],
             "additionalContext": context,
         }
+    }
+
+
+def _control_output(config: dict, payload: dict) -> dict:
+    path = _controls_path(config, payload)
+    if path is None or payload.get("agent_id"):
+        return {}
+    action = payload.get("action", "status")
+    if action not in {"on", "off", "status"}:
+        return {}
+    if action != "status":
+        enabled = action == "on"
+        if enabled:
+            if config["use_pat"]:
+                ensure_pat_bearer(config["profile"])
+            token = get_databricks_token(config["workspace"], config["profile"])
+            validation = _validation_path(config, payload)
+            if validation is not None:
+                validation.unlink(missing_ok=True)
+            if not _validated(config, payload, token):
+                config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
+                return {
+                    "enabled": False,
+                    "text": "Smart Router could not validate this session's model list.",
+                }
+        config_io.atomic_write_json(
+            path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if enabled else "0"}
+        )
+        _prune_cache(path.parent)
+    enabled = _enabled(config, payload)
+    verdict_path = _validation_path(config, payload)
+    verdict = config_io.read_json_safe(verdict_path) if verdict_path else {}
+    enabled = enabled and verdict.get("routing_disabled") is not True
+    if not path.exists() or verdict.get("routing_disabled") is True:
+        config_io.atomic_write_json(
+            path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if enabled else "0"}
+        )
+    return {
+        "enabled": enabled,
+        "controls_path": str(path),
+        "router_name": config["router_name"],
+        "text": f"Smart Router is {'on' if enabled else 'off'}",
     }
 
 
@@ -182,6 +240,9 @@ def _validated(config: dict, payload: dict, token: str) -> bool:
         _prune_cache(path.parent)
         if verdict.get("routing_disabled"):
             session_log.append_route_validation("cowork", payload["session_id"], verdict)
+            controls = _controls_path(config, payload)
+            if controls is not None:
+                config_io.atomic_write_json(controls, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
     return verdict.get("routing_disabled") is False
 
 
@@ -231,11 +292,13 @@ def hook_output(payload: object, config: dict) -> dict:
     if not isinstance(payload, dict):
         return {}
     event = payload.get("hook_event_name")
+    if event == "NativeControl":
+        return _control_output(config, payload)
     compacted = event == "SessionStart" and payload.get("source") == "compact"
     # Before the routing check, so a session whose routing was turned off is told to stop.
     if not payload.get("agent_id") and (event == "UserPromptSubmit" or compacted):
         return _orchestrator_output(payload, config)
-    if not _enabled(config):
+    if not _enabled(config, payload):
         return {}
     if event == "NativeDisplay":
         session_log.append_cowork_display(payload)
@@ -296,7 +359,7 @@ def hook_output(payload: object, config: dict) -> dict:
         decision_fn=select_child_route,
         model_id_mapper=lambda model: model,
     )
-    if not _enabled(config):
+    if not _enabled(config, payload):
         return {}
     if route is None:
         return _selection_failure(selection_error)
