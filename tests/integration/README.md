@@ -1749,7 +1749,12 @@ removed from its environment, and asks `gpt-6-luna`
 for a short random reply without tools. It requires a completed turn with exactly that answer
 and a forwarded `/v1/responses` request that completes with HTTP 200.
 
-Set `UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE` to run the same check through a UC model
+The protected CI job always runs the direct provider case. Setting the repository variable
+`UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE` to a seat-backed service in its e2e workspace
+adds the model-service case as a separate matrix job. Mixed services require a gateway
+with per-destination credential selection ([gateway change](https://github.com/databricks-eng/universe/pull/3206056)).
+
+Locally, set `UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE` to run the same check through a UC model
 service. The recorder checks the UC model name, both credential headers, absence of the local
 session header and provider pin, and a paired successful response at the workspace boundary. Set `UG_INTEGRATION_LITESWAP_ID` to route it to a staging LiteSwap.
 

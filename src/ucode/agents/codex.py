@@ -2212,9 +2212,7 @@ def use_model_service_relay(
         if not candidates:
             return workspace_auth
         if not (os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"])):
-            print_note(
-                "Sign in with `codex login` to use model services that require a ChatGPT subscription."
-            )
+            # A signed-out, list-only launch does not need remote service discovery.
             return workspace_auth
         if not relay_model_services(state, candidates, configuring=configuring):
             return workspace_auth

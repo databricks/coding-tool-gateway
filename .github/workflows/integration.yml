@@ -1410,6 +1410,10 @@ jobs:
 
   codex-relay:
     name: Codex relay login and inference
+    strategy:
+      fail-fast: false
+      matrix:
+        source: ${{ fromJSON(vars.UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE && '["provider","model-service"]' || '["provider"]') }}
     needs: workspace
     runs-on:
       group: databricks-protected-runner-group
@@ -1426,7 +1430,8 @@ jobs:
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: codex
       TEST_MARKER: live and codex and codex_relay
-      ARTIFACT_NAME: integration-codex-relay
+      UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE: ${{ matrix.source == 'model-service' && vars.UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE || '' }}
+      ARTIFACT_NAME: integration-codex-relay-${{ matrix.source }}
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2

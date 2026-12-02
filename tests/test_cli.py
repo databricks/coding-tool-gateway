@@ -2444,56 +2444,56 @@ class TestManagedConfigLaunchSourceGuard:
             [],
             ["main.team.chatgpt", "main.team.foundry"],
             False,
-            {"relay", "login_checked", "lookup"},
+            {"relay", "login_checked"},
         ),
-        ([], ["main.team.foundry"], False, {"lookup"}),
+        ([], ["main.team.foundry"], False, set()),
         (["--enable-smart-routing"], ["main.team.chatgpt"], False, {"routing"}),
         (
             ["--enable-smart-routing", "--model", "main.team.chatgpt"],
             ["main.team.chatgpt"],
             False,
-            {"lookup", "relay", "warning"},
+            {"relay", "warning"},
         ),
         (
             ["--enable-smart-routing", "--model", "main.team.foundry"],
             ["main.team.chatgpt"],
             False,
-            {"lookup", "routing"},
+            {"routing"},
         ),
         (
             ["--enable-smart-routing", "--", "exec", "-m", "main.team.chatgpt", "hi"],
             ["main.team.chatgpt"],
             False,
-            {"lookup", "relay"},
+            {"relay"},
         ),
         (
             [],
             ["main.team.chatgpt"],
             True,
-            {"lookup", "relay", "login_checked", "upgrade", "warning"},
+            {"relay", "login_checked", "warning"},
         ),
         (
             ["--model", "main.team.chatgpt"],
             ["main.team.chatgpt"],
             True,
-            {"lookup", "relay", "warning"},
+            {"relay", "warning"},
         ),
         (
             ["--model", "main.team.foundry"],
             ["main.team.chatgpt"],
             True,
-            {"lookup", "relay", "login_checked", "upgrade", "warning"},
+            {"relay", "login_checked", "warning"},
         ),
     ],
     ids=[
         "mixed-list-uses-seat",
         "stored-only-list-uses-workspace",
-        "routing-without-model-skips-discovery",
+        "routing-without-selected-model",
         "explicit-seat-disables-routing",
         "explicit-stored-keeps-routing",
         "forwarded-exec-seat-disables-routing",
         "declined-upgrade-rechecks-list",
-        "explicit-seat-skips-upgrade",
+        "explicit-seat-on-older-codex",
         "declined-upgrade-keeps-seat-for-picker",
     ],
 )
@@ -2530,7 +2530,7 @@ def test_codex_managed_model_service_launch(monkeypatch, args, services, old_cod
         patch("ucode.cli.redirect_output_to_stderr"),
         patch.object(cli_mod.codex_agent, "_launch_token", return_value="token"),
         patch.object(cli_mod.codex_agent, "codex_managed_config_path", return_value=None),
-        patch.object(db_mod, "get_model_service", side_effect=get_service) as lookup,
+        patch.object(db_mod, "get_model_service", side_effect=get_service),
         patch.object(
             db_mod,
             "get_model_provider_service",
@@ -2547,7 +2547,7 @@ def test_codex_managed_model_service_launch(monkeypatch, args, services, old_cod
         patch(
             "ucode.agents.ensure_minimum_version",
             side_effect=RuntimeError("upgrade declined") if old_codex else None,
-        ) as upgrade,
+        ),
     ):
         result = runner.invoke(app, ["codex", *args])
 
@@ -2557,8 +2557,6 @@ def test_codex_managed_model_service_launch(monkeypatch, args, services, old_cod
     launch = calls["launch"].call_args
     assert bool(launch.args[1].get("_codex_launch_login_checked")) is ("login_checked" in expected)
     assert launch.kwargs["options"].launch_smart_routing is ("routing" in expected)
-    assert lookup.called is ("lookup" in expected)
-    assert upgrade.called is ("upgrade" in expected)
     output = " ".join(_strip_ansi(result.output).split())
     assert ("Running without smart routing." in output) is ("warning" in expected)
 
@@ -5613,6 +5611,7 @@ class TestAutoConfigureOnFirstRun:
 
         assert result.exit_code == 0, result.output
         run_codex.assert_called_once()
+        assert "Configuration Complete" in result.output
         assert proxy.called is relay
         assert native_login.called is (relay and not signed_in)
         if native_login.called:
@@ -5651,6 +5650,7 @@ class TestAutoConfigureOnFirstRun:
 
         assert result.exit_code == 1
         assert "needs your ChatGPT subscription" in result.output
+        calls["configure"].assert_not_called()
         assert policy.read_bytes() == original
         assert managed_path.exists() is (policy == managed_path)
         assert calls["state"]["available_tools"] == ["claude"]

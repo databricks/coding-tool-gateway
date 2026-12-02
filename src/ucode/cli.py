@@ -4034,13 +4034,16 @@ def _auto_configure_tool(
             provider = None
 
     state = configure_single_tool(tool, state, provider=provider)
+    _print_first_run_summary(tool, state, _provider_summary(tool, state))
 
+
+def _print_first_run_summary(tool: str, state: dict, source: str) -> None:
     spec = TOOL_SPECS[tool]
     console.print(
         Panel(
             f"[bold]Workspace:[/bold] [cyan]{state['workspace']}[/cyan]\n"
             f"[bold]{spec['display']}:[/bold] [green]configured[/green] "
-            f"[dim](Provider: {_provider_summary(tool, state)})[/dim]",
+            f"[dim](Provider: {source})[/dim]",
             title="Configuration Complete",
             style="green",
             expand=False,
@@ -5359,6 +5362,7 @@ def _launch_tool(
                 write_config,
                 check_availability=not (provider or parent_schema or relayed),
             )
+            _print_first_run_summary(tool, state, provider or parent_schema or "Databricks")
         else:
             state = write_config()
         # A plain launch keeps Claude Code's own starting model, as its own picker did.
