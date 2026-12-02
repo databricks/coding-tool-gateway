@@ -110,7 +110,18 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
         encoding="utf-8",
     )
     config_io.atomic_write_json(
-        plugin_root / "hooks/cowork-display.json", {"routeCommand": hook_argv(config["workspace"])}
+        plugin_root / "hooks/cowork-display.json",
+        {
+            "routeCommand": hook_argv(config["workspace"]),
+            "logsCommand": [
+                sys.executable,
+                "-m",
+                "ucode.cli",
+                "smart-router-logs",
+                "--harness",
+                "cowork",
+            ],
+        },
     )
     command = subprocess_cross_os.bash_command(hook_argv(config["workspace"]))
     command += f' --config "${{CLAUDE_PLUGIN_ROOT}}/{CONFIG_FILENAME}"'

@@ -1,5 +1,10 @@
 # Test suites and user journeys
 
+Cowork logs reuse Codex's local table/detail renderer with native command output.
+Component checks cover history after off, session isolation, decision prefixes, and
+invalid arguments. A native-process check verifies logs require no inference between
+toggle phases. These checks do not establish live Desktop rendering of logs.
+
 Cowork session controls have on/off/on component journeys checking routing decisions,
 prompt/compaction context, workspace/session isolation and no authentication for off.
 Native extension tests exercise local commands, immutable main-turn/child attribution and
