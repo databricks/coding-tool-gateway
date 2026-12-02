@@ -283,7 +283,7 @@ def test_vscode_copilot_chat_lists_the_new_models_after_reconfigure(
         ids = {entry["id"] for entry in config["models"]}
         assert codex_provider_model in ids and CLAUDE_TEST_MODEL not in ids, ids
         with VSCode(session, "reopened") as vscode:
-            vscode.pick_model(model_label(config, codex_provider_model))
+            vscode.pick_model(model_label(config, codex_provider_model), from_picker=True)
             task = FileTask(session)
             checkpoint = recorder.checkpoint()
             answer = vscode.wait_for_answer(vscode.send(task.prompt))

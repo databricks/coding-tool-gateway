@@ -246,3 +246,32 @@ def test_pick_model_closes_a_language_models_editor_that_copilot_chat_opens_as_i
 
     assert window.actions == ["language models editor", "picker closed"]
     assert window.current["state"] == "picked"
+
+
+def test_pick_model_from_picker_waits_for_the_session_to_list_the_model():
+    # ug's extension already put the model in the chat, but the Copilot session drops that id on
+    # send and asks for a sign-in; only a row the picker lists proves the session has its copy.
+    row = {"state": "picker: row shown", "modelsEditor": False, "picker": LABEL}
+    window = ScriptedVSCode(
+        CLOSED,
+        {"picker closed": [NO_MATCH, row], "picker: row shown": [PICKED]},
+        button=f"Models, {LABEL}",
+    )
+
+    window.pick_model(LABEL, from_picker=True)
+
+    assert window.actions == [
+        "picker closed",
+        "model picker: Escape",
+        "picker closed",
+        "picker: row shown",
+    ]
+    assert window.current["state"] == "picked"
+
+
+def test_pick_model_without_from_picker_keeps_the_model_the_extension_chose():
+    window = ScriptedVSCode(PICKED, {}, button=f"Models, {LABEL}")
+
+    window.pick_model(LABEL)
+
+    assert window.actions == []

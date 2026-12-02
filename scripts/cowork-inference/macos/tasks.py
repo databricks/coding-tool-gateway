@@ -17,6 +17,9 @@ from ucode.os_compatibility import subprocess_cross_os as process
 inspect_sessions = runpy.run_path(str(Path(__file__).parents[1] / "session-evidence.py"))[
     "inspect_sessions"
 ]
+connector_readiness = runpy.run_path(str(Path(__file__).parents[1] / "connector-readiness.py"))
+wait_for_connector = connector_readiness["wait_for_connector"]
+log_checkpoint = connector_readiness["log_checkpoint"]
 FIXTURE = json.loads((Path(__file__).parents[1] / "task-fixture.json").read_text())
 PLUGIN_ID = FIXTURE["pluginId"]
 # Desktop may ask before a connector tool's first use; the prompt label is not pinned.
@@ -276,14 +279,17 @@ def runtime_task(task, root):
     return {**task, "expectedFile": str(copies[0])} if copies else None
 
 
-def run_task(desktop, task, report):
+def run_task(desktop, task, report, deadline=None):
     if task["capability"] == "file":
         select_folder(desktop, task)
         report["folderSelected"] = True
     desktop.ui("type", "Write your prompt to Claude", task["prompt"])
+    if deadline is not None and time.monotonic() >= deadline:
+        raise RuntimeError("Cowork task deadline expired before submission")
     desktop.ui("click", "Start task")
     report["submitted"] = True
-    deadline = time.monotonic() + 300
+    if deadline is None:
+        deadline = time.monotonic() + 300
     while time.monotonic() < deadline:
         if task["capability"] == "mcp":
             approve_tool_permission(desktop, report)
