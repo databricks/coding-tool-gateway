@@ -1211,6 +1211,47 @@ def test_desktop_pat_revoke_does_not_retry_an_api_rejection(monkeypatch, tmp_pat
     assert state.exists()
 
 
+@pytest.mark.parametrize(
+    ("code", "body"),
+    [(404, b"{}"), (400, b'{"error_code": "RESOURCE_DOES_NOT_EXIST"}')],
+)
+def test_desktop_pat_revoke_retry_accepts_a_token_already_deleted(
+    monkeypatch, tmp_path, code, body
+):
+    pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    error = pat_script["urllib"].error
+    calls = []
+
+    def workspace_api(path, payload):
+        calls.append(path)
+        if len(calls) == 1:
+            raise error.URLError("EOF occurred in violation of protocol")
+        raise error.HTTPError(path, code, "Not found", {}, io.BytesIO(body))
+
+    monkeypatch.setitem(pat_script["revoke"].__globals__, "call", workspace_api)
+    monkeypatch.setattr(pat_script["time"], "sleep", lambda seconds: None)
+    state = tmp_path / "pat-id"
+    state.write_text("token-1")
+    pat_script["revoke"](state)
+    assert calls == ["/api/2.0/token/delete"] * 2
+    assert not state.exists()
+
+
+def test_desktop_pat_first_revoke_reports_a_missing_token(monkeypatch, tmp_path):
+    pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    error = pat_script["urllib"].error
+
+    def workspace_api(path, payload):
+        raise error.HTTPError(path, 404, "Not found", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setitem(pat_script["revoke"].__globals__, "call", workspace_api)
+    state = tmp_path / "pat-id"
+    state.write_text("token-1")
+    with pytest.raises(error.HTTPError):
+        pat_script["revoke"](state)
+    assert state.exists()
+
+
 def test_bearer_token_retries_a_dropped_connection(monkeypatch, capsys):
     bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
     monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example/")

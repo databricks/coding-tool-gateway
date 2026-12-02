@@ -51,6 +51,16 @@ def create(config, profile, state):
     print(created["token_value"])
 
 
+def _token_not_found(error):
+    if error.code == 404:
+        return True
+    try:
+        body = json.loads(error.read() or b"{}")
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("error_code") == "RESOURCE_DOES_NOT_EXIST"
+
+
 def revoke(state):
     if not state.exists():
         return
@@ -59,7 +69,10 @@ def revoke(state):
         try:
             call("/api/2.0/token/delete", {"token_id": token_id})
             break
-        except urllib.error.HTTPError:
+        except urllib.error.HTTPError as error:
+            # An earlier attempt may have deleted the token before its response was dropped.
+            if attempt > 1 and _token_not_found(error):
+                break
             raise
         except urllib.error.URLError as error:
             # Windows runners intermittently drop the TLS handshake to the workspace
