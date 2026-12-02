@@ -3438,7 +3438,10 @@ class TestCodexManagedConfig:
         def configure():
             return codex.write_tool_config(dict(state), parent_schema=schema, relayed=not schema)
 
-        assert configure()["codex_relayed"]
+        assert bool(configure().get("codex_relayed")) is (schema is None)
+        cli_provider = read_toml_safe(codex.CODEX_CONFIG_PATH)["model_providers"]["Databricks"]
+        assert ("auth" in cli_provider) is bool(schema)
+        assert cli_provider.get("requires_openai_auth", False) is (schema is None)
         app_path = codex._legacy_config_path()
         doc = read_toml_safe(app_path)
         block = doc["model_providers"][doc["model_provider"]]
@@ -3474,6 +3477,8 @@ class TestCodexManagedConfig:
         assert not codex._sync_desktop_tracing(WS)
         assert codex._otel_service_path().read_text() == unit
         codex.sync_app_model_catalog({"models": [{"slug": "another-workspace"}]})
+        codex.write_tool_config({"workspace": "https://other.example"})
+        assert not managed.exists()
         codex.detach_app_model_catalog()
         assert read_toml_safe(app_path)["model_catalog_json"] == str(path)
         assert json.loads(path.read_text()) == catalog
@@ -3481,6 +3486,73 @@ class TestCodexManagedConfig:
         assert not codex._otel_service_path().exists()
         assert not path.exists()
         assert "model_catalog_json" not in read_toml_safe(app_path)
+
+    def test_invalid_desktop_schema_catalog_keeps_cli_workspace_auth(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+        monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+        monkeypatch.setattr(
+            codex,
+            "_fetch_codex_model_catalog",
+            lambda *args, **kwargs: {"models": [{"slug": "main.andy.mixed"}]},
+        )
+        monkeypatch.setattr(
+            codex, "relay_model_services", lambda *args, **kwargs: ["main.andy.mixed"]
+        )
+        monkeypatch.setattr(
+            codex, "validate_codex_catalog", Mock(side_effect=RuntimeError("invalid catalog"))
+        )
+        state = codex.write_tool_config({"workspace": WS}, parent_schema="main.andy")
+        assert not state.get("codex_relayed")
+        assert "auth" in read_toml_safe(codex.CODEX_CONFIG_PATH)["model_providers"]["Databricks"]
+        assert "invalid catalog" in " ".join(capsys.readouterr().err.split())
+        assert not codex._desktop_relay_catalog_path().exists()
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            'model_providers = "edited"',
+            '[model_providers]\nDatabricksRelay = "edited"',
+            '[model_providers.DatabricksRelay]\ngateway_oauth = "edited"',
+            '[model_providers.DatabricksRelay.gateway_oauth]\ncredential_export = "edited"',
+        ],
+    )
+    def test_tracing_preserves_hand_edited_desktop_provider(self, tmp_path, monkeypatch, value):
+        self._sudo_counting_env(tmp_path, monkeypatch)
+        path = codex._legacy_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value)
+        monkeypatch.setattr(codex, "_service_port", lambda flag: 43198)
+        ensure = Mock()
+        monkeypatch.setattr(codex, "_ensure_otel_service", ensure)
+        assert not codex._sync_desktop_tracing(WS)
+        assert path.read_text() == value
+        ensure.assert_not_called()
+
+    def test_revert_detaches_relay_catalog_after_provider_table_is_removed(
+        self, tmp_path, monkeypatch
+    ):
+        self._sudo_counting_env(tmp_path, monkeypatch)
+        path = codex._legacy_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        catalog = codex._desktop_relay_catalog_path()
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        catalog.write_text('{"models":[]}')
+        path.write_text(
+            tomlkit.dumps(
+                {
+                    "model_provider": "DatabricksRelay",
+                    "model_catalog_json": str(catalog),
+                    "projects": {"mine": {"trust_level": "trusted"}},
+                }
+            )
+        )
+        assert codex.revert_legacy_shared_config()
+        assert read_toml_safe(path) == {"projects": {"mine": {"trust_level": "trusted"}}}
+        assert not catalog.exists()
 
     @pytest.mark.parametrize("desktop", ["older", "missing", "inactive"])
     def test_desktop_reconfigures_incompatible_relay_with_newer_cli(
@@ -3629,6 +3701,15 @@ class TestCodexManagedConfig:
         assert "auth" not in provider
         assert provider["http_headers"][codex.MODEL_PROVIDER_SERVICE_HEADER] == "cat.s.mps"
         assert f'--host "{WS}" --relay-port 43198 --port 43199' in unit_path.read_text()
+
+        # A different workspace's CLI discovery cannot pin its picker to Desktop's direct relay.
+        app_before = app_path.read_bytes()
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        other_catalog = {"models": [{"slug": "other.workspace.model"}]}
+        codex.sync_app_model_catalog(other_catalog)
+        assert app_path.read_bytes() == app_before
+        assert json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_text()) == other_catalog
+        monkeypatch.setattr(codex, "_explicit_configure", True)
 
         # The ports are stable across reconfigures, and tracing shares the one service.
         codex.write_tool_config(

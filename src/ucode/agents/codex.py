@@ -496,7 +496,8 @@ def revert_legacy_shared_config() -> bool:
         CODEX_MODEL_CATALOG_PATH.unlink()
     # Launch-scoped catalogs from _model_catalog_path; only the reverted ug profile names them.
     for path in CODEX_MODEL_CATALOG_PATH.parent.glob(f"{CODEX_MODEL_CATALOG_PATH.stem}-*.json"):
-        path.unlink(missing_ok=True)
+        if path != _desktop_relay_catalog_path():
+            path.unlink(missing_ok=True)
     desktop_changed = _sync_desktop_tracing(None) | _sync_desktop_relay(
         {},
         None,
@@ -643,6 +644,8 @@ def write_tool_config(
         models = (static_models or []) + ([chosen_model] if chosen_model else [])
         relay_compatible = bool(models and relay_model_services(state, models, configuring=False))
 
+    desktop_catalog = catalog
+    desktop_model_service_relay = relayed and provider is None
     if (
         _explicit_configure
         and parent_schema
@@ -667,8 +670,8 @@ def write_tool_config(
                 selected_only=False,
             ).relayed:
                 validate_codex_catalog(SPEC["binary"], schema_catalog)
-                relayed = True
-                catalog = schema_catalog
+                desktop_model_service_relay = True
+                desktop_catalog = schema_catalog
         except RuntimeError as exc:
             print_warning_err(
                 f"Could not check the Codex Desktop model location for relay auth: {exc}"
@@ -676,8 +679,7 @@ def write_tool_config(
 
     desktop_model_service_supported = (
         _explicit_configure
-        and relayed
-        and provider is None
+        and desktop_model_service_relay
         and not machine_wide_only()
         and not is_dry_run()
         and _desktop_model_service_supported()
@@ -768,7 +770,7 @@ def write_tool_config(
         return base
 
     tracing = bool(state.get("codex_otel_tracing"))
-    include_provider = not relay_compatible
+    include_provider = not (relay_compatible or desktop_model_service_supported)
     requirements_passthrough: SettingsPassthrough | None = None
     managed_path = codex_managed_config_path()
     if (
@@ -785,7 +787,7 @@ def write_tool_config(
         managed_wrote = _reconcile_managed_config(
             state,
             compose_managed,
-            relayed=relay_compatible,
+            relayed=relay_compatible or desktop_model_service_supported,
             catalog=catalog if managed_catalog_path is not None else None,
             requirements_passthrough=requirements_passthrough,
         )
@@ -818,9 +820,9 @@ def write_tool_config(
             workspace,
             provider if relayed else None,
             parent_schema=parent_schema,
-            catalog=catalog,
+            catalog=desktop_catalog,
             tracing=tracing,
-            model_service_relay=relayed and provider is None,
+            model_service_relay=desktop_model_service_relay,
             model_service_supported=desktop_model_service_supported,
         )
     _sync_desktop_tracing(workspace if tracing else None)
@@ -1200,9 +1202,18 @@ def _sync_desktop_tracing(workspace: str | None) -> bool:
         # The app's relay stays on the workspace `ug configure` set it up for; a launch elsewhere
         # must not move the service (and the app's MPS headers) to another workspace.
         if model_service_port:
-            relay = doc.get("model_providers", {}).get(CODEX_APP_RELAY_PROVIDER_NAME, {})
-            export = relay.get("gateway_oauth", {}).get("credential_export", {})
-            if export.get("args") != _desktop_token_args(workspace, model_service_port):
+            args: object = doc
+            for key in (
+                "model_providers",
+                CODEX_APP_RELAY_PROVIDER_NAME,
+                "gateway_oauth",
+                "credential_export",
+                "args",
+            ):
+                if not isinstance(args, dict):
+                    return False
+                args = args.get(key)
+            if args != _desktop_token_args(workspace, model_service_port):
                 return False
         elif relay_port and workspace not in _read_otel_service(_otel_service_path()):
             return False
@@ -1416,9 +1427,10 @@ def _sync_desktop_relay(
                 del providers[CODEX_APP_RELAY_PROVIDER_NAME]
                 if not providers:
                     del doc["model_providers"]
-                if doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME:
-                    del doc["model_provider"]
-            changed = isinstance(current, dict) or previous_catalog == str(catalog_path)
+            selected = doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME
+            if selected:
+                del doc["model_provider"]
+            changed = selected or isinstance(current, dict) or previous_catalog == str(catalog_path)
             if changed:
                 write_toml_file(_legacy_config_path(), doc)
             if tracing and workspace and (model_service_port or pinned_port):
@@ -1668,7 +1680,16 @@ def _reconcile_managed_config(
         catalog is None or catalog_slugs(read_json_safe(named)) != catalog_slugs(catalog)
     ):
         conflicts.append("model_catalog_json")
-    if not managed_writes_allowed() and not conflicts:
+    # A CLI launch may use workspace auth while the independently configured Desktop uses a seat.
+    if not conflicts and (
+        not managed_writes_allowed()
+        or (
+            not _explicit_configure
+            and not machine_wide_only()
+            and read_toml_safe(_legacy_config_path()).get("model_provider")
+            == CODEX_APP_RELAY_PROVIDER_NAME
+        )
+    ):
         warn_managed_write_skipped(path, managed_before, desired_doc)
         mark_managed_file_verified(
             state, "codex", path, scope="relay-compatible" if relayed else "local-compatible"
@@ -2352,6 +2373,8 @@ def sync_app_model_catalog(catalog: dict) -> None:
     _write_model_catalog(CODEX_MODEL_CATALOG_PATH, catalog)
 
     existing = doc.get("model_catalog_json")
+    if not _explicit_configure and doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME:
+        return
     if existing == str(_desktop_relay_catalog_path()):
         if not _explicit_configure:
             return
