@@ -1160,7 +1160,7 @@ def test_soft_fail_ci_selectors_preserve_coverage(job_name, agent, smart_routing
     assert cases == {
         f"test_ug_smart_routing_hooks.py::{toggle}[{variant}]"
         for toggle in CLAUDE_TOGGLE_TESTS
-        for variant in ("subagent_orch_v0",)
+        for variant in ("subagent_orch_v0", "managed-default")
     }
 
 

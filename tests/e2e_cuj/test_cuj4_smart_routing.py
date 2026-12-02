@@ -22,6 +22,7 @@ from ucode.smart_routing.config import (
     SUBAGENT_AUTO_V0,
     SUBAGENT_AUTO_V0_CLAUDE_ONLY,
     SUBAGENT_ORCH_V0,
+    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
     SUBAGENT_ORCH_V0_CLAUDE_ONLY,
     resolve_environment,
     subagent_model_visible,
@@ -51,6 +52,7 @@ ORCHESTRATOR_CONTEXT = "Smart Router Orchestrator is on for this session."
 SMART_ROUTER_CONFIG_VERSIONS = (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
     SUBAGENT_ORCH_V0,
+    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
 )
 
 
