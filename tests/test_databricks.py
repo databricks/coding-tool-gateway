@@ -7350,9 +7350,9 @@ class TestModelServicesNeedSubscriptionRelay:
     """A static model-service list launches relayed when a service routes to a relayed MPS."""
 
     @staticmethod
-    def _lookup_anthropic_primary(name):
+    def _lookup_anthropic_primary(workspace, name):
         return db_mod.model_service_relay_lookup(
-            "https://ws",
+            workspace,
             "tok",
             name,
             provider_type=db_mod.ANTHROPIC_PROVIDER_TYPE,
@@ -7458,15 +7458,19 @@ class TestModelServicesNeedSubscriptionRelay:
             {"main.default.anthropic"},
         )
         assert (
-            self._lookup_anthropic_primary("system.ai.claude-sonnet-5-5")
+            self._lookup_anthropic_primary("https://ws", "system.ai.claude-sonnet-5-5")
             is db_mod.RelayLookup.NOT_RELAYED
         )
         assert (
-            self._lookup_anthropic_primary("main.default.keyed") is db_mod.RelayLookup.NOT_RELAYED
+            self._lookup_anthropic_primary("https://ws", "main.default.keyed")
+            is db_mod.RelayLookup.NOT_RELAYED
         )
-        assert self._lookup_anthropic_primary("main.default.gone") is db_mod.RelayLookup.UNKNOWN
+        assert (
+            self._lookup_anthropic_primary("https://ws", "main.default.gone")
+            is db_mod.RelayLookup.UNKNOWN
+        )
         # system.* ids are never looked up, and a confirmed answer is cached.
-        self._lookup_anthropic_primary("main.default.keyed")
+        self._lookup_anthropic_primary("https://ws", "main.default.keyed")
         assert [name for name, _timeout in calls] == ["main.default.keyed", "main.default.gone"]
 
     def test_relayed_openai_provider_does_not_need_the_claude_relay(self, monkeypatch):
@@ -7607,13 +7611,22 @@ class TestModelServicesNeedSubscriptionRelay:
             "get_model_provider_service",
             lambda name, *_a, timeout: (self._mps(name, relayed=True), None),
         )
-        assert self._lookup_anthropic_primary("main.default.sonnet") is db_mod.RelayLookup.UNKNOWN
+        assert (
+            self._lookup_anthropic_primary("https://ws", "main.default.sonnet")
+            is db_mod.RelayLookup.UNKNOWN
+        )
         # Within the retry window the failure is reused, so a per-request caller isn't stalled.
         now[0] += db_mod._RELAY_LOOKUP_RETRY_AFTER_S - 1
-        assert self._lookup_anthropic_primary("main.default.sonnet") is db_mod.RelayLookup.UNKNOWN
+        assert (
+            self._lookup_anthropic_primary("https://ws", "main.default.sonnet")
+            is db_mod.RelayLookup.UNKNOWN
+        )
         assert calls == ["main.default.sonnet"]
         now[0] += 2
-        assert self._lookup_anthropic_primary("main.default.sonnet") is db_mod.RelayLookup.RELAYED
+        assert (
+            self._lookup_anthropic_primary("https://ws", "main.default.sonnet")
+            is db_mod.RelayLookup.RELAYED
+        )
         assert calls == ["main.default.sonnet", "main.default.sonnet"]
 
     def test_failed_provider_lookup_is_unknown(self, monkeypatch):
@@ -7622,7 +7635,10 @@ class TestModelServicesNeedSubscriptionRelay:
         monkeypatch.setattr(
             db_mod, "get_model_provider_service", lambda *_a, timeout: (None, "timeout")
         )
-        assert self._lookup_anthropic_primary("main.default.sonnet") is db_mod.RelayLookup.UNKNOWN
+        assert (
+            self._lookup_anthropic_primary("https://ws", "main.default.sonnet")
+            is db_mod.RelayLookup.UNKNOWN
+        )
 
     def test_relay_candidates_are_custom_three_part_names(self):
         models = [
@@ -7660,9 +7676,7 @@ class TestModelServicesNeedSubscriptionRelay:
             openai=frozenset({"main.default.mps"}) if provider_type == "openai" else frozenset(),
         )
         assert (
-            db_mod.model_service_relay_lookup(
-                "https://ws", "tok", "main.default.mps.claude-sonnet-4.6[1m]"
-            )
+            self._lookup_anthropic_primary("https://ws", "main.default.mps.claude-sonnet-4.6[1m]")
             is expected
         )
         assert not calls, "Provider-qualified models must not be fetched as model services"
@@ -7672,9 +7686,7 @@ class TestModelServicesNeedSubscriptionRelay:
             db_mod, "get_model_provider_service", lambda *_a, timeout: (None, "timeout")
         )
         assert (
-            db_mod.model_service_relay_lookup(
-                "https://ws", "tok", "main.default.mps.claude-haiku-4-5"
-            )
+            self._lookup_anthropic_primary("https://ws", "main.default.mps.claude-haiku-4-5")
             is db_mod.RelayLookup.UNKNOWN
         )
 
@@ -7696,10 +7708,7 @@ class TestModelServicesNeedSubscriptionRelay:
         monkeypatch.setattr(db_mod, "get_model_provider_service", get_provider)
         for workspace in ("https://ws", "https://other-ws"):
             for target in ("claude-haiku-5-5", "claude-sonnet-4.6[1m]"):
-                assert (
-                    db_mod.model_service_relay_lookup(workspace, "tok", f"{provider}.{target}")
-                    is expected
-                )
+                assert self._lookup_anthropic_primary(workspace, f"{provider}.{target}") is expected
         assert get_provider.call_count == 2
         assert [call.args[:2] for call in get_provider.call_args_list] == [
             (provider, "https://ws"),
@@ -7714,26 +7723,18 @@ class TestModelServicesNeedSubscriptionRelay:
             side_effect=[(None, "timeout"), (self._mps(provider, relayed=True), None)]
         )
         monkeypatch.setattr(db_mod, "get_model_provider_service", get_provider)
-        lookup = db_mod.model_service_relay_lookup
-        assert (
-            lookup("https://ws", "tok", f"{provider}.claude-haiku-5-5")
-            is db_mod.RelayLookup.UNKNOWN
-        )
+        lookup = self._lookup_anthropic_primary
+        assert lookup("https://ws", f"{provider}.claude-haiku-5-5") is db_mod.RelayLookup.UNKNOWN
         now[0] += db_mod._RELAY_LOOKUP_RETRY_AFTER_S - 1
         assert (
-            lookup("https://ws", "tok", f"{provider}.claude-sonnet-4.6[1m]")
-            is db_mod.RelayLookup.UNKNOWN
+            lookup("https://ws", f"{provider}.claude-sonnet-4.6[1m]") is db_mod.RelayLookup.UNKNOWN
         )
         assert get_provider.call_count == 1
         now[0] += 2
         assert (
-            lookup("https://ws", "tok", f"{provider}.claude-sonnet-4.6[1m]")
-            is db_mod.RelayLookup.RELAYED
+            lookup("https://ws", f"{provider}.claude-sonnet-4.6[1m]") is db_mod.RelayLookup.RELAYED
         )
-        assert (
-            lookup("https://ws", "tok", f"{provider}.claude-haiku-5-5")
-            is db_mod.RelayLookup.RELAYED
-        )
+        assert lookup("https://ws", f"{provider}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
         assert get_provider.call_count == 2
 
     def test_provider_and_model_service_cache_entries_stay_distinct(self, monkeypatch):
@@ -7741,10 +7742,10 @@ class TestModelServicesNeedSubscriptionRelay:
         self._patch(
             monkeypatch, {name: self._service(name, self._hosted("system.ai.kimi"))}, {name}
         )
-        lookup = db_mod.model_service_relay_lookup
-        assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
-        assert lookup("https://ws", "tok", f"{name}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
-        assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
+        lookup = self._lookup_anthropic_primary
+        assert lookup("https://ws", name) is db_mod.RelayLookup.NOT_RELAYED
+        assert lookup("https://ws", f"{name}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
+        assert lookup("https://ws", name) is db_mod.RelayLookup.NOT_RELAYED
 
 
 def test_model_service_backing_model_reads_the_first_live_foundation_model():

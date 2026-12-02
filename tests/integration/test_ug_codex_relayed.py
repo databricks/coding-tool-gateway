@@ -2,10 +2,12 @@
 
 import json
 import os
+from contextlib import nullcontext
 
 import pytest
 from utils.constants import CODEX_RELAYED_MODEL
 from utils.evidence import fresh_id
+from utils.request_recorder import TuiRequestRecorder
 
 pytestmark = [pytest.mark.live, pytest.mark.codex, pytest.mark.codex_relay]
 
@@ -42,20 +44,45 @@ def test_ug_codex_relayed_completes_inference_through_the_relay(
     if swap := os.getenv("UG_INTEGRATION_LITESWAP_ID"):
         session.env["UG_HEADERS"] = f"x-databricks-traffic-id: testenv://liteswap/{swap}"
     answer = fresh_id()
-    result = session.run(
-        "codex",
-        "--workspace",
-        workspace,
-        *(["--disable-smart-routing"] if model_service else ["--provider", codex_relayed_provider]),
-        "--",
-        "exec",
-        "--skip-git-repo-check",
-        "--json",
-        "-m",
-        model,
-        f"Reply with exactly {answer} and nothing else. Do not use tools.",
-        timeout=180,
-    )
+    with TuiRequestRecorder(workspace) if model_service else nullcontext() as recorder:
+        result = session.run(
+            "codex",
+            "--workspace",
+            recorder.url if recorder else workspace,
+            *(
+                ["--disable-smart-routing"]
+                if model_service
+                else ["--provider", codex_relayed_provider]
+            ),
+            "--",
+            "exec",
+            "--skip-git-repo-check",
+            "--json",
+            "-m",
+            model,
+            f"Reply with exactly {answer} and nothing else. Do not use tools.",
+            timeout=180,
+        )
+        if recorder:
+            workspace_requests = [
+                request
+                for request in recorder.requests_after(0)
+                if request.method == "POST" and request.path == "/ai-gateway/codex/v1/responses"
+            ]
+            assert workspace_requests, "No Codex Responses request reached the workspace recorder"
+            statuses = []
+            for request in workspace_requests:
+                assert request.payload["model"] == model
+                assert request.headers.get("authorization") == "<redacted>"
+                assert request.headers.get("x-databricks-ai-gateway-token") == "<redacted>"
+                assert "databricks-model-provider-service" not in request.headers
+                assert "x-ug-codex-session" not in request.headers
+                response = recorder.response_for(request)
+                statuses.append(response.status_code)
+                if response.status_code == 200:
+                    assert response.body
+            session.record("workspace-relay-responses.json", {"model": model, "statuses": statuses})
+            assert 200 in statuses, statuses
     events = [json.loads(line) for line in result.stdout.splitlines()]
     assert any(event.get("type") == "turn.completed" for event in events), result.stdout
     answers = [

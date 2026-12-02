@@ -843,15 +843,6 @@ class TestStaticModelsNeedSubscriptionRelay:
         assert "apiKeyHelper" in out
         assert "ug revert" in out
 
-    def test_configure_saves_the_result_and_launch_reuses_it(self, monkeypatch):
-        looked_up = self._relay_backed(monkeypatch)
-        state = dict(self._STATE)
-        assert claude.static_models_need_subscription_relay(state, configuring=True)
-        assert state["claude_relay_detection"]["main.default.relayed"]["relayed"]
-        looked_up.clear()
-        assert claude.static_models_need_subscription_relay(state)
-        assert looked_up == []
-
     def test_cache_survives_model_selection_and_reuses_confirmed_results_for_a_day(
         self, monkeypatch
     ):
@@ -859,12 +850,13 @@ class TestStaticModelsNeedSubscriptionRelay:
         now = db_mod.time.time()
         monkeypatch.setattr(db_mod.time, "time", lambda: now)
         state = dict(self._STATE)
-        claude.static_models_need_subscription_relay(state, configuring=True)
+        assert claude.static_models_need_subscription_relay(state, configuring=True)
+        assert state["claude_relay_detection"]["main.default.relayed"]["relayed"]
         state["claude_static_models"] = ["main.default.relayed"]
         looked_up.clear()
-        claude.static_models_need_subscription_relay(state)
+        assert claude.static_models_need_subscription_relay(state)
         state["claude_static_models"] = self._STATE["claude_static_models"]
-        claude.static_models_need_subscription_relay(state)
+        assert claude.static_models_need_subscription_relay(state)
         assert looked_up == []
 
         now += 24 * 60 * 60 - 1

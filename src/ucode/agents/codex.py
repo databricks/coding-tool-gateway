@@ -2199,16 +2199,25 @@ def use_model_service_relay(
     selection = selected_model or state.get("codex_default_model")
     if isinstance(selection, str) and selection not in candidates:
         candidates.append(selection)
-    relay_backed = relay_model_services(state, candidates, configuring=configuring)
-    if not relay_backed:
-        return LaunchAuth(relayed=False, login_checked=False, routing_unavailable=None)
-    selected_relay = selected_model in relay_backed and not configuring
-    # An explicitly selected seat uses the same browser login at launch as a direct relay provider.
-    if not selected_relay and not (
-        os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"])
-    ):
-        print_note("Sign in with `codex login` to use the ChatGPT subscription model service.")
-        return LaunchAuth(relayed=False, login_checked=False, routing_unavailable=None)
+    candidates = custom_model_services(candidates)
+    workspace_auth = LaunchAuth(relayed=False, login_checked=False, routing_unavailable=None)
+    if not candidates or machine_wide_only():
+        return workspace_auth
+    # An explicitly selected seat may start browser login even on a signed-out machine.
+    selected_relay = False
+    if not configuring and selected_model is not None and selected_model in candidates:
+        selected_relay = bool(relay_model_services(state, [selected_model], configuring=False))
+        candidates = [name for name in candidates if name != selected_model]
+    if not selected_relay:
+        if not candidates:
+            return workspace_auth
+        if not (os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"])):
+            print_note(
+                "Sign in with `codex login` to use model services that require a ChatGPT subscription."
+            )
+            return workspace_auth
+        if not relay_model_services(state, candidates, configuring=configuring):
+            return workspace_auth
     path = codex_managed_config_path()
     if path:
         for policy in dict.fromkeys((path, path.with_name(CODEX_REQUIREMENTS_FILE))):

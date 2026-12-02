@@ -1750,7 +1750,8 @@ for a short random reply without tools. It requires a completed turn with exactl
 and a forwarded `/v1/responses` request that completes with HTTP 200.
 
 Set `UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE` to run the same check through a UC model
-service. Set `UG_INTEGRATION_LITESWAP_ID` to route it to a staging LiteSwap.
+service. The recorder checks the UC model name, both credential headers, absence of the local
+session header and provider pin, and a paired successful response at the workspace boundary. Set `UG_INTEGRATION_LITESWAP_ID` to route it to a staging LiteSwap.
 
 Component tests in `../test_agent_codex.py` cover native browser sign-in for an explicitly
 selected seat service, reuse of a saved ChatGPT login or personal access token, and rejection

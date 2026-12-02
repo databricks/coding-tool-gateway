@@ -37,6 +37,7 @@ _SECRET_HEADERS = {
     "set-cookie",
     "x-api-key",
     "x-databricks-ai-gateway-token",
+    "x-ug-codex-session",
 }
 # How long teardown waits for in-flight forwards before leaving their connections to them.
 _DRAIN_SECONDS = 10

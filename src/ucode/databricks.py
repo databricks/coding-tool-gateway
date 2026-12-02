@@ -3935,7 +3935,9 @@ _RELAY_LOOKUP_RETRY_AFTER_S = 60
 _RELAY_LOOKUP_MAX_AGE_S = 24 * 60 * 60
 # Codex must notice when a stored-auth service gains a ChatGPT fallback between launches.
 _OPENAI_NOT_RELAYED_TTL_S = 5 * 60
-_RELAY_BACKED_MODEL_SERVICES_CACHE: dict[tuple[str, str, str, str, bool], tuple[RelayLookup, float]] = {}
+_RELAY_BACKED_MODEL_SERVICES_CACHE: dict[
+    tuple[str, str, str, str, bool], tuple[RelayLookup, float]
+] = {}
 
 
 def _custom_model_parts(model: str) -> list[str]:

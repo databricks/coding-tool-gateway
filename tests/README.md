@@ -313,7 +313,8 @@ HTTP 200 through the relay. Its dedicated protected Linux CI job maps `CODEX_OAU
 to `CODEX_ACCESS_TOKEN`; `test_cuj_session.py` covers credential redaction from evidence.
 File tools, desktop configure/revert, desktop inference, and browser sign-in are not covered. Set
 `UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE` to run the journey against a seat-backed model
-service. `UG_INTEGRATION_LITESWAP_ID` sends the test requests to the named gateway swap.
+service. The recorder checks the UC model name, both credential headers, absence of the local
+session header and provider pin, and a paired successful response at the workspace boundary. `UG_INTEGRATION_LITESWAP_ID` sends the test requests to the named gateway swap.
 
 First-run CLI component tests cover native login selection for an explicit Codex model service,
 Databricks auth for a stored-credential service, and preservation of existing machine policy.

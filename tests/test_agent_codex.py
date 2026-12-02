@@ -1883,9 +1883,17 @@ class TestCodexLaunch:
             state, selection, configuring=False, selected_only=False
         )
         assert cached.relayed is signed_in
-        detect.assert_called_once_with(
-            WS, "tok", "cat.s.seat", provider_type="openai", include_fallbacks=True, use_cache=True
-        )
+        if signed_in:
+            detect.assert_called_once_with(
+                WS,
+                "tok",
+                "cat.s.seat",
+                provider_type="openai",
+                include_fallbacks=True,
+                use_cache=True,
+            )
+        else:
+            detect.assert_not_called()
 
     @pytest.mark.parametrize("configuring", [False, True])
     def test_signed_out_explicit_relay_selects_browser_login_at_launch(
