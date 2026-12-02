@@ -4994,7 +4994,8 @@ def _launch_tool(
         # MDM can install native HTTP MCP entries, but Claude's proxy entries need the developer's
         # user config. Reconcile after sign-in when the workspace policy or agent set changes;
         # a failed attempt is retried on the next launch. Never rewrite MDM-owned files.
-        _reconcile_managed_mcp_on_launch(state, managed, tool)
+        if not self_managed_launch and not skip_preflight:
+            _reconcile_managed_mcp_on_launch(state, managed, tool)
         if tool == AGENT_CLAUDE:
             if provider:
                 state["_claude_launch_provider"] = provider

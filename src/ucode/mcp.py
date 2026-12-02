@@ -10,6 +10,7 @@ import subprocess
 import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -1393,9 +1394,13 @@ def reconcile_managed_mcp_servers(
         return []
     if scope:
         workspace, profile, clients = setup_mcp_clients(
-            state, "Managed MCP Servers", agents=scope, action_note="Registering for"
+            state,
+            "Managed MCP Servers",
+            agents=scope,
+            action_note="Registering for",
+            quiet=user_only,
         )
-        with spinner("Loading workspace MCP servers..."):
+        with nullcontext() if user_only else spinner("Loading workspace MCP servers..."):
             working = _resolve_managed_mcp_servers(selector, workspace, profile, clients)
     else:
         # No MCP client configured: nothing to register, but still clear what a prior configure left.
@@ -1414,7 +1419,7 @@ def reconcile_managed_mcp_servers(
         if working
         else {}
     )
-    with spinner("Checking workspace MCP connections..."):
+    with nullcontext() if user_only else spinner("Checking workspace MCP connections..."):
         login_required = _managed_connection_login_requirements(
             working, workspace, profile, oauth_clients
         )

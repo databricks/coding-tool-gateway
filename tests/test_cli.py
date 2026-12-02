@@ -5391,6 +5391,38 @@ class TestAutoConfigureOnFirstRun:
         register.assert_called_once_with(calls["state"], managed, "claude")
         calls["launch"].assert_called_once()
 
+    def test_self_managed_launch_preserves_managed_mcp_registrations(self):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        with (
+            _launch_policy_patches(managed) as calls,
+            patch("ucode.cli._launches_self_managed", return_value=True),
+            patch("ucode.cli._reconcile_managed_mcp_on_launch") as reconcile,
+        ):
+            existing = [{"name": "system.ai.web_search", "clients": ["claude"]}]
+            calls["state"]["managed_mcp_servers"] = existing
+            result = runner.invoke(app, ["claude"])
+        assert result.exit_code == 0, result.output
+        reconcile.assert_not_called()
+        assert calls["state"]["managed_mcp_servers"] == existing
+        calls["launch"].assert_called_once()
+
+    def test_skip_preflight_does_not_discover_mcp_servers(self):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        with (
+            _launch_policy_patches(managed) as calls,
+            patch("ucode.cli._reconcile_managed_mcp_on_launch") as reconcile,
+        ):
+            result = runner.invoke(app, ["claude", "--skip-preflight"])
+        assert result.exit_code == 0, result.output
+        reconcile.assert_not_called()
+        calls["launch"].assert_called_once()
+
     def test_launch_mcp_failure_remains_retryable(self):
         managed = {
             "enabled_agents": {"claude": {}},
