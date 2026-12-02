@@ -28,7 +28,7 @@ from urllib import request as urllib_request
 import pytest
 
 from tests.conftest import e2e_state_for
-from tests.integration.utils.harness import redact_text
+from tests.e2e_diagnostics import sanitize
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
@@ -70,18 +70,41 @@ def _real_command_resolution(_isolate_ucode_state, monkeypatch):
     monkeypatch.setattr(subprocess_cross_os, "shutil", shutil)
 
 
+@pytest.fixture(autouse=True)
+def _launch_case_tag(request, monkeypatch):
+    if (
+        request.node.originalname not in _PER_MODEL_CASES
+        and request.node.cls is not TestOpencodeLaunch
+    ):
+        return
+    case_id = secrets.token_hex(12)
+    inherited_tags = json.loads(request_tags_header_value(os.environ) or "{}")
+    monkeypatch.setenv(
+        AI_GATEWAY_REQUEST_TAGS_ENV_VAR,
+        json.dumps({**inherited_tags, "ug_ci_case": case_id}),
+    )
+    print(f"ug_ci_case={case_id}", flush=True)
+    return case_id
+
+
 def _run_agent(
     cmd: list[str], env: dict | None = None, timeout: int = 60
 ) -> subprocess.CompletedProcess:
     # The cross-OS helper resolves npm `.cmd` shims, which CreateProcess can't run by bare name.
-    return subprocess_cross_os.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        env=env,
-        stdin=subprocess.DEVNULL,
-    )
+    try:
+        return subprocess_cross_os.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired as exc:
+        for name, output in (("stdout", exc.stdout), ("stderr", exc.stderr)):
+            text = sanitize(_timeout_output(output), env or dict(os.environ))
+            print(f"partial {name}: {text[-4000:]!r}", file=sys.stderr, flush=True)
+        raise
 
 
 def _timeout_output(output: str | bytes | None) -> str:
@@ -92,27 +115,7 @@ def _timeout_output(output: str | bytes | None) -> str:
 
 
 def _safe_claude_launch_output(output: str | bytes | None, env: dict[str, str]) -> str:
-    text = _timeout_output(output)
-    values = [
-        value
-        for key, value in env.items()
-        if re.search(r"token|secret|password|bearer|api[_-]?key|authorization", key, re.I)
-        and len(value.strip()) >= 8
-    ]
-    variants = {
-        variant
-        for value in values
-        for variant in (value, json.dumps(value)[1:-1], repr(value)[1:-1])
-    }
-    for value in sorted(variants, key=len, reverse=True):
-        text = text.replace(value, "<redacted>")
-    text = redact_text(text, env)
-    text = re.sub(
-        r"(?i)(\b(?:authorization|[\w-]*(?:token|secret|password|api[_-]?key))[\"']?\s*[:=]\s*[\"']?)(?:bearer\s+)?[^\s,\"'}]+",
-        r"\1<redacted>",
-        text,
-    )
-    text = re.sub(r"(?i)\bBearer\s+[^\s,\"'}]+", "Bearer <redacted>", text)
+    text = sanitize(_timeout_output(output), env)
     if len(text) > 4000:
         return text[:2000] + " ... " + text[-2000:]
     return text
@@ -655,7 +658,14 @@ class TestClaudeLaunch:
     """Run claude against every available claude model (sonnet, opus, haiku)."""
 
     def test_launch_claude_per_model(
-        self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
+        self,
+        model_case,
+        tmp_path,
+        monkeypatch,
+        e2e_state,
+        e2e_workspace,
+        e2e_token,
+        _launch_case_tag,
     ):
         import ucode.config_io as config_io_mod
         from ucode.agents import claude
@@ -673,11 +683,7 @@ class TestClaudeLaunch:
         monkeypatch.setattr(claude, "CLAUDE_BACKUP_PATH", tmp_path / "claude-settings.backup.json")
 
         base_url = build_tool_base_url("claude", e2e_workspace)
-        case_id = secrets.token_hex(12)
-        inherited_tags = json.loads(request_tags_header_value(os.environ) or "{}")
-        monkeypatch.setenv(
-            AI_GATEWAY_REQUEST_TAGS_ENV_VAR, json.dumps({**inherited_tags, "ug_ci_case": case_id})
-        )
+        case_id = _launch_case_tag
 
         with pytest.MonkeyPatch().context() as mp:
             mp.setattr("ucode.state.save_state", lambda s: None)
@@ -716,7 +722,14 @@ class TestGeminiLaunch:
     """Run the real Gemini CLI against every available gemini model."""
 
     def test_launch_gemini_per_model(
-        self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
+        self,
+        model_case,
+        tmp_path,
+        monkeypatch,
+        e2e_state,
+        e2e_workspace,
+        e2e_token,
+        _launch_case_tag,
     ):
         import ucode.config_io as config_io_mod
         from ucode.agents import gemini
@@ -761,7 +774,7 @@ class TestGeminiLaunch:
         # against the just-written config, to keep actual CLI smoke coverage
         # without bringing a validation probe back into `ucode configure`.
         env = gemini.build_runtime_env(e2e_workspace, model, e2e_token)
-        case_id = secrets.token_hex(12)
+        case_id = _launch_case_tag
         # Gemini splits custom headers at commas, so send a single JSON tag.
         tags = json.dumps({"ug_ci_case": case_id})
         env["GEMINI_CLI_CUSTOM_HEADERS"] += f",{AI_GATEWAY_REQUEST_TAGS_HEADER}:{tags}"
@@ -1038,6 +1051,7 @@ class TestCopilotLaunch:
         # Copilot only ever sees the loopback proxy and a session secret; the proxy
         # forwards to the real gateway with the e2e token.
         session_secret = secrets.token_urlsafe(32)
+        monkeypatch.setenv("UG_E2E_SESSION_SECRET", session_secret)
         server, cache, client = gateway_proxy.start_gateway_auth_proxy(
             e2e_workspace,
             lambda force_refresh: e2e_token,
