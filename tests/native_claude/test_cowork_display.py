@@ -96,6 +96,9 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                         "".join(session.errors),
                     )
                     assert result["num_turns"] == 0
+                    logs = session.send("/smart-router logs")
+                    assert logs["num_turns"] == 0
+                    assert "No routed subagents" in logs["result"]
                 session.send("Reply with the current phase.")
         assert len(requests) == len(replies)
         assert [request.get("smart_router_recipe_name") for request in requests] == [

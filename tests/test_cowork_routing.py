@@ -338,6 +338,31 @@ def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch)
     )
 
 
+def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch):
+    opener, _ = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        cowork_routing.hook_output(spawn(), configured)
+    control = {"hook_event_name": "NativeControl", "session_id": "session", "action": "off"}
+    cowork_routing.hook_output(control, configured)
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *a: pytest.fail("logs must not authenticate")
+    )
+    runner = CliRunner()
+    args = ["smart-router-logs", "--harness", "cowork", "--session", "session", "--format", "table"]
+    listing = runner.invoke(cli.app, args)
+    assert listing.exit_code == 0, listing.output
+    assert "claude-sonnet-4-6" in listing.output
+    assert "Read report.txt" in listing.output
+    row = session_log.read_decisions("cowork", "session")[0]
+    detail = runner.invoke(cli.app, [*args, "--decision", row["decision_id"][:8]])
+    assert detail.exit_code == 0, detail.output
+    assert "claude-sonnet-4-6" in detail.output
+    assert "Rationale:" in detail.output
+    empty = runner.invoke(cli.app, [*args[:3], "--session", "other-session", "--format", "table"])
+    assert empty.exit_code == 0, empty.output
+    assert "No routed subagents" in empty.output
+
+
 @pytest.mark.parametrize(
     "response, reason", [({"is_supported": False}, None), (None, "route validation timed out")]
 )
