@@ -22,7 +22,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -31,7 +31,17 @@ from enum import Enum
 from http.client import HTTPException
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn, TypeGuard, cast, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    NamedTuple,
+    NoReturn,
+    TypedDict,
+    TypeGuard,
+    cast,
+    overload,
+)
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 from urllib.parse import quote, urlencode, urlparse
@@ -3133,45 +3143,119 @@ def fetch_model_recommendation(workspace: str, token: str) -> tuple[dict, str | 
     return payload, None
 
 
-# The gateway's per-model price catalog (USD per million tokens), sourced from the same Zippy data
-# the server uses to bill external-model spend. We read it to estimate per-model cost from token
-# counts, since no API returns per-model dollars directly.
+# The gateway's external-provider model catalog (pricing in USD per million tokens, context
+# windows, and capabilities), used to populate agent model metadata.
 _EXTERNAL_PROVIDER_MODELS_API_PATH = "/api/ai-gateway/v2/external-provider-models"
 _EXTERNAL_PROVIDER_MODELS_PAGE_SIZE = 1000
 _EXTERNAL_PROVIDER_MODELS_MAX_PAGES = 20
 
 
-def fetch_external_model_prices(workspace: str, token: str) -> tuple[list[dict], str | None]:
-    """List external-provider models and their `base_pricing` (USD per million tokens) via the gateway.
+class ModelCost(TypedDict):
+    input: float
+    output: float
+    cacheRead: float
+    cacheWrite: float
 
-    Returns ``(models, reason)`` with each model the raw API entry; ``reason`` is non-None on failure
-    (callers omit cost rather than fail).
-    """
-    origin = workspace_origin(workspace)
-    base_url = f"{origin}{_EXTERNAL_PROVIDER_MODELS_API_PATH}"
-    models: list[dict] = []
+
+class ModelMetadata(TypedDict, total=False):
+    contextWindow: int
+    maxTokens: int
+    input: list[str]
+    cost: ModelCost
+
+
+def _extract_model_metadata(entry: Mapping[str, Any]) -> ModelMetadata:
+    """Extract context limits, USD/MTok pricing, and vision support from one catalog entry."""
+    meta: ModelMetadata = {}
+
+    if context := entry.get("context_window"):
+        if max_input := context.get("max_input"):
+            meta["contextWindow"] = max_input
+        if max_output := context.get("max_output"):
+            meta["maxTokens"] = max_output
+
+    if (
+        (pricing := entry.get("base_pricing"))
+        and (input_cost := pricing.get("input_per_million_tokens")) is not None
+        and (output_cost := pricing.get("output_per_million_tokens")) is not None
+    ):
+        meta["cost"] = {
+            "input": float(input_cost),
+            "output": float(output_cost),
+            "cacheRead": float(pricing.get("cache_read_per_million_tokens") or 0.0),
+            "cacheWrite": float(pricing.get("cache_write_per_million_tokens") or 0.0),
+        }
+
+    if (capabilities := entry.get("capabilities")) and "vision" in capabilities:
+        meta["input"] = ["text", "image"] if capabilities["vision"] else ["text"]
+
+    return meta
+
+
+def _metadata_rank(meta: ModelMetadata) -> tuple[bool, bool, bool, float, int, int]:
+    cost = meta.get("cost")
+    ctx = meta.get("contextWindow")
+    return (
+        cost is not None and ctx is not None,
+        cost is not None,
+        ctx is not None,
+        -cost["input"] if cost is not None else float("-inf"),
+        ctx or 0,
+        meta.get("maxTokens") or 0,
+    )
+
+
+def build_model_metadata(
+    entries: Sequence[Mapping[str, Any]],
+    model_ids: Iterable[str],
+) -> dict[str, ModelMetadata]:
+    """Resolve per-model context limits, pricing, and vision capability from catalog entries."""
+    by_canonical: dict[str, list[ModelMetadata]] = {}
+    for entry in entries:
+        canonical = (entry.get("canonical_model") or "").strip().lower()
+        if canonical and (extracted := _extract_model_metadata(entry)):
+            by_canonical.setdefault(canonical, []).append(extracted)
+
+    resolved: dict[str, ModelMetadata] = {}
+    for model_id in dict.fromkeys(model_ids):
+        canonical = model_id.strip().lower().removeprefix("system.ai.")
+        if candidates := by_canonical.get(canonical):
+            resolved[model_id] = max(candidates, key=_metadata_rank)
+    return resolved
+
+
+def fetch_model_metadata(
+    workspace: str,
+    token: str,
+    model_ids: Iterable[str],
+) -> dict[str, ModelMetadata]:
+    """Best-effort fetch of gateway model pricing, context limits, and vision capability."""
+    ids = list(dict.fromkeys(model_ids))
+    if not ids:
+        return {}
+
+    base_url = f"{workspace_origin(workspace)}{_EXTERNAL_PROVIDER_MODELS_API_PATH}"
+    entries: list[dict[str, Any]] = []
     page_token: str | None = None
     seen_tokens: set[str] = set()
-    for _ in range(_EXTERNAL_PROVIDER_MODELS_MAX_PAGES):
-        params: dict[str, str] = {"page_size": str(_EXTERNAL_PROVIDER_MODELS_PAGE_SIZE)}
-        if page_token:
-            params["page_token"] = page_token
-        payload, reason = _http_get_json(f"{base_url}?{urlencode(params)}", token, timeout=30)
-        if payload is None:
-            # Return what we have if a later page blips; only the first-page failure is fatal.
-            return (models, None) if models else ([], reason or "unknown error")
-        if not isinstance(payload, dict):
-            return [], "external-provider-models returned an unexpected response shape"
-        for entry in payload.get("models") or []:
-            if isinstance(entry, dict) and entry.get("model_name"):
-                models.append(entry)
-        page_token = payload.get("next_page_token") or None
-        if not page_token or page_token in seen_tokens:
-            break
-        seen_tokens.add(page_token)
-    if not models:
-        return [], "external-provider-models listing returned no models"
-    return models, None
+
+    try:
+        for _ in range(_EXTERNAL_PROVIDER_MODELS_MAX_PAGES):
+            params = {"page_size": str(_EXTERNAL_PROVIDER_MODELS_PAGE_SIZE)}
+            if page_token:
+                params["page_token"] = page_token
+            payload, _ = _http_get_json(f"{base_url}?{urlencode(params)}", token, timeout=30)
+            if not isinstance(payload, dict):
+                break
+            entries.extend(payload.get("models") or ())
+            page_token = payload.get("next_page_token") or None
+            if not page_token or page_token in seen_tokens:
+                break
+            seen_tokens.add(page_token)
+    except Exception:
+        return {}
+
+    return build_model_metadata(entries, ids)
 
 
 # The `update_mask` paths a config PATCH sends. The server rejects paths outside its mutable set,

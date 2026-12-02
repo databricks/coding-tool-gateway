@@ -18,6 +18,11 @@ from ucode.telemetry import client_platform
 WS = "https://example.databricks.com"
 
 
+@pytest.fixture(autouse=True)
+def _stub_model_metadata(monkeypatch):
+    monkeypatch.setattr(omp, "fetch_model_metadata", lambda ws, token, model_ids: {})
+
+
 def _base_urls() -> dict[str, str]:
     return {
         "claude": f"{WS}/ai-gateway/anthropic",
@@ -34,7 +39,7 @@ def _empty() -> dict:
     }
 
 
-def _overlay(token: str = "tok", **kwargs):
+def _overlay(token: str = "tok", *, model_metadata=None, **kwargs):
     bundle = {**_empty(), **kwargs}
     return omp.render_overlay(
         token,
@@ -42,6 +47,7 @@ def _overlay(token: str = "tok", **kwargs):
         bundle["claude_models"],
         bundle["codex_models"],
         bundle["gemini_models"],
+        model_metadata=model_metadata,
     )
 
 
@@ -130,6 +136,56 @@ class TestRenderOverlay:
         overlay, _ = _overlay(claude_models={"sonnet": "claude-sonnet"})
         headers = overlay["providers"]["databricks-claude"]["headers"]
         assert "Databricks-Ai-Gateway-Request-Tags" not in headers
+
+    def test_model_metadata_populates_cost_limits_input_without_yaml_anchors(self):
+        shared_meta = {
+            "contextWindow": 1_000_000,
+            "maxTokens": 128_000,
+            "input": ["text", "image"],
+            "cost": {"input": 4.0, "output": 20.0, "cacheRead": 0.2, "cacheWrite": 5.0},
+        }
+        overlay, _ = _overlay(
+            claude_models={
+                "opus": "system.ai.claude-opus-5-5",
+                "sonnet": "system.ai.claude-sonnet-5-5",
+            },
+            codex_models=["system.ai.gpt-5-4"],
+            gemini_models=["system.ai.gemini-4-neon"],
+            model_metadata={
+                "system.ai.claude-opus-5-5": shared_meta,
+                "system.ai.claude-sonnet-5-5": shared_meta,
+                "system.ai.gpt-5-4": {
+                    "contextWindow": 1_050_000,
+                    "maxTokens": 128_000,
+                    "input": ["text", "image"],
+                    "cost": {"input": 2.5, "output": 15.0, "cacheRead": 0.25, "cacheWrite": 0.0},
+                },
+                "system.ai.gemini-4-neon": {
+                    "contextWindow": 1_048_576,
+                    "maxTokens": 1_048_576,
+                    "input": ["text", "image"],
+                    "cost": {"input": 3.0, "output": 15.0, "cacheRead": 0.15, "cacheWrite": 0.0},
+                },
+            },
+        )
+        opus = overlay["providers"]["databricks-claude"]["models"][0]
+        assert opus == {
+            "id": "system.ai.claude-opus-5-5",
+            "contextWindow": 1_000_000,
+            "maxTokens": 128_000,
+            "input": ["text", "image"],
+            "cost": {"input": 4.0, "output": 20.0, "cacheRead": 0.2, "cacheWrite": 5.0},
+        }
+        gpt = overlay["providers"]["databricks-openai"]["models"][0]
+        assert gpt["cost"] == {
+            "input": 2.5,
+            "output": 15.0,
+            "cacheRead": 0.25,
+            "cacheWrite": 0.0,
+        }
+        dumped = yaml.safe_dump(overlay, sort_keys=False)
+        assert "&id" not in dumped
+        assert "*id" not in dumped
 
 
 class TestResolveModelSelectorAndExplicitModel:
@@ -395,6 +451,68 @@ class TestWriteToolConfig:
         assert config_doc["theme"] == "nord"
         assert config_doc["modelRoles"]["default"] == "user/custom-default"
 
+    def test_populates_gateway_model_metadata_and_caches_in_state(self, monkeypatch):
+        metadata = {
+            "system.ai.claude-sonnet-4-6": {
+                "contextWindow": 1_000_000,
+                "maxTokens": 128_000,
+                "input": ["text", "image"],
+                "cost": {"input": 3.0, "output": 15.0, "cacheRead": 0.3, "cacheWrite": 3.75},
+            },
+            "system.ai.gpt-5": {
+                "contextWindow": 272_000,
+                "maxTokens": 128_000,
+                "input": ["text", "image"],
+                "cost": {"input": 1.25, "output": 10.0, "cacheRead": 0.125, "cacheWrite": 0.0},
+            },
+        }
+        monkeypatch.setattr(omp, "fetch_model_metadata", lambda ws, tok, ids: metadata)
+        state = self._state(
+            claude_models={"sonnet": "system.ai.claude-sonnet-4-6"},
+            codex_models=["system.ai.gpt-5"],
+        )
+        with patch("ucode.agents.omp.save_state"):
+            state, _ = omp.write_tool_config(state, "system.ai.claude-sonnet-4-6", token="tok")
+
+        models_doc = yaml.safe_load(omp.OMP_MODELS_PATH.read_text(encoding="utf-8"))
+        assert models_doc["providers"]["databricks-claude"]["models"] == [
+            {
+                "id": "system.ai.claude-sonnet-4-6",
+                "contextWindow": 1_000_000,
+                "maxTokens": 128_000,
+                "input": ["text", "image"],
+                "cost": {"input": 3.0, "output": 15.0, "cacheRead": 0.3, "cacheWrite": 3.75},
+            }
+        ]
+        assert models_doc["providers"]["databricks-openai"]["models"] == [
+            {
+                "id": "system.ai.gpt-5",
+                "contextWindow": 272_000,
+                "maxTokens": 128_000,
+                "input": ["text", "image"],
+                "cost": {"input": 1.25, "output": 10.0, "cacheRead": 0.125, "cacheWrite": 0.0},
+            }
+        ]
+        assert state["omp_model_metadata"]["system.ai.claude-sonnet-4-6"]["cost"]["input"] == 3.0
+
+    def test_preserves_cached_metadata_when_gateway_fetch_fails(self, monkeypatch):
+        monkeypatch.setattr(omp, "fetch_model_metadata", lambda ws, tok, ids: {})
+        cached = {
+            "claude-sonnet": {
+                "contextWindow": 1_000_000,
+                "maxTokens": 128_000,
+                "input": ["text", "image"],
+                "cost": {"input": 3.0, "output": 15.0, "cacheRead": 0.3, "cacheWrite": 3.75},
+            }
+        }
+        state = self._state(omp_model_metadata=cached)
+        with patch("ucode.agents.omp.save_state"):
+            state, _ = omp.write_tool_config(state, "claude-sonnet", token="tok")
+
+        models_doc = yaml.safe_load(omp.OMP_MODELS_PATH.read_text(encoding="utf-8"))
+        assert models_doc["providers"]["databricks-claude"]["models"][0]["cost"]["input"] == 3.0
+        assert state["omp_model_metadata"] == cached
+
 
 class TestBuildRuntimeEnvAndLaunch:
     def test_build_runtime_env_isolates_agent_dir_and_pops_profile_overrides(self, monkeypatch):
@@ -555,6 +673,66 @@ class TestBuildRuntimeEnvAndLaunch:
         config_doc = yaml.safe_load(omp.OMP_CONFIG_PATH.read_text(encoding="utf-8"))
         assert config_doc["modelRoles"]["default"] == "databricks-claude/system.ai.claude-opus-4-6"
         assert calls == [["/opt/bin/omp", "--model", "databricks-openai/system.ai.gpt-5-4"]]
+
+    def test_configure_launch_reuses_cached_metadata_without_refetching(self, monkeypatch):
+        monkeypatch.setattr(omp, "get_databricks_token", lambda *a, **kw: "tok")
+        monkeypatch.setattr(omp, "save_state", lambda s: None)
+        fetches = []
+        monkeypatch.setattr(
+            omp,
+            "fetch_model_metadata",
+            lambda ws, tok, ids: fetches.append((ws, tok, list(ids))) or {},
+        )
+        state = {
+            "workspace": WS,
+            "claude_models": {"opus": "system.ai.claude-opus-5-5"},
+            "codex_models": [],
+            "gemini_models": [],
+            "managed_configs": {},
+            "omp_model_metadata": {
+                "system.ai.claude-opus-5-5": {
+                    "contextWindow": 1_000_000,
+                    "maxTokens": 128_000,
+                    "input": ["text", "image"],
+                    "cost": {"input": 4.0, "output": 20.0, "cacheRead": 0.2, "cacheWrite": 5.0},
+                }
+            },
+        }
+        omp._configure_launch(state)
+        assert fetches == []
+        models_doc = yaml.safe_load(omp.OMP_MODELS_PATH.read_text(encoding="utf-8"))
+        assert models_doc["providers"]["databricks-claude"]["models"][0]["cost"]["input"] == 4.0
+
+    def test_configure_launch_fetches_metadata_once_when_cache_missing(self, monkeypatch):
+        monkeypatch.setattr(omp, "get_databricks_token", lambda *a, **kw: "tok")
+        monkeypatch.setattr(omp, "save_state", lambda s: None)
+        fetches = []
+        metadata = {
+            "system.ai.claude-opus-5-5": {
+                "contextWindow": 1_000_000,
+                "maxTokens": 128_000,
+                "input": ["text", "image"],
+                "cost": {"input": 4.0, "output": 20.0, "cacheRead": 0.2, "cacheWrite": 5.0},
+            }
+        }
+        monkeypatch.setattr(
+            omp,
+            "fetch_model_metadata",
+            lambda ws, tok, ids: fetches.append((ws, tok, list(ids))) or metadata,
+        )
+        state = {
+            "workspace": WS,
+            "claude_models": {"opus": "system.ai.claude-opus-5-5"},
+            "codex_models": [],
+            "gemini_models": [],
+            "managed_configs": {},
+        }
+        omp._configure_launch(state)
+        assert len(fetches) == 1
+        assert state["omp_model_metadata"]["system.ai.claude-opus-5-5"]["cost"]["input"] == 4.0
+        # Second launch reuses populated cache without fetching again.
+        omp._configure_launch(state)
+        assert len(fetches) == 1
 
 
 class TestOmpInstallAndResolve:

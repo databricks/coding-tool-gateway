@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import shlex
 import shutil
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
@@ -24,9 +26,11 @@ from ucode.config_io import (
 )
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
+    ModelMetadata,
     _network_error_reason,
     build_auth_token_argv,
     build_pi_base_urls,
+    fetch_model_metadata,
     get_databricks_token,
 )
 from ucode.launcher import exec_or_spawn
@@ -230,12 +234,22 @@ def resolve_explicit_model(model: str, state: dict) -> str:
     )
 
 
+def _render_model_entry(
+    model_id: str,
+    model_metadata: Mapping[str, ModelMetadata] | None,
+) -> dict[str, object]:
+    meta = model_metadata.get(model_id) if model_metadata else None
+    return {"id": model_id, **copy.deepcopy(dict(meta))} if meta else {"id": model_id}
+
+
 def render_overlay(
     api_key: str,
     omp_base_urls: dict[str, str],
     claude_models: dict[str, str],
     codex_models: list[str],
     gemini_models: list[str],
+    *,
+    model_metadata: Mapping[str, ModelMetadata] | None = None,
 ) -> tuple[dict, list[list[str]]]:
     """Return ``(overlay, managed_key_paths)`` for Oh My Pi's private ``models.yml``."""
     ua_headers: dict[str, str] = {
@@ -264,7 +278,7 @@ def render_overlay(
             "disableStrictTools": True,
             "compat": {"supportsEagerToolInputStreaming": False},
             "headers": dict(ua_headers),
-            "models": [{"id": m} for m in claude_ids],
+            "models": [_render_model_entry(m, model_metadata) for m in claude_ids],
         }
         keys.append(["providers", "databricks-claude"])
     if codex_models:
@@ -274,7 +288,7 @@ def render_overlay(
             "apiKey": api_key,
             "authHeader": True,
             "headers": dict(ua_headers),
-            "models": [{"id": m} for m in codex_models],
+            "models": [_render_model_entry(m, model_metadata) for m in codex_models],
         }
         keys.append(["providers", "databricks-openai"])
     if gemini_models:
@@ -284,7 +298,7 @@ def render_overlay(
             "apiKey": api_key,
             "authHeader": True,
             "headers": dict(ua_headers),
-            "models": [{"id": m} for m in gemini_models],
+            "models": [_render_model_entry(m, model_metadata) for m in gemini_models],
         }
         keys.append(["providers", "databricks-gemini"])
 
@@ -344,6 +358,7 @@ def write_tool_config(
     token: str | None = None,
     *,
     preserve_existing_default: bool = False,
+    refresh_metadata: bool = True,
 ) -> tuple[dict, str]:
     backup_existing_file(OMP_MODELS_PATH, OMP_MODELS_BACKUP_PATH)
     if token is None:
@@ -353,12 +368,20 @@ def write_tool_config(
     codex_models = state.get("codex_models") or []
     gemini_models = state.get("gemini_models") or []
 
+    model_metadata = state.get("omp_model_metadata") or {}
+    if (refresh_metadata or not model_metadata) and (
+        fetched := fetch_model_metadata(
+            state["workspace"], token, [*claude_models.values(), *codex_models, *gemini_models]
+        )
+    ):
+        model_metadata = state["omp_model_metadata"] = fetched
     overlay, managed_keys = render_overlay(
         build_omp_api_key(state),
         omp_base_urls,
         claude_models,
         codex_models,
         gemini_models,
+        model_metadata=model_metadata or None,
     )
     existing = _read_yaml_for_merge(OMP_MODELS_PATH)
     if existing is None:
@@ -399,7 +422,9 @@ def _configure_launch(state: dict) -> str:
     selected = default_model(state)
     if not selected:
         raise RuntimeError("No Oh My Pi model is available on this workspace.")
-    _, token = write_tool_config(state, selected, preserve_existing_default=True)
+    _, token = write_tool_config(
+        state, selected, preserve_existing_default=True, refresh_metadata=False
+    )
     return token
 
 
