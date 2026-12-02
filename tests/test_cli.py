@@ -5370,12 +5370,28 @@ class TestAutoConfigureOnFirstRun:
         }
         with (
             patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+            patch("ucode.cli.managed_config_absence_confirmed", return_value=True),
             patch("ucode.cli.load_state", return_value={"managed_mcp_servers": []}),
             patch("ucode.cli.save_state"),
         ):
             cli_mod._reconcile_managed_mcp_on_launch(state, None, "claude")
         reconcile.assert_called_once_with({}, set(), user_only=True)
         assert state["managed_mcp_servers"] == []
+
+    def test_unconfirmed_absence_preserves_mcp_after_failed_policy_read(self):
+        existing = [{"name": "system-ai-web_search", "clients": ["claude"]}]
+        state = {
+            "workspace": "https://ws.example.com",
+            "available_tools": ["claude"],
+            "managed_mcp_servers": existing,
+        }
+        with (
+            patch("ucode.cli.managed_config_absence_confirmed", return_value=False),
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, None, "claude")
+        reconcile.assert_not_called()
+        assert state["managed_mcp_servers"] == existing
 
     def test_managed_launch_runs_mcp_setup_before_agent(self):
         managed = {
@@ -5423,19 +5439,34 @@ class TestAutoConfigureOnFirstRun:
         reconcile.assert_not_called()
         calls["launch"].assert_called_once()
 
-    def test_launch_mcp_failure_remains_retryable(self):
+    @pytest.mark.parametrize(
+        "error", [RuntimeError("unavailable"), OSError("unavailable"), ValueError("unavailable")]
+    )
+    def test_launch_mcp_failure_is_best_effort_and_retries_after_backoff(self, error):
         managed = {
             "enabled_agents": {"claude": {}},
             "mcp_servers": {"names": ["system.ai.web_search"]},
         }
         state = {"workspace": "https://ws.example.com"}
         with (
-            patch(
-                "ucode.cli.reconcile_managed_mcp_servers", side_effect=RuntimeError("unavailable")
-            ),
+            patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=error) as reconcile,
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.save_state"),
+            patch("ucode.cli.time.time", return_value=1000),
             patch("ucode.cli.print_warning") as warning,
         ):
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            reconcile.assert_called_once()
+        with (
+            patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=error) as reconcile,
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.save_state"),
+            patch("ucode.cli.time.time", return_value=1061),
+            patch("ucode.cli.print_warning"),
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            reconcile.assert_called_once()
         assert cli_mod.MANAGED_MCP_RECONCILE_KEY not in state
         assert "unavailable" in warning.call_args.args[0]
 

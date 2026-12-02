@@ -954,6 +954,7 @@ class TestRefreshManagedConfig:
         result, flag = refresh_managed_config(state)
         assert result is None
         assert flag is False
+        assert not mc_mod.managed_config_absence_confirmed(WORKSPACE)
 
     def test_successful_no_config_clears_the_flag(self, monkeypatch):
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, tok: (None, None))
@@ -1255,6 +1256,7 @@ class TestMachinePolicyRefresh:
         assert refresh_managed_config(_state()) == (None, False)
         assert not mc_mod.MANAGED_CONFIG_PATH.parent.exists()
         assert json.loads(mc_mod.REFRESH_TS_PATH.read_text())[WORKSPACE]["outcome"] == "none"
+        assert mc_mod.managed_config_absence_confirmed(WORKSPACE)
 
     def test_removed_policy_is_deleted_instead_of_replaced_with_empty_file(self, monkeypatch):
         save_managed_state(WORKSPACE, RAW_MANIFEST)

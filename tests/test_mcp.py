@@ -4088,6 +4088,50 @@ class TestReconcileManagedMcpServers:
         assert [entry["name"] for entry in applied["working"]] == expected
         assert [entry["name"] for entry in saved["managed_mcp_servers"]] == expected
 
+    @pytest.mark.parametrize("published", [True, False], ids=["published_config", "first_launch"])
+    @pytest.mark.parametrize("same_url", [True, False])
+    def test_codex_fallback_moves_to_managed_file_only_for_matching_url(
+        self, monkeypatch, same_url, published
+    ):
+        url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        previous = {"name": "system-ai-github", "url": url, "clients": ["codex"]}
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": [previous]}
+        applied: dict = {}
+        saved: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["codex"],
+            resolved=[{"name": "system-ai-github", "url": url}],
+            applied=applied,
+            saved=saved,
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", dict)
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: published)
+        monkeypatch.setattr(mcp.codex, "managed_mcp_uses_managed_file", lambda: False)
+        monkeypatch.setattr(mcp.codex, "reconcile_managed_mcp", lambda *a, **kw: False)
+        monkeypatch.setattr(
+            mcp.codex,
+            "read_managed_mcp_urls",
+            lambda: {"system-ai-github": url if same_url else f"{WS}/other"},
+        )
+        removed = []
+        monkeypatch.setattr(
+            mcp, "remove_client_mcp_server", lambda client, name: removed.append((client, name))
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github"]}},
+            {"codex"},
+            user_only=not published,
+        )
+
+        assert removed == ([("codex", "system-ai-github")] if same_url else [])
+        expected = [] if same_url else [previous]
+        assert applied["working"] == expected
+        assert saved["managed_mcp_servers"] == expected
+
     def test_global_flag_skips_user_scope_fallback(self, monkeypatch, capsys):
         # `ug configure --global` writes no per-user MCP registrations: a server that no managed file
         # delivers is reported, and the saved fallback list stays as the last run left it.

@@ -1273,6 +1273,23 @@ def _saved_user_result(workspace: str) -> ManagedConfigResult | None:
     return None
 
 
+def managed_config_absence_confirmed(workspace: str) -> bool:
+    """Whether a successful policy read established that this workspace has no config.
+
+    A failed first read also returns ``None`` to the launch, but must never remove MCP
+    registrations left by an earlier managed setup.
+    """
+    if published_agent_config_used() and not machine_wide_only():
+        marker_workspace = (published_agent_config_marker() or {}).get("workspace")
+        return marker_workspace == workspace and load_managed_state(workspace) is None
+    result = (
+        _saved_user_result(workspace)
+        if not _machine_policy_installable() and _installed_config(workspace) is None
+        else _saved_result(workspace)
+    )
+    return result is not None and result.manifest is None
+
+
 def _is_feature_disabled(reason: str) -> bool:
     return "feature_disabled" in reason.lower()
 

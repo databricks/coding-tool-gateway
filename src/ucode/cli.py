@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager, redirect_stdout
@@ -135,6 +136,7 @@ from ucode.managed_config import (
     get_managed_config,
     get_model_recommendation,
     load_managed_state,
+    managed_config_absence_confirmed,
     managed_launch_workspace,
     managed_state_workspace,
     normalize_managed_config,
@@ -3816,14 +3818,24 @@ def _auto_configure_tool(
 
 
 MANAGED_MCP_RECONCILE_KEY = "managed_mcp_reconcile_key"
+MANAGED_MCP_RETRY_KEY = "managed_mcp_retry"
+MANAGED_MCP_RETRY_SECONDS = 60
 
 
 def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: str) -> None:
-    """Keep a user's managed MCP entries current without touching machine-wide files."""
+    """Keep user MCP entries current without touching machine files or blocking launch.
+
+    Only a confirmed policy removal may clear previous entries. Failed attempts retry after
+    a short pause, or immediately when the policy, workspace, or agent set changes.
+    """
     if tool not in MCP_CLIENTS:
         return
     previous = state.get("managed_mcp_servers") or []
     if managed is None and not previous:
+        return
+    if managed is None and not managed_config_absence_confirmed(
+        state_workspace_key(state) or state["workspace"]
+    ):
         return
     selector = (managed or {}).get("mcp_servers")
     if not selector and not previous:
@@ -3840,14 +3852,34 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
     )
     if state.get(MANAGED_MCP_RECONCILE_KEY) == reconcile_key:
         return
+    retry = state.get(MANAGED_MCP_RETRY_KEY)
+    if isinstance(retry, dict) and retry.get("key") == reconcile_key:
+        retry_after = retry.get("after")
+        if isinstance(retry_after, (int, float)) and time.time() < retry_after:
+            return
     try:
-        reconcile_managed_mcp_servers(managed or {}, agents, user_only=True)
+        with metrics.measure(
+            metrics.MANAGED_MCP_RECONCILE_DURATION_MS,
+            operation="managed_mcp_reconcile",
+            workspace=state.get("workspace"),
+        ):
+            reconcile_managed_mcp_servers(managed or {}, agents, user_only=True)
         persisted = load_state()
         persisted[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
+        persisted.pop(MANAGED_MCP_RETRY_KEY, None)
         save_state(persisted)
         state["managed_mcp_servers"] = persisted.get("managed_mcp_servers", [])
         state[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
-    except (RuntimeError, McpServiceListingRateLimited) as exc:
+        state.pop(MANAGED_MCP_RETRY_KEY, None)
+    except (RuntimeError, OSError, ValueError, TypeError, KeyError) as exc:
+        retry = {"key": reconcile_key, "after": time.time() + MANAGED_MCP_RETRY_SECONDS}
+        state[MANAGED_MCP_RETRY_KEY] = retry
+        try:
+            persisted = load_state()
+            persisted[MANAGED_MCP_RETRY_KEY] = retry
+            save_state(persisted)
+        except (RuntimeError, OSError, ValueError, TypeError, KeyError):
+            pass  # A failed bookkeeping write must not block the agent launch.
         print_warning(f"Could not register your workspace's MCP servers: {exc}")
 
 
