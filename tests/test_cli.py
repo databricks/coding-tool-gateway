@@ -8939,7 +8939,7 @@ class TestDeniedMachineWorkspaceSwitch:
         reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, reason))
 
-        with pytest.raises(mc_mod.ManagedPolicyInstallDenied, match="spec_version 3"):
+        with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version 3"):
             cli_mod._refresh_configured_policy({"workspace": self.SELECTED, "profile": None})
 
         assert load_state().get("workspace") == self.INSTALLED
@@ -8965,6 +8965,28 @@ class TestDeniedMachineWorkspaceSwitch:
         result = runner.invoke(
             app,
             ["configure", "--global", "--mdm", "--agent", "claude", "--workspace", self.SELECTED],
+        )
+
+        assert result.exit_code != 0
+        assert "needs a newer Unity Gateway" in _strip_ansi(result.output)
+        configure.assert_not_called()
+
+    def test_user_configure_other_agent_rejects_newer_spec(self, monkeypatch):
+        import ucode.managed_config as mc_mod
+
+        state = {"workspace": self.SELECTED, "profile": None}
+        monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
+        )
+        configure = MagicMock()
+        monkeypatch.setattr(cli_mod, "configure_single_tool", configure)
+
+        result = runner.invoke(
+            app, ["configure", "--user", "--agent", "opencode", "--workspace", self.SELECTED]
         )
 
         assert result.exit_code != 0

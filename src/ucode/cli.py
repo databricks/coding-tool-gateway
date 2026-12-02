@@ -1071,7 +1071,11 @@ def _read_policy_for_other_agent(state: dict) -> ManagedConfigResult:
             "to switch the machine, or ask your IT team or an administrator."
         )
     # --user must see a managed config for every agent, so it reads fresh; global keeps the cache.
-    return refresh_managed_config(state, force_refresh=config_scope() == "user")
+    return refresh_managed_config(
+        state,
+        force_refresh=config_scope() == "user",
+        fail_on_incompatible_spec=True,
+    )
 
 
 def _launch_workspace_state(workspace: str | None) -> dict:
