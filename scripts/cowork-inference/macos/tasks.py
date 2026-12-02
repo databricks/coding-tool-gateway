@@ -200,6 +200,25 @@ end run"""
         raise RuntimeError(f"Native keyboard input failed: {result.stderr.strip()}")
 
 
+def pointer_click(desktop, role, label):
+    result = process.run(
+        [
+            str(desktop.TEMP / "desktop-pointer"),
+            "click",
+            desktop.ui("pid").strip(),
+            role,
+            label,
+            "15",
+        ],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+    )
+    if result.returncode:
+        raise RuntimeError("Native mouse click failed: " + result.stderr.strip())
+
+
 def select_folder(desktop, task):
     click_first(desktop, ("Project or folder", "Work in a folder", "Choose a folder", "Add folder"))
     picker = desktop.wait_for(("Add folders to this session", "Add folder"))
@@ -207,22 +226,9 @@ def select_folder(desktop, task):
     if not matches_labels(picker, "Add folders to this session"):
         desktop.save("folder-menu.json", picker)
         selected_recent_folder = matches_labels(picker, task["folder"], enabled=True)
-        result = process.run(
-            [
-                str(desktop.TEMP / "desktop-pointer"),
-                "click",
-                desktop.ui("pid").strip(),
-                "AXStaticText",
-                task["folder"] if selected_recent_folder else "Add folder",
-                "15",
-            ],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=30,
+        pointer_click(
+            desktop, "AXStaticText", task["folder"] if selected_recent_folder else "Add folder"
         )
-        if result.returncode:
-            raise RuntimeError("Native folder menu click failed: " + result.stderr.strip())
     if not selected_recent_folder:
         picker = desktop.wait_for("Add folders to this session")
         desktop.save("folder-picker.json", picker)
@@ -340,7 +346,10 @@ def run_task(desktop, task, report, deadline=None):
     desktop.ui("type", "Write your prompt to Claude", task["prompt"])
     if deadline is not None and time.monotonic() >= deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
-    desktop.ui("click", "Send message" if task.get("followup") else "Start task")
+    if task.get("followup"):
+        pointer_click(desktop, "AXButton", "Send message")
+    else:
+        desktop.ui("click", "Start task")
     report["submitted"] = True
     if deadline is None:
         deadline = time.monotonic() + 300
@@ -398,29 +407,49 @@ def run_session_toggles(desktop, task, report):
         try:
             before = session_evidence["read_records"](transcript)
             desktop.ui("type", "Write your prompt to Claude", f"/smart-router {action}")
-            desktop.ui("click", "Send message")
+            desktop.save("command-before-ui.json", desktop.ui("snapshot"))
+            pointer_click(desktop, "AXButton", "Send message")
             deadline = time.monotonic() + 60
             command = None
             while time.monotonic() < deadline:
-                rows = session_evidence["read_records"](transcript)[len(before):]
-                command = next((row for row in rows if
-                    row.get("local_command_run", {}).get("command") in {"smart-router", "ug:smart-router"}
-                    and row["local_command_run"].get("args") == action), None)
+                rows = session_evidence["read_records"](transcript)[len(before) :]
+                command = next(
+                    (
+                        row
+                        for row in rows
+                        if row.get("local_command_run", {}).get("command")
+                        in {"smart-router", "ug:smart-router"}
+                        and row["local_command_run"].get("args") == action
+                    ),
+                    None,
+                )
                 if command is not None:
                     break
                 time.sleep(1)
             desktop.save("command-ui.json", desktop.ui("snapshot"))
-            if command is None or f"Smart Router is {action}" not in session_evidence["content_text"](command.get("message", {}).get("content")):
+            if command is None or f"Smart Router is {action}" not in session_evidence[
+                "content_text"
+            ](command.get("message", {}).get("content")):
                 raise RuntimeError(f"Native /smart-router {action} did not complete locally")
-            if any(row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows):
+            if any(
+                row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows
+            ):
                 raise RuntimeError("Smart Router command unexpectedly invoked inference")
             checkpoint = session_evidence["read_records"](transcript)[-1]["uuid"]
             expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
             Path(task["expectedFile"]).write_text(expected)
-            phase = {**task, "followup": True, "routingEnabled": action == "on", "expected": expected,
-                     "prompt": f"Next task {uuid.uuid4().hex[:8]}. {task['prompt']}", "sessionId": transcript.stem,
-                     "afterParentUuid": checkpoint,
-                     "routingHistoryOffset": len(session_evidence["read_records"](history)) if history.exists() else 0}
+            phase = {
+                **task,
+                "followup": True,
+                "routingEnabled": action == "on",
+                "expected": expected,
+                "prompt": f"Next task {uuid.uuid4().hex[:8]}. {task['prompt']}",
+                "sessionId": transcript.stem,
+                "afterParentUuid": checkpoint,
+                "routingHistoryOffset": len(session_evidence["read_records"](history))
+                if history.exists()
+                else 0,
+            }
             desktop.save("task.json", json.dumps(phase, indent=2))
             phase_report = {"action": action, "nativeCommandVerified": True, "passed": False}
             phases.append(phase_report)

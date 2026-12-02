@@ -958,7 +958,7 @@ def test_folder_selection_handles_recent_menu_before_native_picker(
     monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
     desktop = SimpleNamespace(TEMP=harness.root, ui=ui, wait_for=wait_for, save=harness.probe.save)
     if click_error:
-        with pytest.raises(RuntimeError, match="Native folder menu click failed"):
+        with pytest.raises(RuntimeError, match="click failed"):
             tasks.select_folder(desktop, {"folder": folder})
         assert not (harness.probe.EVIDENCE / "folder-selected.json").exists()
         return
