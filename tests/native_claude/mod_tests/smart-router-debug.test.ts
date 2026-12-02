@@ -24,9 +24,14 @@ test(`debug command starts with installed skill ${installed}`, { options: OPTION
     if (e.name === 'smart-router') registered = true;
     return { value: { command: e.name } };
   });
+  on('command.describe', ($, e) => e);
   await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' });
   expect(registrationRefused).toBe(false);
   expect(installed || registered).toBe(true);
+  const described = await $.command.describe({ command: 'smart-router', description: 'Existing help',
+    argumentHint: '', isHidden: false, immediate: !installed });
+  expect(described.immediate).toBe(!installed);
+  expect(described.argumentHint).toContain('debug');
   await $.command.run({ command: 'smart-router', args: 'debug' });
   const pane = await $.ui.mount(PANE);
   expect(JSON.stringify(await pane.drawn())).toContain('Smart Router debug');

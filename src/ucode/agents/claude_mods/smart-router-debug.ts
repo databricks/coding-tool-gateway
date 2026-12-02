@@ -261,11 +261,11 @@ export function registerSmartRouterDebug(
 
   const commandDetails = {
     description: auto ? 'Diagnose Smart Routing' : 'Smart Routing controls, logs and diagnosis',
-    argumentHint: auto ? 'debug [question]' : 'on|off|logs|debug [question]', immediate: true,
+    argumentHint: auto ? 'debug [question]' : 'on|off|logs|debug [question]',
   };
   on('session.start', { surface: 'terminal' }, async ($, e, next) => {
     if (!(await $.command.list()).some(command => command.name === 'smart-router')) {
-      await $.command.register({ name: 'smart-router', ...commandDetails });
+      await $.command.register({ name: 'smart-router', ...commandDetails, immediate: true });
     }
     return next(e);
   });
