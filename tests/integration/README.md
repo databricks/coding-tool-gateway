@@ -1,14 +1,10 @@
 # Integration tests
 
-The Smart Router debug preview has native component coverage in
-`../native_claude/mod_tests/smart-router-debug.test.ts`. Live acceptance must separately
+The Smart Router debug preview has [native component coverage](../README.md).
+Live acceptance must separately
 check a diagnostic answer and follow-up while the original session remains usable,
 cancellation, and the same feedback ID reaching Isaac's original and result outboxes.
-The component checks also verify that each revision retains its own question and
-answer, including an interrupted follow-up; resume retains the captured context. Recovery
-coverage includes failed capture, invalid saved results, failed reset, startup with or without an installed Smart Router skill, missing or unsupported Isaac, and questions retained after early cancellation.
-The model and Isaac CLI are controlled in the component tests.
-The native launch-option check also covers the packaged diagnostic guide and session isolation.
+The model and Isaac CLI are controlled in those component tests.
 The direct Codex routing-hook journeys distinguish the native `gpt-6.1-sol` alias
 from the gateway service name `system.ai.gpt-6-1-sol`.
 

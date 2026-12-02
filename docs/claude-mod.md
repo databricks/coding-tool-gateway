@@ -293,7 +293,8 @@ The preview requires the Isaac client and receiver in
 That change is not released yet; keep the preview disabled until both are released.
 An older Isaac build cannot run the diagnosis and directs users to `/isaac-feedback`.
 
-The pane discloses automatic feedback before saving a bounded local capture. Questions,
+Opening the pane displays an automatic-feedback notice. Submitting a question saves
+a bounded local capture; a question supplied in the command starts this immediately. Questions,
 answers, failures and cancellations are saved under the same feedback ID and uploaded
 in the background. Follow-ups and session resume reuse the original capture. Reports
 show the latest exchange and retain the complete conversation separately from independent

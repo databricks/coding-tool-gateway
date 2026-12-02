@@ -1,6 +1,6 @@
 import type { EngineInterface, On, PluginOptions } from 'claude-code';
 import { autoTarget, type AutoPicker } from './auto-model.ts';
-import { freezeFeedbackEnvironment } from './isaac-feedback.ts';
+import { freezeFeedbackEnvironment, restoreFeedbackEnvironment } from './isaac-feedback.ts';
 
 const PANE = 'smart-router-debug';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -43,13 +43,14 @@ function validPending(value: unknown, revision: number): value is Result {
 
 function restore(value: unknown, sessionId: string): Investigation | undefined {
   const s = value as Saved | undefined;
+  const environment = restoreFeedbackEnvironment(s?.environment, sessionId);
   if (!s || !UUID.test(s.id) || s.sessionId !== sessionId || typeof s.turnId !== 'string'
       || typeof s.model !== 'string' || typeof s.question !== 'string' || typeof s.history !== 'string'
-      || !s.environment || s.environment.CLAUDE_CODE_SESSION_ID !== sessionId
+      || !environment
       || !Number.isSafeInteger(s.revision) || s.revision < 0
       || s.context !== undefined && (typeof s.context !== 'string' || s.context.length > 65536)
       || s.pending !== undefined && !validPending(s.pending, s.revision)) return;
-  return { ...s, busy: false, cancelled: false, persistedPending: Boolean(s.pending),
+  return { ...s, environment, busy: false, cancelled: false, persistedPending: Boolean(s.pending),
     note: 'Saved investigation. Ask a follow-up to continue.', answer: s.history };
 }
 
@@ -60,7 +61,7 @@ async function deliverResult($: EngineInterface, executable: string, s: Investig
     s.persistedPending = true;
   }
   const result = await $.process.run([executable, 'feedback', '--debug-result', s.id, '--input-json', '-'], {
-    stdin: JSON.stringify(s.pending), timeoutMs: 10000,
+    stdin: JSON.stringify(s.pending), env: s.environment, timeoutMs: 10000,
   });
   if (result.exitCode !== 0 || result.isStdoutTruncated) throw new Error('Could not queue the diagnostic result.');
   const receipt = JSON.parse(result.stdout);

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ucode.constants import ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR
 from ucode.databricks import (
     build_shared_base_urls,
     discover_model_services,
@@ -108,7 +109,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI",
         "ENABLE_TOOL_SEARCH",
         "ISAAC_LAUNCH_MODE",
-        "ISAAC_DEBUG_CHAT_ENABLED",
+        ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
         "ISAAC_SMART_ROUTER_FEEDBACK",
         "SMART_ROUTER_CONFIG_VERSION",
         "SMART_ROUTER_NAME",

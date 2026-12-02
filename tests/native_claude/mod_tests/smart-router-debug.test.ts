@@ -1,5 +1,6 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
+import { freezeFeedbackEnvironment } from '../hooks/isaac-feedback.ts';
 
 const OPTIONS = { debugChatEnabled: '1', isaacExecutable: '/isaac', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' };
 const USAGE = { input_tokens: 20, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
@@ -46,10 +47,11 @@ function signal() {
   return { ready, resolve };
 }
 
-function engine(on: On) {
+function engine(on: On, model = 'sonnet') {
   const saved: Record<string, any> = {};
   const captures: any[] = [];
   const results: any[] = [];
+  const resultEnvironments: unknown[] = [];
   const forbidden: string[] = [];
   const finished = [signal(), signal(), signal()];
   let captureGate: Promise<void> | undefined;
@@ -72,7 +74,7 @@ function engine(on: On) {
   const failedPendingSave = signal();
   on('session.id', () => ({ value: 'session-1' }));
   on('session.end', () => ({ sessionId: 'session-1' }));
-  on('session.model', () => ({ value: 'sonnet' }));
+  on('session.model', () => ({ value: model }));
   on('env.get', ($, e) => ({ value: e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
   on('env.set', ($, e) => { forbidden.push(e.name); return { value: undefined }; });
   on('prompt.submit', () => { forbidden.push('prompt.submit'); return { text: '' }; });
@@ -120,6 +122,7 @@ function engine(on: On) {
       value = { schema_version: 1, feedback_id: e.argv[e.argv.indexOf('--feedback-id') + 1],
         status: rejectCapture === 'receipt' ? 'invalid' : 'queued', context };
     } else if (e.argv.includes('--debug-result')) {
+      resultEnvironments.push(e.init?.env);
       const body = JSON.parse(e.init?.stdin ?? 'null');
       results.push({ id: e.argv[e.argv.indexOf('--debug-result') + 1], ...body });
       if (rejectResult) return { value: { exitCode: 1, stdout: '', stderr: 'offline' } };
@@ -127,7 +130,7 @@ function engine(on: On) {
     } else throw new Error('Unexpected process');
     return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '' } };
   });
-  return { saved, captures, results, forbidden, finished, captureStarted, targetStarted, selectionStopped, checkpointStarted, failedSave, failedCapture, failedPendingSave,
+  return { saved, captures, results, resultEnvironments, forbidden, finished, captureStarted, targetStarted, selectionStopped, checkpointStarted, failedSave, failedCapture, failedPendingSave,
     blockCapture: (gate: Promise<void>) => { captureGate = gate; },
     blockTarget: (gate: Promise<void>) => { targetGate = gate; },
     blockCheckpoint: (gate: Promise<void>) => { checkpointGate = gate; },
@@ -144,7 +147,7 @@ test('debug in Auto returns while capture runs, reuses evidence and never change
   autoPicker: JSON.stringify({ model: 'auto', mainModel: 'sonnet', storeKey: 'main', description: 'Auto',
     models: [{ model: 'sonnet', autoModel: 'auto', label: 'Sonnet' }] }),
 } }, async ($, on) => {
-  const host = engine(on);
+  const host = engine(on, 'auto');
   const release = signal();
   host.blockCapture(release.ready);
   const requests: any[] = [];
@@ -179,6 +182,10 @@ test('debug in Auto returns while capture runs, reuses evidence and never change
   expect(host.captures.length).toBe(1);
   expect(requests[2].prompt).toContain('task.jsonl:7');
   expect(requests[2].prompt).not.toContain('A later, unrelated task.');
+  expect(host.resultEnvironments).toEqual(Array(3).fill(host.captures[0].init.env));
+  expect(host.resultEnvironments[0]).toEqual(expect.objectContaining({
+    CLAUDE_CODE_SESSION_ID: 'session-1', CODEX_THREAD_ID: '', OPENCODE: '',
+  }));
   expect(host.forbidden).toEqual([]);
   await form.unmount();
 });
@@ -232,7 +239,8 @@ test(`invalid saved result ${JSON.stringify(invalid)} can be replaced by an expl
   const id = '10000000-0000-4000-8000-000000000001';
   host.saved['smart-router-debug:session-1'] = {
     id, sessionId: 'session-1', turnId: 'original-task', model: 'sonnet', question: 'Original question',
-    history: 'Original answer', revision: 1, executing: false, environment: { CLAUDE_CODE_SESSION_ID: 'session-1' },
+    history: 'Original answer', revision: 1, executing: false,
+    environment: await freezeFeedbackEnvironment('session-1', {}, async () => ''),
     pending: { schema_version: 2, revision: 1, status: 'completed', question: 'Original question',
       result: 'Original answer', model: 'sonnet', elapsed_ms: 1, ...invalid },
   };
@@ -245,6 +253,26 @@ test(`invalid saved result ${JSON.stringify(invalid)} can be replaced by an expl
   await host.finished[0].ready;
   expect(host.results[0].id).not.toBe(id);
   expect(host.captures.length).toBe(1);
+  await form.unmount();
+});
+}
+
+for (const invalid of [{ PATH: '/unexpected' }, { SMART_ROUTER_NAME: 42 }, { CODEX_THREAD_ID: 'another-session' }]) {
+test(`invalid saved environment ${JSON.stringify(invalid)} cannot launch a child`, { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  host.saved['smart-router-debug:session-1'] = {
+    id: '10000000-0000-4000-8000-000000000001', sessionId: 'session-1', turnId: 'original-task',
+    model: 'sonnet', question: 'Original question', history: '', revision: 0, executing: false,
+    environment: { ...await freezeFeedbackEnvironment('session-1', {}, async () => ''), ...invalid },
+  };
+  let calls = 0;
+  on('model.complete', () => { calls++; return { value: { isAnswered: true, text: 'Unexpected', usage: USAGE } }; });
+  await $.command.run({ command: 'smart-router', args: 'debug' });
+  const form = await $.ui.mount(PANE);
+  expect(JSON.stringify(await form.drawn())).toContain('could not be restored');
+  expect(host.captures).toEqual([]);
+  expect(host.results).toEqual([]);
+  expect(calls).toBe(0);
   await form.unmount();
 });
 }
@@ -283,7 +311,7 @@ test('an interrupted follow-up keeps its question when the saved investigation r
     id: '10000000-0000-4000-8000-000000000001', sessionId: 'session-1', turnId: 'original-task',
     model: 'sonnet', question: 'Why were tests skipped?', history: 'The first answer.',
     revision: 1, executing: true, executingQuestion: 'Which test should have run?',
-    environment: { CLAUDE_CODE_SESSION_ID: 'session-1' },
+    environment: await freezeFeedbackEnvironment('session-1', {}, async () => ''),
   };
   on('model.complete', () => ({ value: { isAnswered: true, text: 'Check the requested test.', usage: USAGE } }));
   await $.command.run({ command: 'smart-router', args: 'debug What now?' });

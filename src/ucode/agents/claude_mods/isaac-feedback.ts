@@ -52,10 +52,8 @@ export function createIsaacFeedbackState(): FeedbackState {
   return { submitted: false, reason: '' };
 }
 
-export async function freezeFeedbackEnvironment(
-  sessionId: string, values: Record<string, string | undefined>, readFile: (path: string) => Promise<string>,
-): Promise<Record<string, string>> {
-  const env: Record<string, string> = {
+function feedbackEnvironmentValues(sessionId: string, values: Record<string, string | undefined>): Record<string, string> {
+  return {
     CLAUDE_CODE_SESSION_ID: sessionId,
     // A nested Claude launch can inherit another harness's identity markers.
     CODEX_THREAD_ID: '', CODEX_CI: '', CODEX_HOME: '', CODEX_SANDBOX: '', OPENCODE: '', CURSOR_AGENT: '',
@@ -66,6 +64,23 @@ export async function freezeFeedbackEnvironment(
     SMART_ROUTER_CONFIG_VERSION: (values.SMART_ROUTER_CONFIG_VERSION) ?? '',
     UCODE_SESSION_ENV_FILE: '',
   };
+}
+
+export function restoreFeedbackEnvironment(value: unknown, sessionId: string): Record<string, string> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const stored = value as Record<string, string>;
+  const env = feedbackEnvironmentValues(sessionId, stored);
+  env.UCODE_SESSION_ENV_FILE = stored.UCODE_SESSION_ENV_FILE;
+  const keys = Object.keys(env);
+  if (Object.keys(stored).length !== keys.length
+      || keys.some(key => typeof stored[key] !== 'string' || stored[key] !== env[key])) return;
+  return env;
+}
+
+export async function freezeFeedbackEnvironment(
+  sessionId: string, values: Record<string, string | undefined>, readFile: (path: string) => Promise<string>,
+): Promise<Record<string, string>> {
+  const env = feedbackEnvironmentValues(sessionId, values);
   const controls = values.UCODE_SESSION_ENV_FILE;
   if (controls) {
     try {
