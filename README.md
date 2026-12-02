@@ -292,11 +292,12 @@ Relayed launches are unaffected.
 
 ### Launch-model reporting for Claude Code
 
-For one launch, `UG_CLAUDE_SEND_DEFAULT_MODEL=1 ug claude` adds the session's launch model to
-the request body as `default_model`, so the gateway can compare routed spend with the model the
-session would have used. Enable it only once every gateway accepts the field: one that predates
-`default_model` rejects the request with HTTP 400. The managed mod files change, so run
-`ug configure` again after enabling it.
+For one smart-routed launch, `UG_CLAUDE_SEND_DEFAULT_MODEL=1 ug claude` adds the session's
+launch model to the request body as `default_model`, so the gateway can compare routed spend
+with the model the session would have used. Enable it only once every gateway accepts the
+field: one that predates `default_model` rejects the request with HTTP 400. The managed mod
+files changed, so run `ug configure` once after upgrading.
+
 ### TLS certificates behind an inspection proxy
 
 `ug`'s own HTTPS requests verify servers against the operating system's trust store (Keychain on

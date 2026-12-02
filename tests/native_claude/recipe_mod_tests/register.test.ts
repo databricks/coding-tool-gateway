@@ -1,6 +1,5 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
-import { register } from '../hooks/register.ts';
 import { DEFAULT_MODEL_FIELD, RECIPE_FIELD } from '../hooks/constants.ts';
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
@@ -167,23 +166,20 @@ test('an ungated launch drops an inherited default_model', async ($, on) => {
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
 });
 
-// Each test runs a fresh module (a fresh register()), so the second test below is the
-// reloaded plugin: its closure state is gone, and only the store — shared like the engine's
-// own, which survives a reload — can keep the first capture.
-const reloadStore: Record<string, unknown> = {};
+// Each test runs a fresh module, so the reloaded-plugin test below seeds the store itself
+// with the snapshot a previous module captured; only the store survives a reload.
+const SNAPSHOTS = JSON.stringify([{id: 'reload-session', model: 'system.ai.claude-opus-5-5'}]);
 
 test('the launch model is stored for a plugin reload', async ($, on) => {
-  const {env, store} = setup(
-    on,
-    { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body },
-    {store: reloadStore, session: 'reload-session'},
-  );
+  const {env, store} = setup(on, { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body });
   on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
     caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
   });
-  expect(store['launch-model:reload-session']).toBe('system.ai.claude-opus-5-5');
+  expect(JSON.parse(String(store['launch-model']))[0]).toEqual({
+    id: 'session-one', model: 'system.ai.claude-opus-5-5',
+  });
 });
 
 test('a reloaded module keeps the first captured launch model', async ($, on) => {
@@ -191,12 +187,41 @@ test('a reloaded module keeps the first captured launch model', async ($, on) =>
   const {env} = setup(
     on,
     { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body },
-    {store: reloadStore, session: 'reload-session'},
+    {store: {['launch-model']: SNAPSHOTS}, session: 'reload-session'},
   );
   on('session.model', () => ({ value: 'system.ai.claude-haiku-4-5' }));
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
     caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
+});
+
+test('an unreadable stored snapshot still starts and captures plainly', async ($, on) => {
+  // The stored ring is corrupt: the guard falls back to a plain capture so the recipe and
+  // the session start always proceed.
+  const {env} = setup(
+    on,
+    { ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', CLAUDE_CODE_EXTRA_BODY: body },
+    {store: {'launch-model': 'not json'}},
+  );
+  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
+});
+
+test('an unrouted child with both inherited fields gets a disabled recipe and no model', async ($, on) => {
+  // A child of a gated, routed parent inherits its body, but this session routes nothing.
+  const {env} = setup(on, {
+    ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1', UCODE_SESSION_ENV_FILE: '/session/env.json',
+    CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${RECIPE_FIELD}":"task_v3","${DEFAULT_MODEL_FIELD}":"parent-model"}`,
+  });
+  on('fs.read', () => ({ value: JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' }) }));
+  on('session.model', () => ({ value: 'ug-auto-0123456789ab-claude-opus-5-5' }));
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [RECIPE_FIELD]: 'DISABLED',
   });
 });
 

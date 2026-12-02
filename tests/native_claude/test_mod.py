@@ -640,7 +640,7 @@ def _gated_launch_model_session(binary, root, *, model=None, env=None):
         yield session
 
 
-def test_default_model_is_the_opus_alias_and_ignores_model_switches(native_binary, tmp_path):
+def test_default_model_is_the_pinned_opus_default(native_binary, tmp_path):
     with _gated_launch_model_session(
         native_binary,
         tmp_path / "default",
@@ -648,9 +648,6 @@ def test_default_model_is_the_opus_alias_and_ignores_model_switches(native_binar
     ) as session:
         session.send("Reply OK.", expect_error=True)
         launched = session.observe()
-        session.send("/model haiku")
-        session.send("Reply OK.", expect_error=True)
-        switched = session.observe()
     # With no `--model`, Default resolves through the Opus default this test pins; Claude
     # versions differ on keeping its `[1m]` context hint, which the gateway strips either way.
     body = dict(launched["body"])
@@ -659,9 +656,6 @@ def test_default_model_is_the_opus_alias_and_ignores_model_switches(native_binar
         "system.ai.claude-opus-9-9",
     }
     assert body == {"caller_field": "keep", "smart_router_recipe_name": "task_v3"}
-    # The field is session-level: a `/model` switch must not rewrite it.
-    assert switched["sessionModel"] != launched["sessionModel"]
-    assert switched["body"] == launched["body"]
 
 
 def test_default_model_follows_a_pinned_anthropic_model(native_binary, tmp_path):
@@ -677,17 +671,15 @@ def test_default_model_follows_a_pinned_anthropic_model(native_binary, tmp_path)
 
 def test_default_model_reaches_the_gateway_request_body(native_binary, tmp_path):
     """The gate does not just write the environment: the launch model rides the request body
-    the gateway receives, beside the recipe. Uses a plain session, matching the savings tests'
-    messages_api recorder.
+    the gateway receives, beside the recipe, and a `/model` switch does not rewrite it. Uses a
+    plain session, matching the savings tests' messages_api recorder.
     """
-    replies = [
-        {
-            "content": [{"type": "text", "text": "ok"}],
-            "usage": {"input_tokens": 10, "output_tokens": 5},
-        }
-    ]
+    reply = {
+        "content": [{"type": "text", "text": "ok"}],
+        "usage": {"input_tokens": 10, "output_tokens": 5},
+    }
     with (
-        messages_api(replies) as (api, requests),
+        messages_api([reply, reply]) as (api, requests),
         Session(
             native_binary,
             tmp_path / "wire",
@@ -697,10 +689,14 @@ def test_default_model_reaches_the_gateway_request_body(native_binary, tmp_path)
         ) as session,
     ):
         assert session.send("Reply with ok.")["result"] == "ok"
+        session.send("/model haiku")
+        assert session.send("Reply with ok.")["result"] == "ok"
     assert requests, "no /v1/messages request reached the recorder"
     for request in requests:
         assert request["default_model"] == "claude-sonnet-4-6"
         assert request["smart_router_recipe_name"] == "task_v3"
+    # The switch changed the wire's model, but not the launch-model field.
+    assert requests[-1]["model"] != requests[0]["model"]
 
 
 @pytest.mark.parametrize("flag", [None, "", "0"])

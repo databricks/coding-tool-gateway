@@ -9,9 +9,30 @@ import { isRoutingEnabled } from './routing-state.ts';
 // security default denies to the user-tier session mod; flags are re-read every turn step,
 // so a `/smart-router` toggle reaches the next request. ug owns the recipe field and
 // `default_model`; every other field is preserved.
-// The launch model is read once, at session start — routing off included — and kept in the
-// store under the session id, so neither a `/model` switch nor a plugin reload changes it.
+// The launch model is read once, at session start — routing off included — and kept for
+// reloads, so neither a `/model` switch nor a plugin reload changes it.
 interface LaunchModel { value?: string; read?: boolean; gate?: boolean }
+
+// The store is one persistent file per plugin, so this single key — a ring of the newest
+// gated sessions' snapshots, like the routing mod's one stable key — keeps it from growing
+// with sessions.
+const LAUNCH_MODEL_KEY = 'launch-model';
+const LAUNCH_MODEL_KEEP = 8;
+
+interface LaunchSnapshot {id: string; model: string}
+
+function launchSnapshots(raw: unknown): LaunchSnapshot[] {
+  const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  return Array.isArray(value)
+    ? value.filter(
+        (entry): entry is LaunchSnapshot =>
+          typeof entry === 'object'
+          && entry !== null
+          && typeof entry.id === 'string'
+          && typeof entry.model === 'string',
+      )
+    : [];
+}
 
 async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Promise<void> {
   if (launch.read) return;
@@ -88,18 +109,23 @@ export function register(on: On): void {
     // so it is read once here, ahead of apply's early returns, together with the model.
     launch.gate = envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'));
     if (launch.gate) {
-      // A plugin reload reruns register with fresh closure state and replays session.start;
-      // the store — keyed by session id, like the routing mod's own state — keeps the first
-      // capture, so a `/model` switch since then cannot stand in for the launch model. The
-      // empty string marks a capture that found no model.
-      const key = `launch-model:${await $.session.id()}`;
-      const saved = await $.store.get(key);
-      if (typeof saved === 'string') {
-        launch.read = true;
-        launch.value = saved || undefined;
-      } else {
+      try {
+        // Keyed by session id so reloads preserve the first capture; '' records no model.
+        const id = await $.session.id();
+        const snapshots = launchSnapshots(await $.store.get(LAUNCH_MODEL_KEY));
+        const saved = snapshots.find(snapshot => snapshot.id === id);
+        if (saved) {
+          launch.read = true;
+          launch.value = saved.model || undefined;
+        } else {
+          await captureLaunchModel($, launch);
+          await $.store.set(LAUNCH_MODEL_KEY, JSON.stringify(
+            [{id, model: launch.value ?? ''}, ...snapshots].slice(0, LAUNCH_MODEL_KEEP),
+          ));
+        }
+      } catch {
+        // A store that cannot answer still starts the session: capture plainly.
         await captureLaunchModel($, launch);
-        await $.store.set(key, launch.value ?? '');
       }
     }
     await apply($, launch);
