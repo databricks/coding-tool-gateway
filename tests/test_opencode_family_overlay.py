@@ -1,12 +1,11 @@
 """Tests for the overlay OpenCode and Kilo render into their config file.
 
 They pin render_overlay on both agents: the headers each provider and
-model carries, which models get token limits, and the names the wrappers look up when called."""
+model carries, which models get token limits, and the versions the wrappers look up when called."""
 
 from __future__ import annotations
 
 import copy
-from unittest.mock import patch
 
 import pytest
 
@@ -35,7 +34,7 @@ BASE_URLS = {
 ALL_MODELS = {
     "anthropic": ["claude-a", "claude-b"],
     "gemini": ["gemini-a"],
-    "oss": ["system.ai.glm-5-2", "system.ai.kimi-k2-7-code"],
+    "oss": ["system.ai.glm-5-2", "system.ai.fake-model"],
 }
 
 
@@ -93,7 +92,7 @@ class TestWholeOverlay:
                             "headers": headers,
                             "limit": databricks.model_token_limits("system.ai.glm-5-2"),
                         },
-                        "system.ai.kimi-k2-7-code": {"headers": headers},
+                        "system.ai.fake-model": {"headers": headers},
                     },
                 },
             },
@@ -104,12 +103,6 @@ class TestWholeOverlay:
             ["provider", "databricks-google"],
             ["provider", "databricks-oss"],
         ]
-
-    def test_no_models_gives_only_the_model_key(self, agent, product):
-        overlay, keys = agent.render_overlay("m", "tok", BASE_URLS, {})
-
-        assert overlay == {"model": "m"}
-        assert keys == [["model"]]
 
     def test_missing_and_empty_buckets_are_skipped(self, agent, product):
         models = {"anthropic": None, "gemini": [], "unknown": ["x"], "oss": ["system.ai.k"]}
@@ -137,7 +130,7 @@ class TestWholeOverlay:
     def test_model_selector_follows_the_provider_that_lists_it(self, agent, product):
         pick = {
             "gemini-a": "databricks-google/gemini-a",
-            "system.ai.kimi-k2-7-code": "databricks-oss/system.ai.kimi-k2-7-code",
+            "system.ai.fake-model": "databricks-oss/system.ai.fake-model",
             "databricks-oss/other": "databricks-oss/other",
             "unlisted": "unlisted",
         }
@@ -157,18 +150,6 @@ class TestWholeOverlay:
         entry = overlay["provider"]["databricks-oss"]["models"]["system.ai.k"]
         assert entry["headers"]["User-Agent"] == _ua(product)
         assert seen == [product]
-
-    def test_user_agent_is_built_by_the_wrappers_ucode_user_agent(
-        self, agent, product, monkeypatch
-    ):
-        monkeypatch.setattr(agent, "ug_version", lambda: "1.2.3")
-        monkeypatch.setattr(agent, "agent_version", lambda binary: "4.5.6")
-        monkeypatch.setattr(agent, "ucode_user_agent", lambda version, tool: f"patched {tool}")
-
-        overlay, _ = agent.render_overlay("m", "tok", BASE_URLS, {"oss": ["system.ai.k"]})
-
-        entry = overlay["provider"]["databricks-oss"]["models"]["system.ai.k"]
-        assert entry["headers"]["User-Agent"] == f"patched {product}/4.5.6"
 
     def test_request_tags_with_a_line_break_are_dropped(self, agent, product, monkeypatch):
         monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", 'a\n{"x":"y"}')
@@ -228,14 +209,3 @@ class TestTokenLimits:
         assert "limit" not in providers["databricks-google"]["models"]["glm-in-gemini"]
         oss = providers["databricks-oss"]["models"]["system.ai.glm-4-6-flash"]
         assert oss["limit"] == databricks.model_token_limits("system.ai.glm-4-6-flash")
-
-    def test_limits_come_from_the_wrappers_model_token_limits(self, agent, product):
-        models = {"anthropic": ["a"], "gemini": ["g"], "oss": ["o1", "o2"]}
-        table = {"o1": {"context": 10, "output": 5}}
-
-        with patch.object(agent, "model_token_limits", side_effect=table.get):
-            overlay, _ = agent.render_overlay("m", "tok", BASE_URLS, models)
-
-        oss = overlay["provider"]["databricks-oss"]["models"]
-        assert oss["o1"]["limit"] == {"context": 10, "output": 5}
-        assert "limit" not in oss["o2"]

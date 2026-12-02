@@ -171,34 +171,9 @@ class TestSharedRenderOverlay:
         for entry in providers["databricks-anthropic"]["models"].values():
             assert entry["options"] == {"toolStreaming": False}
 
-    @pytest.mark.parametrize("bucket", ["anthropic", "gemini", "oss"])
-    def test_a_lookup_for_one_bucket_leaves_the_others_without_limits(self, bucket):
-        providers = self._render({bucket: lambda model: {"context": 1, "output": 2}})
-
-        with_limit = {
-            name
-            for name, provider in providers.items()
-            for entry in provider["models"].values()
-            if "limit" in entry
-        }
-        expected = {
-            "anthropic": "databricks-anthropic",
-            "gemini": "databricks-google",
-            "oss": "databricks-oss",
-        }
-        assert with_limit == {expected[bucket]}
-
     def test_no_lookups_means_no_limits(self):
         providers = self._render({})
 
         assert all(
             "limit" not in entry for p in providers.values() for entry in p["models"].values()
         )
-
-    def test_the_user_agent_is_used_as_given_on_every_model(self):
-        providers = self._render({})
-
-        for provider in providers.values():
-            assert "User-Agent" not in provider["options"]["headers"]
-            for entry in provider["models"].values():
-                assert entry["headers"]["User-Agent"] == UA

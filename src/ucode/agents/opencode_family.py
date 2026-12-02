@@ -320,8 +320,7 @@ def render_overlay(
     auth_headers = {"Authorization": f"Bearer {token}"}
     # OpenCode sets its own `User-Agent` for every provider after the AI SDK merges headers,
     # which overrides the provider-level `headers`. Per-model `headers` are merged after that
-    # and win, so the User-Agent lives on each model entry. Kilo, a fork, writes the same
-    # entries. Request tags ride there too.
+    # and win, so the User-Agent lives on each model entry. Request tags ride there too.
     ua_header = {"User-Agent": user_agent}
     request_tags = request_tags_header_value()
     if request_tags:
@@ -341,7 +340,7 @@ def render_overlay(
         # @ai-sdk/anthropic injects `eager_input_streaming: true` on tool definitions, which the
         # Databricks gateway's validator rejects. OpenCode's auto-disable skips models whose id
         # contains "claude", so each model opts out here. The setting is read from the per-model
-        # `options`, not the provider `options`. Kilo, a fork, writes the same entries.
+        # `options`, not the provider `options`.
         providers["databricks-anthropic"] = {
             "npm": "@ai-sdk/anthropic",
             "options": {
