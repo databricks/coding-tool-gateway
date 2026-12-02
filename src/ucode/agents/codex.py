@@ -1509,8 +1509,8 @@ def _transport_conflicts(user: dict, servers: dict[str, dict]) -> set[str]:
 def read_managed_mcp_urls() -> dict[str, str]:
     """``{name: url}`` for ug's managed MCP servers in Codex's OS-managed file (empty if none).
 
-    Read-only, for ``ug mcp list`` to tag managed servers now that the managed file is their source
-    of truth rather than ug state. The gateway URL is the ``--url`` argument of the proxy command."""
+    Read-only, for ``ug mcp list`` and first-launch reconciliation. Native HTTP entries carry a
+    ``url`` field; proxy entries carry the gateway URL in their ``--url`` argument."""
     path = codex_managed_config_path()
     if path is None or path.name == CODEX_REQUIREMENTS_FILE:
         return {}
@@ -1524,6 +1524,9 @@ def read_managed_mcp_urls() -> dict[str, str]:
         return {}
     urls: dict[str, str] = {}
     for name, entry in servers.items():
+        if isinstance(entry, dict) and isinstance(entry.get("url"), str):
+            urls[name] = entry["url"]
+            continue
         args = entry.get("args") if isinstance(entry, dict) else None
         if isinstance(args, list) and "--url" in args:
             index = args.index("--url")

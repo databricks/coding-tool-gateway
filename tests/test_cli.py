@@ -5322,18 +5322,59 @@ class TestAutoConfigureOnFirstRun:
         mock_auto.assert_called_once_with("claude", provider="main.default.relay")
         assert calls["configure"].call_args.kwargs["relayed"] is True
 
-    def test_first_launch_registers_managed_mcp_and_records_success(self):
+    def test_launch_registers_managed_mcp_and_records_policy(self):
         managed = {
             "enabled_agents": {"claude": {}},
             "mcp_servers": {"names": ["system.ai.web_search"]},
         }
-        state = {"workspace": "https://ws.example.com"}
+        state = {"workspace": "https://ws.example.com", "available_tools": ["claude"]}
         with (
             patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
             patch("ucode.cli.load_state", return_value={"managed_mcp_servers": []}),
+            patch("ucode.cli.save_state") as save,
         ):
-            cli_mod._register_managed_mcp_on_first_launch(state, managed, "claude")
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
         reconcile.assert_called_once_with(managed, {"claude"}, user_only=True)
+        assert state["managed_mcp_servers"] == []
+        assert (
+            state[cli_mod.MANAGED_MCP_RECONCILE_KEY]
+            == save.call_args.args[0][cli_mod.MANAGED_MCP_RECONCILE_KEY]
+        )
+
+    def test_existing_user_and_policy_change_reconcile(self):
+        state = {
+            "workspace": "https://ws.example.com",
+            "available_tools": ["claude"],
+            "managed_mcp_servers": [],
+        }
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        with (
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+            patch("ucode.cli.load_state", return_value={"managed_mcp_servers": []}),
+            patch("ucode.cli.save_state"),
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            managed["mcp_servers"] = {"names": ["system.ai.dbsql"]}
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+        assert reconcile.call_count == 2
+
+    def test_removed_policy_clears_user_fallback(self):
+        state = {
+            "workspace": "https://ws.example.com",
+            "available_tools": ["claude"],
+            "managed_mcp_servers": [{"name": "system-ai-web_search", "clients": ["claude"]}],
+        }
+        with (
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+            patch("ucode.cli.load_state", return_value={"managed_mcp_servers": []}),
+            patch("ucode.cli.save_state"),
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, None, "claude")
+        reconcile.assert_called_once_with({}, set(), user_only=True)
         assert state["managed_mcp_servers"] == []
 
     def test_managed_launch_runs_mcp_setup_before_agent(self):
@@ -5343,14 +5384,14 @@ class TestAutoConfigureOnFirstRun:
         }
         with (
             _launch_policy_patches(managed) as calls,
-            patch("ucode.cli._register_managed_mcp_on_first_launch") as register,
+            patch("ucode.cli._reconcile_managed_mcp_on_launch") as register,
         ):
             result = runner.invoke(app, ["claude"])
         assert result.exit_code == 0, result.output
         register.assert_called_once_with(calls["state"], managed, "claude")
         calls["launch"].assert_called_once()
 
-    def test_first_launch_mcp_failure_remains_retryable(self):
+    def test_launch_mcp_failure_remains_retryable(self):
         managed = {
             "enabled_agents": {"claude": {}},
             "mcp_servers": {"names": ["system.ai.web_search"]},
@@ -5362,8 +5403,8 @@ class TestAutoConfigureOnFirstRun:
             ),
             patch("ucode.cli.print_warning") as warning,
         ):
-            cli_mod._register_managed_mcp_on_first_launch(state, managed, "claude")
-        assert "managed_mcp_servers" not in state
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+        assert cli_mod.MANAGED_MCP_RECONCILE_KEY not in state
         assert "unavailable" in warning.call_args.args[0]
 
     @pytest.mark.parametrize(

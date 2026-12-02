@@ -3520,6 +3520,17 @@ class TestCodexReconcileManagedMcp:
 
 
 class TestCodexReadManagedMcpUrls:
+    def test_reads_native_http_url(self, monkeypatch):
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
+        )
+        monkeypatch.setattr(
+            codex,
+            "read_managed_file",
+            lambda path: '[mcp_servers.gh]\nurl = "https://w/mcp-services/x"\n',
+        )
+        assert codex.read_managed_mcp_urls() == {"gh": "https://w/mcp-services/x"}
+
     def test_reads_url_from_proxy_args(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")

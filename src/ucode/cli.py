@@ -3815,22 +3815,38 @@ def _auto_configure_tool(
     )
 
 
-def _register_managed_mcp_on_first_launch(state: dict, managed: dict | None, tool: str) -> None:
-    """Finish a developer's MCP setup after MDM without touching machine-wide files."""
-    if (
-        managed is None
-        or not managed.get("mcp_servers")
-        or tool not in MCP_CLIENTS
-        or "managed_mcp_servers" in state
-    ):
+MANAGED_MCP_RECONCILE_KEY = "managed_mcp_reconcile_key"
+
+
+def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: str) -> None:
+    """Keep a user's managed MCP entries current without touching machine-wide files."""
+    if tool not in MCP_CLIENTS:
+        return
+    previous = state.get("managed_mcp_servers") or []
+    if managed is None and not previous:
+        return
+    selector = (managed or {}).get("mcp_servers")
+    if not selector and not previous:
+        return
+    agents = {a for a in managed_enabled_tools(managed or {}) if a in MCP_CLIENTS}
+    reconcile_key = json.dumps(
+        {
+            "workspace": state_workspace_key(state),
+            "selector": selector,
+            "update_time": (managed or {}).get("update_time"),
+            "agents": sorted(agents & set(state.get("available_tools") or [])),
+        },
+        sort_keys=True,
+    )
+    if state.get(MANAGED_MCP_RECONCILE_KEY) == reconcile_key:
         return
     try:
-        reconcile_managed_mcp_servers(
-            managed,
-            {a for a in managed_enabled_tools(managed) if a in MCP_CLIENTS},
-            user_only=True,
-        )
-        state["managed_mcp_servers"] = load_state().get("managed_mcp_servers", [])
+        reconcile_managed_mcp_servers(managed or {}, agents, user_only=True)
+        persisted = load_state()
+        persisted[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
+        save_state(persisted)
+        state["managed_mcp_servers"] = persisted.get("managed_mcp_servers", [])
+        state[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
     except (RuntimeError, McpServiceListingRateLimited) as exc:
         print_warning(f"Could not register your workspace's MCP servers: {exc}")
 
@@ -4976,9 +4992,9 @@ def _launch_tool(
         if recommendation is not None:
             _print_budget_panel(recommendation, tool, managed)
         # MDM can install native HTTP MCP entries, but Claude's proxy entries need the developer's
-        # user config. Reconcile once on that user's first launch, after sign-in; a failed attempt
-        # leaves the state marker absent so the next launch retries. Never rewrite MDM-owned files.
-        _register_managed_mcp_on_first_launch(state, managed, tool)
+        # user config. Reconcile after sign-in when the workspace policy or agent set changes;
+        # a failed attempt is retried on the next launch. Never rewrite MDM-owned files.
+        _reconcile_managed_mcp_on_launch(state, managed, tool)
         if tool == AGENT_CLAUDE:
             if provider:
                 state["_claude_launch_provider"] = provider
