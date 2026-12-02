@@ -5603,7 +5603,7 @@ class TestAutoConfigureOnFirstRun:
             patch.object(codex, "_has_chatgpt_login", return_value=signed_in),
             patch.object(codex, "_ensure_chatgpt_login", side_effect=login),
             patch("ucode.cli.redirect_output_to_stderr"),
-            patch("ucode.gateway_proxy.start_codex_model_service_proxy") as proxy,
+            patch("ucode.gateway_proxy.start_relay_proxy") as proxy,
             patch.object(cli_mod.codex_agent, "_run_codex") as run_codex,
         ):
             calls["launch"].side_effect = agents.launch
