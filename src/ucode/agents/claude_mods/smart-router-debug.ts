@@ -4,6 +4,7 @@ import { freezeFeedbackEnvironment } from './isaac-feedback.ts';
 
 const PANE = 'smart-router-debug';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const ISAAC_DEBUG_UNSUPPORTED = 'This Isaac build does not support Smart Router debug. Use /isaac-feedback until the debug-enabled Isaac release is available.';
 type Result = {
   revision: number; status: 'completed' | 'cancelled' | 'failed';
   result: string; model: string; elapsed_ms: number;
@@ -101,7 +102,10 @@ async function capture($: EngineInterface, executable: string, s: Investigation)
     executable, 'feedback', '--debug-start', '--harness', 'claude', '--session-id', s.sessionId,
     '--turn-id', s.turnId, '--feedback-id', s.id, '--input-json', '-',
   ], { stdin: JSON.stringify({ message: s.question }), env: s.environment, timeoutMs: 30000 });
-  if (result.exitCode !== 0 || result.isStdoutTruncated) throw new Error('Could not save the diagnostic capture.');
+  if (result.exitCode !== 0 || result.isStdoutTruncated) {
+    const unsupported = /(?:no such option|unknown (?:option|argument)|unrecognized arguments?)[^\n]*--debug-start/i.test(clean(result.stderr));
+    throw new Error(unsupported ? ISAAC_DEBUG_UNSUPPORTED : 'Could not save the diagnostic capture.');
+  }
   const receipt = JSON.parse(result.stdout);
   if (receipt.schema_version !== 1 || receipt.feedback_id !== s.id || receipt.status !== 'queued'
       || typeof receipt.context !== 'string' || receipt.context.length > 65536) {
@@ -146,12 +150,13 @@ async function investigate(
       : result.isAnswered ? result.text
         : `No diagnostic answer was available (${result.reason}). This does not establish whether Smart Routing worked correctly.`;
     await recordResult($, executable, s, question, status, answer, Date.now() - started);
-  } catch {
+  } catch (error) {
     if (s.pending) {
       s.note = s.persistedPending ? 'Result saved locally. Choose Retry saving result to queue delivery.'
         : 'Could not save the result. Keep this pane open and choose Retry saving result.';
     } else if (s.context === undefined) {
-      s.note = 'Capture is unconfirmed. Choose Retry capture to use the same feedback ID; no diagnosis has run.';
+      s.note = error instanceof Error && error.message === ISAAC_DEBUG_UNSUPPORTED ? ISAAC_DEBUG_UNSUPPORTED
+        : 'Capture is unconfirmed. Choose Retry capture to use the same feedback ID; no diagnosis has run.';
     } else {
       try {
         await recordResult($, executable, s, question, s.cancelled ? 'cancelled' : 'failed',
@@ -184,6 +189,7 @@ async function submit($: EngineInterface, state: DebugSession, question: string)
     $.ui.invalidate('ui.render');
     return;
   }
+  state.input = question;
   state.opening = true;
   const generation = state.generation;
   try {
@@ -209,7 +215,10 @@ async function submit($: EngineInterface, state: DebugSession, question: string)
         SMART_ROUTER_CONFIG_VERSION: await $.env.get('SMART_ROUTER_CONFIG_VERSION'),
         UCODE_SESSION_ENV_FILE: await $.env.get('UCODE_SESSION_ENV_FILE'),
       }, path => $.fs.read(path));
-      if (generation !== state.generation || environment.CLAUDE_CODE_SESSION_ID !== sessionId) return;
+      if (generation !== state.generation || environment.CLAUDE_CODE_SESSION_ID !== sessionId) {
+        state.note = 'Task selection was interrupted. Your question has not been submitted.';
+        return;
+      }
       state.current = { id: crypto.randomUUID(), sessionId, turnId: turnId ?? 'no-prior-task',
         model: (state.auto && autoTarget(state.auto, selectedModel)) || selectedModel, question,
         history: '', revision: 0, executing: false, busy: false, cancelled: false, environment, note: '', answer: '' };
@@ -251,8 +260,9 @@ export function registerSmartRouterDebug(
   };
 
   on('session.start', { surface: 'terminal' }, async ($, e, next) => {
-    await $.command.register({ name: 'smart-router', description: 'Smart Routing controls, logs and diagnosis',
-      argumentHint: 'on|off|logs|debug [question]', immediate: true });
+    await $.command.register({ name: 'smart-router',
+      description: auto ? 'Diagnose Smart Routing' : 'Smart Routing controls, logs and diagnosis',
+      argumentHint: auto ? 'debug [question]' : 'on|off|logs|debug [question]', immediate: true });
     return next(e);
   });
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {

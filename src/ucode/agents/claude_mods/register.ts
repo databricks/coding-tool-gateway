@@ -1185,7 +1185,7 @@ export function register(on: On, options: PluginOptions): void {
     return next({...e, description: `${instructions}\n\n## Usage notes\n\n${notes}\n\n${guidance}`});
   });
 
-  // The installed smart-router skill already supplies the slash command.
+  // The debug preview supplies a native command even when the skill is absent.
   registerSmartRouterDebug(on, options, auto, feedback);
   registerRoutingLogs(on, options, launchedEnabled, Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
   // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.

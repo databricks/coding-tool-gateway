@@ -282,41 +282,34 @@ files remain available through the existing Isaac CLI options.
 
 Claude sessions launched without smart routing use the existing feedback skill.
 
-The opt-in `ISAAC_DEBUG_CHAT_ENABLED=1` preview adds `/smart-router debug <question>`.
-It opens a separate diagnostic pane about the latest task and its captured children,
-using the same native side dock as `/smart-router off` in fullscreen terminals at least
-110 columns wide. Classic or narrower terminals show it above the prompt; `/tui fullscreen`
-selects Claude's fullscreen layout. Answers use the native Markdown renderer, with
-spacing between the question, answer and follow-up controls.
-The pane discloses automatic Isaac feedback before investigation. Each investigation
-saves one feedback ID and a bounded evidence snapshot, then uploads in the background.
-Answers and follow-up questions append results under that ID without recapturing the task.
-The checkpoint retains the captured context across session resume. Older checkpoints
-reload the original local snapshot through the same feedback ID.
-Result retries save the pending revision before delivery. If a result still needs saving,
-a new follow-up stays in the input until the user saves that result and submits it.
-The companion Isaac `feedback --debug-start` and `--debug-result` commands are required.
-Each immutable result revision stores its own complete question and answer. The model's
-prior conversation context is bounded to the most recent 6,000 characters. Background
-delivery sends all revisions in bounded batches. The companion intake stores accepted
-updates as authenticated `client_hypothesis` attachments under the report's `diagnostics/`
-directory, including updates to already-processed reports. They do not overwrite the
-original capture or independent analysis; the report summary shows the latest exchange.
+The opt-in `ISAAC_DEBUG_CHAT_ENABLED=1` preview adds `/smart-router debug [question]`.
+It investigates the latest task and its captured children in a separate pane. Fullscreen
+terminals at least 110 columns wide use the same side dock as `/smart-router off`;
+classic or narrower terminals show it above the prompt. Answers use Markdown with
+separate question, answer and follow-up controls.
 
-Diagnostics use the session's selected model, resolving Auto to its real model at the
-start. The request has no tools or inherited conversation, uses medium effort, and is
-limited to 45 seconds with a 4,096-token safety ceiling. Instructions ask for a short,
-plain-language answer rather than using a tight token cap to force brevity. Follow-ups
-answer the new question without repeating the earlier explanation. It never
-changes the main model, effort, routing controls or children. Details reveals capture and
-answer times, the feedback ID, selected task, model and output
-tokens (also included in native session usage). Closing or stopping cancels the
-diagnosis while preserving feedback. Failed delivery can be retried from the pane;
-reopening it in the same session restores the saved investigation. A new investigation
-is an explicit action and receives a new feedback ID. Model calls are not retried automatically.
+The preview requires the Isaac client and receiver in
+[the companion change](https://3.gitspoke.cloud.databricks.com/databricks-eng-ghes/universe/pull/30017574).
+That change is not released yet; keep the preview disabled until both are released.
+An older Isaac build cannot run the diagnosis and directs users to `/isaac-feedback`.
 
-The first preview supports Claude's terminal. Codex, choosing an older task from routing
-logs, and matching diagnoses to known issue clusters are follow-ups.
+The pane discloses automatic feedback before saving a bounded local capture. Questions,
+answers, failures and cancellations are saved under the same feedback ID and uploaded
+in the background. Follow-ups and session resume reuse the original capture. Reports
+show the latest exchange and retain the complete conversation separately from independent
+analysis. Reporters need no access to feedback-workspace or Secfood data.
+
+Diagnostics use the session's model, resolving Auto to its real model. They have no tools,
+do not inherit the full conversation, and stop after 45 seconds. Instructions ask for
+short, plain-language answers; a 4,096-token ceiling protects against runaway output.
+The main session's model, effort, routing controls and children remain unchanged.
+**Details** shows the selected task, feedback ID, model, timing and token usage.
+
+Closing or stopping cancels the diagnosis while preserving captured feedback. A question
+cancelled before task selection stays in the input. Failed capture or delivery can be
+retried explicitly; a pending result must be saved before another follow-up. **New
+investigation** starts a separate feedback ID. Model calls are not retried automatically.
+The first preview supports Claude terminal; Codex and selecting older tasks remain follow-ups.
 
 Each submission passes Claude's native session ID and the current routing controls
 to Isaac. Valid session-file overrides are copied into that child process's environment,

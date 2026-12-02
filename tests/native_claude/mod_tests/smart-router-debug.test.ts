@@ -21,15 +21,19 @@ function engine(on: On) {
   const forbidden: string[] = [];
   const finished = [signal(), signal(), signal()];
   let captureGate: Promise<void> | undefined;
+  let targetGate: Promise<void> | undefined;
+  let targetReturned = false;
   let checkpointGate: Promise<void> | undefined;
   let rejectResult = false;
   let rejectAcknowledgment = false;
   let rejectPending = false;
   let pendingCheckpointRejected = false;
-  let rejectCapture: 'exit' | 'receipt' | undefined;
+  let rejectCapture: 'exit' | 'receipt' | 'unsupported' | undefined;
   let rejectDelete = false;
   let context = 'task.jsonl:7: The user required tests; the child did not run them. Routing succeeded.';
   const captureStarted = signal();
+  const targetStarted = signal();
+  const selectionStopped = signal();
   const checkpointStarted = signal();
   const failedSave = signal();
   const failedCapture = signal();
@@ -64,16 +68,23 @@ function engine(on: On) {
     if (s?.pending && results.length && (rejectResult || rejectAcknowledgment)) failedSave.resolve();
     if (rejectCapture && captures.length && !s?.executing) failedCapture.resolve();
     if (pendingCheckpointRejected) failedPendingSave.resolve();
+    if (targetReturned && captures.length === 0) selectionStopped.resolve();
     return { value: undefined };
   });
   on('process.run', async ($, e) => {
     let value: unknown;
-    if (e.argv.includes('--inspect-target')) value = { message_id: 'original-task' };
+    if (e.argv.includes('--inspect-target')) {
+      targetStarted.resolve();
+      await targetGate;
+      targetReturned = true;
+      value = { message_id: 'original-task' };
+    }
     else if (e.argv.includes('--debug-start')) {
       captures.push(e);
       captureStarted.resolve();
       await captureGate;
       if (rejectCapture === 'exit') return { value: { exitCode: 1, stdout: '', stderr: 'offline' } };
+      if (rejectCapture === 'unsupported') return { value: { exitCode: 2, stdout: '', stderr: 'Error: No such option: --debug-start' } };
       value = { schema_version: 1, feedback_id: e.argv[e.argv.indexOf('--feedback-id') + 1],
         status: rejectCapture === 'receipt' ? 'invalid' : 'queued', context };
     } else if (e.argv.includes('--debug-result')) {
@@ -84,13 +95,14 @@ function engine(on: On) {
     } else throw new Error('Unexpected process');
     return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '' } };
   });
-  return { saved, captures, results, forbidden, finished, captureStarted, checkpointStarted, failedSave, failedCapture, failedPendingSave,
+  return { saved, captures, results, forbidden, finished, captureStarted, targetStarted, selectionStopped, checkpointStarted, failedSave, failedCapture, failedPendingSave,
     blockCapture: (gate: Promise<void>) => { captureGate = gate; },
+    blockTarget: (gate: Promise<void>) => { targetGate = gate; },
     blockCheckpoint: (gate: Promise<void>) => { checkpointGate = gate; },
     rejectResult: (value: boolean) => { rejectResult = value; },
     rejectAcknowledgment: (value: boolean) => { rejectAcknowledgment = value; },
     rejectPending: (value: boolean) => { rejectPending = value; },
-    rejectCapture: (value?: 'exit' | 'receipt') => { rejectCapture = value; },
+    rejectCapture: (value?: 'exit' | 'receipt' | 'unsupported') => { rejectCapture = value; },
     rejectDelete: (value: boolean) => { rejectDelete = value; },
     changeCaptureContext: (value: string) => { context = value; } };
 }
@@ -139,7 +151,7 @@ test('debug in Auto returns while capture runs, reuses evidence and never change
   await form.unmount();
 });
 
-for (const failure of ['exit', 'receipt'] as const) {
+for (const failure of ['exit', 'receipt', 'unsupported'] as const) {
 test(`capture ${failure} failure runs no inference until a same-ID retry succeeds`, { options: OPTIONS }, async ($, on) => {
   const host = engine(on);
   host.rejectCapture(failure);
@@ -149,6 +161,7 @@ test(`capture ${failure} failure runs no inference until a same-ID retry succeed
   await host.failedCapture.ready;
   expect(calls).toBe(0);
   const form = await $.ui.mount(PANE);
+  if (failure === 'unsupported') expect(JSON.stringify(await form.drawn())).toContain('Isaac build does not support Smart Router debug');
   host.rejectCapture();
   await form.press({ key: 'retry-capture' });
   await host.finished[0].ready;
@@ -159,6 +172,27 @@ test(`capture ${failure} failure runs no inference until a same-ID retry succeed
   await form.unmount();
 });
 }
+
+test('closing during task selection retains the unsent question', { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  const release = signal();
+  host.blockTarget(release.ready);
+  let calls = 0;
+  on('model.complete', () => { calls++; return { value: { isAnswered: true, text: 'Unexpected', usage: USAGE } }; });
+  await $.command.run({ command: 'smart-router', args: 'debug Why was this slow?' });
+  await host.targetStarted.ready;
+  const form = await $.ui.mount(PANE);
+  await form.press({ key: 'close' });
+  release.resolve();
+  await host.selectionStopped.ready;
+  await form.unmount();
+  await $.command.run({ command: 'smart-router', args: 'debug' });
+  const reopened = await $.ui.mount(PANE);
+  expect(JSON.stringify(await reopened.drawn())).toContain('Why was this slow?');
+  expect(host.captures).toEqual([]);
+  expect(calls).toBe(0);
+  await reopened.unmount();
+});
 
 for (const invalid of [{ revision: 0 }, { schema_version: 99 }, { status: 'unknown' }]) {
 test(`invalid saved result ${JSON.stringify(invalid)} can be replaced by an explicit new investigation`, { options: OPTIONS }, async ($, on) => {
