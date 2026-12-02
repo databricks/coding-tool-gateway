@@ -200,10 +200,15 @@ ug configure
 ug configure --agents claude,codex
 ug configure --workspace https://first.databricks.com
 ug configure --profile DEFAULT --agents claude,codex
+ug configure --workspace https://first.databricks.com --profile DEFAULT --agents claude,codex
 ug configure --user
 ug configure --agent claude --model-location main.models
 ug configure --agents claude,codex --provider main.default.anthropic
 ```
+
+With both `--workspace` and `--profile`, the workspace URL selects the target and the profile
+selects authentication. With only `--profile`, the existing profile's host supplies the workspace.
+This applies to default, `--user`, and `--global` configure runs.
 
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to

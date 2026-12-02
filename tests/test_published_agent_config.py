@@ -837,16 +837,26 @@ class TestGlobalCli:
         assert result.exit_code == 0, result.output
         assert catalogs == [(WS, ["main.team.opaque"], "selected-token")]
 
+    @pytest.mark.parametrize("profile", [None, "deployment"])
     def test_published_config_rebuilds_and_provisions_desktop(
-        self, monkeypatch, writes, global_cli
+        self, monkeypatch, writes, global_cli, profile
     ):
         written, _ = writes
         raw = _raw_config(claude_config={}, codex_config={})
+        credentials = []
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda host, name: credentials.append((host, name)) or "token",
+        )
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
-        result = _configure("--agents", "claude,codex,gemini")
+        result = _configure(
+            "--agents", "claude,codex,gemini", *(["--profile", profile] if profile else [])
+        )
         assert result.exit_code == 0, result.output
         assert claude.managed_settings_path() in written
-        assert global_cli == [{"workspace": WS, "profile": None}]
+        assert credentials and all(credential == (WS, profile) for credential in credentials)
+        assert global_cli == [{"workspace": WS, "profile": profile}]
         assert not managed_files_mod.machine_wide_only()
 
     def test_installs_enabled_agents_before_building_their_files(

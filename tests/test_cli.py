@@ -6959,6 +6959,38 @@ class TestParseProfileOption:
         monkeypatch.setattr(workspace_mod, "host_type", lambda host: "workspace")
         assert cli_mod._parse_profile_option("ws") == [("https://dbc-1.cloud.databricks.com", "ws")]
 
+    def test_explicit_workspace_preserves_selector_and_selects_auth_profile(self, monkeypatch):
+        import ucode.workspace as workspace_mod
+
+        cli_mod = self._patch_profiles(
+            monkeypatch,
+            [{"name": "acme", "host": "https://acme.cloud.databricks.com", "workspace_id": "111"}],
+        )
+        monkeypatch.setattr(workspace_mod, "host_type", lambda host: "unified")
+        assert cli_mod._parse_profile_option(
+            " acme ", workspace="https://acme.cloud.databricks.com/?o=222"
+        ) == [("https://acme.cloud.databricks.com?w=222", "acme")]
+
+    def test_explicit_workspace_can_name_a_new_login_profile(self, monkeypatch):
+        cli_mod = self._patch_profiles(monkeypatch, [])
+        assert cli_mod._parse_profile_option(
+            "new-profile", workspace="https://target.databricks.com/"
+        ) == [("https://target.databricks.com", "new-profile")]
+
+    @pytest.mark.parametrize(
+        ("profile", "workspace", "reason"),
+        [
+            ("first,second", "https://target.databricks.com", "single Databricks CLI profile"),
+            (" ", "https://target.databricks.com", "single Databricks CLI profile"),
+            ("ci", "https://first.com,https://second.com", "single workspace URL"),
+        ],
+    )
+    def test_combined_options_still_require_one_workspace_and_profile(
+        self, profile, workspace, reason
+    ):
+        with pytest.raises(RuntimeError, match=reason):
+            cli_mod._parse_profile_option(profile, workspace=workspace)
+
 
 class TestParseWorkspaceOptionSelectors:
     def test_bare_url_is_unchanged(self, monkeypatch):
@@ -7180,24 +7212,52 @@ class TestConfigureProfilesFlag:
         assert result.exit_code == 0, result.output
         assert "skip_unavailable" not in mock_cfg.call_args.kwargs
 
-    def test_profile_and_workspace_are_mutually_exclusive(self):
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    @pytest.mark.parametrize("use_pat", [False, True])
+    def test_explicit_workspace_uses_selected_profile_for_auth(self, scope, use_pat):
+        from ucode import published_agent_config
+
+        with (
+            patch("ucode.cli.install_databricks_cli"),
+            patch("ucode.cli.install_tool_binary"),
+            patch("ucode.cli.list_profile_entries", return_value=self.PROFILE_ENTRIES),
+            patch("ucode.cli.configure_workspace_command") as mock_cfg,
+            patch.object(published_agent_config, "sign_in", return_value="token"),
+            patch.object(published_agent_config, "fetch_published", return_value=None),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "configure",
+                    "--agents",
+                    "claude,codex",
+                    "--profile",
+                    "DEFAULT",
+                    "--workspace",
+                    "https://target.databricks.com/",
+                    *([scope] if scope else []),
+                    *(["--use-pat"] if use_pat else []),
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        assert mock_cfg.call_args.kwargs["workspaces"] == [
+            ("https://target.databricks.com", "DEFAULT")
+        ]
+        assert mock_cfg.call_args.kwargs.get("use_pat", False) is use_pat
+
+    @pytest.mark.parametrize("workspace_flag", ["--workspace", "--workspaces"])
+    @pytest.mark.parametrize("profile_flag", ["--profile", "--profiles"])
+    def test_workspace_and_profile_aliases_can_be_combined(self, workspace_flag, profile_flag):
         with (
             patch("ucode.cli.install_databricks_cli"),
             patch("ucode.cli.configure_workspace_command") as mock_cfg,
         ):
             result = runner.invoke(
                 app,
-                [
-                    "configure",
-                    "--profile",
-                    "DEFAULT",
-                    "--workspace",
-                    "https://first.databricks.com",
-                ],
+                ["configure", workspace_flag, "https://target.databricks.com", profile_flag, "ci"],
             )
-        assert result.exit_code == 1
-        assert "not both" in _strip_ansi(result.output)
-        mock_cfg.assert_not_called()
+        assert result.exit_code == 0, result.output
+        assert mock_cfg.call_args.kwargs["workspaces"] == [("https://target.databricks.com", "ci")]
 
 
 class TestConfigureScopeFlags:

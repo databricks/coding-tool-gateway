@@ -1,5 +1,10 @@
 # Integration tests
 
+Combined configure `--workspace`/`--profile` coverage is component-level in
+`../test_cli.py` and `../test_published_agent_config.py`: explicit target/auth profile pairing,
+default/user/global scopes, PAT forwarding, aliases, workspace selectors, and published
+global configuration. Live authentication with both flags has not been validated by these checks.
+
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,
 provider/static catalogs, subscription credentials, and proxy cleanup/fallback.

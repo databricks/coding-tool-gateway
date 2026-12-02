@@ -1,5 +1,12 @@
 # Test suites and user journeys
 
+Configure workspace/profile component coverage in `test_cli.py` verifies combining
+`--workspace` with `--profile` in default, user, and global merge runs, including PAT auth,
+deprecated aliases, single-value validation, and explicit workspace-selector precedence.
+Profile-only lookup remains covered. `test_published_agent_config.py::TestGlobalCli` checks
+the selected profile reaches authentication and Desktop provisioning during a published
+global run. These checks control auth/configuration boundaries; they do not establish live login.
+
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks
 verify subscription credential precedence, user-scope exclusion, MCP forwarding,

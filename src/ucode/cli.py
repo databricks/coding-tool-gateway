@@ -545,19 +545,23 @@ def _parse_workspace_option(workspace: str) -> list[tuple[str, str | None]]:
     return [(resolve_workspace(workspace), None)]
 
 
-def _parse_profile_option(profile: str) -> list[tuple[str, str | None]]:
+def _parse_profile_option(
+    profile: str, *, workspace: str | None = None
+) -> list[tuple[str, str | None]]:
     """Parse `--profile` into a single-element [(url, profile_name)] entry.
 
-    The name must be an existing Databricks CLI profile; its host supplies the
-    workspace URL. Auth behaves the same as `--workspace`: OAuth login is forced
-    unless `--use-pat` is also passed. The single entry is wrapped in a list so
-    it flows through the same plumbing as `--workspace`.
+    An explicit workspace supplies the target URL and the profile selects auth.
+    Otherwise the name must be an existing Databricks CLI profile whose host
+    supplies the workspace URL. OAuth login is forced unless `--use-pat` is
+    also passed.
     """
     name = profile.strip()
-    if "," in name:
+    if not name or "," in name:
         raise RuntimeError(
             "--profile takes a single Databricks CLI profile, e.g. `--profile DEFAULT`."
         )
+    if workspace is not None:
+        return [(url, name) for url, _ in _parse_workspace_option(workspace)]
     available = {str(p.get("name")): p for p in list_profile_entries() if p.get("name")}
     entry = available.get(name)
     if entry is None:
@@ -5649,8 +5653,8 @@ def configure(
         str | None,
         typer.Option(
             "--profile",
-            help="Configure a single existing Databricks CLI profile without the "
-            "workspace prompt. The profile's host from ~/.databrickscfg supplies the "
+            help="Use a Databricks CLI profile for authentication. Without --workspace, "
+            "the existing profile's host from ~/.databrickscfg supplies the "
             "workspace URL. Auth behaves like --workspace: OAuth login is forced "
             "unless --use-pat is also passed.",
         ),
@@ -5941,16 +5945,19 @@ def configure(
         profile = profile if profile is not None else profiles
         if workspace is None and profile is None:
             workspace = os.environ.get("UG_WORKSPACE") or None
-        if workspace is not None and profile is not None:
-            raise RuntimeError("Use either --workspace or --profile, not both.")
         if use_pat and profile is None:
             raise RuntimeError(
                 "--use-pat requires --profile. Pass the PAT-backed Databricks CLI "
                 "profile explicitly, e.g. `ug configure --profile DEFAULT --use-pat`."
             )
-        workspace_entries = _parse_workspace_option(workspace) if workspace is not None else None
-        if profile is not None:
+        if profile is not None and workspace is not None:
+            workspace_entries = _parse_profile_option(profile, workspace=workspace)
+        elif profile is not None:
             workspace_entries = _parse_profile_option(profile)
+        else:
+            workspace_entries = (
+                _parse_workspace_option(workspace) if workspace is not None else None
+            )
         flag_driven_workspace = workspace_entries is not None
         # Only forward the opt-in flags when set so existing call expectations
         # (and defaults) stay unchanged for the common interactive path.
