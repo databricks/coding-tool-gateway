@@ -802,7 +802,8 @@ def test_backend_crash_fails_session_and_next_agent_restarts(clients, peer, tmp_
     second.initialize()
     assert second.call("restarted")["value"] == "restarted"
     (replacement,) = _endpoints(tmp_path)
-    assert replacement["pid"] != metadata["pid"]
+    # Windows can hand the killed backend's PID to its replacement; each start mints a new secret.
+    assert replacement["secret"] != metadata["secret"]
 
 
 def test_workspace_selectors_are_isolated_on_the_same_host(clients, peer, tmp_path):
