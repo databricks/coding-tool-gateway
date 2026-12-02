@@ -845,6 +845,9 @@ class TestGlobalCli:
         raw = _raw_config(claude_config={}, codex_config={})
         credentials = []
         monkeypatch.setattr(
+            cli_mod, "list_profile_entries", lambda **kw: [{"name": "deployment", "host": WS}]
+        )
+        monkeypatch.setattr(
             machine,
             "get_databricks_token",
             lambda host, name: credentials.append((host, name)) or "token",

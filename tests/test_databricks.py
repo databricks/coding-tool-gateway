@@ -4315,6 +4315,27 @@ class TestGetDatabricksProfiles:
         self._patched_run(monkeypatch, {"profiles": []}, returncode=1)
         assert get_databricks_profiles() == []
 
+    @pytest.mark.parametrize("failure", ["exit", "timeout", "json", "shape"])
+    def test_strict_lookup_does_not_treat_failure_as_a_new_profile(self, monkeypatch, failure):
+        def fail(args, **kwargs):
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(args, 20)
+            return subprocess.CompletedProcess(
+                args,
+                1 if failure == "exit" else 0,
+                stdout="invalid" if failure == "json" else "{}",
+            )
+
+        monkeypatch.setattr(db_mod, "run", fail)
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        with pytest.raises(RuntimeError, match="Could not read Databricks profiles"):
+            db_mod.list_profile_entries(strict=True)
+
+    @pytest.mark.parametrize("profiles", [[], None])
+    def test_strict_lookup_accepts_an_empty_profile_list(self, monkeypatch, profiles):
+        self._patched_run(monkeypatch, {"profiles": profiles})
+        assert db_mod.list_profile_entries(strict=True) == []
+
     def test_lists_metadata_without_validating_other_workspaces(self, monkeypatch):
         entries = [
             {"name": "mine", "host": WS, "auth_type": "databricks-cli", "valid": False},
@@ -7163,11 +7184,20 @@ class TestSharedHostProfiles:
             ]
         ]
 
-    def test_login_reuses_a_profile_on_the_host(self, monkeypatch):
+    @pytest.mark.parametrize("profile, workspace_id", [(None, "111"), ("mine", "222")])
+    def test_login_reuses_a_profile_on_the_host(self, monkeypatch, profile, workspace_id):
         calls = self._capture_login(monkeypatch, self.ENTRIES)
-        db_mod.run_databricks_login(self.SHARED, workspace_id="111")
+        db_mod.run_databricks_login(self.SHARED, profile, workspace_id=workspace_id)
         assert calls == [
-            ["databricks", "auth", "login", "--host", self.SHARED, "--profile", "mine"]
+            [
+                "databricks",
+                "auth",
+                "login",
+                "--host",
+                f"{self.SHARED}?w={workspace_id}",
+                "--profile",
+                "mine",
+            ]
         ]
 
     def test_classic_login_argv_is_unchanged(self, monkeypatch):

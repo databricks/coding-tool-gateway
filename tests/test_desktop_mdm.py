@@ -639,7 +639,9 @@ def test_global_preserves_existing_auth_flow(device, monkeypatch, agent, externa
     monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
     if external_auth:
         monkeypatch.setenv(external_auth, "external-credential-input")
-    monkeypatch.setattr(cli, "_parse_profile_option", lambda value: [(WORKSPACE, value)])
+    monkeypatch.setattr(
+        cli, "list_profile_entries", lambda **kw: [{"name": "PROVISIONING", "host": WORKSPACE}]
+    )
     monkeypatch.setattr(cli, "install_databricks_cli", lambda: None)
     # The merge path; managed runs are covered in test_published_agent_config.py.
     monkeypatch.setattr(published_agent_config, "sign_in", lambda *a, **kw: "token")

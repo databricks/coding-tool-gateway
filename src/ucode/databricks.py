@@ -77,6 +77,7 @@ from ucode.workspace import (
     workspace_failure_reason,
     workspace_headers,
     workspace_id_args,
+    workspace_key,
 )
 
 UNIX_DATABRICKS_INSTALL_URL = (
@@ -1581,7 +1582,7 @@ def check_databricks_auth(workspace: str, profile: str | None = None) -> bool | 
             return None
 
 
-def list_profile_entries() -> list[dict]:
+def list_profile_entries(*, strict: bool = False) -> list[dict]:
     """Return raw profile dicts ({"name", "host", "auth_type", ...}) from
     `databricks auth profiles --skip-validate`.
 
@@ -1597,8 +1598,10 @@ def list_profile_entries() -> list[dict]:
     Returns ``[]`` on any failure (CLI missing, timeout, non-zero exit, JSON
     decode error). When ``UCODE_DEBUG=1`` each dropout path logs *why* the
     result was empty so a silently-disappearing workspace picker is
-    diagnosable from ``~/.ucode/debug.log``.
+    diagnosable from ``~/.ucode/debug.log``. ``strict`` raises on lookup failure so
+    configure cannot mistake an unreadable profile list for a new profile name.
     """
+    lookup_error = "Could not read Databricks profiles. Run `databricks auth profiles` and retry."
     try:
         result = run(
             [databricks_cli_path(), "auth", "profiles", "--skip-validate", "--output", "json"],
@@ -1609,14 +1612,32 @@ def list_profile_entries() -> list[dict]:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         _debug("list_profile_entries", f"subprocess error: {type(exc).__name__}: {exc}")
+        if strict:
+            raise RuntimeError(lookup_error) from exc
         return []
     if result.returncode != 0:
         _debug("list_profile_entries", _format_subprocess_result(result))
+        if strict:
+            raise RuntimeError(lookup_error)
         return []
     try:
-        profiles = json.loads(result.stdout or "{}").get("profiles") or []
-    except json.JSONDecodeError as exc:
-        _debug("list_profile_entries", f"json decode error: {exc.msg}")
+        payload = json.loads(result.stdout or "{}")
+        profiles = payload.get("profiles") if isinstance(payload, dict) else None
+        # The CLI emits null when no profiles exist.
+        if profiles is None:
+            profiles = []
+        if strict and (
+            not isinstance(payload, dict)
+            or "profiles" not in payload
+            or not isinstance(profiles, list)
+            or any(not isinstance(p, dict) or not p.get("name") for p in profiles)
+        ):
+            raise ValueError("invalid profile list")
+        profiles = profiles or []
+    except ValueError as exc:
+        _debug("list_profile_entries", f"json decode error: {exc}")
+        if strict:
+            raise RuntimeError(lookup_error) from exc
         return []
     entries = [p for p in profiles if isinstance(p, dict)]
     # The CLI infers implicit PAT auth only during validation. Retain ug's PAT
@@ -1797,9 +1818,8 @@ def run_databricks_login(
     print_note("A browser may open for `databricks auth login`.")
     try:
         profile_name = profile or find_profile_name_for_workspace(workspace, workspace_id)
-        login_host = workspace
+        login_host = workspace_key(workspace, workspace_id)
         if workspace_id and profile_name is None:
-            login_host = f"{workspace}?w={workspace_id}"
             profile_name = _new_profile_name(workspace)
         cmd = [
             databricks_cli_path(),

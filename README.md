@@ -205,7 +205,8 @@ ug configure --agent claude --model-location main.models
 ug configure --agents claude,codex --provider main.default.anthropic
 ```
 
-Combine `--workspace` and `--profile` to select the target workspace and authentication profile.
+Combine `--workspace` and `--profile` to select the target workspace and authentication profile;
+an existing profile must belong to the same host.
 
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to
