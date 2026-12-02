@@ -1226,6 +1226,27 @@ class TestEarlyStreamHeaders:
         assert raw.endswith(b'data: {"ok": 1}\n\n')
         assert upstream.requests == 1
 
+    def test_early_path_is_visible_in_proxy_diagnostics(self, monkeypatch, capsys):
+        monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
+        monkeypatch.delenv("UCODE_RELAYED_PROXY_DIAGNOSTICS_FILE", raising=False)
+        upstream = _SlowUpstream(delay_s=1.0)
+        self._run(upstream, early_headers_after_s=0.2, early_keepalive_s=0.2)
+        events = [
+            json.loads(line.removeprefix("[ucode-relay] "))
+            for line in capsys.readouterr().err.splitlines()
+            if line.startswith("[ucode-relay] ")
+        ]
+        names = [event["event"] for event in events]
+        assert names.count("early_stream_headers_sent") == 1
+        keepalives = [e["count"] for e in events if e["event"] == "early_stream_keepalive_sent"]
+        assert keepalives and keepalives == list(range(1, len(keepalives) + 1))
+
+    def test_fast_upstream_logs_no_early_event(self, monkeypatch, capsys):
+        monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
+        upstream = _SlowUpstream(delay_s=0)
+        self._run(upstream, early_headers_after_s=5.0)
+        assert "early_stream" not in capsys.readouterr().err
+
     def test_upstream_error_after_early_headers_is_an_in_stream_error(self):
         body = json.dumps(
             {"error": {"code": 429, "message": "slow down", "status": "RESOURCE_EXHAUSTED"}}

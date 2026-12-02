@@ -804,13 +804,18 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
             wait_s = (
                 self.early_keepalive_s if self._early_headers_sent else self.early_headers_after_s
             )
+            keepalives = 0
             while not ready.wait(wait_s):
                 if not self._early_headers_sent:
                     self._send_early_headers()
-                    log_proxy_diagnostic("early_headers_sent", after_s=self.early_headers_after_s)
+                    log_proxy_diagnostic(
+                        "early_stream_headers_sent", after_s=self.early_headers_after_s
+                    )
                 else:
                     self.wfile.write(EARLY_STREAM_KEEPALIVE)
                     self.wfile.flush()
+                    keepalives += 1
+                    log_proxy_diagnostic("early_stream_keepalive_sent", count=keepalives)
                 wait_s = self.early_keepalive_s
         except BaseException:
             # The client went away while waiting; release the upstream when it opens.
