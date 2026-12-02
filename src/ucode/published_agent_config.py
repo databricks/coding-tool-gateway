@@ -62,7 +62,7 @@ from ucode.managed_resolve import (
 from ucode.managed_setup import claude_family_candidates, validate_manifest
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.telemetry import agent_version, ug_version
-from ucode.ui import console, normalize_workspace_url, print_note, print_warning
+from ucode.ui import console, normalize_workspace_url, print_note, print_success, print_warning
 from ucode.workspace import activate, pin, resolve_workspace, split_workspace_key
 
 MANAGED_AGENTS = ("claude", "codex")
@@ -246,25 +246,42 @@ def _codex_identity(entry: dict) -> dict:
 
 
 def codex_requirements_ug_values(
-    manifest: dict, workspace: str, mcp_entries: dict[str, dict] | None = None
+    manifest: dict,
+    workspace: str,
+    mcp_entries: dict[str, dict] | None = None,
+    *,
+    databricks_profile: str | None = None,
+    use_pat: bool = False,
+    provider: str | None = None,
+    parent_schema: str | None = None,
+    custom_oauth: codex_agent.CustomOAuthConfig | None = None,
+    include_provider: bool = True,
 ) -> dict:
-    overlay = codex_agent.render_overlay(
-        workspace, managed_http_headers=_http_headers(manifest, "codex")
-    )
-    provider = overlay["model_providers"][codex_agent.CODEX_MODEL_PROVIDER_NAME]
-    routing = codex_agent._LAUNCH_ROUTING_HEADER_ENV_VARS
-    # Per-launch headers ride in environment variables `ug codex` sets: the locked provider entry
-    # replaces anything a launch passes with `-c`.
-    provider["http_headers"] = {
-        name: value
-        for name, value in provider["http_headers"].items()
-        if name.casefold() not in {header.casefold() for header in routing}
-    }
-    provider["env_http_headers"] = dict(routing)
-    values: dict = {
-        "model_provider": overlay["model_provider"],
-        "model_providers": {codex_agent.CODEX_MODEL_PROVIDER_NAME: provider},
-    }
+    values: dict = {}
+    if include_provider:
+        overlay = codex_agent.render_overlay(
+            workspace,
+            databricks_profile=databricks_profile,
+            use_pat=use_pat,
+            provider=provider,
+            parent_schema=parent_schema,
+            custom_oauth=custom_oauth,
+            managed_http_headers=_http_headers(manifest, "codex"),
+        )
+        provider_block = overlay["model_providers"][codex_agent.CODEX_MODEL_PROVIDER_NAME]
+        routing = codex_agent._LAUNCH_ROUTING_HEADER_ENV_VARS
+        # Per-launch headers ride in environment variables `ug codex` sets: the locked provider entry
+        # replaces anything a launch passes with `-c`.
+        provider_block["http_headers"] = {
+            name: value
+            for name, value in provider_block["http_headers"].items()
+            if name.casefold() not in {header.casefold() for header in routing}
+        }
+        provider_block["env_http_headers"] = dict(routing)
+        values = {
+            "model_provider": overlay["model_provider"],
+            "model_providers": {codex_agent.CODEX_MODEL_PROVIDER_NAME: provider_block},
+        }
     native = _native(_agent_entry(manifest, "codex"), "codex", "requirements")
     allowlist = native.get("mcp_servers") if isinstance(native, dict) else None
     if isinstance(allowlist, dict) and mcp_entries:
@@ -276,7 +293,16 @@ def codex_requirements_ug_values(
 
 
 def build_codex(
-    manifest: dict, workspace: str, mcp_entries: dict[str, dict] | None = None
+    manifest: dict,
+    workspace: str,
+    mcp_entries: dict[str, dict] | None = None,
+    *,
+    databricks_profile: str | None = None,
+    use_pat: bool = False,
+    provider: str | None = None,
+    parent_schema: str | None = None,
+    custom_oauth: codex_agent.CustomOAuthConfig | None = None,
+    include_provider: bool = True,
 ) -> tuple[ownership.Composed, ownership.Composed]:
     table = ownership.load_table("codex")
     entry = _agent_entry(manifest, "codex")
@@ -285,7 +311,17 @@ def build_codex(
     requirements = ownership.compose(
         table.section("requirements"),
         native=_native(entry, "codex", "requirements"),
-        ug_values=codex_requirements_ug_values(manifest, workspace, mcp_entries),
+        ug_values=codex_requirements_ug_values(
+            manifest,
+            workspace,
+            mcp_entries,
+            databricks_profile=databricks_profile,
+            use_pat=use_pat,
+            provider=provider,
+            parent_schema=parent_schema,
+            custom_oauth=custom_oauth,
+            include_provider=include_provider,
+        ),
         features=features,
         ug_table_names=names,
     )
@@ -303,55 +339,244 @@ def build_codex(
 CODEX_NATIVE_FILE_TOOLS = ("codex-native-requirements", "codex-native-config")
 
 
-def reconcile_codex_native_config(state: dict) -> None:
-    """Apply native files during ordinary configure without claiming MDM ownership."""
+def _compose_codex_native(
+    state: dict,
+    *,
+    sections: tuple[str, ...] = ("requirements", "config"),
+    include_provider: bool = True,
+) -> tuple[dict, dict]:
+    """Build native Codex documents for ordinary configure and warn on skipped keys."""
+    manifest = state.get("codex_native_config_manifest")
+    if not isinstance(manifest, dict):
+        return {}, {}
+    host = split_workspace_key(state["workspace"])[0]
+    use_pat = bool(state.get("use_pat"))
+    entries = None
+    codex_entry = _agent_entry(manifest, "codex")
+    has_native_mcp = any(
+        isinstance((_native(codex_entry, "codex", section) or {}).get("mcp_servers"), dict)
+        for section in sections
+    )
+    has_managed_mcp = isinstance(manifest.get("mcp_servers"), dict) and bool(
+        manifest["mcp_servers"]
+    )
+    if has_native_mcp and has_managed_mcp:
+        from ucode import custom_oauth, mcp
+
+        try:
+            token = custom_oauth.launch_token(state, host)
+            resolved, _ = mcp.resolve_machine_mcp_entries(
+                manifest, host, token=token, use_pat=use_pat
+            )
+            entries = resolved.get("codex")
+        except RuntimeError as exc:
+            print_warning(f"Could not resolve managed Codex MCP servers: {exc}")
+    requirements, settings = build_codex(
+        manifest,
+        host,
+        entries,
+        databricks_profile=state.get("profile"),
+        use_pat=use_pat,
+        provider=state.get("provider"),
+        parent_schema=state.get("parent_schema"),
+        custom_oauth=state.get("custom_oauth"),
+        include_provider=include_provider,
+    )
+    composed = {"requirements": requirements, "config": settings}
+    for name in sections:
+        for item in composed[name].items:
+            if item.outcome == ownership.SKIPPED:
+                print_warning(f"Skipped managed Codex setting {item.path}: {item.note}")
+    return (
+        requirements.doc if "requirements" in sections else {},
+        settings.doc if "config" in sections else {},
+    )
+
+
+def codex_windows_requirements_passthrough(state: dict) -> managed_files.SettingsPassthrough:
+    """Native ``codex.requirements`` keys to layer into Windows's single ``requirements.toml``.
+
+    Windows Codex has no machine-wide ``config.toml`` layer, and ``_reconcile_managed_config``
+    already owns ``model_provider`` and ``model_providers.Databricks`` via ``MANAGED_KEYS``; this
+    returns only the admin requirement keys (and merged ``[mcp_servers]`` allowlist) so one
+    elevated write handles the whole file.
+    """
+    requirements_doc, _ = _compose_codex_native(
+        state, sections=("requirements",), include_provider=False
+    )
+    for key in _strip_nulls(requirements_doc):
+        print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
+    _prune_empty_dicts(requirements_doc)
+    return managed_files.plan_settings_passthrough(requirements_doc, reserved_paths=[])
+
+
+CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY = "codex_user_native_config_paths"
+
+
+def _recorded_user_config_paths(raw: object) -> list[list[str]]:
+    if not isinstance(raw, list):
+        return []
+    return [
+        list(path)
+        for path in raw
+        if isinstance(path, list) and path and all(isinstance(part, str) for part in path)
+    ]
+
+
+def reconcile_codex_windows_user_config(state: dict) -> bool:
+    """Apply ``codex.config`` defaults into ``~/.codex/config.toml`` on Windows.
+
+    Codex has no machine-wide ``config.toml`` layer on Windows. Writing admin defaults into the
+    user's ``~/.codex/config.toml`` lets them apply across bare ``codex``, Codex Desktop, and the
+    IDE extension while preserving any keys the user already configured.
+    """
+    if (
+        managed_files.current_os() is not managed_files.OS.WINDOWS
+        or managed_files.managed_settings_skipped()
+        or managed_files.machine_wide_only()
+        or is_dry_run()
+    ):
+        return False
+    _, config_doc = _compose_codex_native(state, sections=("config",), include_provider=False)
+    for key in _strip_nulls(config_doc):
+        print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
+    _prune_empty_dicts(config_doc)
+    plan = managed_files.plan_settings_passthrough(config_doc, reserved_paths=[])
+    previous_paths = _recorded_user_config_paths(
+        state.get(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY)
+    )
+    if not plan.leaves and not previous_paths:
+        return False
+    try:
+        doc = codex_agent._read_app_config()
+    except RuntimeError as exc:
+        print_warning(f"Could not apply managed Codex defaults: {exc}")
+        return False
+    before = tomlkit.dumps(doc)
+    written_paths: list[list[str]] = []
+    for path, value in plan.leaves:
+        if (
+            path not in previous_paths
+            and managed_files._path_value(doc, path) is not managed_files._MISSING
+        ):
+            # User already configured this key; defaults must not clobber user overrides.
+            continue
+        managed_files._set_path_value(doc, path, value)
+        written_paths.append(path)
+    for path in previous_paths:
+        if path not in plan.paths:
+            managed_files._delete_path_value(doc, path)
+    if written_paths:
+        state[CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY] = written_paths
+    else:
+        state.pop(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY, None)
+    after = tomlkit.dumps(doc)
+    if after == before:
+        return False
+    codex_agent.write_toml_file(codex_agent._legacy_config_path(), doc)
+    return True
+
+
+def revert_codex_windows_user_config() -> bool:
+    """Remove UG-delivered ``codex.config`` entries from ``~/.codex/config.toml`` on revert."""
+    from ucode.state import load_state
+
+    paths = _recorded_user_config_paths(load_state().get(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY))
+    if not paths:
+        return False
+    config_path = codex_agent._legacy_config_path()
+    if not config_path.exists():
+        return False
+    try:
+        doc = codex_agent._read_app_config()
+    except RuntimeError as exc:
+        print_warning(f"Could not revert managed Codex defaults: {exc}")
+        return False
+    before = tomlkit.dumps(doc)
+    for path in paths:
+        managed_files._delete_path_value(doc, path)
+    after = tomlkit.dumps(doc)
+    if after == before:
+        return False
+    codex_agent.write_toml_file(config_path, doc)
+    return True
+
+
+def reconcile_codex_native_config(
+    state: dict, *, announce: bool = True, include_provider: bool = True
+) -> bool:
+    """Apply native files during ordinary configure without claiming MDM ownership.
+
+    Returns True when any native file was created or updated.
+    """
     if managed_files.managed_settings_skipped() or managed_files.current_os() not in (
         managed_files.OS.LINUX,
         managed_files.OS.MACOS,
     ):
-        return
-    manifest = state.get("codex_native_config_manifest")
-    documents = ({}, {})
-    if isinstance(manifest, dict):
-        entries = None
-        native = _native(_agent_entry(manifest, "codex"), "codex", "requirements") or {}
-        if isinstance(native.get("mcp_servers"), dict):
-            from ucode import mcp
-
-            token = get_databricks_token(state["workspace"], state.get("profile"))
-            resolved, _ = mcp.resolve_machine_mcp_entries(manifest, state["workspace"], token=token)
-            entries = resolved.get("codex")
-        composed = build_codex(manifest, split_workspace_key(state["workspace"])[0], entries)
-        for section in composed:
-            for item in section.items:
-                if item.outcome == ownership.SKIPPED:
-                    print_warning(f"Skipped managed Codex setting {item.path}: {item.note}")
-        documents = tuple(section.doc for section in composed)
+        return False
+    documents = _compose_codex_native(state, include_provider=include_provider)
     paths = (managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH, managed_files.CODEX_SYSTEM_CONFIG_PATH)
-    for tool, path, native in zip(CODEX_NATIVE_FILE_TOOLS, paths, documents, strict=True):
-        snapshots = managed_files.managed_file_snapshots(tool, codex_agent._parse_managed_config)
-        if not isinstance(manifest, dict) and not snapshots.settings_passthrough:
-            continue
-        for key in _strip_nulls(native):
-            print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
-        plan = managed_files.plan_settings_passthrough(native, reserved_paths=[])
-        text = read_managed_file(path)
-        base = codex_agent._parse_managed_config(text) if text is not None else {}
-        desired = managed_files.apply_settings_passthrough(
-            base,
-            plan,
-            previous_leaves=snapshots.settings_passthrough or [],
-            snapshots=snapshots,
-        )
-        managed_files.reconcile_managed_file(
-            path,
-            tomlkit.dumps(desired),
-            tool=tool,
-            display="Codex",
-            owned_paths=plan.paths,
-            parser=codex_agent._parse_managed_config,
-        )
-        managed_files.record_settings_passthrough(tool, plan.record())
+    wrote = False
+    with managed_files.managed_write_session():
+        for tool, path, native in zip(CODEX_NATIVE_FILE_TOOLS, paths, documents, strict=True):
+            snapshots = managed_files.managed_file_snapshots(
+                tool, codex_agent._parse_managed_config
+            )
+            for key in _strip_nulls(native):
+                print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
+            _prune_empty_dicts(native)
+            plan = managed_files.plan_settings_passthrough(native, reserved_paths=[])
+            if not plan.leaves and not snapshots.settings_passthrough:
+                continue
+            text = read_managed_file(path)
+            base = codex_agent._parse_managed_config(text) if text is not None else {}
+            desired = managed_files.apply_settings_passthrough(
+                base,
+                plan,
+                previous_leaves=snapshots.settings_passthrough or [],
+                snapshots=snapshots,
+                restore_baseline=False,
+            )
+            if not desired and text is None:
+                continue
+            if (
+                not desired
+                and not is_dry_run()
+                and snapshots.original_before_ug is None
+                and snapshots.last_applied_by_ug is not None
+            ):
+                managed_files.revert_managed_file(
+                    tool,
+                    display="Codex",
+                    parser=codex_agent._parse_managed_config,
+                    dumper=tomlkit.dumps,
+                )
+                continue
+            outcome = managed_files.reconcile_managed_file(
+                path,
+                tomlkit.dumps(desired),
+                tool=tool,
+                display="Codex",
+                owned_paths=plan.paths,
+                parser=codex_agent._parse_managed_config,
+                quiet=True,
+            )
+            if outcome in ("created", "written"):
+                wrote = True
+            managed_files.record_settings_passthrough(tool, plan.record())
+    if wrote and announce and not managed_files._managed_write_batch:
+        print_success("Settings configured for Codex")
+    return wrote
+
+
+def _prune_empty_dicts(doc: dict) -> None:
+    """Drop empty nested dicts so passthrough merges never overwrite existing tables with ``{}``."""
+    for key in list(doc):
+        value = doc[key]
+        if isinstance(value, dict):
+            _prune_empty_dicts(value)
+            if not value:
+                del doc[key]
 
 
 def _strip_nulls(doc: dict, prefix: tuple[str, ...] = ()) -> list[str]:
@@ -363,7 +588,10 @@ def _strip_nulls(doc: dict, prefix: tuple[str, ...] = ()) -> list[str]:
             del doc[key]
             removed.append(".".join((*prefix, key)))
         elif isinstance(value, dict):
+            was_nonempty = bool(value)
             removed += _strip_nulls(value, (*prefix, key))
+            if was_nonempty and not value:
+                del doc[key]
         elif isinstance(value, list) and any(item is None for item in value):
             doc[key] = [item for item in value if item is not None]
             removed.append(".".join((*prefix, key)))

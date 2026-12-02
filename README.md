@@ -216,13 +216,16 @@ and rejects both flags.
 By default, `ug configure` writes both the per-user settings and the machine-wide Claude Code and
 Codex managed settings with sudo, with or without a terminal: run headless as root (or with
 passwordless sudo), since a write that can't be authorized fails the command.
-On Linux and macOS, ordinary configure also applies published `agent_native_config` settings.
-Claude Code merges its native managed settings over `agent_native_settings`, keeping legacy-only
-keys. Codex writes native defaults to `/etc/codex/config.toml` and native requirements to
-`/etc/codex/requirements.toml`, using the same ownership rules as `--global`. Reconfigure refreshes
-these settings, preserves unrelated system settings, and withdraws values the admin removed.
-These writes still require sudo. Machines already provisioned with `--global` continue to use
-their installed policy; an administrator updates those machines with `--global`.
+Ordinary configure also applies published `agent_native_config` settings. When Claude Code sets
+`agent_native_config.claude_code.managed_settings`, it takes over completely and ignores legacy
+`agent_native_settings`. On Linux and macOS, Codex writes native defaults to `/etc/codex/config.toml`
+and native requirements to `/etc/codex/requirements.toml` using the same ownership rules as
+`--global` (omitting the provider lock for relayed and tracing setups). On Windows, Codex writes
+native requirements to `C:\ProgramData\OpenAI\Codex\requirements.toml` and merges native defaults
+into `~/.codex/config.toml` without overwriting keys the user already configured. Reconfigure
+refreshes these settings, preserves unrelated settings, and drops values the admin removed;
+`ug revert` removes them. Machines already provisioned with `--global` continue to use their
+installed policy; an administrator updates those machines with `--global`.
 `--global` writes only the machine-wide managed settings and leaves every per-user setting alone:
 `~/.claude/ucode-settings.json`, `~/.codex/ucode.config.toml` and `~/.codex/config.toml`, user MCP
 servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code and Codex

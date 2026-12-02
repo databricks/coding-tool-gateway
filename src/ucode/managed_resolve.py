@@ -19,11 +19,9 @@ and handing the resolved state to the agent config writers, live in :mod:`ucode.
 
 from __future__ import annotations
 
-import copy
 from typing import cast
 
 from ucode.agents.model_sources import SCHEMA_MODEL_CATALOGS
-from ucode.config_io import deep_merge_dict
 from ucode.databricks import ANTHROPIC_FAMILIES, classify_model_family
 from ucode.state import MANAGED_OVERLAY_KEY
 
@@ -83,14 +81,12 @@ def native_config_section(entry: dict, variant: str, field: str) -> dict | None:
 
 
 def claude_native_settings(entry: dict) -> dict | None:
-    """Keep legacy-only settings, with the new field winning overlapping keys."""
-    legacy = entry.get("agent_native_settings")
+    """Use ``agent_native_config.claude_code.managed_settings`` when set, else ``agent_native_settings``."""
     current = native_config_section(entry, "claude_code", "managed_settings")
-    if current is None:
-        return legacy if isinstance(legacy, dict) else None
-    if not isinstance(legacy, dict):
+    if current is not None:
         return current
-    return deep_merge_dict(copy.deepcopy(legacy), current)
+    legacy = entry.get("agent_native_settings")
+    return legacy if isinstance(legacy, dict) else None
 
 
 def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:

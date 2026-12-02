@@ -145,7 +145,7 @@ class TestSettingsPassthrough:
         managed = {"enabled_agents": {tool: {"agent_native_settings": {"a": 1}}}}
         assert f"{tool}_settings_passthrough" not in managed_state_overrides(managed, tool)
 
-    def test_new_claude_settings_override_legacy_without_mutating_input(self):
+    def test_new_claude_settings_replace_legacy_without_mutating_input(self):
         import copy
 
         entry = {
@@ -155,7 +155,7 @@ class TestSettingsPassthrough:
         original = copy.deepcopy(entry)
         managed = {"enabled_agents": {"claude": entry}}
         settings = managed_state_overrides(managed, "claude")["claude_settings_passthrough"]
-        assert settings == {"permissions": {"deny": ["new"]}, "legacy_only": True}
+        assert settings == {"permissions": {"deny": ["new"]}}
         assert entry == original
 
     def test_codex_native_manifest_is_an_ephemeral_override(self):
