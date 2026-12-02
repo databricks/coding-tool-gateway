@@ -28,12 +28,12 @@ async function routingFlags($: EngineInterface): Promise<Record<string, unknown>
       }
     } catch {
       if (sessionFile.endsWith('.cowork.json')) {
-        environment.ENABLE_SMART_ROUTING_V2 = '0';
         environment.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '0';
       }
       // Match the routing hooks' inherited-environment fallback for unreadable controls.
     }
   }
+  if (sessionFile?.endsWith('.cowork.json')) environment.ENABLE_SMART_ROUTING_V2 = '0';
   return environment;
 }
 

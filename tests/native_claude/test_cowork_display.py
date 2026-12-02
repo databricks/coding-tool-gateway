@@ -41,6 +41,7 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
 
     The upstream model is controlled; this is protocol coverage, not Desktop UI
     or live gateway inference. The managed mod runs in an isolated policy directory.
+    An inherited CLI routing flag must not override Cowork controls.
     """
     selected = "claude-haiku-4-5"
     parent = "claude-sonnet-4-6"
@@ -79,6 +80,7 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
         env = {
             "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
             "DATABRICKS_BEARER": "fixture-token",
+            "ENABLE_SMART_ROUTING_V2": "1",
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": selected,
         }
         with Session(
