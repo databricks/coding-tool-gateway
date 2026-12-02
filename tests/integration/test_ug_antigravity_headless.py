@@ -79,6 +79,27 @@ def test_ug_antigravity_headless_completes_file_task(live_session, workspace):
     assert_no_bearer_on_disk(session)
 
 
+def test_ug_antigravity_headless_accepts_early_stream_headers(live_session, workspace):
+    """Scenario: force ug's early-headers path (threshold 1 s, so the real gateway's first
+    byte arrives after ug has already sent its own 200 and keepalives) and run a headless prompt.
+
+    Expected: Antigravity accepts the synthetic `200 text/event-stream` and keepalive comments,
+    completes with the model's answer, and sends exactly one model request (no retry).
+    This exercises the path that stops 60 s header timeouts; it cannot create a 60 s delay.
+    """
+    session = live_session
+    session.env["UG_ANTIGRAVITY_EARLY_HEADERS_AFTER_S"] = "1"
+    _configure(session, workspace)
+    value = fresh_id()
+
+    result = _ask(session, f"Reply with exactly this token and nothing else: {value}")
+
+    events = antigravity.stream_events(result.stdout)
+    assert value in antigravity.final_response(events), result.stdout
+    assert len(antigravity.requested_urls(session)) == 1
+    _assert_through_ug_proxy(session)
+
+
 def test_ug_antigravity_headless_explicit_model(live_session, workspace):
     """Scenario: launch a headless task on a specific discovered Gemini model with `--model`,
     through the `ug agy` alias.
