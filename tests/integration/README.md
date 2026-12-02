@@ -1016,7 +1016,10 @@ is on screen first (both open the Language Models editor, which it closes, as of
 including one already open on the first read after the last one closed), and picks a model by
 its label in the picker. `../test_integration_vscode_picker.py` covers that second editor
 offline. The picked model has to hold for a few seconds, since ug's extension switches the chat
-to its default model once Copilot Chat is on. The chat must be a Copilot session (Copilot Chat's
+to its default model once Copilot Chat is on. The reconfigure journey's reopened window also picks its model
+from the picker's rows (`from_picker`): the Copilot session drops the extension's own model id on
+send and asks for a GitHub sign-in until the extension swaps in the session's copy, which the
+session lists some seconds later and the picker lists only once it has it. The chat must be a Copilot session (Copilot Chat's
 agent host, which the pinned VS Code opens by default, also signed out). That session shows
 nothing when it can run on the added models, only a sign-in notice when it can't, so the pick
 also waits a few seconds with no such notice, and holds again from when the session starts, which
