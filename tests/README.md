@@ -1996,10 +1996,13 @@ its separate hosted job statically scans the PR using policy from the workflow's
 no bootstrap pass when the trusted workflow is missing.
 
 CI checks, unit shards, Windows provisioning, VS Code extension tests and live suites all wait
-for `Security Gate`, as do publisher tests. The gate finds the PR's CI request and requires a
-successful `workflow_run` scan for that run ID. A same-named PR-authored
-scan cannot satisfy it. All ordinary PR gates use hosted runners and the public API; authorized
-comment runs use main's gate on the allowlisted pool. The gate polls every 10 seconds for two
+for `Security Gate`, as do publisher tests. Trusted PR authors (OWNER/MEMBER/COLLABORATOR or
+same-repo Dependabot with the Bot type) pass immediately using the PR event's metadata.
+Everyone else, including commit-label waivers and authorized comments, waits while the gate
+finds the PR's CI request and requires a successful `workflow_run` scan for that run ID.
+A same-named PR-authored scan cannot satisfy it. All ordinary PR gates use hosted runners;
+polling uses the public API. Authorized comment runs use main's gate on the allowlisted pool.
+The gate polls every 10 seconds for two
 minutes, every 30 seconds for three minutes, then after one minute and every two minutes, for at
 most 27 polls and 20 minutes of total sleep. API latency is additional; the job timeout is 25
 minutes. A rate limit leaves the scan pending: `Retry-After` takes precedence, otherwise an
@@ -2014,8 +2017,11 @@ responses still fail closed.
 provenance; separate cases cover authentication and mismatched request/comment identities.
 Rate-limit and server-error cases cover recovery and persistent failures; the API-error cases
 cover access errors and network timeouts.
-The workflow-expression tests verify runner/token selection. These component tests do not
-establish live event delivery, organization runner restrictions or ruleset enforcement.
+The workflow-expression tests verify runner/token selection and PR author-field wiring.
+`test_security_gate_skips_only_trusted_pr_authors` checks zero API calls/sleeps for trusted PRs
+and continued waiting for untrusted authors, label waivers and comments. These component tests
+do not establish live event delivery, private-membership classification, event/API freshness,
+organization runner restrictions or ruleset enforcement.
 
 Organization rules must require `security-gate.yml` from protected main and restrict runner
 access; PR workflow definitions alone cannot enforce those controls.
