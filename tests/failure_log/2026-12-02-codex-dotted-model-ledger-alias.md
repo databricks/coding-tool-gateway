@@ -1,7 +1,7 @@
 - date: 2026-12-02
 - test: `tests/integration/utils/traffic_ledger.py` smart-lane post-test check
 - kind: test bug
-- PR: pending
+- PR: #2021
 
 Codex reports `gpt-6.1-sol` in native session records, while the managed fixture
 names the same UC model `system.ai.gpt-6-1-sol`. The ledger marked otherwise
