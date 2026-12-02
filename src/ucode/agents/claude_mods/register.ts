@@ -1278,6 +1278,7 @@ const str = (value: unknown): string | null => (typeof value === 'string' && val
 let pricer: string[] = [];
 let usageDirectory: string | null = null;
 let savingsStatuslineReceipt: string | null = null;
+let savingsActivation: string | null = null;
 let savingsIntroShown = false;
 let savingsIntroSubmitted = false;
 let savingsCompact = false;
@@ -1517,6 +1518,7 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
     if (!sessionId || sessionId === endedSessionId || !savingsSessionActive || epoch !== sessionEpoch) return false;
     if (sessionUsage?.sessionId !== sessionId) {
       savingsIntroShown = savingsIntroSubmitted = savingsCompact = false;
+      savingsActivation = crypto.randomUUID();
       endedSessionId = null;
       if (sessionUsage) endedUsage.set(sessionUsage.sessionId, sessionUsage);
       const previous = endedUsage.get(sessionId);
@@ -1689,7 +1691,7 @@ function publishSavingsStatusline($: EngineInterface): Promise<void> {
           && !state.dirty && !state.incompleteUsage && state.pendingSteps === 0
           && estimate.revision === state.writeRevision && now !== undefined && now < estimate.expiresAt
           ? JSON.stringify({
-            version: 1, session_id: state.sessionId, receipt: savingsStatuslineReceipt,
+            version: 1, session_id: state.sessionId, activation: savingsActivation, receipt: savingsStatuslineReceipt,
             saved: estimate.saved, amount: estimate.amount, compact: savingsIntroSubmitted,
             expires_at: Math.min(estimate.expiresAt, now + 3000),
           }) : undefined;
@@ -1791,19 +1793,33 @@ async function recordSavingsModelSwitch($: EngineInterface, auto?: AutoPicker): 
 }
 
 function savingsVisible(): boolean {
-  return savingsSessionActive && savingsActive && estimate !== null && !savingsCompact && !statusBandTakesPriority();
+  const state = sessionUsage;
+  return savingsSessionActive && savingsActive && estimate !== null && !savingsCompact && !statusBandTakesPriority()
+    && state !== null && state.canPersist && !state.dirty && !state.incompleteUsage && state.pendingSteps === 0
+    && estimate.revision === state.writeRevision;
 }
 
-async function collapseSavingsIntro($: EngineInterface): Promise<void> {
-  if (savingsCompact || !statuslineAvailable || !savingsIntroSubmitted || !savingsStatuslineReceipt || !sessionUsage) return;
+async function refreshSavingsCompact($: EngineInterface): Promise<void> {
   const state = sessionUsage;
-  try {
-    const receipt = JSON.parse(await $.fs.read(savingsStatuslineReceipt));
-    if (statuslineAvailable && state === sessionUsage && receipt?.session_id === state.sessionId) {
-      savingsCompact = true;
-      $.ui.invalidate('ui.render');
-    }
-  } catch {}
+  const activation = savingsActivation;
+  let compact = false;
+  if (statuslineAvailable && savingsIntroSubmitted && savingsStatuslineReceipt && state && activation) {
+    try {
+      const receipt = JSON.parse(await $.fs.read(savingsStatuslineReceipt));
+      const now = await savingsNow($);
+      // Allow the reader's two-second refresh plus scheduling slack, but never
+      // reuse an acknowledgement from an earlier activation of this session.
+      compact = statuslineAvailable && savingsSessionActive && receipt?.session_id === state.sessionId
+        && receipt?.activation === activation && typeof receipt?.rendered_at === 'number'
+        && Number.isFinite(receipt.rendered_at) && now !== undefined
+        && receipt.rendered_at <= now && now - receipt.rendered_at < 5000;
+    } catch {}
+  }
+  if (state !== sessionUsage || activation !== savingsActivation) return;
+  if (compact !== savingsCompact) {
+    savingsCompact = compact;
+    $.ui.invalidate('ui.render');
+  }
 }
 
 function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
@@ -1844,7 +1860,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     }
     await expireEstimate($);
     void publishSavingsStatusline($);
-    await collapseSavingsIntro($);
+    await refreshSavingsCompact($);
     // Only an existing estimate needs refreshes for expiry and file-based off/on toggles.
     if (!savingsSessionActive || estimate === null) {
       stopSavingsRefresh();
@@ -1859,7 +1875,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
           try {
             await refreshSavingsState($);
             void publishSavingsStatusline($);
-            await collapseSavingsIntro($);
+            await refreshSavingsCompact($);
           } catch {}
         });
       } catch {}

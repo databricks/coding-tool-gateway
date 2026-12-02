@@ -46,15 +46,19 @@ def render(payload: object, env: Mapping[str, str] | None = None) -> str:
         segment = json.loads(source.get(ESTIMATE_ENV_VAR, ""))
         expires = segment.get("expires_at")
         amount = segment.get("amount")
+        activation = segment.get("activation")
+        now = time.time() * 1000
         if (
             segment.get("version") != 1
             or segment.get("session_id") != session_id
             or segment.get("receipt") != str(receipt_path(controls))
+            or not isinstance(activation, str)
+            or not activation
             or type(segment.get("saved")) is not bool
             or segment.get("compact") is not True
             or type(expires) not in (float, int)
             or not math.isfinite(expires)
-            or not time.time() * 1000 < expires <= time.time() * 1000 + 3000
+            or not now < expires <= now + 3000
             or not isinstance(amount, str)
             or re.fullmatch(r"<?\$(?:\d{1,3}(?:,\d{3})*|\d+)\.\d{2}", amount) is None
         ):
@@ -67,13 +71,14 @@ def render(payload: object, env: Mapping[str, str] | None = None) -> str:
             return ""
         label, background = ("savings", 42) if segment["saved"] else ("extra cost", 43)
         result = f"\x1b[1;30;{background}m {label}: {segment['amount']} \x1b[0m"
-        # The mod keeps its full banner until a compatible status line has read this session.
+        # Renew on every read so a stopped reader cannot keep the full banner hidden.
         # Failed acknowledgement leaves that fallback visible; it does not hide the segment.
         try:
-            receipt = receipt_path(controls)
-            value = {"session_id": session_id}
-            if not receipt.exists() or json.loads(receipt.read_text(encoding="utf-8")) != value:
-                atomic_write_json(receipt, value, create_parent=False)
+            atomic_write_json(
+                receipt_path(controls),
+                {"session_id": session_id, "activation": activation, "rendered_at": now},
+                create_parent=False,
+            )
         except (OSError, ValueError, RuntimeError):
             pass
         return result

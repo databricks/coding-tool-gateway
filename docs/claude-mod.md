@@ -372,8 +372,8 @@ or the extra cost, using cached endpoint rates. It replaces the ordinary routing
 With a compatible status-line command, the next prompt collapses that explanation into
 the cost line: a green `savings: $0.05` segment with black text, or a yellow
 `extra cost: $0.05` segment. The compact segment omits the percentage. The full row
-remains available when the status-line command does not support savings, including
-older Isaac versions and custom commands that have not opted in.
+remains available when the status-line command does not support savings or stops
+refreshing. Custom commands must opt in to show the compact segment.
 A toggle confirmation or validation warning takes priority until the next turn ends;
 the prompt hint still shows routing state. An active orchestrator also shows its
 skill version. Rate refresh runs in the background; failure to start its optional
@@ -384,16 +384,12 @@ Late refresh and validation results cannot recreate that directory.
 Status-line commands can append the output of
 `"$UCODE_SMART_ROUTER_PYTHON" -P -m ucode.smart_routing.claude_statusline`, passing
 Claude's native JSON input on stdin. The helper emits only the colored segment or an
-empty string. It reads the mod's existing estimate from the process-local
-`UCODE_CLAUDE_SAVINGS` output; this is derived display data, not a configuration flag.
-It checks the native session, launch controls and a short expiry, then acknowledges
-that session in the launch directory so the mod can collapse its introduction.
-The command must enable Claude's native `statusLine.refreshInterval` (Isaac uses
-two seconds): a mod redraw alone does not rerun an external status-line command.
+empty string. Set Claude's native `statusLine.refreshInterval` to two seconds so
+the cost line stays current.
 Until the next prompt, the helper returns nothing so only the introduction appears.
-No price calculation, authentication or network call runs in the helper. The existing
-one-second refresh renews the display data while it is valid. Missing data, disabled
-routing, incomplete usage, pending requests and failed saves suppress the segment.
+The helper reuses the existing estimate without authentication or network requests.
+Missing or stale data, disabled routing, incomplete usage, pending requests and
+failed saves suppress savings in both displays.
 The launcher never changes the user's configured status-line command.
 
 Routed children use the main model selected when they run as their baseline.

@@ -235,6 +235,11 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
 
 const costLineOptions = { ...options, savings_statusline_receipt: '/session/env.savings-rendered.json' };
 
+function costLineReceipt(env: Record<string, unknown>, now: number): string {
+  const { session_id, activation } = JSON.parse(String(env.UCODE_CLAUDE_SAVINGS));
+  return JSON.stringify({ session_id, activation, rendered_at: now });
+}
+
 test('the savings introduction collapses after the cost line accepts the same session', { options: costLineOptions }, async ($, on) => {
   const { clock, row, env, files, state } = await savingsRow($, on, { launchOptions: costLineOptions });
   const segment = JSON.parse(String(env.UCODE_CLAUDE_SAVINGS));
@@ -249,7 +254,7 @@ test('the savings introduction collapses after the cost line accepts the same se
   await clock.advance(1000);
   expect(JSON.stringify(await row.drawn())).toContain('$0.18');
   expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).compact).toBe(true);
-  files.set(costLineOptions.savings_statusline_receipt, JSON.stringify({ session_id: 'session' }));
+  files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now()));
   await clock.advance(1000);
   expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
   expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).amount).toBe('$0.18');
@@ -263,13 +268,88 @@ test('missing readers and denied publication keep the full savings fallback', { 
   await $.prompt.submit({ text: 'next' });
   await clock.advance(1000);
   expect(JSON.stringify(await row.drawn())).toContain('$0.18');
-  files.set(costLineOptions.savings_statusline_receipt, JSON.stringify({ session_id: 'session' }));
+  files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now()));
   state.denyStatuslineWrites = true;
   const oldLease = JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).expires_at;
   await clock.advance(4000);
   expect(JSON.stringify(await row.drawn())).toContain('$0.18');
   expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).expires_at).toBe(oldLease);
   expect(oldLease).toBeLessThan(clock.now());
+});
+
+for (const failure of ['removed', 'stale', 'future']) {
+  test('a ' + failure + ' reader receipt restores the full savings fallback', { options: costLineOptions }, async ($, on) => {
+    const { clock, row, env, files } = await savingsRow($, on, { launchOptions: costLineOptions });
+    await $.prompt.submit({ text: 'next' });
+    await clock.advance(1000);
+    files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now()));
+    await clock.advance(1000);
+    expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+    if (failure === 'removed') files.delete(costLineOptions.savings_statusline_receipt);
+    if (failure === 'future') files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now() + 60000));
+    await clock.advance(6000);
+    expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+    files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now()));
+    await clock.advance(1000);
+    expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+  });
+}
+
+for (const visitOtherSession of [false, true]) {
+  test('resume requires a new reader receipt' + (visitOtherSession ? ' after another session' : ''), { options: costLineOptions }, async ($, on) => {
+    const { state, clock, row, env, files } = await savingsRow($, on, { launchOptions: costLineOptions });
+    await $.prompt.submit({ text: 'next' });
+    await clock.advance(1000);
+    const previous = JSON.parse(costLineReceipt(env, clock.now()));
+    files.set(costLineOptions.savings_statusline_receipt, JSON.stringify(previous));
+    await clock.advance(1000);
+    expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+    await $.session.end({ reason: 'resume', sessionId: 'session' });
+    if (visitOtherSession) {
+      state.sessionId = 'other-session';
+      await $.prompt.submit({ text: 'other task' });
+      await $.session.end({ reason: 'resume', sessionId: state.sessionId });
+      state.sessionId = 'session';
+    }
+    await $.prompt.submit({ text: 'resume task' });
+    await $.turn.complete({ answer: 'done', isAborted: false });
+    await clock.advance(1);
+    expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+    await $.prompt.submit({ text: 'next resumed task' });
+    // Even a recent receipt for this ID must belong to its current activation.
+    files.set(costLineOptions.savings_statusline_receipt, JSON.stringify({ ...previous, rendered_at: clock.now() }));
+    await clock.advance(1000);
+    expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+    files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now()));
+    await clock.advance(1000);
+    expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+  });
+}
+
+test('reader loss during a pending request cannot restore stale savings', { options: costLineOptions }, async ($, on) => {
+  const { state, clock, row, env, files } = await savingsRow($, on, { launchOptions: costLineOptions });
+  await $.prompt.submit({ text: 'next' });
+  await clock.advance(1000);
+  files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now()));
+  await clock.advance(1000);
+  expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+  let release!: () => void;
+  state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
+  const request = $.turn.step({ turnId: 'pending', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await started;
+  try {
+    files.delete(costLineOptions.savings_statusline_receipt);
+    await clock.advance(6000);
+    expect(env.UCODE_CLAUDE_SAVINGS).toBeUndefined();
+    expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+  } finally {
+    release();
+    await request;
+  }
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(JSON.stringify(await row.drawn())).toContain('$0.18');
 });
 
 test('failed saves and clear cannot leave the old estimate in the cost line', { options: costLineOptions }, async ($, on) => {

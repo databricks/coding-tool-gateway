@@ -1,6 +1,7 @@
 """The cost-line adapter consumes only the active mod's valid estimate."""
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -17,6 +18,7 @@ def active(tmp_path):
     segment = {
         "version": 1,
         "session_id": "native-session",
+        "activation": "current-activation",
         "receipt": str(claude_statusline.receipt_path(controls)),
         "saved": True,
         "compact": True,
@@ -33,16 +35,25 @@ def active(tmp_path):
 
 
 @pytest.mark.parametrize("saved,color,label", [(True, 42, "savings"), (False, 43, "extra cost")])
-def test_colored_estimate_and_session_receipt(active, saved, color, label):
+def test_colored_estimate_and_session_receipt(active, saved, color, label, monkeypatch):
     controls, segment, env = active
     segment["saved"] = saved
+    now = time.time()
+    monkeypatch.setattr(claude_statusline.time, "time", lambda: now)
     env[claude_statusline.ESTIMATE_ENV_VAR] = json.dumps(segment)
     assert claude_statusline.render({"session_id": "native-session"}, env) == (
         f"\x1b[1;30;{color}m {label}: $0.05 \x1b[0m"
     )
     assert json.loads(claude_statusline.receipt_path(controls).read_text()) == {
-        "session_id": "native-session"
+        "session_id": "native-session",
+        "activation": "current-activation",
+        "rendered_at": now * 1000,
     }
+    now += 1
+    assert claude_statusline.render({"session_id": "native-session"}, env)
+    assert json.loads(claude_statusline.receipt_path(controls).read_text())["rendered_at"] == (
+        now * 1000
+    )
 
 
 @pytest.mark.parametrize(
@@ -50,6 +61,8 @@ def test_colored_estimate_and_session_receipt(active, saved, color, label):
     [
         {"session_id": "another-session"},
         {"receipt": "/another-workspace/env.savings-rendered.json"},
+        {"activation": None},
+        {"activation": ""},
         {"expires_at": 0},
         {"expires_at": float("inf")},
         {"expires_at": True},
@@ -108,12 +121,32 @@ def test_receipt_failure_preserves_the_segment(active, monkeypatch):
     assert "savings: $0.05" in claude_statusline.render({"session_id": "native-session"}, env)
 
 
-def test_native_command_reads_stdin_and_emits_only_the_colored_segment(active):
+@pytest.mark.parametrize("fresh", [True, False], ids=["initialized-reader", "expired-cli"])
+def test_native_command_reads_stdin_and_emits_only_the_colored_segment(active, fresh):
     controls, _, env = active
     # Windows needs USERPROFILE for Path.home(); isolate both platforms from user config.
     child_env = {**env, "HOME": str(controls.parent), "USERPROFILE": str(controls.parent)}
+    if "SystemRoot" in os.environ:
+        child_env["SystemRoot"] = os.environ["SystemRoot"]
+    if fresh:
+        # Renew after imports to isolate stdin/output coverage from expiry tests.
+        # The real -m entry point is exercised with expired input below.
+        command = [
+            "-c",
+            "import json, os, time; from ucode import tls; "
+            "from ucode.smart_routing import claude_statusline as reader; "
+            "tls.apply(); value = json.loads(os.environ[reader.ESTIMATE_ENV_VAR]); "
+            "value['expires_at'] = time.time() * 1000 + 2500; "
+            "os.environ[reader.ESTIMATE_ENV_VAR] = json.dumps(value); "
+            "raise SystemExit(reader.main())",
+        ]
+    else:
+        segment = json.loads(env[claude_statusline.ESTIMATE_ENV_VAR])
+        segment["expires_at"] = 0
+        child_env[claude_statusline.ESTIMATE_ENV_VAR] = json.dumps(segment)
+        command = ["-m", "ucode.smart_routing.claude_statusline"]
     result = subprocess.run(
-        [sys.executable, "-P", "-m", "ucode.smart_routing.claude_statusline"],
+        [sys.executable, "-P", *command],
         input=json.dumps({"session_id": "native-session"}),
         text=True,
         capture_output=True,
@@ -122,4 +155,4 @@ def test_native_command_reads_stdin_and_emits_only_the_colored_segment(active):
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout == "\x1b[1;30;42m savings: $0.05 \x1b[0m"
+    assert result.stdout == ("\x1b[1;30;42m savings: $0.05 \x1b[0m" if fresh else "")
