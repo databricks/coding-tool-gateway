@@ -16,6 +16,25 @@ from ucode.ui import print_warning
 
 CODEX_PROFILE_NAME = "ucode"
 _CONFIG_OPTIONS = {"-c", "--config"}
+# `-i`/`--image` takes every word after it, so it isn't here.
+_SINGLE_VALUE_OPTIONS = _CONFIG_OPTIONS | {
+    "--enable",
+    "--disable",
+    "--remote",
+    "--remote-auth-token-env",
+    "-m",
+    "--model",
+    "--local-provider",
+    "-p",
+    "--profile",
+    "-s",
+    "--sandbox",
+    "-C",
+    "--cd",
+    "--add-dir",
+    "-a",
+    "--ask-for-approval",
+}
 DEFAULT_CODEX_CONFIG_PATH = Path.home() / ".codex" / f"{CODEX_PROFILE_NAME}.config.toml"
 # Codex keeps its hook-trust bookkeeping (each hook source's approved
 # ``trusted_hash``) under ``hooks.state`` in the user's ``config.toml`` and
@@ -228,10 +247,10 @@ def is_codex_interactive_launch(tool_args: list[str]) -> bool:
 
 
 def is_codex_app_server_launch(tool_args: list[str]) -> bool:
-    """Whether the arguments run Codex's app-server, after any leading ``-c`` settings and flags."""
+    """Whether the arguments run Codex's app-server, after any leading options and their values."""
     index = 0
     while index < len(tool_args):
-        if tool_args[index] in _CONFIG_OPTIONS and index + 1 < len(tool_args):
+        if tool_args[index] in _SINGLE_VALUE_OPTIONS and index + 1 < len(tool_args):
             index += 2
         elif tool_args[index].startswith("-") and tool_args[index] not in {"-", "--"}:
             index += 1
