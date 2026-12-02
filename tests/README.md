@@ -1,5 +1,8 @@
 # Test suites and user journeys
 
+Codex hook journeys assert native catalog slugs, including `gpt-6.1-sol` for
+`system.ai.gpt-6-1-sol`; component mapping and catalog tests cover that translation.
+
 Cowork native stream display has component coverage for independent child labels,
 parent-context fallback after a confirmed child launch, local display traces,
 permission-review guards, denied calls, failed selections and unchanged assignments.

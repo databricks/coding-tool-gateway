@@ -285,6 +285,9 @@ def test_codex_model_id_maps_uc_gpt_models_to_codex_slugs():
         "system.ai.gpt-5-6-luna": "gpt-5.6-luna",
         "system.ai.gpt-5-6-sol": "gpt-5.6-sol",
         "system.ai.gpt-5-6-terra": "gpt-5.6-terra",
+        "system.ai.gpt-6-sol": "gpt-6-sol",
+        "system.ai.gpt-6-1-sol": "gpt-6.1-sol",
+        "system.ai.gpt-6-luna": "gpt-6-luna",
     }
     assert {model: codex_routing.codex_model_id(model) for model in expected} == expected
     assert codex_routing.codex_model_id("system.ai.gpt-5-6-experimental") == "gpt-5.6-experimental"
