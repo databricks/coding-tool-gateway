@@ -672,7 +672,7 @@ TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
 Codex's native off-feedback selector has component coverage in
 `../test_smart_router_feedback.py` and `../test_codex_metadata.py`: native tool binding,
-explicit-command authorization, original-task selection, blank rejection and short reasons,
+explicit-command authorization, original-task selection, blank rejection and short-reason acceptance,
 exact reason text, pre-toggle routing context, cancellation, and the Omni exemption.
 Transport component cases also verify caller-owned same-name tool calls and replies
 pass through on thread start/resume while UG-owned controls continue working.

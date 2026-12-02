@@ -251,7 +251,8 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
     [
         ("omni", None, True),
         (None, None, False),
-        ("direct", "too short", False),
+        ("direct", "slow", True),
+        ("direct", "   ", False),
         (None, "the router picked a weak model", True),
     ],
 )

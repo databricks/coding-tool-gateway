@@ -661,7 +661,7 @@ benchmark quality or dollar savings.
 The required Isaac feedback form and background delivery notifications need manual
 validation using the released Isaac skill and existing capture/retry CLI. Check
 category selection, empty and inline feedback, native retries, the off form's
-blank rejection, short reasons, cancellation, repeated toggles, and submission success/failure.
+blank rejection, short-reason acceptance, cancellation, repeated toggles, and submission success/failure.
 Also check that the form closes immediately and submission makes no model request.
 Start a new task during capture and confirm the report retains the original task;
 toggle routing during upload and confirm its recorded settings stay fixed. Check that
