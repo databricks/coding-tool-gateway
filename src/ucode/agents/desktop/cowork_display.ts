@@ -65,7 +65,9 @@ export function register(on: On): void {
   const state = {decisions, attempted, guards, origins};
 
   on('session.start', async ($, event, next) => {
-    await $.command.register({name: 'smart-router', description: 'Turn Smart Router on or off for this task', immediate: true});
+    try {
+      await $.command.register({name: 'smart-router', description: 'Turn Smart Router on or off for this task', immediate: true});
+    } catch {}
     try { await controls($, state, applied); } catch {}
     return next(event);
   });

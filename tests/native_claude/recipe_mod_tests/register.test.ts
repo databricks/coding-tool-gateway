@@ -112,3 +112,16 @@ test('Cowork toggles freeze the current turn and each launched child independent
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!).caller_field).toBe('keep');
   expect(stored.size).toBe(2);
 });
+
+test('unavailable attribution storage preserves an admitted Cowork child', async ($, on) => {
+  setup(on, {...routed, UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json'});
+  on('fs.read', () => ({value: JSON.stringify(routed)}));
+  on('session.id', () => ({value: 'session-one'}));
+  on('store.set', () => {throw new Error('Storage unavailable');});
+  on('agent.spawn', () => ({agentId: 'child-one', model: 'child-model'}));
+  const result = await $.agent.spawn({tool_use_id: 'one', name: 'child', description: 'Read file',
+    subagentType: 'general-purpose', provider: {plugin: 'engine', tier: 'core'},
+    prompt: 'Read the file', parentModel: 'parent', background: true, fork: false,
+    permissionMode: 'default', cwd: '/work'});
+  expect(result).toEqual({agentId: 'child-one', model: 'child-model'});
+});
