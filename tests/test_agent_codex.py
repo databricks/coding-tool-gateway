@@ -1873,17 +1873,16 @@ class TestCodexLaunch:
         detect = Mock(return_value=databricks.RelayLookup.RELAYED)
         monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", detect)
         state = {"workspace": WS, "codex_static_models": ["system.ai.gpt", "cat.s.seat"]}
-        assert (
-            codex.use_model_service_relay(
-                state, selection, configuring=False, selected_only=False
-            ).relayed
-            is signed_in
+        auth = codex.use_model_service_relay(
+            state, selection, configuring=False, selected_only=False
         )
+        assert auth.relayed is (signed_in or selection is None)
+        assert auth.login_checked is signed_in
         cached = codex.use_model_service_relay(
             state, selection, configuring=False, selected_only=False
         )
-        assert cached.relayed is signed_in
-        if signed_in:
+        assert cached == auth
+        if auth.relayed:
             detect.assert_called_once_with(
                 WS,
                 "tok",
@@ -1923,8 +1922,9 @@ class TestCodexLaunch:
         assert [call.args[2] for call in lookup.call_args_list] == names[:2]
 
     @pytest.mark.parametrize("configuring", [False, True])
-    def test_signed_out_explicit_relay_selects_browser_login_at_launch(
-        self, tmp_path, monkeypatch, configuring
+    @pytest.mark.parametrize("source", ["explicit", "default", "list"])
+    def test_signed_out_relay_selects_browser_login_at_launch(
+        self, tmp_path, monkeypatch, configuring, source
     ):
         self._patch(tmp_path, monkeypatch)
         monkeypatch.delenv("CODEX_ACCESS_TOKEN", raising=False)
@@ -1936,11 +1936,19 @@ class TestCodexLaunch:
         )
 
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
-        assert codex.use_model_service_relay(
-            {"workspace": WS}, "cat.s.seat", configuring=configuring, selected_only=False
-        ).relayed is (not configuring)
+        state = {"workspace": WS, "codex_static_models": ["cat.s.seat"]}
+        if source == "default":
+            state["codex_default_model"] = "cat.s.seat"
+        auth = codex.use_model_service_relay(
+            state,
+            "cat.s.seat" if source == "explicit" else None,
+            configuring=configuring,
+            selected_only=False,
+        )
+        assert auth.relayed is (not configuring)
+        assert not auth.login_checked
 
-    @pytest.mark.parametrize("selected", [False, True])
+    @pytest.mark.parametrize("selected", [None, "explicit", "default"])
     def test_model_service_relay_when_managed_config_cannot_be_read(
         self, tmp_path, monkeypatch, selected
     ):
@@ -1955,17 +1963,22 @@ class TestCodexLaunch:
             Mock(side_effect=RuntimeError("cannot read policy")),
         )
         state = {"workspace": WS, "codex_static_models": ["cat.s.seat"]}
+        if selected == "default":
+            state["codex_default_model"] = "cat.s.seat"
         if selected:
             with pytest.raises(RuntimeError, match="cannot read policy"):
                 codex.use_model_service_relay(
-                    state, "cat.s.seat", configuring=False, selected_only=False
+                    state,
+                    "cat.s.seat" if selected == "explicit" else None,
+                    configuring=False,
+                    selected_only=False,
                 )
         else:
             assert not codex.use_model_service_relay(
                 state, selected_model=None, configuring=False, selected_only=False
             ).relayed
 
-    @pytest.mark.parametrize("selected", [False, True])
+    @pytest.mark.parametrize("selected", [None, "explicit", "default"])
     @pytest.mark.parametrize("filename", ["managed_config.toml", "requirements.toml"])
     def test_enforced_auth_keeps_gateway_even_when_writes_are_skipped(
         self, tmp_path, monkeypatch, filename, selected
@@ -1983,10 +1996,18 @@ class TestCodexLaunch:
             lambda *args, **kwargs: databricks.RelayLookup.RELAYED,
         )
         state = {"workspace": WS, "codex_static_models": ["cat.s.seat"]}
+        if selected == "default":
+            state["codex_default_model"] = "cat.s.seat"
         if selected:
-            with pytest.raises(RuntimeError, match="model_provider.*" + re.escape(str(tmp_path))):
+            with pytest.raises(
+                RuntimeError,
+                match=r"Model service cat\.s\.seat.*model_provider.*" + re.escape(str(tmp_path)),
+            ):
                 codex.use_model_service_relay(
-                    state, "cat.s.seat", configuring=False, selected_only=False
+                    state,
+                    "cat.s.seat" if selected == "explicit" else None,
+                    configuring=False,
+                    selected_only=False,
                 )
         else:
             assert not codex.use_model_service_relay(

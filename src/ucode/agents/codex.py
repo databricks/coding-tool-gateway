@@ -2236,16 +2236,19 @@ def use_model_service_relay(
     workspace_auth = LaunchAuth(relayed=False, login_checked=False, routing_unavailable=None)
     if not candidates or machine_wide_only():
         return workspace_auth
-    # An explicitly selected seat may start browser login even on a signed-out machine.
+    # A selected or configured default seat can start native browser login.
     selected_relay = False
-    if not configuring and selected_model is not None and selected_model in candidates:
-        selected_relay = bool(relay_model_services(state, [selected_model], configuring=False))
-        candidates = [name for name in candidates if name != selected_model]
+    login_checked = False
+    if not configuring and selection is not None and selection in candidates:
+        selected_relay = bool(relay_model_services(state, [selection], configuring=False))
+        candidates = [name for name in candidates if name != selection]
     if not selected_relay:
         if not candidates:
             return workspace_auth
-        if not (os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"])):
-            # A signed-out, list-only launch does not need remote service discovery.
+        login_checked = bool(
+            os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"])
+        )
+        if not login_checked and (configuring or selection is not None):
             return workspace_auth
         if not relay_model_services(state, candidates, configuring=configuring):
             return workspace_auth
@@ -2262,7 +2265,7 @@ def use_model_service_relay(
             if conflicts:
                 if selected_relay:
                     raise RuntimeError(
-                        f"Model service {selected_model} needs your ChatGPT subscription, but "
+                        f"Model service {selection} needs your ChatGPT subscription, but "
                         f"Codex managed settings define {', '.join(conflicts)} at {policy}. "
                         "If ug created these settings, run `ug revert` before configuring the "
                         "relay. Otherwise ask your administrator to update the authentication policy."
@@ -2271,7 +2274,7 @@ def use_model_service_relay(
                     f"Codex managed authentication at {policy} takes precedence over your ChatGPT seat."
                 )
                 return workspace_auth
-    return LaunchAuth(relayed=True, login_checked=not selected_relay, routing_unavailable=None)
+    return LaunchAuth(relayed=True, login_checked=login_checked, routing_unavailable=None)
 
 
 def launch_relay_and_routing(
@@ -2287,7 +2290,7 @@ def launch_relay_and_routing(
     """Choose the launch credentials and report why smart routing must be disabled."""
     auth = LaunchAuth(relayed=relayed, login_checked=False, routing_unavailable=None)
     check_static_list = not routed and not parent_schema
-    if not provider and (selected_model or check_static_list):
+    if not provider and (selected_model or state.get("codex_default_model") or check_static_list):
         auth = use_model_service_relay(
             state, selected_model, configuring=False, selected_only=not check_static_list
         )
