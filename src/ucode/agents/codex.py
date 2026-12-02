@@ -11,7 +11,6 @@ import re
 import shutil
 import signal
 import socket
-import stat
 import sys
 import tempfile
 import threading
@@ -19,7 +18,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from subprocess import DEVNULL, CalledProcessError, TimeoutExpired, list2cmdline
+from subprocess import CalledProcessError, TimeoutExpired, list2cmdline
 from xml.sax.saxutils import escape
 
 import tomlkit
@@ -52,7 +51,6 @@ from ucode.config_io import (
 from ucode.constants import (
     AGENT_CODEX,
     AI_GATEWAY_REQUEST_TAGS_HEADER,
-    CODEX_SESSION_HEADER,
     LOOPBACK_HOST,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
@@ -115,7 +113,6 @@ from ucode.managed_files import (
     _reconcile_managed_file as reconcile_managed_file,
 )
 from ucode.os_compatibility import subprocess_cross_os
-from ucode.os_compatibility.system_cross_os import windows_system32_dir
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.codex_hooks import (
     remove_smart_routing_hooks,
@@ -506,7 +503,6 @@ def revert_legacy_shared_config() -> bool:
         catalog=None,
         tracing=False,
         model_service_relay=False,
-        model_service_supported=False,
     )
     from ucode.published_agent_config import revert_codex_windows_user_config
 
@@ -651,17 +647,11 @@ def write_tool_config(
         if parent_schema and not parent_schema.startswith("system.") and not provider
         else None
     )
-    desktop_support = None
     if (
         _explicit_configure
-        and (desktop_model_service_relay or desktop_schema)
+        and desktop_schema
         and not machine_wide_only()
         and not is_dry_run()
-    ):
-        desktop_support = _desktop_model_service_supported()
-    if (
-        desktop_schema
-        and desktop_support
         and (os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"]))
     ):
         try:
@@ -686,7 +676,6 @@ def write_tool_config(
                 f"Could not check the Codex Desktop model location for relay auth: {exc}"
             )
 
-    desktop_model_service_supported = desktop_model_service_relay and desktop_support is True
     if not machine_wide_only():
         _remove_legacy_ucode_profile()
     # Back up only a file that predates ucode's management of the tool. A
@@ -773,7 +762,7 @@ def write_tool_config(
         return base
 
     tracing = bool(state.get("codex_otel_tracing"))
-    include_provider = not (relay_compatible or desktop_model_service_supported)
+    include_provider = not (relay_compatible or desktop_model_service_relay)
     requirements_passthrough: SettingsPassthrough | None = None
     managed_path = codex_managed_config_path()
     if (
@@ -790,7 +779,7 @@ def write_tool_config(
         managed_wrote = _reconcile_managed_config(
             state,
             compose_managed,
-            relayed=relay_compatible or desktop_model_service_supported,
+            relayed=relay_compatible or desktop_model_service_relay,
             catalog=catalog if managed_catalog_path is not None else None,
             requirements_passthrough=requirements_passthrough,
         )
@@ -826,7 +815,6 @@ def write_tool_config(
             catalog=desktop_catalog,
             tracing=tracing,
             model_service_relay=desktop_model_service_relay,
-            model_service_supported=desktop_support if desktop_model_service_relay else False,
         )
     _sync_desktop_tracing(workspace if tracing else None)
     return state
@@ -1204,22 +1192,25 @@ def _sync_desktop_tracing(workspace: str | None) -> bool:
             return ours
         # The app's relay stays on the workspace `ug configure` set it up for; a launch elsewhere
         # must not move the service (and the app's MPS headers) to another workspace.
-        if model_service_port:
-            args: object = doc
-            for key in (
-                "model_providers",
-                CODEX_APP_RELAY_PROVIDER_NAME,
-                "gateway_oauth",
-                "credential_export",
-                "args",
-            ):
-                if not isinstance(args, dict):
-                    return False
-                args = args.get(key)
-            if args != _desktop_token_args(workspace, model_service_port):
-                return False
-        elif relay_port and workspace not in _read_otel_service(_otel_service_path()):
+        if relay_port and workspace not in _read_otel_service(_otel_service_path()):
             return False
+        if model_service_port:
+            providers = doc.get("model_providers")
+            block = (
+                providers.get(CODEX_APP_RELAY_PROVIDER_NAME)
+                if isinstance(providers, dict)
+                else None
+            )
+            if (
+                not isinstance(block, dict)
+                or block.get("base_url") != f"http://{LOOPBACK_HOST}:{relay_port}/v1"
+            ):
+                return False
+            headers = block.get("http_headers", {})
+            if not isinstance(headers, dict) or any(
+                headers.get(key) != value for key, value in workspace_headers(workspace).items()
+            ):
+                return False
         # shortcut: a managed-file exporter still outranks this one, check it if admins set one.
         if "trace_exporter" in otel and not ours:
             print_warning_err(
@@ -1252,122 +1243,6 @@ def request_explicit_configure(requested: bool = True) -> None:
     _explicit_configure = requested
 
 
-def _desktop_token_args(workspace: str, port: int) -> list[str]:
-    return [
-        "codex-desktop-relay-token",
-        "--host",
-        workspace,
-        *workspace_id_args(workspace),
-        "--port",
-        str(port),
-    ]
-
-
-def desktop_relay_token_path() -> Path:
-    return config_io.APP_DIR / "codex-desktop-relay.json"
-
-
-def desktop_relay_token(workspace: str, port: int) -> str | None:
-    path = desktop_relay_token_path()
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return None
-    if not stat.S_ISREG(info.st_mode):
-        return None
-    if os.name == "posix" and (info.st_mode & 0o077 or info.st_uid != os.getuid()):
-        return None
-    record = read_json_safe(path)
-    token = record.get("token")
-    if (
-        record.get("workspace") == workspace
-        and record.get("port") == port
-        and isinstance(token, str)
-        and re.fullmatch(r"[A-Za-z0-9_-]{43}", token)
-    ):
-        return token
-    return None
-
-
-def _desktop_codex_binaries() -> list[str]:
-    # Both the CLI and Desktop read ~/.codex/config.toml.
-    cli = SPEC["binary"]
-    if current_os() == OS.LINUX:
-        return [cli]  # Standalone app-server.
-    if current_os() == OS.MACOS:
-        binaries = []
-        for root in (Path("/Applications"), Path.home() / "Applications"):
-            for name in ("ChatGPT.app", "Codex.app"):
-                bundle = root / name
-                if bundle.is_dir():
-                    resources = bundle / "Contents/Resources"
-                    binary = resources / "codex-cli/CodexCLI.app/Contents/MacOS/codex"
-                    binaries.append(str(binary if binary.is_file() else resources / "codex"))
-    elif current_os() == OS.WINDOWS:
-        powershell = windows_system32_dir() / "WindowsPowerShell/v1.0/powershell.exe"
-        result = subprocess_cross_os.run(
-            [
-                str(powershell),
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-AppxPackage -ErrorAction Stop | Where-Object Name -eq OpenAI.Codex | "
-                "Select-Object -ExpandProperty InstallLocation",
-            ],
-            capture_output=True,
-            timeout=5,
-            check=True,
-        )
-        binaries = [
-            str(Path(root) / "app/resources/codex.exe")
-            for root in result.stdout.splitlines()
-            if root.strip()
-        ]
-    else:
-        return []
-    return [cli, *binaries] if binaries else []
-
-
-def _desktop_model_service_supported() -> bool | None:
-    # Probe in isolation so a previous ug config that fails to parse can still be repaired.
-    try:
-        binaries = _desktop_codex_binaries()
-        if not binaries:
-            return None
-        with tempfile.TemporaryDirectory(prefix="ug-codex-desktop-") as home:
-            provider = {
-                "name": "ug",
-                "base_url": "http://127.0.0.1/v1",
-                "requires_openai_auth": True,
-                "gateway_oauth": {
-                    "credential_export": {"command": "ug"},
-                    "delivery": {"kind": "header", "name": CODEX_SESSION_HEADER},
-                },
-            }
-            (Path(home) / "config.toml").write_text(
-                tomlkit.dumps({"model_provider": "ug", "model_providers": {"ug": provider}}),
-                encoding="utf-8",
-            )
-            for binary in binaries:
-                result = subprocess_cross_os.run(
-                    [binary, "app-server", "--print-startup-config"],
-                    cwd=home,
-                    env={**os.environ, "CODEX_HOME": home},
-                    stdin=DEVNULL,
-                    capture_output=True,
-                    timeout=5,
-                    check=True,
-                )
-                # Older parsers can ignore unknown provider settings.
-                startup = json.loads(result.stdout)
-                version = startup.get("appServerVersion") if isinstance(startup, dict) else None
-                if not isinstance(version, str) or (_parse_version(version) or ()) < (0, 169, 0):
-                    return False
-            return True
-    except (OSError, CalledProcessError, TimeoutExpired, ValueError):
-        return False
-
-
 def _desktop_relay_catalog_path() -> Path:
     return CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop-relay.json")
 
@@ -1381,7 +1256,6 @@ def _sync_desktop_relay(
     catalog: dict | None,
     tracing: bool,
     model_service_relay: bool,
-    model_service_supported: bool | None,
 ) -> bool:
     """Point the Codex app at ug's login service as a ChatGPT relay for ``provider``; None removes.
 
@@ -1441,15 +1315,9 @@ def _sync_desktop_relay(
                 _ensure_otel_service(workspace, _service_port("port") or _allocate_otel_port(), [])
             elif not tracing:
                 _remove_otel_service()
-            desktop_relay_token_path().unlink(missing_ok=True)
+            (config_io.APP_DIR / "codex-desktop-relay.json").unlink(missing_ok=True)
             catalog_path.unlink(missing_ok=True)
             return changed
-        if model_service_relay and model_service_supported is False:
-            print_warning_err(
-                "Using workspace authentication for Codex Desktop. ug could not verify gateway "
-                "credential export in both the Desktop app and CLI. Update both and rerun ug configure "
-                "to use ChatGPT subscription destinations in Desktop model services."
-            )
         block = _provider_block(
             workspace,
             state.get("profile"),
@@ -1458,9 +1326,9 @@ def _sync_desktop_relay(
             provider=provider,
             parent_schema=parent_schema,
             managed_http_headers=state.get("codex_http_headers"),
-            relayed=bool(provider or model_service_supported),
+            relayed=bool(provider or model_service_relay),
         )
-        if provider or model_service_supported:
+        if provider or model_service_relay:
             relay_port = (pinned_port if provider else model_service_port) or _allocate_otel_port()
             port = _service_port("port")
             while not port or port == relay_port:
@@ -1468,14 +1336,6 @@ def _sync_desktop_relay(
             flag = "--relay-port" if provider else "--model-service-relay-port"
             _ensure_otel_service(workspace, port, [flag, str(relay_port)])
             block["base_url"] = f"http://{LOOPBACK_HOST}:{relay_port}/v1"
-            if model_service_supported:
-                block["gateway_oauth"] = {
-                    "credential_export": {
-                        "command": ug_binary(),
-                        "args": _desktop_token_args(workspace, relay_port),
-                    },
-                    "delivery": {"kind": "header", "name": CODEX_SESSION_HEADER},
-                }
         catalog_changed = False
         if (
             model_service_relay
@@ -1498,15 +1358,9 @@ def _sync_desktop_relay(
             doc["model_provider"] = CODEX_APP_RELAY_PROVIDER_NAME
             doc.setdefault("model_providers", {})[CODEX_APP_RELAY_PROVIDER_NAME] = block
             write_toml_file(_legacy_config_path(), doc)
-        if (provider or model_service_supported) and (changed or catalog_changed):
+        if (provider or model_service_relay) and (changed or catalog_changed):
             print_warning_err("Restart the Codex app and sign in with ChatGPT to use the relay.")
-        if not provider and not model_service_supported and (model_service_port or pinned_port):
-            if tracing:
-                _ensure_otel_service(workspace, _service_port("port") or _allocate_otel_port(), [])
-            else:
-                _remove_otel_service()
-        if not model_service_supported:
-            desktop_relay_token_path().unlink(missing_ok=True)
+        (config_io.APP_DIR / "codex-desktop-relay.json").unlink(missing_ok=True)
         if doc.get("model_catalog_json") != str(catalog_path):
             catalog_path.unlink(missing_ok=True)
         return changed

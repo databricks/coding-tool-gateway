@@ -2870,3 +2870,8 @@ TLS/refused-connect recovery sends one POST, while write/read EOF, resets, certi
 and HTTP errors never replay it. Proxy selection/bypass and restored response timeouts remain
 covered; `test_mcp_web_search_concurrency.py` retains dispatch/cancellation coverage.
 These checks do not establish live staging recovery or native MCP proxy retry coverage.
+
+Codex Desktop model-service component coverage exercises the existing subscription relay,
+static/schema catalogs, preservation of managed authentication, tracing and reconfigure/revert.
+Reconfigure replaces the earlier credential-export setting; the separate exporter and its
+capability probe have been removed. No live Desktop inference is claimed by these checks.

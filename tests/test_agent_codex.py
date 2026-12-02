@@ -3416,7 +3416,6 @@ class TestCodexManagedConfig:
     @pytest.mark.parametrize("schema", [None, "main.andy"])
     def test_desktop_model_service_relay_lifecycle(self, tmp_path, monkeypatch, schema):
         managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
-        monkeypatch.setattr(codex, "_desktop_model_service_supported", lambda: True)
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug")
         monkeypatch.setattr(codex, "_run_systemctl", Mock())
@@ -3448,13 +3447,7 @@ class TestCodexManagedConfig:
         assert block["base_url"] == "http://127.0.0.1:43198/v1"
         assert block["requires_openai_auth"] and "auth" not in block
         assert codex.MODEL_PROVIDER_SERVICE_HEADER not in block["http_headers"]
-        assert block["gateway_oauth"] == {
-            "credential_export": {
-                "command": "/opt/ug",
-                "args": ["codex-desktop-relay-token", "--host", WS, "--port", "43198"],
-            },
-            "delivery": {"kind": "header", "name": "X-UG-Codex-Session"},
-        }
+        assert "gateway_oauth" not in block
         if schema:
             assert block["http_headers"][codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER] == schema
             discover.assert_called_once()
@@ -3473,7 +3466,7 @@ class TestCodexManagedConfig:
 
         monkeypatch.setattr(codex, "_explicit_configure", False)
         unit = codex._otel_service_path().read_text()
-        monkeypatch.setattr(codex, "workspace_id_args", lambda _ws: ["--workspace-id", "222"])
+        monkeypatch.setattr(codex, "workspace_headers", lambda _ws: {"X-Databricks-Org-Id": "222"})
         assert not codex._sync_desktop_tracing(WS)
         assert codex._otel_service_path().read_text() == unit
         codex.sync_app_model_catalog({"models": [{"slug": "another-workspace"}]})
@@ -3487,32 +3480,10 @@ class TestCodexManagedConfig:
         assert not path.exists()
         assert "model_catalog_json" not in read_toml_safe(app_path)
 
-    def test_desktop_workspace_auth_fallback_keeps_its_catalog(self, tmp_path, monkeypatch):
-        self._sudo_counting_env(tmp_path, monkeypatch)
-        monkeypatch.setattr(codex, "_explicit_configure", True)
-        monkeypatch.setattr(codex, "_desktop_model_service_supported", lambda: False)
-        catalog = {"models": [{"slug": "main.team.mixed"}]}
-        monkeypatch.setattr(codex, "prepare_codex_catalog", Mock(return_value=catalog))
-        state = {"workspace": WS, "codex_static_models": codex.catalog_slugs(catalog)}
-        codex.write_tool_config(state, relayed=True)
-        app = read_toml_safe(codex._legacy_config_path())
-        provider = app["model_providers"][app["model_provider"]]
-        assert provider["base_url"] == codex.build_tool_base_url("codex", WS)
-        assert "auth" in provider and "gateway_oauth" not in provider
-
-        monkeypatch.setattr(codex, "_explicit_configure", False)
-        other = {"models": [{"slug": "another-workspace"}]}
-        codex.sync_app_model_catalog(other)
-        assert json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_text()) == other
-        assert read_toml_safe(codex._legacy_config_path()) == app
-        assert json.loads(Path(app["model_catalog_json"]).read_text()) == catalog
-
-    @pytest.mark.parametrize("desktop", [True, False, None], ids=["installed", "older", "missing"])
-    def test_schema_reconfigure_keeps_existing_managed_auth(self, tmp_path, monkeypatch, desktop):
+    def test_schema_reconfigure_keeps_existing_managed_auth(self, tmp_path, monkeypatch):
         managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
-        monkeypatch.setattr(codex, "_desktop_model_service_supported", lambda: desktop)
         monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
         discover = Mock(return_value={"models": [{"slug": "main.andy.mixed"}]})
         monkeypatch.setattr(codex, "_fetch_codex_model_catalog", discover)
@@ -3523,8 +3494,8 @@ class TestCodexManagedConfig:
 
         state = codex.write_tool_config(state, parent_schema="main.andy")
 
-        assert discover.called is bool(desktop)
-        assert lookup.called is bool(desktop)
+        assert discover.called
+        assert lookup.called
         assert not state.get("codex_relayed")
         assert "auth" in read_toml_safe(managed)["model_providers"]["Databricks"]
         assert not codex._desktop_relay_catalog_path().exists()
@@ -3535,7 +3506,6 @@ class TestCodexManagedConfig:
     ):
         self._sudo_counting_env(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "_explicit_configure", True)
-        monkeypatch.setattr(codex, "_desktop_model_service_supported", lambda: True)
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
         monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
         monkeypatch.setattr(
@@ -3598,95 +3568,42 @@ class TestCodexManagedConfig:
         assert read_toml_safe(path) == {"projects": {"mine": {"trust_level": "trusted"}}}
         assert not catalog.exists()
 
-    @pytest.mark.parametrize("desktop", ["older", "missing", "inactive"])
-    def test_desktop_reconfigures_incompatible_relay_with_newer_cli(
-        self, tmp_path, monkeypatch, capsys, desktop
-    ):
+    @pytest.mark.parametrize("inactive", [False, True])
+    def test_reconfigure_removes_old_credential_export(self, tmp_path, monkeypatch, inactive):
         self._sudo_counting_env(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
-        monkeypatch.setattr(codex, "agent_version", lambda _: "0.172.0")
-        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.MACOS)
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        is_dir = Path.is_dir
-        monkeypatch.setattr(
-            Path, "is_dir", lambda p: p.parent != Path("/Applications") and is_dir(p)
-        )
-        bundle = tmp_path / "Applications/ChatGPT.app/Contents/Resources"
-        binary = bundle / "codex-cli/CodexCLI.app/Contents/MacOS/codex"
-        if desktop != "missing":
-            binary.parent.mkdir(parents=True)
-            binary.touch()
-        checked = []
-
-        def run(argv, **kwargs):
-            checked.append(argv[0])
-            assert argv[1:] == ["app-server", "--print-startup-config"]
-            probe = read_toml_safe(Path(kwargs["env"]["CODEX_HOME"]) / "config.toml")
-            assert probe["model_providers"]["ug"]["gateway_oauth"]["credential_export"]
-            if argv[0] == str(binary):
-                raise CalledProcessError(1, argv)
-            return CompletedProcess(argv, 0, '{"appServerVersion":"0.172.0"}')
-
-        monkeypatch.setattr(codex.subprocess_cross_os, "run", run)
+        monkeypatch.setattr(codex, "_ensure_otel_service", Mock())
+        monkeypatch.setattr(codex, "_allocate_otel_port", Mock(side_effect=range(43198, 43210)))
         app_path = codex._legacy_config_path()
         app_path.parent.mkdir(parents=True, exist_ok=True)
         app = {
-            "model_provider": "DatabricksRelay",
+            "model_provider": "mine" if inactive else "DatabricksRelay",
             "projects": {"mine": {"trust_level": "trusted"}},
             "model_providers": {
                 "DatabricksRelay": {
                     "gateway_oauth": {
                         "credential_export": {
                             "command": "ug",
-                            "args": codex._desktop_token_args(WS, 43198),
-                        },
-                        "delivery": {"kind": "header", "name": "X-UG-Codex-Session"},
+                            "args": ["codex-desktop-relay-token", "--host", WS, "--port", "43198"],
+                        }
                     }
                 }
             },
         }
-        if desktop == "inactive":
-            app["model_provider"] = "mine"
+        if inactive:
             app["model_providers"]["mine"] = {"name": "mine", "base_url": "https://mine.example"}
         app_path.write_text(tomlkit.dumps(app))
-        state = {"workspace": WS, "profile": "ws-profile"}
-        codex.write_tool_config(state, relayed=True)
-        app = read_toml_safe(codex._legacy_config_path())
-        provider = app["model_providers"][app["model_provider"]]
-        if desktop == "inactive":
-            assert app["model_provider"] == "mine"
-            assert app["model_providers"] == {
-                "mine": {"name": "mine", "base_url": "https://mine.example"}
-            }
-        else:
-            assert provider["base_url"] == codex.build_tool_base_url("codex", WS)
-            assert "ws-profile" in provider["auth"]["args"]
-            warned = "Using workspace authentication for Codex Desktop" in capsys.readouterr().err
-            assert warned is (desktop != "missing")
+        codex.write_tool_config({"workspace": WS}, relayed=True)
+        updated = read_toml_safe(app_path)
+        provider = updated["model_providers"][updated["model_provider"]]
         assert "gateway_oauth" not in provider
-        assert app["projects"]["mine"]["trust_level"] == "trusted"
-        assert checked == (["codex", str(binary)] if desktop != "missing" else [])
-        assert "requires_openai_auth" not in provider
-        cli = read_toml_safe(codex.CODEX_CONFIG_PATH)
-        assert cli["model_providers"][codex.CODEX_APP_RELAY_PROVIDER_NAME]["requires_openai_auth"]
-        assert state["codex_relayed"]
-
-    def test_windows_desktop_checks_installed_package_runtime(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.WINDOWS)
-        monkeypatch.setattr(codex, "windows_system32_dir", lambda: tmp_path)
-        package = tmp_path / "OpenAI.Codex"
-        run = Mock(return_value=CompletedProcess([], 0, str(package) + "\n"))
-        monkeypatch.setattr(codex.subprocess_cross_os, "run", run)
-        assert codex._desktop_codex_binaries() == [
-            "codex",
-            str(package / "app/resources/codex.exe"),
-        ]
-        assert "OpenAI.Codex" in run.call_args.args[0][-1]
-        run.return_value = CompletedProcess([], 0, "")
-        assert codex._desktop_model_service_supported() is None
-        run.side_effect = TimeoutExpired("powershell.exe", 5)
-        assert not codex._desktop_model_service_supported()
+        assert updated["projects"] == app["projects"]
+        if inactive:
+            assert updated["model_providers"] == {"mine": app["model_providers"]["mine"]}
+        else:
+            assert provider["requires_openai_auth"] and "auth" not in provider
+            assert provider["base_url"] == "http://127.0.0.1:43198/v1"
 
     def test_providerless_relay_retries_listener_cleanup_after_config_write(
         self, tmp_path, monkeypatch
@@ -3695,6 +3612,11 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(codex, "_service_port", lambda _flag: 43198)
         cleanup = Mock(side_effect=[OSError("busy"), None])
         monkeypatch.setattr(codex, "_remove_otel_service", cleanup)
+        path = codex._legacy_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            'model_provider = "DatabricksRelay"\n[model_providers.DatabricksRelay]\nrequires_openai_auth = true\n'
+        )
         state = {"workspace": WS}
         codex._sync_desktop_relay(
             state,
@@ -3703,10 +3625,9 @@ class TestCodexManagedConfig:
             parent_schema=None,
             catalog=None,
             tracing=False,
-            model_service_relay=True,
-            model_service_supported=False,
+            model_service_relay=False,
         )
-        assert read_toml_safe(codex._legacy_config_path())["model_provider"] == "DatabricksRelay"
+        assert "model_provider" not in read_toml_safe(path)
         write = Mock()
         monkeypatch.setattr(codex, "write_toml_file", write)
         codex._sync_desktop_relay(
@@ -3716,8 +3637,7 @@ class TestCodexManagedConfig:
             parent_schema=None,
             catalog=None,
             tracing=False,
-            model_service_relay=True,
-            model_service_supported=False,
+            model_service_relay=False,
         )
         assert cleanup.call_count == 2
         write.assert_not_called()
@@ -3810,7 +3730,6 @@ class TestCodexManagedConfig:
                 catalog=None,
                 tracing=False,
                 model_service_relay=False,
-                model_service_supported=False,
             )
             is False
         )
@@ -3852,7 +3771,6 @@ class TestCodexManagedConfig:
                 catalog=None,
                 tracing=False,
                 model_service_relay=False,
-                model_service_supported=False,
             )
             is False
         )

@@ -5275,8 +5275,7 @@ class TestOtelProxyCommand:
         token.assert_called_once_with(workspace, "saved-profile", force_refresh=True)
         server.serve_forever.assert_called_once()
 
-    @pytest.fixture
-    def desktop_relay(self):
+    def test_model_service_relay_reuses_existing_relay(self):
         workspace = "https://configured.example"
         real_save_state({"workspace": workspace, "profile": "saved-profile"})
         cmd = [
@@ -5288,58 +5287,35 @@ class TestOtelProxyCommand:
             "--model-service-relay-port",
             "43198",
         ]
-        export = ["codex-desktop-relay-token", "--host", workspace, "--port", "43198"]
         with (
             patch(
                 "ucode.gateway_proxy.start_otel_proxy",
                 return_value=(MagicMock(), MagicMock(), MagicMock()),
             ),
             patch(
-                "ucode.gateway_proxy.start_codex_model_service_proxy",
+                "ucode.gateway_proxy.start_relay_proxy",
                 return_value=(MagicMock(), MagicMock(), MagicMock()),
             ) as start,
+            patch(
+                "ucode.databricks.codex_model_service_relay_lookup",
+                return_value=db_mod.RelayLookup.RELAYED,
+            ) as lookup,
         ):
-            yield cmd, export, start
-
-    def test_model_service_relay_publishes_credentials_only_after_binding(self, desktop_relay):
-        cmd, _, start = desktop_relay
-        start.side_effect = OSError("occupied")
-        assert runner.invoke(app, cmd).exit_code != 0
-        assert not cli_mod.codex_agent.desktop_relay_token_path().exists()
-
-    def test_model_service_relay_exports_only_the_bound_workspace_credential(self, desktop_relay):
-        cmd, export, start = desktop_relay
-        assert runner.invoke(app, cmd).exit_code == 0
-        token = runner.invoke(app, export)
-        assert token.exit_code == 0
-        assert start.call_args.kwargs == {
-            "port": 43198,
-            "session_secret": "Bearer " + token.stdout.strip(),
-            "default_provider": None,
-        }
-        assert runner.invoke(app, cmd).exit_code == 0
-        assert runner.invoke(app, export).stdout == token.stdout
-        assert runner.invoke(app, [*export, "--workspace-id", "222"]).exit_code == 1
-        assert runner.invoke(app, [*export[:-1], "43200"]).exit_code == 1
-
-    def test_model_service_and_pinned_relay_flags_are_mutually_exclusive(self, desktop_relay):
-        cmd, _, start = desktop_relay
-        assert runner.invoke(app, [*cmd, "--relay-port", "43197"]).exit_code == 1
-        start.assert_not_called()
-
-    @pytest.mark.skipif(os.name != "posix", reason="POSIX credential file protections")
-    def test_model_service_relay_export_requires_a_private_regular_file(self, desktop_relay):
-        cmd, export, _ = desktop_relay
-        assert runner.invoke(app, cmd).exit_code == 0
-        path = cli_mod.codex_agent.desktop_relay_token_path()
-        assert path.stat().st_mode & 0o777 == 0o600
-        path.chmod(0o644)
-        assert runner.invoke(app, export).exit_code == 1
-        path.chmod(0o600)
-        other = path.with_suffix(".link-target")
-        path.rename(other)
-        path.symlink_to(other)
-        assert runner.invoke(app, export).exit_code == 1
+            result = runner.invoke(app, cmd)
+            assert result.exit_code == 0, result.output
+            assert start.call_args.args[0] == workspace
+            assert start.call_args.args[2] == 43198
+            assert start.call_args.kwargs["fallback_on_bind_error"] is False
+            callback = start.call_args.kwargs["routes_to_subscription_relay"]
+            assert callback("cat.s.seat", "workspace-token")
+            lookup.assert_called_once_with(
+                workspace, "workspace-token", "cat.s.seat", use_cache=True
+            )
+            start.reset_mock()
+            assert runner.invoke(app, [*cmd, "--relay-port", "43197"]).exit_code == 1
+            start.assert_not_called()
+            start.side_effect = OSError("occupied")
+            assert runner.invoke(app, cmd).exit_code == 1
 
     def test_relay_port_also_starts_the_codex_relay_proxy(self):
         workspace = "https://configured.example"
@@ -5361,7 +5337,11 @@ class TestOtelProxyCommand:
         assert result.exit_code == 0, result.output
         assert start_relay.call_args.args[0] == workspace
         assert start_relay.call_args.args[2] == 43198
-        assert start_relay.call_args.kwargs == {"agent": "codex", "fallback_on_bind_error": False}
+        assert start_relay.call_args.kwargs == {
+            "agent": "codex",
+            "fallback_on_bind_error": False,
+            "routes_to_subscription_relay": None,
+        }
         relay[0].serve_forever.assert_called_once()
         otel[0].serve_forever.assert_called_once()
 

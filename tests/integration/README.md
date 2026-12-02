@@ -3036,3 +3036,6 @@ subsequent configure, for both new files and pre-existing managed settings.
 Logout/re-login does not restore the lock or require sudo during launch. Login/privilege failures,
 external policy and incomplete ownership records preserve existing authentication. Browser consent,
 live privileged migration and gateway fallback remain separate checks.
+
+Desktop model services now use the same existing subscription relay as direct providers;
+no native credential-export support is required. Lifecycle checks are component-level only.
