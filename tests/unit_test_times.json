@@ -2,195 +2,195 @@
  "Linux": {
   "files": {
    "tests/test_agent_antigravity.py": [
-    0.44,
+    0.34,
     72
    ],
    "tests/test_agent_claude.py": [
-    1.9,
+    2.67,
     541
    ],
    "tests/test_agent_codex.py": [
-    1.99,
+    3.27,
     258
    ],
    "tests/test_agent_copilot.py": [
-    13.43,
+    14.26,
     280
    ],
    "tests/test_agent_cursor.py": [
-    0.25,
+    0.05,
     11
    ],
    "tests/test_agent_gemini.py": [
-    0.1,
+    0.09,
     39
    ],
    "tests/test_agent_kilo.py": [
-    0.71,
+    0.18,
     64
    ],
    "tests/test_agent_opencode.py": [
-    0.18,
+    0.17,
     68
    ],
    "tests/test_agent_pi.py": [
-    0.68,
+    0.1,
     56
    ],
    "tests/test_agent_updates.py": [
-    0.09,
-    8
-   ],
-   "tests/test_agent_vscode.py": [
-    3.22,
-    122
-   ],
-   "tests/test_agents_commands.py": [
-    1.52,
-    48
-   ],
-   "tests/test_agents_init.py": [
-    2.03,
-    206
-   ],
-   "tests/test_bench_auth.py": [
     0.01,
     8
    ],
+   "tests/test_agent_vscode.py": [
+    1.81,
+    122
+   ],
+   "tests/test_agents_commands.py": [
+    1.5,
+    48
+   ],
+   "tests/test_agents_init.py": [
+    1.67,
+    206
+   ],
+   "tests/test_bench_auth.py": [
+    0.16,
+    8
+   ],
    "tests/test_browser_cross_os.py": [
-    0.05,
+    0.01,
     8
    ],
    "tests/test_budget.py": [
-    0.23,
+    0.51,
     78
    ],
    "tests/test_catalog_browsing.py": [
-    0.83,
+    0.97,
     20
    ],
    "tests/test_ci_live_contract.py": [
-    6.5,
+    4.69,
     151
    ],
    "tests/test_ci_time_budgets.py": [
-    18.54,
+    38.18,
     49
    ],
    "tests/test_claude_answer_delivery.py": [
-    0.7,
+    0.34,
     33
    ],
    "tests/test_claude_auto_cleanup.py": [
-    0.07,
+    0.05,
     32
    ],
    "tests/test_claude_credential_blanks.py": [
-    0.2,
+    0.05,
     13
    ],
    "tests/test_claude_desktop.py": [
-    3.05,
+    1.88,
     273
    ],
    "tests/test_claude_header_mod.py": [
-    0.48,
+    0.34,
     45
    ],
    "tests/test_claude_launch_settings.py": [
-    0.22,
+    0.11,
     16
    ],
    "tests/test_claude_managed_headers.py": [
-    0.04,
+    0.02,
     18
    ],
    "tests/test_claude_mod.py": [
-    0.8,
+    0.26,
     40
    ],
    "tests/test_claude_parent_settings_behavior.py": [
-    0.11,
+    0.19,
     7
    ],
    "tests/test_claude_pty_replay.py": [
-    19.36,
+    19.26,
     23
    ],
    "tests/test_claude_routing.py": [
-    0.12,
+    0.16,
     27
    ],
    "tests/test_claude_search_discovery.py": [
-    0.26,
+    0.11,
     10
    ],
    "tests/test_claude_search_provider.py": [
-    6.76,
+    5.52,
     43
    ],
    "tests/test_claude_smart_routing_v2.py": [
-    4.13,
+    4.08,
     173
    ],
    "tests/test_claude_windows_smart_routing.py": [
-    0.02,
+    0.07,
     1
    ],
    "tests/test_cli.py": [
-    55.05,
+    51.34,
     1005
    ],
    "tests/test_code_plugin.py": [
-    0.09,
+    0.05,
     12
    ],
    "tests/test_codex_catalog.py": [
-    0.21,
+    0.38,
     70
    ],
    "tests/test_codex_config.py": [
-    0.11,
+    0.06,
     45
    ],
    "tests/test_codex_desktop_evidence.py": [
-    0.65,
+    0.56,
     100
    ],
    "tests/test_codex_interaction_evidence.py": [
-    0.03,
+    0.02,
     16
    ],
    "tests/test_codex_metadata.py": [
-    3.07,
+    3.16,
     99
    ],
    "tests/test_codex_owner_contract.py": [
-    0.03,
+    0.02,
     8
    ],
    "tests/test_codex_routing.py": [
-    0.08,
+    0.06,
     27
    ],
    "tests/test_codex_smart_routing_v2.py": [
-    0.87,
+    0.69,
     125
    ],
    "tests/test_codex_statusline.py": [
-    0.22,
+    0.19,
     33
    ],
    "tests/test_comment_command_authorization.py": [
-    0.21,
+    0.15,
     66
    ],
    "tests/test_config_io.py": [
-    0.12,
+    0.14,
     52
    ],
    "tests/test_configure_managed_writes.py": [
-    0.86,
+    0.63,
     29
    ],
    "tests/test_constants.py": [
@@ -198,43 +198,43 @@
     1
    ],
    "tests/test_copilot_app.py": [
-    1.2,
+    0.95,
     38
    ],
    "tests/test_copilot_app_plugin.py": [
-    14.77,
+    2.66,
     84
    ],
    "tests/test_copilot_app_restart.py": [
-    1.18,
+    1.14,
     26
    ],
    "tests/test_copilot_app_setup.py": [
-    1.83,
+    1.74,
     76
    ],
    "tests/test_copilot_relay.py": [
-    98.82,
+    97.48,
     102
    ],
    "tests/test_cowork_hooks.py": [
-    0.2,
+    0.26,
     23
    ],
    "tests/test_cowork_plugin.py": [
-    0.72,
+    0.12,
     42
    ],
    "tests/test_cowork_session_evidence.py": [
-    0.15,
+    0.09,
     70
    ],
    "tests/test_cowork_skills.py": [
-    0.63,
+    0.6,
     9
    ],
    "tests/test_cuj_evidence.py": [
-    0.11,
+    0.25,
     105
    ],
    "tests/test_cuj_session.py": [
@@ -246,55 +246,55 @@
     6
    ],
    "tests/test_custom_oauth.py": [
-    0.39,
+    0.95,
     27
    ],
    "tests/test_databricks.py": [
-    10.06,
+    8.19,
     670
    ],
    "tests/test_desktop_auth.py": [
-    0.16,
+    0.12,
     65
    ],
    "tests/test_desktop_auth_cli.py": [
-    0.42,
+    0.8,
     14
    ],
    "tests/test_desktop_bundle.py": [
-    1.39,
+    0.78,
     12
    ],
    "tests/test_desktop_configure_cli.py": [
-    0.36,
+    0.48,
     45
    ],
    "tests/test_desktop_marketplace.py": [
-    0.85,
+    0.67,
     39
    ],
    "tests/test_desktop_mdm.py": [
-    4.9,
+    4.7,
     67
    ],
    "tests/test_desktop_mdm_windows.py": [
-    0.27,
+    0.25,
     26
    ],
    "tests/test_desktop_scope.py": [
-    3.14,
+    2.96,
     28
    ],
    "tests/test_desktop_setup.py": [
-    1.43,
+    1.45,
     263
    ],
    "tests/test_doctor.py": [
-    0.04,
+    0.3,
     33
    ],
    "tests/test_e2e_cuj_helpers.py": [
-    90.57,
+    90.74,
     230
    ],
    "tests/test_e2e_uc.py": [
@@ -302,11 +302,11 @@
     6
    ],
    "tests/test_e2e_user_agent.py": [
-    10.7,
+    9.89,
     21
    ],
    "tests/test_entry_points.py": [
-    0.74,
+    0.96,
     4
    ],
    "tests/test_failure_log.py": [
@@ -314,23 +314,23 @@
     1
    ],
    "tests/test_file_io_cross_os.py": [
-    0.01,
+    0.03,
     5
    ],
    "tests/test_file_lock_cross_os.py": [
-    0.04,
+    0.03,
     9
    ],
    "tests/test_gateway_proxy.py": [
-    0.34,
+    0.33,
     70
    ],
    "tests/test_gateway_proxy_integration.py": [
-    41.16,
+    42.08,
     48
    ],
    "tests/test_integration_contract.py": [
-    79.07,
+    80.95,
     451
    ],
    "tests/test_integration_evidence.py": [
@@ -342,19 +342,19 @@
     8
    ],
    "tests/test_integration_model_discovery.py": [
-    0.14,
+    0.11,
     74
    ],
    "tests/test_integration_provider_catalog.py": [
-    0.07,
+    0.04,
     32
    ],
    "tests/test_integration_runner.py": [
-    1.74,
+    0.16,
     46
    ],
    "tests/test_integration_terminal_screen.py": [
-    24.79,
+    20.13,
     30
    ],
    "tests/test_integration_vscode_picker.py": [
@@ -370,7 +370,7 @@
     11
    ],
    "tests/test_jsonc.py": [
-    0.03,
+    0.05,
     25
    ],
    "tests/test_launcher.py": [
@@ -378,11 +378,11 @@
     6
    ],
    "tests/test_linux_provision.py": [
-    0.45,
+    0.35,
     10
    ],
    "tests/test_macos_ax_harness.py": [
-    0.04,
+    0.02,
     16
    ],
    "tests/test_macos_cowork_harness.py": [
@@ -390,43 +390,43 @@
     126
    ],
    "tests/test_macos_provision.py": [
-    0.51,
+    0.39,
     6
    ],
    "tests/test_managed_budget.py": [
-    0.04,
+    0.05,
     29
    ],
    "tests/test_managed_config.py": [
-    0.76,
+    0.7,
     239
    ],
    "tests/test_managed_export.py": [
-    0.29,
+    0.35,
     28
    ],
    "tests/test_managed_files.py": [
-    1.41,
+    1.28,
     200
    ],
    "tests/test_managed_model_lifecycle.py": [
-    0.09,
+    0.05,
     8
    ],
    "tests/test_managed_resolve.py": [
-    0.18,
+    0.12,
     96
    ],
    "tests/test_managed_setup.py": [
-    0.12,
+    0.2,
     104
    ],
    "tests/test_mcp.py": [
-    3.53,
+    3.36,
     306
    ],
    "tests/test_mcp_connection_login.py": [
-    0.13,
+    0.12,
     56
    ],
    "tests/test_mcp_oauth.py": [
@@ -434,35 +434,35 @@
     3
    ],
    "tests/test_mcp_proxy.py": [
-    0.27,
+    0.36,
     130
    ],
    "tests/test_mcp_proxy_cli.py": [
-    0.53,
+    0.55,
     7
    ],
    "tests/test_mcp_proxy_shared.py": [
-    24.19,
+    22.23,
     31
    ],
    "tests/test_mcp_web_search.py": [
-    0.03,
+    0.04,
     20
    ],
    "tests/test_mcp_web_search_concurrency.py": [
-    0.05,
+    0.03,
     13
    ],
    "tests/test_metrics.py": [
-    0.29,
+    0.31,
     47
    ],
    "tests/test_metrics_commands.py": [
-    0.03,
+    0.01,
     3
    ],
    "tests/test_metrics_delivery.py": [
-    1.72,
+    1.56,
     10
    ],
    "tests/test_metrics_isolation.py": [
@@ -474,35 +474,35 @@
     4
    ],
    "tests/test_opencode_family.py": [
-    0.04,
+    0.02,
     14
    ],
    "tests/test_opencode_family_models.py": [
-    0.04,
+    0.07,
     42
    ],
    "tests/test_opencode_family_write.py": [
-    0.12,
+    0.07,
     40
    ],
    "tests/test_ownership.py": [
-    0.07,
+    0.11,
     24
    ],
    "tests/test_polly_review.py": [
-    0.05,
+    0.06,
     25
    ],
    "tests/test_published_agent_config.py": [
-    4.02,
+    2.0,
     98
    ],
    "tests/test_repro_claude_relayed.py": [
-    0.05,
+    0.06,
     10
    ],
    "tests/test_repro_custom_oauth_storm.py": [
-    6.6,
+    5.13,
     2
    ],
    "tests/test_request_tags.py": [
@@ -510,7 +510,7 @@
     9
    ],
    "tests/test_route_validation.py": [
-    15.41,
+    15.29,
     46
    ],
    "tests/test_routing_rationale.py": [
@@ -518,11 +518,11 @@
     2
    ],
    "tests/test_security_scan.py": [
-    0.29,
+    0.3,
     33
    ],
    "tests/test_security_scan_request.py": [
-    0.18,
+    0.13,
     45
    ],
    "tests/test_seed_cuj5_spend.py": [
@@ -530,67 +530,67 @@
     6
    ],
    "tests/test_skills.py": [
-    0.12,
+    0.06,
     18
    ],
    "tests/test_skills_api.py": [
-    0.13,
+    0.1,
     47
    ],
    "tests/test_skills_download.py": [
-    1.27,
+    0.68,
     98
    ],
    "tests/test_skills_list.py": [
-    0.02,
+    0.01,
     13
    ],
    "tests/test_skills_state.py": [
-    0.05,
+    0.08,
     35
    ],
    "tests/test_skills_usage.py": [
-    0.89,
+    0.95,
     9
    ],
    "tests/test_smart_router.py": [
-    2.07,
+    4.92,
     27
    ],
    "tests/test_smart_router_feedback.py": [
-    2.4,
+    2.37,
     112
    ],
    "tests/test_smart_router_logs_cli.py": [
-    1.37,
+    2.04,
     38
    ],
    "tests/test_smart_router_session_log.py": [
-    0.04,
+    0.03,
     30
    ],
    "tests/test_smart_routing_attribution_headers.py": [
-    0.06,
+    0.03,
     21
    ],
    "tests/test_smart_routing_config.py": [
-    1.2,
+    0.64,
     468
    ],
    "tests/test_smart_routing_pricing.py": [
-    0.11,
+    0.24,
     55
    ],
    "tests/test_smart_routing_savings.py": [
-    1.66,
+    1.86,
     143
    ],
    "tests/test_startup_imports.py": [
-    0.93,
+    0.55,
     34
    ],
    "tests/test_state.py": [
-    0.15,
+    0.19,
     58
    ],
    "tests/test_string_utils.py": [
@@ -598,15 +598,15 @@
     36
    ],
    "tests/test_subprocess_cross_os.py": [
-    0.13,
+    0.11,
     35
    ],
    "tests/test_system_cross_os.py": [
-    0.04,
+    0.05,
     17
    ],
    "tests/test_telemetry.py": [
-    0.34,
+    0.07,
     59
    ],
    "tests/test_time_utils.py": [
@@ -614,11 +614,11 @@
     5
    ],
    "tests/test_tls.py": [
-    0.1,
+    0.07,
     31
    ],
    "tests/test_tls_https.py": [
-    18.48,
+    18.57,
     5
    ],
    "tests/test_traffic_ledger.py": [
@@ -626,11 +626,11 @@
     35
    ],
    "tests/test_tui_request_recorder.py": [
-    33.63,
+    31.88,
     62
    ],
    "tests/test_ug_headers.py": [
-    0.28,
+    0.61,
     18
    ],
    "tests/test_ug_review_bot.py": [
@@ -638,11 +638,11 @@
     43
    ],
    "tests/test_ui.py": [
-    0.54,
+    0.35,
     83
    ],
    "tests/test_usage.py": [
-    0.15,
+    0.06,
     55
    ],
    "tests/test_user_journey_gate.py": [
@@ -654,204 +654,198 @@
     1
    ],
    "tests/test_windows_uia.py": [
-    25.96,
+    38.14,
     15
    ],
    "tests/test_workspace.py": [
-    0.07,
+    0.04,
     39
    ],
    "tests/test_workspace_selection.py": [
-    6.71,
+    6.32,
     72
    ]
   },
   "slow": {
-   "tests/test_agent_vscode.py::TestNodeWrapper::test_runs_the_command_with_vscodes_arguments_and_its_exit_code": 2.15,
-   "tests/test_ci_time_budgets.py::test_powershell_clock_preserves_native_exit_and_error_semantics[exit-merge_group]": 3.24,
-   "tests/test_ci_time_budgets.py::test_powershell_clock_preserves_native_exit_and_error_semantics[exit-pull_request]": 5.6,
-   "tests/test_ci_time_budgets.py::test_powershell_clock_preserves_native_exit_and_error_semantics[native-merge_group]": 2.01,
+   "tests/test_ci_time_budgets.py::test_powershell_clock_preserves_native_exit_and_error_semantics[exit-issue_comment]": 2.82,
+   "tests/test_ci_time_budgets.py::test_powershell_clock_preserves_native_exit_and_error_semantics[exit-merge_group]": 3.21,
+   "tests/test_ci_time_budgets.py::test_powershell_clock_preserves_native_exit_and_error_semantics[exit-pull_request]": 7.55,
+   "tests/test_ci_time_budgets.py::test_powershell_clock_preserves_native_exit_and_error_semantics[native-issue_comment]": 2.22,
+   "tests/test_ci_time_budgets.py::test_powershell_clock_preserves_native_exit_and_error_semantics[native-pull_request]": 18.06,
    "tests/test_claude_pty_replay.py::TestLongBlockedPrompt::test_model_switch_waits_for_a_stalled_claude_to_read_the_clear": 2.83,
    "tests/test_claude_smart_routing_v2.py::TestPtyFlow::test_direct_switch_restore_and_replay": 2.25,
-   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-host.mjs]": 2.79,
-   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[extension.mjs]": 2.83,
-   "tests/test_copilot_app_plugin.py::TestSyncLock::test_the_extension_sees_ugs_lock": 3.13,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[completed]": 3.23,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[completed_empty_history]": 3.25,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[completed_latest]": 3.25,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[detail]": 3.21,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[detail_running]": 2.88,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[completed]": 3.26,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[completed_empty_history]": 3.28,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[completed_latest]": 3.23,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[detail]": 3.26,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[detail_running]": 2.86,
    "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[detail_transcript]": 2.87,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[empty]": 3.3,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[empty_latest]": 2.88,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[mixed]": 2.88,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[mixed_empty_history]": 2.88,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[mixed_latest]": 2.87,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[nonempty_history]": 3.24,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[partial]": 2.87,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[partial_empty_history]": 2.91,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[partial_latest]": 2.9,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[resumed]": 4.03,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[routed_detail]": 3.23,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[routed_detail_running]": 2.86,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[running]": 2.88,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[running_latest]": 2.89,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[scheduled]": 2.87,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[scheduled_latest]": 2.91,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[transcript]": 2.86,
-   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[transcript_latest]": 2.88,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[empty]": 3.26,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[empty_latest]": 2.86,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[mixed]": 2.9,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[mixed_empty_history]": 2.86,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[mixed_latest]": 2.91,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[nonempty_history]": 3.22,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[partial]": 2.94,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[partial_empty_history]": 2.89,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[partial_latest]": 2.93,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[resumed]": 4.05,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[routed_detail]": 3.31,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[routed_detail_running]": 2.88,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[running]": 2.87,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[running_latest]": 2.9,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[scheduled]": 2.88,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[scheduled_latest]": 2.87,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[transcript]": 2.92,
+   "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[transcript_latest]": 2.9,
    "tests/test_e2e_cuj_helpers.py::test_codex_boot_waits_for_session_after_startup_draft[0.154.0-False]": 3.4,
-   "tests/test_e2e_cuj_helpers.py::test_codex_boot_waits_for_session_after_startup_draft[0.165.0-False]": 3.44,
-   "tests/test_e2e_cuj_helpers.py::test_codex_boot_waits_for_session_after_startup_draft[0.165.0-True]": 5.16,
-   "tests/test_e2e_cuj_helpers.py::test_wait_until_acknowledges_ready_billing_notices_and_observes_dismissal": 3.97,
-   "tests/test_e2e_user_agent.py::test_capture_request_deadline_starts_after_child_readiness": 2.77,
-   "tests/test_e2e_user_agent.py::test_capture_timeout_preserves_redacted_child_output": 3.0,
-   "tests/test_integration_contract.py::test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage": 7.94,
-   "tests/test_integration_contract.py::test_cuj_shards_deselect_through_a_real_pytest_run": 8.97,
-   "tests/test_integration_contract.py::test_latest_harness_runs_the_newest_signed_chatgpt_app": 2.23,
-   "tests/test_integration_contract.py::test_live_ci_lanes_together_cover_every_blocking_live_case[claude]": 8.28,
-   "tests/test_integration_contract.py::test_live_ci_lanes_together_cover_every_blocking_live_case[codex]": 8.15,
-   "tests/test_integration_contract.py::test_managed_integration_ci_is_blocking": 4.72,
-   "tests/test_integration_contract.py::test_model_ledger_case_directories_do_not_collide": 2.63,
-   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[managed-claude-False-test_ug_configure_managed_claude]": 2.02,
-   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[smoke-codex-False-test_ug_codex_headless_prompt_argument]": 2.47,
-   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_bounds_input_echo_by_the_remaining_budget[60-False]": 2.66,
-   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_bounds_permanent_startup": 2.93,
-   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_requires_fresh_echo_despite_visible_history[0-121]": 2.96,
-   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_requires_fresh_echo_despite_visible_history[1-121]": 3.58,
-   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_stops_submitting_once_the_budget_expires[echo-settles-at-deadline]": 3.44,
-   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_stops_submitting_once_the_budget_expires[snapshot-just-before-deadline]": 2.73,
+   "tests/test_e2e_cuj_helpers.py::test_codex_boot_waits_for_session_after_startup_draft[0.165.0-False]": 3.45,
+   "tests/test_e2e_cuj_helpers.py::test_codex_boot_waits_for_session_after_startup_draft[0.165.0-True]": 5.12,
+   "tests/test_e2e_cuj_helpers.py::test_wait_until_acknowledges_ready_billing_notices_and_observes_dismissal": 3.9,
+   "tests/test_e2e_user_agent.py::test_capture_request_deadline_starts_after_child_readiness": 2.74,
+   "tests/test_e2e_user_agent.py::test_capture_timeout_preserves_redacted_child_output": 2.5,
+   "tests/test_integration_contract.py::test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage": 8.13,
+   "tests/test_integration_contract.py::test_cuj_shards_deselect_through_a_real_pytest_run": 8.55,
+   "tests/test_integration_contract.py::test_latest_harness_runs_the_newest_signed_chatgpt_app": 2.26,
+   "tests/test_integration_contract.py::test_live_ci_lanes_together_cover_every_blocking_live_case[claude]": 6.56,
+   "tests/test_integration_contract.py::test_live_ci_lanes_together_cover_every_blocking_live_case[codex]": 8.02,
+   "tests/test_integration_contract.py::test_managed_integration_ci_is_blocking": 6.67,
+   "tests/test_integration_contract.py::test_model_ledger_case_directories_do_not_collide": 4.37,
+   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[managed-codex-False-test_ug_configure_managed_codex]": 2.52,
+   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[smoke-claude-False-test_ug_claude_headless_prompt_argument]": 2.06,
+   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_bounds_input_echo_by_the_remaining_budget[10-True]": 2.72,
+   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_bounds_permanent_startup": 2.35,
+   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_stops_submitting_once_the_budget_expires[snapshot-just-before-deadline]": 2.92,
    "tests/test_macos_cowork_harness.py::test_connector_readiness_reports_proxy_connection_failure": 2.04,
-   "tests/test_macos_cowork_harness.py::test_terminal_timeout_stops_process_and_preserves_final_evidence": 2.05,
-   "tests/test_mcp_proxy_shared.py::test_backend_crash_fails_session_and_next_agent_restarts": 3.09,
-   "tests/test_mcp_proxy_shared.py::test_default_schema_server_count_initializes_within_startup_budget": 4.03,
-   "tests/test_mcp_proxy_shared.py::test_diagnostics_are_opt_in_and_isolate_shared_backends": 2.47,
-   "tests/test_mcp_proxy_shared.py::test_workspace_selectors_are_isolated_on_the_same_host": 2.13,
-   "tests/test_repro_custom_oauth_storm.py::test_concurrent_helpers_share_one_login": 3.4,
-   "tests/test_repro_custom_oauth_storm.py::test_killed_helper_releases_lock_for_next_login": 3.2,
-   "tests/test_tls_https.py::test_os_store_verifies_every_client_by_default": 2.27,
-   "tests/test_tls_https.py::test_python_chain_with_both_bundle_variables_verifies_every_client": 2.69,
-   "tests/test_tls_https.py::test_python_chain_with_ssl_cert_file_leaves_requests_clients_failing": 4.97,
-   "tests/test_tls_https.py::test_untrusted_ca_fails_every_client_with_an_actionable_reason[os]": 4.19,
-   "tests/test_tls_https.py::test_untrusted_ca_fails_every_client_with_an_actionable_reason[python]": 4.36,
-   "tests/test_windows_uia.py::test_native_wait_matches_legacy_normalized_name_or_value[-Alpha\\tBeta\\nGamma\\rDelta]": 3.79,
-   "tests/test_windows_uia.py::test_optional_composer_probe_failure_does_not_block_typing": 5.25,
-   "tests/test_windows_uia.py::test_picker_enter_waits_until_the_picker_holds_keyboard_focus": 8.69,
-   "tests/test_windows_uia.py::test_powershell_uia_commands_use_one_live_helper_against_stub_controls": 7.37
+   "tests/test_macos_cowork_harness.py::test_terminal_timeout_stops_process_and_preserves_final_evidence": 2.14,
+   "tests/test_mcp_proxy_shared.py::test_backend_crash_fails_session_and_next_agent_restarts": 2.22,
+   "tests/test_mcp_proxy_shared.py::test_default_schema_server_count_initializes_within_startup_budget": 3.74,
+   "tests/test_mcp_proxy_shared.py::test_diagnostics_are_opt_in_and_isolate_shared_backends": 2.32,
+   "tests/test_repro_custom_oauth_storm.py::test_concurrent_helpers_share_one_login": 2.4,
+   "tests/test_repro_custom_oauth_storm.py::test_killed_helper_releases_lock_for_next_login": 2.73,
+   "tests/test_tls_https.py::test_python_chain_with_both_bundle_variables_verifies_every_client": 2.03,
+   "tests/test_tls_https.py::test_python_chain_with_ssl_cert_file_leaves_requests_clients_failing": 4.67,
+   "tests/test_tls_https.py::test_untrusted_ca_fails_every_client_with_an_actionable_reason[os]": 5.19,
+   "tests/test_tls_https.py::test_untrusted_ca_fails_every_client_with_an_actionable_reason[python]": 4.98,
+   "tests/test_windows_uia.py::test_native_wait_matches_legacy_normalized_name_or_value[-Alpha\\tBeta\\nGamma\\rDelta]": 5.67,
+   "tests/test_windows_uia.py::test_native_wait_matches_legacy_normalized_name_or_value[Alpha\\tBeta\\nGamma\\rDelta-]": 9.76,
+   "tests/test_windows_uia.py::test_optional_composer_probe_failure_does_not_block_typing": 11.15,
+   "tests/test_windows_uia.py::test_picker_enter_waits_until_the_picker_holds_keyboard_focus": 4.66,
+   "tests/test_windows_uia.py::test_powershell_uia_commands_use_one_live_helper_against_stub_controls": 6.9
   }
  },
  "Windows": {
   "files": {
    "tests/test_agent_antigravity.py": [
-    1.45,
+    23.42,
     72
    ],
    "tests/test_agent_claude.py": [
-    13.3,
+    14.33,
     541
    ],
    "tests/test_agent_codex.py": [
-    15.3,
+    140.34,
     258
    ],
    "tests/test_agent_copilot.py": [
-    47.42,
+    37.16,
     280
    ],
    "tests/test_agent_cursor.py": [
-    0.3,
+    0.4,
     11
    ],
    "tests/test_agent_gemini.py": [
-    1.03,
+    0.58,
     39
    ],
    "tests/test_agent_kilo.py": [
-    0.85,
+    0.75,
     64
    ],
    "tests/test_agent_opencode.py": [
-    1.42,
+    0.98,
     68
    ],
    "tests/test_agent_pi.py": [
-    0.6,
+    0.58,
     56
    ],
    "tests/test_agent_updates.py": [
-    0.11,
+    0.13,
     8
    ],
    "tests/test_agent_vscode.py": [
-    23.82,
+    21.57,
     122
    ],
    "tests/test_agents_commands.py": [
-    8.49,
+    6.86,
     48
    ],
    "tests/test_agents_init.py": [
-    6.18,
+    6.08,
     206
    ],
    "tests/test_bench_auth.py": [
-    0.5,
+    0.23,
     8
    ],
    "tests/test_browser_cross_os.py": [
-    0.47,
+    0.07,
     8
    ],
    "tests/test_budget.py": [
-    1.1,
+    1.05,
     78
    ],
    "tests/test_catalog_browsing.py": [
-    1.15,
+    2.04,
     20
    ],
    "tests/test_ci_live_contract.py": [
-    0.22,
+    0.85,
     151
    ],
    "tests/test_ci_time_budgets.py": [
-    12.96,
+    9.27,
     49
    ],
    "tests/test_claude_answer_delivery.py": [
-    0.62,
+    0.66,
     33
    ],
    "tests/test_claude_auto_cleanup.py": [
-    0.35,
+    0.22,
     32
    ],
    "tests/test_claude_credential_blanks.py": [
-    2.92,
+    1.06,
     13
    ],
    "tests/test_claude_desktop.py": [
-    8.69,
+    7.65,
     273
    ],
    "tests/test_claude_header_mod.py": [
-    1.36,
+    2.33,
     45
    ],
    "tests/test_claude_launch_settings.py": [
-    0.66,
+    0.72,
     16
    ],
    "tests/test_claude_managed_headers.py": [
-    0.15,
+    0.61,
     18
    ],
    "tests/test_claude_mod.py": [
-    2.35,
+    1.77,
     40
    ],
    "tests/test_claude_parent_settings_behavior.py": [
-    0.92,
+    0.64,
     7
    ],
    "tests/test_claude_pty_replay.py": [
@@ -859,43 +853,43 @@
     23
    ],
    "tests/test_claude_routing.py": [
-    0.41,
+    0.74,
     27
    ],
    "tests/test_claude_search_discovery.py": [
-    1.53,
+    1.07,
     10
    ],
    "tests/test_claude_search_provider.py": [
-    10.19,
+    8.91,
     43
    ],
    "tests/test_claude_smart_routing_v2.py": [
-    5.12,
+    6.24,
     173
    ],
    "tests/test_claude_windows_smart_routing.py": [
-    0.15,
+    0.43,
     1
    ],
    "tests/test_cli.py": [
-    245.44,
+    295.89,
     1005
    ],
    "tests/test_code_plugin.py": [
-    0.83,
+    0.3,
     12
    ],
    "tests/test_codex_catalog.py": [
-    0.54,
+    0.63,
     70
    ],
    "tests/test_codex_config.py": [
-    0.48,
+    0.32,
     45
    ],
    "tests/test_codex_desktop_evidence.py": [
-    2.44,
+    1.57,
     100
    ],
    "tests/test_codex_interaction_evidence.py": [
@@ -903,35 +897,35 @@
     16
    ],
    "tests/test_codex_metadata.py": [
-    4.32,
+    4.93,
     99
    ],
    "tests/test_codex_owner_contract.py": [
-    0.05,
+    0.14,
     8
    ],
    "tests/test_codex_routing.py": [
-    1.92,
+    1.71,
     27
    ],
    "tests/test_codex_smart_routing_v2.py": [
-    9.24,
+    4.04,
     125
    ],
    "tests/test_codex_statusline.py": [
-    0.86,
+    0.41,
     33
    ],
    "tests/test_comment_command_authorization.py": [
-    0.55,
+    0.5,
     66
    ],
    "tests/test_config_io.py": [
-    0.33,
+    0.51,
     52
    ],
    "tests/test_configure_managed_writes.py": [
-    4.7,
+    2.79,
     29
    ],
    "tests/test_constants.py": [
@@ -939,103 +933,103 @@
     1
    ],
    "tests/test_copilot_app.py": [
-    1.65,
+    1.72,
     38
    ],
    "tests/test_copilot_app_plugin.py": [
-    80.54,
+    76.78,
     84
    ],
    "tests/test_copilot_app_restart.py": [
-    2.01,
+    1.71,
     26
    ],
    "tests/test_copilot_app_setup.py": [
-    23.43,
+    24.0,
     76
    ],
    "tests/test_copilot_relay.py": [
-    131.38,
+    125.29,
     102
    ],
    "tests/test_cowork_hooks.py": [
-    0.33,
+    0.54,
     23
    ],
    "tests/test_cowork_plugin.py": [
-    0.91,
+    2.23,
     42
    ],
    "tests/test_cowork_session_evidence.py": [
-    0.37,
+    1.1,
     70
    ],
    "tests/test_cowork_skills.py": [
-    2.91,
+    2.13,
     9
    ],
    "tests/test_cuj_evidence.py": [
-    3.71,
+    1.08,
     105
    ],
    "tests/test_cuj_session.py": [
-    0.35,
+    0.81,
     9
    ],
    "tests/test_cuj_workspace.py": [
-    0.05,
+    0.03,
     6
    ],
    "tests/test_custom_oauth.py": [
-    6.15,
+    3.44,
     27
    ],
    "tests/test_databricks.py": [
-    28.31,
+    24.98,
     670
    ],
    "tests/test_desktop_auth.py": [
-    0.62,
+    1.94,
     65
    ],
    "tests/test_desktop_auth_cli.py": [
-    1.57,
+    0.71,
     14
    ],
    "tests/test_desktop_bundle.py": [
-    0.08,
+    0.05,
     12
    ],
    "tests/test_desktop_configure_cli.py": [
-    1.73,
+    1.09,
     45
    ],
    "tests/test_desktop_marketplace.py": [
-    4.17,
+    6.89,
     39
    ],
    "tests/test_desktop_mdm.py": [
-    1.32,
+    1.57,
     67
    ],
    "tests/test_desktop_mdm_windows.py": [
-    1.97,
+    2.25,
     26
    ],
    "tests/test_desktop_scope.py": [
-    0.19,
+    0.21,
     28
    ],
    "tests/test_desktop_setup.py": [
-    31.88,
+    6.81,
     263
    ],
    "tests/test_doctor.py": [
-    0.15,
+    0.33,
     33
    ],
    "tests/test_e2e_cuj_helpers.py": [
-    4.71,
+    4.0,
     230
    ],
    "tests/test_e2e_uc.py": [
@@ -1043,11 +1037,11 @@
     6
    ],
    "tests/test_e2e_user_agent.py": [
-    12.66,
+    13.01,
     21
    ],
    "tests/test_entry_points.py": [
-    1.83,
+    2.35,
     4
    ],
    "tests/test_failure_log.py": [
@@ -1055,71 +1049,71 @@
     1
    ],
    "tests/test_file_io_cross_os.py": [
-    0.14,
+    0.03,
     5
    ],
    "tests/test_file_lock_cross_os.py": [
-    0.19,
+    0.08,
     9
    ],
    "tests/test_gateway_proxy.py": [
-    3.92,
+    1.84,
     70
    ],
    "tests/test_gateway_proxy_integration.py": [
-    56.79,
+    57.14,
     48
    ],
    "tests/test_integration_contract.py": [
-    127.3,
+    120.86,
     451
    ],
    "tests/test_integration_evidence.py": [
-    3.05,
+    1.68,
     281
    ],
    "tests/test_integration_managed.py": [
-    0.65,
+    0.15,
     8
    ],
    "tests/test_integration_model_discovery.py": [
-    1.0,
+    0.94,
     74
    ],
    "tests/test_integration_provider_catalog.py": [
-    0.3,
+    0.29,
     32
    ],
    "tests/test_integration_runner.py": [
-    4.98,
+    6.55,
     46
    ],
    "tests/test_integration_terminal_screen.py": [
-    31.18,
+    26.73,
     30
    ],
    "tests/test_integration_vscode_picker.py": [
-    1.5,
+    0.74,
     10
    ],
    "tests/test_integration_windows_job.py": [
-    0.63,
+    0.59,
     2
    ],
    "tests/test_interactive_picker.py": [
-    0.34,
+    0.25,
     11
    ],
    "tests/test_jsonc.py": [
-    1.66,
+    0.11,
     25
    ],
    "tests/test_launcher.py": [
-    0.02,
+    0.03,
     6
    ],
    "tests/test_linux_provision.py": [
-    0.01,
+    0.0,
     10
    ],
    "tests/test_macos_ax_harness.py": [
@@ -1127,7 +1121,7 @@
     16
    ],
    "tests/test_macos_cowork_harness.py": [
-    11.73,
+    17.22,
     126
    ],
    "tests/test_macos_provision.py": [
@@ -1135,35 +1129,35 @@
     6
    ],
    "tests/test_managed_budget.py": [
-    0.18,
+    1.69,
     29
    ],
    "tests/test_managed_config.py": [
-    6.03,
+    2.14,
     239
    ],
    "tests/test_managed_export.py": [
-    0.96,
+    0.81,
     28
    ],
    "tests/test_managed_files.py": [
-    5.33,
+    6.42,
     200
    ],
    "tests/test_managed_model_lifecycle.py": [
-    0.38,
+    0.45,
     8
    ],
    "tests/test_managed_resolve.py": [
-    1.2,
+    0.93,
     96
    ],
    "tests/test_managed_setup.py": [
-    0.52,
+    1.33,
     104
    ],
    "tests/test_mcp.py": [
-    11.65,
+    9.57,
     306
    ],
    "tests/test_mcp_connection_login.py": [
@@ -1171,39 +1165,39 @@
     56
    ],
    "tests/test_mcp_oauth.py": [
-    0.09,
+    0.03,
     3
    ],
    "tests/test_mcp_proxy.py": [
-    0.75,
+    1.11,
     130
    ],
    "tests/test_mcp_proxy_cli.py": [
-    2.74,
+    1.18,
     7
    ],
    "tests/test_mcp_proxy_shared.py": [
-    53.44,
+    50.73,
     31
    ],
    "tests/test_mcp_web_search.py": [
-    0.15,
+    0.24,
     20
    ],
    "tests/test_mcp_web_search_concurrency.py": [
-    0.11,
+    0.17,
     13
    ],
    "tests/test_metrics.py": [
-    0.92,
+    1.92,
     47
    ],
    "tests/test_metrics_commands.py": [
-    0.02,
+    0.08,
     3
    ],
    "tests/test_metrics_delivery.py": [
-    7.43,
+    6.73,
     10
    ],
    "tests/test_metrics_isolation.py": [
@@ -1215,43 +1209,43 @@
     4
    ],
    "tests/test_opencode_family.py": [
-    0.33,
+    0.34,
     14
    ],
    "tests/test_opencode_family_models.py": [
-    0.81,
+    0.32,
     42
    ],
    "tests/test_opencode_family_write.py": [
-    1.37,
+    1.32,
     40
    ],
    "tests/test_ownership.py": [
-    0.28,
+    0.38,
     24
    ],
    "tests/test_polly_review.py": [
-    0.6,
+    0.37,
     25
    ],
    "tests/test_published_agent_config.py": [
-    7.01,
+    5.12,
     98
    ],
    "tests/test_repro_claude_relayed.py": [
-    0.12,
+    0.22,
     10
    ],
    "tests/test_repro_custom_oauth_storm.py": [
-    11.52,
+    9.78,
     2
    ],
    "tests/test_request_tags.py": [
-    0.06,
+    0.09,
     9
    ],
    "tests/test_route_validation.py": [
-    21.98,
+    104.79,
     46
    ],
    "tests/test_routing_rationale.py": [
@@ -1259,27 +1253,27 @@
     2
    ],
    "tests/test_security_scan.py": [
-    0.87,
+    0.77,
     33
    ],
    "tests/test_security_scan_request.py": [
-    0.26,
+    0.66,
     45
    ],
    "tests/test_seed_cuj5_spend.py": [
-    0.18,
+    1.06,
     6
    ],
    "tests/test_skills.py": [
-    0.48,
+    1.14,
     18
    ],
    "tests/test_skills_api.py": [
-    0.46,
+    0.77,
     47
    ],
    "tests/test_skills_download.py": [
-    3.2,
+    1.87,
     98
    ],
    "tests/test_skills_list.py": [
@@ -1287,51 +1281,51 @@
     13
    ],
    "tests/test_skills_state.py": [
-    0.5,
+    0.25,
     35
    ],
    "tests/test_skills_usage.py": [
-    6.77,
+    7.48,
     9
    ],
    "tests/test_smart_router.py": [
-    6.37,
+    6.7,
     27
    ],
    "tests/test_smart_router_feedback.py": [
-    4.28,
+    3.6,
     112
    ],
    "tests/test_smart_router_logs_cli.py": [
-    4.36,
+    2.36,
     38
    ],
    "tests/test_smart_router_session_log.py": [
-    0.35,
+    0.2,
     30
    ],
    "tests/test_smart_routing_attribution_headers.py": [
-    0.26,
+    0.18,
     21
    ],
    "tests/test_smart_routing_config.py": [
-    3.94,
+    4.72,
     468
    ],
    "tests/test_smart_routing_pricing.py": [
-    0.51,
+    0.67,
     55
    ],
    "tests/test_smart_routing_savings.py": [
-    6.2,
+    5.95,
     143
    ],
    "tests/test_startup_imports.py": [
-    1.94,
+    1.89,
     34
    ],
    "tests/test_state.py": [
-    1.05,
+    3.04,
     58
    ],
    "tests/test_string_utils.py": [
@@ -1339,7 +1333,7 @@
     36
    ],
    "tests/test_subprocess_cross_os.py": [
-    0.75,
+    0.48,
     35
    ],
    "tests/test_system_cross_os.py": [
@@ -1347,47 +1341,47 @@
     17
    ],
    "tests/test_telemetry.py": [
-    0.44,
+    0.32,
     59
    ],
    "tests/test_time_utils.py": [
-    0.03,
+    0.04,
     5
    ],
    "tests/test_tls.py": [
-    1.64,
+    1.76,
     31
    ],
    "tests/test_tls_https.py": [
-    33.05,
+    33.23,
     5
    ],
    "tests/test_traffic_ledger.py": [
-    0.63,
+    0.58,
     35
    ],
    "tests/test_tui_request_recorder.py": [
-    64.95,
+    62.92,
     62
    ],
    "tests/test_ug_headers.py": [
-    0.62,
+    0.45,
     18
    ],
    "tests/test_ug_review_bot.py": [
-    0.36,
+    0.29,
     43
    ],
    "tests/test_ui.py": [
-    2.07,
+    1.13,
     83
    ],
    "tests/test_usage.py": [
-    0.27,
+    0.81,
     55
    ],
    "tests/test_user_journey_gate.py": [
-    0.49,
+    0.09,
     14
    ],
    "tests/test_windows_app_diagnostics.py": [
@@ -1395,159 +1389,192 @@
     1
    ],
    "tests/test_windows_uia.py": [
-    38.84,
+    56.74,
     15
    ],
    "tests/test_workspace.py": [
-    0.47,
+    0.27,
     39
    ],
    "tests/test_workspace_selection.py": [
-    10.75,
+    11.27,
     72
    ]
   },
   "slow": {
-   "tests/test_agent_copilot.py::TestLaunch::test_proxy_and_registry_stop_when_copilot_cannot_start": 2.98,
-   "tests/test_agent_copilot.py::TestLaunch::test_tracing_exports_to_the_session_proxy": 2.11,
-   "tests/test_agent_copilot.py::TestSeatRelay::test_a_service_that_doesnt_relay_a_seat_launches_offline": 3.21,
-   "tests/test_agent_copilot.py::TestSeatRelayJourney::test_launch_relays_the_signed_in_calls_and_keeps_a_proxy_off_the_relay": 2.34,
-   "tests/test_agent_vscode.py::TestNodeWrapper::test_a_command_that_cant_start_says_how_to_fix_it": 4.2,
-   "tests/test_agent_vscode.py::TestNodeWrapper::test_passes_stdio_through": 5.24,
-   "tests/test_agent_vscode.py::TestNodeWrapper::test_runs_the_command_with_vscodes_arguments_and_its_exit_code": 4.05,
-   "tests/test_agent_vscode.py::test_configure_saves_copilots_model_location_for_its_launches[mixed]": 3.31,
-   "tests/test_agents_commands.py::TestUnmanagedConfigureRecordsSelfManaged::test_managed_configure_records_nothing": 6.34,
-   "tests/test_ci_time_budgets.py::test_budget_diff_uses_merge_parent_when_recorded_base_moved": 2.11,
-   "tests/test_claude_search_provider.py::test_capabilities_are_machine_readable_without_auth": 2.64,
-   "tests/test_cli.py::TestConfigureAgentsSelection::test_configures_available_subset_by_default": 7.79,
-   "tests/test_cli.py::TestConfigureAgentsSelection::test_managed_claude_source_configures_without_global_models[mps]": 5.16,
-   "tests/test_cli.py::TestConfigureAgentsSelection::test_managed_config_applies_all_enabled_and_skips_selection": 4.07,
-   "tests/test_cli.py::TestConfigureAgentsSelection::test_managed_configure_accumulates_available_tools_for_all_agents": 3.65,
-   "tests/test_cli.py::TestConfigureAgentsSelection::test_picker_selected_profile_flows_to_configure_shared_state": 3.27,
-   "tests/test_cli.py::TestConfigureAgentsSelection::test_provider_picker_gated_by_interactive_path": 3.68,
-   "tests/test_cli.py::TestConfigureAgentsSelection::test_selected_tools_skip_picker": 4.17,
-   "tests/test_cli.py::TestConfigureAgentsSelection::test_single_claude_agent_passes_managed_uc_parent_directly": 4.14,
-   "tests/test_cli.py::TestConfigureAgentsSelection::test_unmanaged_workspace_reconciles_managed_mcp_servers": 4.94,
-   "tests/test_cli.py::TestConfigureScopeFlags::test_global_scope_keeps_gateway_auth_for_a_relay_backed_static_list[signed_in]": 8.89,
-   "tests/test_cli.py::TestConfigureScopeFlags::test_global_scope_keeps_gateway_auth_for_a_relay_backed_static_list[signed_out]": 10.49,
-   "tests/test_cli.py::TestConfigureScopeFlags::test_global_scope_proceeds_with_managed_config": 6.35,
-   "tests/test_cli.py::TestConfigureScopeFlags::test_managed_config_blocks_user_scope_before_agent_setup[agent_args0]": 10.34,
-   "tests/test_cli.py::TestConfigureScopeFlags::test_managed_config_blocks_user_scope_before_agent_setup[agent_args1]": 6.53,
-   "tests/test_cli.py::TestConfigureScopeFlags::test_managed_config_blocks_user_scope_for_agents_list": 8.06,
-   "tests/test_cli.py::TestConfigureScopeFlags::test_user_scope_proceeds_without_managed_config[feature_disabled]": 12.63,
-   "tests/test_cli.py::TestConfigureScopeFlags::test_user_scope_proceeds_without_managed_config[no_config]": 11.27,
-   "tests/test_cli.py::TestHeadlessConfigureModelSource::test_agents_failed_agent_keeps_its_saved_source": 3.89,
-   "tests/test_cli.py::TestHeadlessConfigureModelSource::test_agents_source_flags_configure_without_system_ai_models[--model-location-main.models-parent_schemas-main.models]": 2.75,
-   "tests/test_cli.py::TestHeadlessConfigureModelSource::test_agents_source_flags_configure_without_system_ai_models[--provider-main.default.mps-providers-main.default.mps]": 3.25,
-   "tests/test_cli.py::TestHeadlessConfigureModelSource::test_managed_config_without_agents_accepts_source_flags": 3.09,
-   "tests/test_cli.py::TestHeadlessConfigureModelSource::test_provider_replaces_saved_model_location_single_agent[claude]": 5.2,
-   "tests/test_cli.py::TestManagedClaudeModelDiscovery::test_relayed_managed_defaults_keep_native_picker": 2.2,
-   "tests/test_cli.py::TestSubcommandRouting::test_codex_routing_upgrade_preserves_managed_fallback[managed-failed-0.170.0]": 2.1,
-   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-host.mjs]": 6.15,
-   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-remove.mjs]": 7.61,
-   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-restart.mjs]": 4.24,
-   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-rows.mjs]": 4.25,
-   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-seat-redirect.mjs]": 3.3,
-   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-seat-relay.mjs]": 3.2,
-   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-state.mjs]": 13.54,
-   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-system-proxy.mjs]": 2.88,
-   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-windows.mjs]": 2.97,
-   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[extension.mjs]": 3.34,
-   "tests/test_copilot_app_plugin.py::TestSyncLock::test_the_extension_sees_ugs_lock": 5.43,
-   "tests/test_copilot_app_setup.py::TestQuiescedRevert::test_a_sync_racing_the_revert_cant_write_the_rows_back": 2.7,
-   "tests/test_copilot_relay.py::TestDirectCalls::test_an_unknown_copilot_host_is_refused": 2.21,
-   "tests/test_copilot_relay.py::TestDirectCalls::test_redirects_are_relayed_not_followed": 2.02,
-   "tests/test_copilot_relay.py::TestGate::test_refuses_an_absolute_form_target": 2.1,
-   "tests/test_copilot_relay.py::TestGate::test_refuses_anything_but_one_github_bearer[None]": 2.6,
-   "tests/test_copilot_relay.py::TestGate::test_refuses_anything_but_one_github_bearer[gho_x]": 2.03,
-   "tests/test_copilot_relay.py::TestGate::test_refuses_paths_outside_the_secret[/s3cret-path%2fchat/completions]": 2.04,
-   "tests/test_copilot_relay.py::TestGate::test_refuses_paths_outside_the_secret[/s3cret-path/%2e%2e/chat/completions]": 2.99,
-   "tests/test_copilot_relay.py::TestGate::test_refuses_paths_outside_the_secret[/s3cret-path/%63hat/completions]": 2.15,
-   "tests/test_copilot_relay.py::TestGate::test_refuses_paths_outside_the_secret[/s3cret-path/./chat/completions]": 2.04,
-   "tests/test_copilot_relay.py::TestGate::test_refuses_paths_outside_the_secret[/s3cret-path/]": 2.04,
-   "tests/test_copilot_relay.py::TestGate::test_refuses_two_authorization_headers": 2.07,
-   "tests/test_copilot_relay.py::TestGatewayDenials::test_a_direct_403_is_relayed_unchanged": 2.12,
-   "tests/test_copilot_relay.py::TestGatewayDenials::test_a_gateway_403_becomes_a_400_with_the_gateway_message": 2.02,
-   "tests/test_copilot_relay.py::TestGatewayDenials::test_a_github_403_passed_through_by_the_gateway_reads_as_githubs[json]": 3.02,
-   "tests/test_copilot_relay.py::TestGatewayRoutes::test_a_dead_databricks_login_answers_with_the_sign_in_hint": 2.17,
-   "tests/test_copilot_relay.py::TestGatewayRoutes::test_adds_the_launch_headers_without_replacing_its_own": 2.52,
-   "tests/test_copilot_relay.py::TestGatewayRoutes::test_vscode_runtime_calls_get_ugs_labels_on_the_gateway_only": 2.06,
-   "tests/test_copilot_relay.py::TestOtelExport::test_a_dead_databricks_login_goes_to_the_refresh_failure_callback": 2.07,
-   "tests/test_copilot_relay.py::TestOtelExport::test_metrics_get_an_empty_success_and_go_nowhere": 2.56,
-   "tests/test_copilot_relay.py::TestOtelExport::test_needs_the_session_secret[metrics]": 2.04,
-   "tests/test_copilot_relay.py::TestOtelExport::test_needs_the_session_secret[traces]": 2.02,
-   "tests/test_copilot_relay.py::TestOtelExport::test_other_otel_calls_go_through_the_github_gate": 2.03,
-   "tests/test_copilot_relay.py::TestOtelExport::test_traces_go_to_the_gateway_otel_route_with_a_databricks_token": 2.1,
-   "tests/test_custom_oauth.py::TestConfigureCustomOAuth::test_configure_without_custom_options_resets_custom_oauth": 4.7,
-   "tests/test_databricks.py::test_http_transport_maps_refused_connections_to_network_errors": 2.7,
-   "tests/test_e2e_user_agent.py::test_capture_request_deadline_starts_after_child_readiness": 2.96,
+   "tests/test_agent_antigravity.py::TestMcpConfig::test_stdio_entry_matches_agy_mcp_add": 2.66,
+   "tests/test_agent_antigravity.py::TestMcpConfig::test_write_and_remove_keep_other_servers": 3.25,
+   "tests/test_agent_antigravity.py::TestWriteToolConfig::test_databricks_model_is_not_persisted": 10.08,
+   "tests/test_agent_antigravity.py::TestWriteToolConfig::test_provider_persists_routing_and_target": 2.28,
+   "tests/test_agent_codex.py::TestCodexAppCatalog::test_custom_provider_keeps_its_own_model_discovery[False]": 3.08,
+   "tests/test_agent_codex.py::TestCodexLaunch::test_bedrock_runtime_does_not_duplicate_user_mcp": 9.3,
+   "tests/test_agent_codex.py::TestCodexLaunch::test_discovery_error_survives_unreadable_shared_config": 4.68,
+   "tests/test_agent_codex.py::TestCodexLaunch::test_exports_launch_routing_headers[launch_state1-None-main.default]": 3.26,
+   "tests/test_agent_codex.py::TestCodexLaunch::test_incompatible_discovery_removes_only_ug_reference[/user/isaac-app-model-catalog.json]": 3.17,
+   "tests/test_agent_codex.py::TestCodexLaunch::test_launches_legacy_config_after_configure[0.129.0-True-tool_args0]": 3.61,
+   "tests/test_agent_codex.py::TestCodexLaunch::test_native_update_detaches_catalog_without_discovery[None]": 3.15,
+   "tests/test_agent_codex.py::TestCodexLaunch::test_other_providers_keep_builtin_web_search[bedrock_mantle]": 2.07,
+   "tests/test_agent_codex.py::TestCodexLaunch::test_parent_discovery_refreshes_when_parent_changes": 2.96,
+   "tests/test_agent_codex.py::TestCodexLaunch::test_provider_does_not_override_user_model[model_args1]": 3.33,
+   "tests/test_agent_codex.py::TestCodexLaunch::test_smart_routing_overlay_adds_ug_headers_keeping_existing_ones": 2.28,
+   "tests/test_agent_codex.py::TestCodexLegacyLayoutDetection::test_old_codex_uses_legacy_layout": 2.87,
+   "tests/test_agent_codex.py::TestCodexManagedConfig::test_catalog_rollback_failure_is_reported[True]": 3.51,
+   "tests/test_agent_codex.py::TestCodexManagedConfig::test_desktop_tracing_launch_agent_lifecycle": 5.68,
+   "tests/test_agent_codex.py::TestCodexManagedConfig::test_dropping_static_list_removes_managed_catalog[kwargs1]": 5.58,
+   "tests/test_agent_codex.py::TestCodexManagedConfig::test_global_flag_writes_only_managed_config": 3.6,
+   "tests/test_agent_codex.py::TestCodexManagedConfig::test_headless_configure_writes_the_machine_file": 2.04,
+   "tests/test_agent_codex.py::TestCodexManagedConfig::test_headless_launch_repairs_stale_managed_catalog[state0-kwargs0]": 10.0,
+   "tests/test_agent_codex.py::TestCodexManagedConfig::test_second_user_revert_restores_catalog_before_reference[replacement1]": 2.63,
+   "tests/test_agent_codex.py::TestCodexManagedConfig::test_sudo_failure_uses_local_config_when_managed_config_is_compatible": 2.31,
+   "tests/test_agent_codex.py::TestCodexManagedConfig::test_windows_writes_requirements_shaped_config": 3.23,
+   "tests/test_agent_codex.py::TestCodexValidateCmd::test_uses_ucode_profile": 2.26,
+   "tests/test_agent_codex.py::TestCodexWriteConfig::test_config_write_removes_legacy_routing_hooks": 5.66,
+   "tests/test_agent_codex.py::TestCodexWriteConfig::test_drops_admin_http_header_after_removal": 2.59,
+   "tests/test_agent_codex.py::TestCodexWriteConfig::test_preserves_profile_model_for_managed_default": 7.22,
+   "tests/test_agent_codex.py::TestCodexWriteConfig::test_provider_drops_stale_model_without_persisting_header": 8.28,
+   "tests/test_agent_copilot.py::TestLaunch::test_proxy_and_registry_stop_when_copilot_cannot_start": 3.16,
+   "tests/test_agent_copilot.py::TestLaunch::test_tracing_exports_to_the_session_proxy": 2.03,
+   "tests/test_agent_copilot.py::TestSeatRelay::test_a_service_that_doesnt_relay_a_seat_launches_offline": 2.57,
+   "tests/test_agent_copilot.py::TestSeatRelayJourney::test_launch_relays_the_signed_in_calls_and_keeps_a_proxy_off_the_relay": 2.18,
+   "tests/test_agent_vscode.py::TestNodeWrapper::test_a_command_that_cant_start_says_how_to_fix_it": 2.58,
+   "tests/test_agent_vscode.py::TestNodeWrapper::test_passes_stdio_through": 3.85,
+   "tests/test_agent_vscode.py::TestNodeWrapper::test_runs_the_command_with_vscodes_arguments_and_its_exit_code": 3.16,
+   "tests/test_agent_vscode.py::test_configure_saves_copilots_model_location_for_its_launches[mixed]": 7.13,
+   "tests/test_agents_commands.py::TestUnmanagedConfigureRecordsSelfManaged::test_managed_configure_records_nothing": 3.71,
+   "tests/test_cli.py::TestConfigureAgentsSelection::test_configures_available_subset_by_default": 3.62,
+   "tests/test_cli.py::TestConfigureAgentsSelection::test_managed_claude_source_configures_without_global_models[mps]": 3.78,
+   "tests/test_cli.py::TestConfigureAgentsSelection::test_managed_claude_source_configures_without_global_models[uc-parent]": 2.81,
+   "tests/test_cli.py::TestConfigureAgentsSelection::test_managed_config_applies_all_enabled_and_skips_selection": 4.44,
+   "tests/test_cli.py::TestConfigureAgentsSelection::test_managed_config_registers_mcp_servers_after_configuring_agents": 3.53,
+   "tests/test_cli.py::TestConfigureAgentsSelection::test_managed_configure_accumulates_available_tools_for_all_agents": 3.19,
+   "tests/test_cli.py::TestConfigureAgentsSelection::test_picker_selected_profile_flows_to_configure_shared_state": 11.47,
+   "tests/test_cli.py::TestConfigureAgentsSelection::test_provider_picker_gated_by_interactive_path": 4.17,
+   "tests/test_cli.py::TestConfigureAgentsSelection::test_selected_tools_skip_picker": 6.79,
+   "tests/test_cli.py::TestConfigureAgentsSelection::test_single_claude_agent_passes_managed_uc_parent_directly": 3.16,
+   "tests/test_cli.py::TestConfigureAgentsSelection::test_unmanaged_workspace_reconciles_managed_mcp_servers": 3.88,
+   "tests/test_cli.py::TestConfigureScopeFlags::test_global_scope_keeps_gateway_auth_for_a_relay_backed_static_list[signed_in]": 8.29,
+   "tests/test_cli.py::TestConfigureScopeFlags::test_global_scope_keeps_gateway_auth_for_a_relay_backed_static_list[signed_out]": 10.83,
+   "tests/test_cli.py::TestConfigureScopeFlags::test_global_scope_proceeds_with_managed_config": 74.82,
+   "tests/test_cli.py::TestConfigureScopeFlags::test_managed_config_blocks_user_scope_before_agent_setup[agent_args0]": 7.7,
+   "tests/test_cli.py::TestConfigureScopeFlags::test_managed_config_blocks_user_scope_before_agent_setup[agent_args1]": 13.18,
+   "tests/test_cli.py::TestConfigureScopeFlags::test_managed_config_blocks_user_scope_for_agents_list": 7.73,
+   "tests/test_cli.py::TestConfigureScopeFlags::test_user_scope_proceeds_without_managed_config[feature_disabled]": 12.08,
+   "tests/test_cli.py::TestConfigureScopeFlags::test_user_scope_proceeds_without_managed_config[no_config]": 10.25,
+   "tests/test_cli.py::TestHeadlessConfigureModelSource::test_agents_source_flags_configure_without_system_ai_models[--model-location-main.models-parent_schemas-main.models]": 3.52,
+   "tests/test_cli.py::TestHeadlessConfigureModelSource::test_agents_source_flags_configure_without_system_ai_models[--provider-main.default.mps-providers-main.default.mps]": 4.23,
+   "tests/test_cli.py::TestHeadlessConfigureModelSource::test_managed_config_without_agents_accepts_source_flags": 5.45,
+   "tests/test_cli.py::TestHeadlessConfigureModelSource::test_model_location_replaces_saved_provider_single_agent": 3.47,
+   "tests/test_cli.py::TestHeadlessConfigureModelSource::test_provider_replaces_saved_model_location_single_agent[claude]": 6.67,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-debug.mjs]": 5.74,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-host.mjs]": 11.28,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-proxy.mjs]": 4.75,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-remove.mjs]": 2.19,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-restart.mjs]": 2.52,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-rows.mjs]": 2.86,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-seat-redirect.mjs]": 3.05,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-seat-relay.mjs]": 2.66,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-state.mjs]": 2.68,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-system-proxy.mjs]": 4.74,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[app-windows.mjs]": 5.01,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[extension.mjs]": 2.16,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_syntax[ug-plugin.mjs]": 3.82,
+   "tests/test_copilot_app_plugin.py::TestExtensionSource::test_the_extension_finishes_a_deferred_remove_for_ug": 3.43,
+   "tests/test_copilot_app_plugin.py::TestSyncLock::test_the_extension_sees_ugs_lock": 3.97,
+   "tests/test_copilot_app_setup.py::TestQuiescedRevert::test_a_sync_racing_the_revert_cant_write_the_rows_back": 4.95,
+   "tests/test_copilot_relay.py::TestDirectCalls::test_go_to_the_copilot_host_without_databricks_credentials[POST-/models/session/intent]": 2.03,
+   "tests/test_copilot_relay.py::TestDirectCalls::test_go_to_the_copilot_host_without_databricks_credentials[POST-/something/new]": 2.05,
+   "tests/test_copilot_relay.py::TestGate::test_answers_websocket_responses_with_426[GET-headers1]": 2.52,
+   "tests/test_copilot_relay.py::TestGate::test_chunked_rejection_drains_body_sent_after_response": 2.06,
+   "tests/test_copilot_relay.py::TestGate::test_refuses_a_chunked_body_and_closes_the_connection": 2.34,
+   "tests/test_copilot_relay.py::TestGate::test_refuses_anything_but_one_github_bearer[None]": 2.07,
+   "tests/test_copilot_relay.py::TestGate::test_refuses_other_hosts_and_browser_origins[headers1]": 2.09,
+   "tests/test_copilot_relay.py::TestGate::test_refuses_other_hosts_and_browser_origins[headers3]": 2.01,
+   "tests/test_copilot_relay.py::TestGate::test_refuses_paths_outside_the_secret[/s3cret-path/../s3cret-path/chat/completions]": 2.53,
+   "tests/test_copilot_relay.py::TestGate::test_refuses_paths_outside_the_secret[/s3cret-path/chat%5ccompletions]": 2.03,
+   "tests/test_copilot_relay.py::TestGate::test_refuses_two_authorization_headers": 2.06,
+   "tests/test_copilot_relay.py::TestGatewayDenials::test_other_403_bodies_get_the_generic_message[html]": 2.07,
+   "tests/test_copilot_relay.py::TestGatewayDenials::test_other_403_bodies_get_the_generic_message[oversized]": 2.27,
+   "tests/test_copilot_relay.py::TestGatewayDenials::test_other_gateway_errors_are_relayed_unchanged[429]": 2.35,
+   "tests/test_copilot_relay.py::TestGatewayRoutes::test_a_request_header_adder_labels_gateway_calls": 2.11,
+   "tests/test_copilot_relay.py::TestGatewayRoutes::test_adds_the_launch_headers_without_replacing_its_own": 2.49,
+   "tests/test_copilot_relay.py::TestGatewayRoutes::test_swaps_credentials_onto_the_gateway_route[GET-/models-/ai-gateway/v1/models]": 2.12,
+   "tests/test_copilot_relay.py::TestGatewayRoutes::test_vscode_runtime_calls_get_ugs_labels_on_the_gateway_only": 2.03,
+   "tests/test_copilot_relay.py::TestOtelExport::test_needs_the_session_secret[metrics]": 2.07,
+   "tests/test_databricks.py::test_http_transport_maps_refused_connections_to_network_errors": 2.27,
+   "tests/test_e2e_user_agent.py::test_capture_request_deadline_starts_after_child_readiness": 3.35,
    "tests/test_e2e_user_agent.py::test_capture_timeout_preserves_redacted_child_output": 3.06,
-   "tests/test_gateway_proxy.py::TestStartProxyPortFallback::test_falls_back_to_free_port_when_cached_port_busy": 2.18,
-   "tests/test_gateway_proxy_integration.py::TestGatewayAuthProxyEndToEnd::test_refuses_paths_outside_model_routes[/ai-gateway/mlflow/v1/%252e%252e/%252e%252e/%252e%252e/api/2.0/clusters/list]": 2.23,
-   "tests/test_gateway_proxy_integration.py::TestOtelProxyEndToEnd::test_refuses_methods_other_than_post[DELETE]": 2.13,
-   "tests/test_gateway_proxy_integration.py::TestRelayedProxyEndToEnd::test_forwards_request_with_swap_header_and_passthrough": 2.17,
-   "tests/test_integration_contract.py::test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage": 9.38,
-   "tests/test_integration_contract.py::test_codex_desktop_macos_ci_is_blocking_and_installs_a_pinned_app": 3.67,
-   "tests/test_integration_contract.py::test_codex_desktop_windows_ci_is_blocking_and_installs_a_pinned_app": 2.4,
-   "tests/test_integration_contract.py::test_cuj_shards_run_every_case_exactly_once": 2.99,
-   "tests/test_integration_contract.py::test_full_claude_lane_includes_both_desktop_journeys": 3.6,
-   "tests/test_integration_contract.py::test_latest_harness_runs_the_newest_signed_chatgpt_app": 3.7,
-   "tests/test_integration_contract.py::test_live_ci_lanes_together_cover_every_blocking_live_case[claude]": 11.83,
-   "tests/test_integration_contract.py::test_live_ci_lanes_together_cover_every_blocking_live_case[codex]": 9.04,
-   "tests/test_integration_contract.py::test_live_shards_run_every_case_exactly_once[anthropic-mps-anthropic-mps-claude-claude-windows-latest]": 3.22,
-   "tests/test_integration_contract.py::test_live_shards_run_every_case_exactly_once[full-codex-windows-full-codex-codex-windows-latest]": 2.42,
-   "tests/test_integration_contract.py::test_live_shards_run_every_case_exactly_once[full-full-claude-claude-ubuntu-22.04]": 4.39,
-   "tests/test_integration_contract.py::test_live_shards_run_every_case_exactly_once[full-full-claude-claude-windows-latest]": 4.0,
-   "tests/test_integration_contract.py::test_live_shards_run_every_case_exactly_once[full-full-codex-codex-ubuntu-22.04]": 3.26,
-   "tests/test_integration_contract.py::test_live_shards_run_every_case_exactly_once[managed-smart-managed-smart-codex-ubuntu-22.04]": 4.29,
-   "tests/test_integration_contract.py::test_managed_integration_ci_is_blocking": 8.66,
-   "tests/test_integration_contract.py::test_model_ledger_case_directories_do_not_collide": 5.06,
-   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[full-claude-False-test_smart_routing_claude_route_subagent_hook]": 2.9,
-   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[full-codex-False-test_smart_routing_codex_route_subagent_hook]": 3.77,
-   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[full-codex-True-test_smart_router_skill_turns_codex_subagent_routing_back_on]": 2.46,
-   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[managed-claude-False-test_ug_configure_managed_claude]": 3.66,
-   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[managed-codex-False-test_ug_configure_managed_codex]": 3.04,
-   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[smoke-claude-False-test_ug_claude_headless_prompt_argument]": 2.82,
-   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[smoke-codex-False-test_ug_codex_headless_prompt_argument]": 3.54,
-   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[soft-fail-claude-False-None]": 3.23,
-   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_bounds_input_echo_by_the_remaining_budget[60-False]": 3.94,
-   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_bounds_permanent_startup": 4.21,
-   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_requires_fresh_echo_despite_visible_history[0-121]": 2.53,
-   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_requires_fresh_echo_despite_visible_history[1-121]": 3.73,
-   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_stops_submitting_once_the_budget_expires[echo-settles-at-deadline]": 4.04,
-   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_stops_submitting_once_the_budget_expires[snapshot-just-before-deadline]": 3.77,
-   "tests/test_macos_cowork_harness.py::test_connector_readiness_reports_proxy_connection_failure": 2.06,
-   "tests/test_managed_files.py::TestWindowsManagedWrites::test_standard_users_can_only_read_secured_codex_folder": 2.81,
-   "tests/test_mcp_proxy_shared.py::test_backend_crash_fails_session_and_next_agent_restarts": 7.55,
-   "tests/test_mcp_proxy_shared.py::test_backend_fetches_external_bearer_for_each_request": 3.02,
-   "tests/test_mcp_proxy_shared.py::test_backend_has_no_visible_windows_console[pythonw-absent]": 3.2,
-   "tests/test_mcp_proxy_shared.py::test_backend_has_no_visible_windows_console[pythonw-present]": 2.7,
-   "tests/test_mcp_proxy_shared.py::test_backend_logs_session_scoped_transport_events_without_secrets": 6.88,
-   "tests/test_mcp_proxy_shared.py::test_bad_session_does_not_stop_other_agents": 4.62,
-   "tests/test_mcp_proxy_shared.py::test_concurrent_agents_share_backend_with_distinct_sessions": 2.54,
-   "tests/test_mcp_proxy_shared.py::test_default_schema_server_count_initializes_within_startup_budget": 6.96,
-   "tests/test_mcp_proxy_shared.py::test_diagnostics_are_opt_in_and_isolate_shared_backends": 5.68,
-   "tests/test_mcp_proxy_shared.py::test_different_credential_environments_use_separate_backends": 2.61,
-   "tests/test_mcp_proxy_shared.py::test_explicit_user_agent_takes_precedence_over_client_info": 2.34,
-   "tests/test_mcp_proxy_shared.py::test_workspace_selectors_are_isolated_on_the_same_host": 2.68,
-   "tests/test_metrics_delivery.py::test_short_command_delivers_final_metric_after_parent_exits[agent-launch]": 3.4,
-   "tests/test_metrics_delivery.py::test_short_command_delivers_final_metric_after_parent_exits[command-exit]": 3.95,
-   "tests/test_repro_custom_oauth_storm.py::test_concurrent_helpers_share_one_login": 5.28,
-   "tests/test_repro_custom_oauth_storm.py::test_killed_helper_releases_lock_for_next_login": 6.24,
-   "tests/test_route_validation.py::test_failed_check_turns_routing_off_except_for_a_flag_off_404[unreachable]": 2.54,
-   "tests/test_skills_usage.py::TestDetachedReporter::test_a_large_request_arrives_after_ug_exits_right_away": 3.3,
-   "tests/test_skills_usage.py::TestDetachedReporter::test_a_ucode_package_in_the_working_directory_is_not_run": 3.18,
-   "tests/test_tls_https.py::test_os_store_verifies_every_client_by_default": 4.82,
-   "tests/test_tls_https.py::test_python_chain_with_both_bundle_variables_verifies_every_client": 2.39,
-   "tests/test_tls_https.py::test_python_chain_with_ssl_cert_file_leaves_requests_clients_failing": 8.69,
-   "tests/test_tls_https.py::test_untrusted_ca_fails_every_client_with_an_actionable_reason[os]": 9.7,
-   "tests/test_tls_https.py::test_untrusted_ca_fails_every_client_with_an_actionable_reason[python]": 7.45,
-   "tests/test_tui_request_recorder.py::test_validation_forwarding_preserves_safe_refused_upstream_evidence": 2.97,
-   "tests/test_windows_uia.py::test_native_wait_matches_legacy_normalized_name_or_value[Alpha\\tBeta\\nGamma\\rDelta-]": 5.53,
-   "tests/test_windows_uia.py::test_optional_composer_probe_failure_does_not_block_typing": 4.4,
-   "tests/test_windows_uia.py::test_picker_enter_waits_until_the_picker_holds_keyboard_focus": 6.39,
-   "tests/test_windows_uia.py::test_powershell_uia_commands_drive_a_real_windows_form": 15.05,
-   "tests/test_windows_uia.py::test_powershell_uia_commands_use_one_live_helper_against_stub_controls": 6.14
+   "tests/test_integration_contract.py::test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage": 10.93,
+   "tests/test_integration_contract.py::test_codex_desktop_macos_ci_is_blocking_and_installs_a_pinned_app": 3.09,
+   "tests/test_integration_contract.py::test_codex_desktop_windows_ci_is_blocking_and_installs_a_pinned_app": 3.6,
+   "tests/test_integration_contract.py::test_cuj_shards_run_every_case_exactly_once": 3.43,
+   "tests/test_integration_contract.py::test_full_claude_lane_includes_both_desktop_journeys": 2.57,
+   "tests/test_integration_contract.py::test_latest_harness_runs_the_newest_signed_chatgpt_app": 3.26,
+   "tests/test_integration_contract.py::test_live_ci_lanes_together_cover_every_blocking_live_case[claude]": 10.14,
+   "tests/test_integration_contract.py::test_live_ci_lanes_together_cover_every_blocking_live_case[codex]": 10.74,
+   "tests/test_integration_contract.py::test_live_shards_run_every_case_exactly_once[full-codex-windows-full-codex-codex-windows-latest]": 2.9,
+   "tests/test_integration_contract.py::test_live_shards_run_every_case_exactly_once[full-full-claude-claude-ubuntu-22.04]": 2.77,
+   "tests/test_integration_contract.py::test_live_shards_run_every_case_exactly_once[full-full-codex-codex-ubuntu-22.04]": 4.37,
+   "tests/test_integration_contract.py::test_managed_integration_ci_is_blocking": 8.18,
+   "tests/test_integration_contract.py::test_model_ledger_case_directories_do_not_collide": 4.81,
+   "tests/test_integration_contract.py::test_pytest_discovers_the_serial_live_hook[args1-True]": 2.18,
+   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[full-claude-False-test_smart_routing_claude_route_subagent_hook]": 3.21,
+   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[full-codex-False-test_smart_routing_codex_route_subagent_hook]": 6.91,
+   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[full-codex-True-test_smart_router_skill_turns_codex_subagent_routing_back_on]": 3.29,
+   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[managed-claude-False-test_ug_configure_managed_claude]": 3.87,
+   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[managed-codex-False-test_ug_configure_managed_codex]": 2.97,
+   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[managed-smart-codex-True-test_smart_router_skill_turns_codex_subagent_routing_back_on]": 2.91,
+   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[smoke-codex-False-test_ug_codex_headless_prompt_argument]": 2.07,
+   "tests/test_integration_contract.py::test_soft_fail_ci_selectors_preserve_coverage[soft-fail-claude-False-None]": 3.06,
+   "tests/test_integration_runner.py::test_staging_session_ledger_uses_staging_workspace": 2.54,
+   "tests/test_integration_runner.py::test_windows_desktop_session_records_sandbox_selection_on_teardown[success]": 2.73,
+   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_bounds_input_echo_by_the_remaining_budget[10-True]": 3.79,
+   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_bounds_input_echo_by_the_remaining_budget[60-False]": 2.62,
+   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_bounds_permanent_startup": 2.81,
+   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_requires_fresh_echo_despite_visible_history[0-121]": 2.69,
+   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_requires_fresh_echo_despite_visible_history[1-121]": 2.44,
+   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_stops_submitting_once_the_budget_expires[echo-settles-at-deadline]": 2.6,
+   "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_stops_submitting_once_the_budget_expires[snapshot-just-before-deadline]": 3.43,
+   "tests/test_macos_cowork_harness.py::test_connector_readiness_reports_proxy_connection_failure": 2.04,
+   "tests/test_managed_files.py::TestWindowsManagedWrites::test_standard_users_can_only_read_secured_codex_folder": 2.77,
+   "tests/test_mcp_proxy_shared.py::test_backend_crash_fails_session_and_next_agent_restarts": 5.34,
+   "tests/test_mcp_proxy_shared.py::test_backend_fetches_external_bearer_for_each_request": 2.11,
+   "tests/test_mcp_proxy_shared.py::test_backend_has_no_visible_windows_console[pythonw-absent]": 3.26,
+   "tests/test_mcp_proxy_shared.py::test_backend_has_no_visible_windows_console[pythonw-present]": 3.55,
+   "tests/test_mcp_proxy_shared.py::test_backend_logs_session_scoped_transport_events_without_secrets": 6.29,
+   "tests/test_mcp_proxy_shared.py::test_bad_session_does_not_stop_other_agents": 4.57,
+   "tests/test_mcp_proxy_shared.py::test_concurrent_agents_share_backend_with_distinct_sessions": 2.75,
+   "tests/test_mcp_proxy_shared.py::test_default_schema_server_count_initializes_within_startup_budget": 6.79,
+   "tests/test_mcp_proxy_shared.py::test_diagnostics_are_opt_in_and_isolate_shared_backends": 5.82,
+   "tests/test_mcp_proxy_shared.py::test_different_credential_environments_use_separate_backends": 3.06,
+   "tests/test_mcp_proxy_shared.py::test_workspace_selectors_are_isolated_on_the_same_host": 2.6,
+   "tests/test_metrics_delivery.py::test_short_command_delivers_final_metric_after_parent_exits[agent-launch]": 3.22,
+   "tests/test_metrics_delivery.py::test_short_command_delivers_final_metric_after_parent_exits[command-exit]": 3.45,
+   "tests/test_repro_custom_oauth_storm.py::test_concurrent_helpers_share_one_login": 3.68,
+   "tests/test_repro_custom_oauth_storm.py::test_killed_helper_releases_lock_for_next_login": 6.1,
+   "tests/test_route_validation.py::test_a_check_past_the_deadline_publishes_a_timeout_that_a_late_result_cannot_overwrite": 2.13,
+   "tests/test_route_validation.py::test_failed_check_turns_routing_off_except_for_a_flag_off_404[flag-off-404]": 14.79,
+   "tests/test_route_validation.py::test_failed_check_turns_routing_off_except_for_a_flag_off_404[http-403]": 3.39,
+   "tests/test_route_validation.py::test_failed_check_turns_routing_off_except_for_a_flag_off_404[missing-is-supported]": 3.27,
+   "tests/test_route_validation.py::test_failed_check_turns_routing_off_except_for_a_flag_off_404[not-json]": 14.43,
+   "tests/test_route_validation.py::test_failed_check_turns_routing_off_except_for_a_flag_off_404[unreachable]": 2.53,
+   "tests/test_route_validation.py::test_request_uses_existing_http_auth_and_workspace_selection": 7.89,
+   "tests/test_route_validation.py::test_urllib_error_response_preserves_request_id[500]": 32.19,
+   "tests/test_route_validation.py::test_validation_probe_does_not_install_a_global_profiler": 7.88,
+   "tests/test_skills_usage.py::TestDetachedReporter::test_a_large_request_arrives_after_ug_exits_right_away": 3.52,
+   "tests/test_skills_usage.py::TestDetachedReporter::test_a_ucode_package_in_the_working_directory_is_not_run": 3.26,
+   "tests/test_tls_https.py::test_os_store_verifies_every_client_by_default": 3.23,
+   "tests/test_tls_https.py::test_python_chain_with_both_bundle_variables_verifies_every_client": 7.41,
+   "tests/test_tls_https.py::test_python_chain_with_ssl_cert_file_leaves_requests_clients_failing": 8.02,
+   "tests/test_tls_https.py::test_untrusted_ca_fails_every_client_with_an_actionable_reason[os]": 7.61,
+   "tests/test_tls_https.py::test_untrusted_ca_fails_every_client_with_an_actionable_reason[python]": 6.96,
+   "tests/test_tui_request_recorder.py::test_validation_forwarding_preserves_safe_refused_upstream_evidence": 2.49,
+   "tests/test_windows_uia.py::test_native_wait_matches_legacy_normalized_name_or_value[-Alpha\\tBeta\\nGamma\\rDelta]": 16.99,
+   "tests/test_windows_uia.py::test_native_wait_matches_legacy_normalized_name_or_value[Alpha\\tBeta\\nGamma\\rDelta-]": 4.88,
+   "tests/test_windows_uia.py::test_optional_composer_probe_failure_does_not_block_typing": 4.29,
+   "tests/test_windows_uia.py::test_picker_enter_waits_until_the_picker_holds_keyboard_focus": 5.42,
+   "tests/test_windows_uia.py::test_powershell_uia_commands_drive_a_real_windows_form": 12.33,
+   "tests/test_windows_uia.py::test_powershell_uia_commands_use_one_live_helper_against_stub_controls": 12.8,
+   "tests/test_workspace_selection.py::TestHelperArgv::test_cowork_probe_sends_the_selection": 2.13
   }
  }
 }
