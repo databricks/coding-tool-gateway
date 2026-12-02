@@ -54,6 +54,10 @@ function restore(value: unknown, sessionId: string): Investigation | undefined {
 
 async function deliverResult($: EngineInterface, executable: string, s: Investigation): Promise<void> {
   if (!s.pending) return;
+  if (!s.persistedPending) {
+    await checkpoint($, s);
+    s.persistedPending = true;
+  }
   const result = await $.process.run([executable, 'feedback', '--debug-result', s.id, '--input-json', '-'], {
     stdin: JSON.stringify(s.pending), timeoutMs: 10000,
   });
@@ -174,6 +178,12 @@ async function submit($: EngineInterface, state: DebugSession, question: string)
   question = clean(question).trim();
   if (state.opening || state.current?.busy || !question) return;
   if (question.length > 4000) { state.note = 'Keep the question under 4,000 characters.'; $.ui.invalidate('ui.render'); return; }
+  if (state.current?.pending) {
+    state.input = question;
+    state.current.note = 'Save the previous result first. Your follow-up has not been sent.';
+    $.ui.invalidate('ui.render');
+    return;
+  }
   state.opening = true;
   const generation = state.generation;
   try {

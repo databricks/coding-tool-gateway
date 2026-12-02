@@ -293,6 +293,8 @@ saves one feedback ID and a bounded evidence snapshot, then uploads in the backg
 Answers and follow-up questions append results under that ID without recapturing the task.
 The checkpoint retains the captured context across session resume. Older checkpoints
 reload the original local snapshot through the same feedback ID.
+Result retries save the pending revision before delivery. If a result still needs saving,
+a new follow-up stays in the input until the user saves that result and submits it.
 The companion Isaac `feedback --debug-start` and `--debug-result` commands are required.
 Each immutable result revision stores its own complete question and answer. The model's
 prior conversation context is bounded to the most recent 6,000 characters. Background

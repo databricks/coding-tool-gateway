@@ -24,6 +24,8 @@ function engine(on: On) {
   let checkpointGate: Promise<void> | undefined;
   let rejectResult = false;
   let rejectAcknowledgment = false;
+  let rejectPending = false;
+  let pendingCheckpointRejected = false;
   let rejectCapture: 'exit' | 'receipt' | undefined;
   let rejectDelete = false;
   let context = 'task.jsonl:7: The user required tests; the child did not run them. Routing succeeded.';
@@ -31,6 +33,7 @@ function engine(on: On) {
   const checkpointStarted = signal();
   const failedSave = signal();
   const failedCapture = signal();
+  const failedPendingSave = signal();
   on('session.id', () => ({ value: 'session-1' }));
   on('session.end', () => ({ sessionId: 'session-1' }));
   on('session.model', () => ({ value: 'sonnet' }));
@@ -41,6 +44,10 @@ function engine(on: On) {
   on('store.get', ($, e) => ({ value: saved[e.key] }));
   on('store.set', async ($, e) => {
     if (e.value?.executing) { checkpointStarted.resolve(); await checkpointGate; }
+    if (rejectPending && e.value?.pending) {
+      pendingCheckpointRejected = true;
+      throw new Error('write denied');
+    }
     if (rejectAcknowledgment && e.value?.revision && !e.value.pending) throw new Error('write denied');
     saved[e.key] = structuredClone(e.value);
     return { value: undefined };
@@ -56,6 +63,7 @@ function engine(on: On) {
     if (s?.revision && !s.pending && !s.executing) finished[s.revision - 1]?.resolve();
     if (s?.pending && results.length && (rejectResult || rejectAcknowledgment)) failedSave.resolve();
     if (rejectCapture && captures.length && !s?.executing) failedCapture.resolve();
+    if (pendingCheckpointRejected) failedPendingSave.resolve();
     return { value: undefined };
   });
   on('process.run', async ($, e) => {
@@ -76,11 +84,12 @@ function engine(on: On) {
     } else throw new Error('Unexpected process');
     return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '' } };
   });
-  return { saved, captures, results, forbidden, finished, captureStarted, checkpointStarted, failedSave, failedCapture,
+  return { saved, captures, results, forbidden, finished, captureStarted, checkpointStarted, failedSave, failedCapture, failedPendingSave,
     blockCapture: (gate: Promise<void>) => { captureGate = gate; },
     blockCheckpoint: (gate: Promise<void>) => { checkpointGate = gate; },
     rejectResult: (value: boolean) => { rejectResult = value; },
     rejectAcknowledgment: (value: boolean) => { rejectAcknowledgment = value; },
+    rejectPending: (value: boolean) => { rejectPending = value; },
     rejectCapture: (value?: 'exit' | 'receipt') => { rejectCapture = value; },
     rejectDelete: (value: boolean) => { rejectDelete = value; },
     changeCaptureContext: (value: string) => { context = value; } };
@@ -107,6 +116,8 @@ test('debug in Auto returns while capture runs, reuses evidence and never change
   expect(host.results[0].schema_version).toBe(2);
   expect(host.results[0].question).toBe('Why were tests skipped?');
   expect(requests[0].model).toBe('sonnet');
+  expect(requests[0].maxTokens).toBe(4096);
+  expect(requests[0].timeoutMs).toBe(45000);
   expect(requests[0].prompt).toContain('task.jsonl:7');
   const form = await $.ui.mount(PANE);
   await form.input({ key: 'question', text: 'What should I check next?' });
@@ -279,6 +290,9 @@ test(`retrying after a failed ${failure} preserves its ID, revision and answer w
   on('model.complete', () => { calls++; return { value: { isAnswered: true, text: 'Evidence is insufficient.', usage: USAGE } }; });
   await $.command.run({ command: 'smart-router', args: 'debug Is this expected?' });
   await host.failedSave.ready;
+  await $.command.run({ command: 'smart-router', args: 'debug Which test should I run next?' });
+  expect(host.results.length).toBe(1);
+  expect(calls).toBe(1);
   host.rejectResult(false);
   host.rejectAcknowledgment(false);
   const form = await $.ui.mount(PANE);
@@ -290,6 +304,39 @@ test(`retrying after a failed ${failure} preserves its ID, revision and answer w
   expect(host.results[0].result).toContain('Evidence is insufficient.');
   expect(calls).toBe(1);
   expect(host.captures.length).toBe(1);
+  await form.redraw();
+  expect(JSON.stringify(await form.drawn())).toContain('Which test should I run next?');
   await form.unmount();
 });
 }
+
+test('retry checkpoints an unsaved result before delivery and recovers the same revision after restart', { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  host.rejectPending(true);
+  host.rejectAcknowledgment(true);
+  let calls = 0;
+  on('model.complete', () => { calls++; return { value: { isAnswered: true, text: 'Keep this exact answer.', usage: USAGE } }; });
+  await $.command.run({ command: 'smart-router', args: 'debug Is this expected?' });
+  await host.failedPendingSave.ready;
+  const form = await $.ui.mount(PANE);
+  await form.press({ key: 'retry-result' });
+  expect(host.results).toEqual([]);
+  expect(calls).toBe(1);
+
+  host.rejectPending(false);
+  await form.press({ key: 'retry-result' });
+  expect(host.results.length).toBe(1);
+  expect(host.saved['smart-router-debug:session-1'].pending.result).toBe('Keep this exact answer.');
+  await form.unmount();
+  await $.session.end({ reason: 'resume' });
+  host.rejectAcknowledgment(false);
+  await $.command.run({ command: 'smart-router', args: 'debug' });
+  const resumed = await $.ui.mount(PANE);
+  await resumed.press({ key: 'retry-result' });
+  await host.finished[0].ready;
+  expect(host.results.length).toBe(2);
+  expect(host.results[1]).toEqual(host.results[0]);
+  expect(calls).toBe(1);
+  expect(host.captures.length).toBe(1);
+  await resumed.unmount();
+});
