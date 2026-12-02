@@ -1685,7 +1685,6 @@ def relay_address(argv):
 def enable_runtime(monkeypatch):
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-    monkeypatch.setenv("ENABLE_CODEX_ORCHESTRATOR_RUNTIME", "1")
     monkeypatch.setattr(codex, "agent_version", lambda binary: "0.160.0")
     monkeypatch.setattr(codex, "ug_version", lambda: "test")
     monkeypatch.setattr(codex, "_launch_token", lambda state, workspace, **kwargs: "token")
@@ -1789,7 +1788,10 @@ def test_runtime_checks_current_session_controls(monkeypatch):
     enable_runtime(monkeypatch)
     session_env.start_session()
     assert orchestrator.codex_runtime_enabled()
+    # The old runtime flag cannot gate an enabled orchestrator.
     session_env.set_session_environment({"ENABLE_CODEX_ORCHESTRATOR_RUNTIME": "0"})
+    assert orchestrator.codex_runtime_enabled()
+    session_env.set_session_environment({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"})
     assert not orchestrator.codex_runtime_enabled()
     session_env.set_session_environment({})
     assert orchestrator.codex_runtime_enabled()

@@ -222,7 +222,6 @@ Component tests independently verify the preset values. The resulting expectatio
 | `subagent_only_v0` | No | No | No | Yes, routed |
 | `subagent_only_v1` | No | No | No | Yes, routed |
 | `subagent_orch_v0` | No | Yes | No | Yes, routed |
-| `subagent_orch_v1` | No | Yes | No | Yes, routed |
 | `subagent_orch_v0_claude_only` | No | Claude only | No | Yes for both; only Claude routed |
 | `subagent_auto_v0_claude_only` | No | No | No | Yes for both; only Claude routed |
 

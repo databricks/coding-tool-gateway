@@ -586,8 +586,8 @@ both Claude and Codex. Two parameterized tests run all six
 context in inference input, and a completed explicitly requested native subagent, and a
 Claude-only one checking the status band and hint row at launch and across off/on toggles.
 This is not automatic orchestrator-delegation coverage. No workspace configuration is modified.
-The new `subagent_orch_v2` Codex runtime path is not in this live CUJ; its preset and registry
-checks are offline-only, and it has no live run.
+The updated orchestration-enabled Codex runtime is covered by offline preset, session-control,
+and registry checks; those checks are not a live runtime validation.
 CUJ4 matches both Codex 0.154.0's top-level tools and 0.162.1's Responses Lite
 `additional_tools` input items. Encrypted child messages match the routed task name
 to the recipient. Codex 0.165.0 plaintext child messages match the exact `NEW_TASK`
@@ -1579,7 +1579,7 @@ input preservation, valid-selector consumption, and environment restoration.
 Absent/unknown selectors are no-ops; CLI checks cover auth, revert, and launch dispatch.
 These component checks do not establish live agent, hook, or gateway behavior.
 Three component cases additionally compare the equivalent legacy flags and presets for
-`subagent_only_v1`, `subagent_orch_v1`, and `first_prompt_and_subagent_no_orch_v0`;
+`subagent_only_v1`, `subagent_orch_v0`, and `first_prompt_and_subagent_no_orch_v0`;
 they verify routing activation, first-prompt behavior, orchestration, and router-name preservation.
 
 The portable `../test_claude_windows_smart_routing.py` checks the Windows

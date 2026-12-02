@@ -59,7 +59,6 @@
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_claude_status_band_and_hint_row_follow_launch_and_toggles[subagent_only_v1]": 27.0,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_claude_status_band_and_hint_row_follow_launch_and_toggles[subagent_orch_v0]": 25.4,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_claude_status_band_and_hint_row_follow_launch_and_toggles[subagent_orch_v0_claude_only]": 25.53,
-    "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_claude_status_band_and_hint_row_follow_launch_and_toggles[subagent_orch_v1]": 28.27,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent[first_prompt_and_subagent_no_orch_v0-claude]": 33.73,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent[first_prompt_and_subagent_no_orch_v0-codex]": 22.12,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent[subagent_auto_v0_claude_only-claude]": 27.02,
@@ -76,8 +75,6 @@
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent[subagent_orch_v0_blind_subagent_model_claude_only-codex]": 20.61,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent[subagent_orch_v0_claude_only-claude]": 26.98,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent[subagent_orch_v0_claude_only-codex]": 19.69,
-    "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent[subagent_orch_v1-claude]": 24.73,
-    "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent[subagent_orch_v1-codex]": 30.73,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_supported_model_list_passes_startup_route_validation_and_routing_stays_on[claude-subagent_orch_v0_claude_only]": 6.49,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_supported_model_list_passes_startup_route_validation_and_routing_stays_on[codex-subagent_orch_v0]": 7.14
    }

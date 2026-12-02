@@ -27,7 +27,6 @@ from ucode.smart_routing.config import (
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
     SUBAGENT_ORCH_V0_CLAUDE_ONLY,
-    SUBAGENT_ORCH_V1,
     resolve_environment,
     subagent_model_visible,
 )
@@ -58,7 +57,6 @@ SMART_ROUTER_CONFIG_VERSIONS = (
     SUBAGENT_ONLY_V0,
     SUBAGENT_ONLY_V1,
     SUBAGENT_ORCH_V0,
-    SUBAGENT_ORCH_V1,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
     SUBAGENT_ORCH_V0_CLAUDE_ONLY,
@@ -805,7 +803,6 @@ class TestCujSmartRouting(BaseCujTest):
             SUBAGENT_ONLY_V0,
             SUBAGENT_ONLY_V1,
             SUBAGENT_ORCH_V0,
-            SUBAGENT_ORCH_V1,
             SUBAGENT_ORCH_V0_CLAUDE_ONLY,
         ),
     )

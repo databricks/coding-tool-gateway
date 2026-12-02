@@ -810,19 +810,17 @@ versions disable routing for Codex:
 | Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Codex runtime | Subagent model details | Claude savings |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Off | Shown | Off |
-| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Off | Shown | Off |
+| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | On | Shown | Off |
 | `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Off | Shown | Off |
 | `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Off | Shown | Off |
-| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Off | Shown | Off |
-| `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Off | Shown | Off |
-| `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Codex only | Shown | Off |
-| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Off | Hidden | Off |
+| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | On | Shown | Off |
+| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | On | Hidden | Off |
 | `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Off | Shown | Off |
 | `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Off | Hidden | Off |
 | `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Off | Hidden | Off |
-| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Off | Hidden | Off |
+| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | On | Hidden | Off |
 | `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Off | Shown | Off |
-| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Off | Hidden | On |
+| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | On | Hidden | On |
 | `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Off | Hidden | On |
 
 For Codex Auto, launch with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug codex`.
@@ -840,15 +838,13 @@ from the first prompt with the orchestrator workflow. A routed `ug codex app-ser
 subagent routing and orchestrator but, as with any preset, no first-prompt routing.
 `first_prompt_and_subagent_orch_v0_claude_only` keeps those flags for Claude and turns all
 routing flags off for Codex. Every other version routes subagents only;
-`subagent_only_v1` and `subagent_orch_v1` route the same way as their `_v0` versions.
+`subagent_only_v1` routes the same way as its `_v0` version.
 
-`subagent_orch_v2` keeps those routing flags for both agents. It sets the UG-owned
-`ENABLE_CODEX_ORCHESTRATOR_RUNTIME=1` only for Codex; Claude keeps the V1 mapping and gets
-`ENABLE_CODEX_ORCHESTRATOR_RUNTIME=0`. These names are Unity Gateway controls, not native
-Codex settings. The flag alone does not enable routing: the runtime requires an
-eligible `ug codex` session with routing and orchestration active, and Smart Router
-off/on controls continue to gate it. This path uses the same Codex 0.171.0 minimum
-as other smart-routed terminal launches.
+All orchestration-enabled preset mappings set `ENABLE_CODEX_ORCHESTRATOR_RUNTIME=1`,
+including mappings for Claude. This UG-owned flag is not a native Codex setting and does
+not separately gate the runtime. The runtime requires an eligible `ug codex` session
+with routing and orchestration active; Smart Router off/on controls continue to gate it.
+This path uses the same Codex 0.171.0 minimum as other smart-routed terminal launches.
 
 The active Codex runtime path supplies the complete bundled skill, waits for completed child evidence on eligible
 controller tasks instead of requesting provider-generated replacement work, and uses
@@ -899,16 +895,14 @@ prompt. Explicit routing requests still require a supported version and direct p
 
 `SMART_ROUTER_NAME` still selects the router independently of the preset.
 
-Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_orch_v0`,
-`subagent_orch_v1`, `subagent_orch_v2`, and
-`subagent_orch_savings_v0_blind_subagent_model` versions also activate
-the bundled `smart-router-orchestrator` skill.
+Smart-routed Claude and Codex sessions install `smart-router`. Presets with orchestration
+active also activate the bundled `smart-router-orchestrator` skill.
 `--enable-smart-routing` and workspace smart routing
 select `subagent_orch_v0`, which installs both skills for Claude and Codex. An explicit
 Claude-only version still leaves Codex unrouted. For example:
 
 ```bash
-SMART_ROUTER_CONFIG_VERSION=subagent_orch_v2 ug codex
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_v0 ug codex
 ```
 
 The version takes precedence over conflicting legacy flags. Once the agent is selected,
