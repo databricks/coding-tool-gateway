@@ -1172,6 +1172,73 @@ def test_desktop_pat_profile_is_minted_on_disk_and_revoked(monkeypatch, tmp_path
     assert not state.exists()
 
 
+def test_desktop_pat_revoke_retries_a_dropped_connection(monkeypatch, tmp_path):
+    pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    calls = []
+
+    def workspace_api(path, payload):
+        calls.append((path, payload))
+        if len(calls) == 1:
+            raise pat_script["urllib"].error.URLError("EOF occurred in violation of protocol")
+        return {}
+
+    # The Tokens API needs a live workspace; retry and state handling stay real.
+    monkeypatch.setitem(pat_script["revoke"].__globals__, "call", workspace_api)
+    monkeypatch.setattr(pat_script["time"], "sleep", lambda seconds: None)
+    state = tmp_path / "pat-id"
+    state.write_text("token-1")
+    pat_script["revoke"](state)
+    assert calls == [("/api/2.0/token/delete", {"token_id": "token-1"})] * 2
+    assert not state.exists()
+
+
+def test_desktop_pat_revoke_does_not_retry_an_api_rejection(monkeypatch, tmp_path):
+    pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    error = pat_script["urllib"].error
+    calls = []
+
+    def workspace_api(path, payload):
+        calls.append(path)
+        raise error.HTTPError(path, 403, "Forbidden", {}, None)
+
+    monkeypatch.setitem(pat_script["revoke"].__globals__, "call", workspace_api)
+    monkeypatch.setattr(pat_script["time"], "sleep", lambda seconds: None)
+    state = tmp_path / "pat-id"
+    state.write_text("token-1")
+    with pytest.raises(error.HTTPError):
+        pat_script["revoke"](state)
+    assert calls == ["/api/2.0/token/delete"]
+    assert state.exists()
+
+
+def test_bearer_token_retries_a_dropped_connection(monkeypatch, capsys):
+    bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example/")
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "secret")
+    urls = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(request, timeout):
+        urls.append(request.full_url)
+        if len(urls) < 3:
+            raise bearer["urllib"].error.URLError("EOF occurred in violation of protocol")
+        return Response(b'{"access_token": "fresh-token"}')
+
+    # The OIDC endpoint needs a live workspace; the retry loop stays real.
+    monkeypatch.setattr(bearer["urllib"].request, "urlopen", urlopen)
+    monkeypatch.setattr(bearer["time"], "sleep", lambda seconds: None)
+    bearer["main"]()
+    assert urls == ["https://workspace.example/oidc/v1/token"] * 3
+    assert capsys.readouterr().out == "fresh-token\n"
+
+
 def test_connector_readiness_waits_for_new_connection(tmp_path):
     log = tmp_path / "main.log"
     log.write_text("[custom3p-mcp] connected { name: 'web_search' }\n")

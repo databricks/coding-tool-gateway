@@ -10,6 +10,8 @@ import argparse
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -17,6 +19,7 @@ from ucode.databricks import get_databricks_token
 
 LIFETIME_SECONDS = 2 * 60 * 60
 COMMENT = "ug-ci-cowork-desktop"
+REVOKE_ATTEMPTS = 3
 
 
 def call(path, payload):
@@ -51,7 +54,23 @@ def create(config, profile, state):
 def revoke(state):
     if not state.exists():
         return
-    call("/api/2.0/token/delete", {"token_id": state.read_text().strip()})
+    token_id = state.read_text().strip()
+    for attempt in range(1, REVOKE_ATTEMPTS + 1):
+        try:
+            call("/api/2.0/token/delete", {"token_id": token_id})
+            break
+        except urllib.error.HTTPError:
+            raise
+        except urllib.error.URLError as error:
+            # Windows runners intermittently drop the TLS handshake to the workspace
+            # (SSL UNEXPECTED_EOF); the token id is unchanged, so retrying is safe.
+            if attempt == REVOKE_ATTEMPTS:
+                raise
+            print(
+                f"Revoking the Desktop PAT failed ({error.reason}); retrying.",
+                file=sys.stderr,
+            )
+            time.sleep(2 * attempt)
     state.unlink()
 
 
