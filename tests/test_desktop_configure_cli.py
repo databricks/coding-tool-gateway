@@ -66,12 +66,11 @@ def test_global_skips_user_desktop_setup(monkeypatch):
     machine_configure.assert_called_once_with("https://workspace.example", None)
 
 
-@pytest.mark.parametrize("platform", ["linux", "win32"])
-def test_global_skips_desktop_mdm_on_other_platforms(monkeypatch, platform):
+def test_global_skips_desktop_mdm_on_other_platforms(monkeypatch):
     from ucode.agents.desktop import mdm
 
     managed_files.set_machine_wide_only(True)
-    monkeypatch.setattr(desktop_setup.sys, "platform", platform)
+    monkeypatch.setattr(desktop_setup.sys, "platform", "linux")
     machine_configure = Mock()
     profile_write = Mock()
     monkeypatch.setattr(mdm, "configure", machine_configure)

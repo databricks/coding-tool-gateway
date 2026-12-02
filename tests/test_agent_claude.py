@@ -5832,7 +5832,10 @@ class TestEnsureHooksModulesGate:
 
     @pytest.mark.parametrize(
         ("target", "error"),
-        [("os.replace", OSError("read-only")), ("acquire_exclusive_file_lock", TimeoutError())],
+        [
+            ("ucode.config_io.replace_file", OSError("read-only")),
+            ("ucode.agents.claude.acquire_exclusive_file_lock", TimeoutError()),
+        ],
     )
     def test_failure_does_not_raise_or_change_file(self, tmp_path, monkeypatch, target, error):
         path = tmp_path / ".claude.json"
@@ -5842,7 +5845,7 @@ class TestEnsureHooksModulesGate:
         def fail(*args, **kwargs):
             raise error
 
-        monkeypatch.setattr(f"ucode.agents.claude.{target}", fail)
+        monkeypatch.setattr(target, fail)
 
         claude.ensure_hooks_modules_gate()
 

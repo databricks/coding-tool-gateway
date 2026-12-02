@@ -13,7 +13,7 @@ Tests live in `tests/`.
 - Run the full test suite with `uv run pytest`.
 - Run focused tests with `uv run pytest tests/<file>.py`.
 - Run e2e tests with `UCODE_TEST_WORKSPACE=<db_workspace_url> uv run pytest tests/test_e2e.py -v`.
-- When you fix a failing test, add a line to `tests/FAILURE_LOG.md` classifying it as a caught regression (the fix was in `src/`), a change detector (a correct change broke an implementation-coupled test and the fix was in the test) or a test bug (it failed with no product change). Do not write tests that only detect change or depend on their run: exact log or UI wording beyond what users rely on, call order of internal helpers, private data layout, collection-time randomness (`uuid4()`, timestamps) in test ids, or terminal-width-dependent output assertions.
+- When you fix a failing test, add a new file to `tests/failure_log/` (format in its `README.md`; never add entries to a shared file or index) classifying it as a caught regression (the fix was in `src/`), a change detector (a correct change broke an implementation-coupled test and the fix was in the test) or a test bug (it failed with no product change). Do not write tests that only detect change or depend on their run: exact log or UI wording beyond what users rely on, call order of internal helpers, private data layout, collection-time randomness (`uuid4()`, timestamps) in test ids, or terminal-width-dependent output assertions.
 - Run the lint gate (ruff check + ruff format check + ty) with `just lint`; `just fix` autofixes. These are the same checks CI's `Checks` job runs. Without `just` installed, use `uvx --from rust-just just lint`, or run the underlying `uv run ruff ...` / `uv run ty ...` commands directly.
 - Run the CLI from the current checkout with `uv run ug ...`.
 - Reinstall the local checkout as the Unity Gateway tool with `uv tool install --reinstall .`.
@@ -24,6 +24,7 @@ Tests live in `tests/`.
 - Keep changes scoped to the requested behavior.
 - Follow the existing module boundaries: CLI orchestration in `cli.py`, CLI-agent behavior in `agents/<name>.py`, desktop-app adapters in `agents/desktop/` with CLI setup/cleanup orchestration in `agents/desktop/setup.py`, shared agent dispatch in `agents/__init__.py`, Databricks calls in `databricks.py`, skill download (UC fetch client + on-disk writer + download orchestration) in `skills_download.py`, MCP-connection state glue in `mcp.py`, and presentation helpers in `ui.py`. Skill download persists no disk state — it writes files to `--path` (or the home dir) and registers only the schema-less skills MCP connection. `ug configure skills` with no `--location` (or `--mcp` with no `--location`) registers that schema-less connection without downloading anything.
 - Prefer existing helpers for config file writes, state persistence, UI messages, and Databricks authentication.
+- Do not add local gateway proxies, relays, or forwarding listeners in front of AI Gateway unless no other option exists. They make ug much heavier, harder to debug and work with, and harder for customers to onboard. Prefer existing proxy-free mechanisms such as agent base URL and header configuration, hooks, launch-time route selection, and gateway-side features. If a proxy is unavoidable, explain in the PR why every proxy-free option fails and obtain explicit maintainer sign-off.
 - Use `ucode.os_compatibility.subprocess_cross_os.run` / `ucode.os_compatibility.subprocess_cross_os.popen` for subprocesses; they resolve Windows npm wrappers automatically and default text streams to UTF-8 with replacement for invalid bytes. Keep commands as argument lists. Do not repeat these encoding defaults at callsites; explicit encoding/error overrides and binary mode remain supported. Ruff rejects direct `subprocess.run` / `subprocess.Popen` calls outside `os_compatibility/subprocess_cross_os.py` and tests.
 - Use `acquire_exclusive_file_lock` / `release_file_lock` from `ucode.os_compatibility.file_lock_cross_os` instead of calling `fcntl.flock`, `fcntl.lockf`, or `msvcrt.locking` directly. Ruff enforces this outside the compatibility module and tests.
 - Use `is_admin`, `windows_program_files_dir`, `windows_program_data_dir`, and `windows_system32_dir` from `ucode.os_compatibility.system_cross_os` instead of calling `IsUserAnAdmin` or reading `ProgramFiles`/`ProgramData`/`SystemRoot` directly.
@@ -133,7 +134,7 @@ Usage and routing instrumentation uses these constants (all in `metrics`):
 | --- | --- |
 | `UG_USAGE_DURATION_MS` | `timed()` around `usage_cmd()`, from Databricks CLI setup through workspace/token lookup, budget retrieval, and report rendering, with `show_all` reflecting `--all`. |
 | `ROUTING_DECISION_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around one `select_route()` call, including request construction, the HTTP request, response decoding, and selection validation, with `routing_trigger` set to `first_prompt` or `subagent` and `http_status_code` when a response is available. |
-| `ROUTE_VALIDATION_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around the startup and `/smart-router on` `routes:validate` calls, including the HTTP request and its 10 s deadline. An HTTP 404 leaves routing on; any other failure, a missed deadline, or an unsupported list turns it off at startup and on `/smart-router on`. Its HTTP attempt uses `api_operation="routes_validate"`. |
+| `ROUTE_VALIDATION_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around the startup and `/smart-router on` `routes:validate` calls, including the HTTP request and its 10 s deadline. An HTTP 404 leaves routing on; any other failure, a missed deadline, or an unsupported list turns it off at startup and on `/smart-router on`. Choosing Codex Auto after a failed check turns routing on while a background rerun decides. Its HTTP attempt uses `api_operation="routes_validate"`. |
 
 All three durations are recorded on success and failure. Use `subagent_routing()` around
 subagent route selection so its trigger is scoped to that decision. Each routing HTTP
@@ -188,8 +189,9 @@ opens a main-model selector through the session interposer. Keep the row and mod
 launch-only; never send the synthetic row ID to inference or save it as a default.
 Manual model selection turns session routing off through the existing feedback control.
 
-Claude Auto is enabled by `subagent_auto_v0` or the legacy
-`subagent_auto_v0_claude_only` config version.
+Claude Auto is enabled by `subagent_auto_v0`, the legacy
+`subagent_auto_v0_claude_only`, or `subagent_auto_savings_v0_claude_only`. The last
+adds the Claude savings estimate and leaves Codex routing off.
 `ENABLE_SMART_ROUTER_AUTO_MODE` is an internal derived flag: that version sets it to
 `"1"` for Claude, and the shared Auto version also sets it for Codex. Other versions set
 it to `"0"`. Setting the flag directly,
@@ -219,8 +221,8 @@ Configure provisions Auto aliases only with the exact Auto version and effective
 enabled. For a UG-owned picker
 without managed smart routing, it sets `modelPicker.replaceBuiltInOptions=false`.
 When managed Claude `smart_routing_enabled` is true AND the configure-time selector
-is `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0` or the legacy
-`subagent_auto_v0_claude_only`,
+is `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0`, the legacy
+`subagent_auto_v0_claude_only`, or `subagent_auto_savings_v0_claude_only`,
 configure keeps `replaceBuiltInOptions=true` on the UG-owned static catalog and serves
 Auto from one row inside it, first among UG's rows (below Claude's native Default row): the default variant's alias with label `Auto`, its
 `modelOverrides` mapping, and both aliases and targets in `availableModels`. That mode
@@ -460,7 +462,17 @@ continues other cleanup, and retains UG state for retry. Revert has no scope fla
 builds require manual migration; remove prior UG marketplace registrations to avoid duplicate
 skills/hooks. Restart Desktop after updates. Native organization-plugin delivery remains a
 validation gap. See the deployment guide before migration or rollout.
-Windows MDM and shared-runtime installation remain unsupported. See docs/claude-desktop-mdm.md.
+Windows explicit global setup publishes native-view HKLM Desktop policy, a required
+organization plugin with connector guidance/hooks, and isolated shared Python helpers under
+Program Files. Workspace-managed configuration is optional: without it, UG discovers
+Claude models without managed connectors/tracing. Workspace-skill delivery is deferred.
+Desktop setup never changes Claude Code settings, which match macOS. Desktop helpers use
+the consuming user's deterministic OAuth profile, with provisioning credentials/config
+overrides removed. Protected ownership tracks registry values across
+configure/revert; unrelated policy and local profiles are preserved. Desktop and managed MCP
+failures are handled as on macOS: they warn rather than failing configure. Shared
+runtime installation is still external. Native global auth/MCP/UI validation remains required;
+see docs/claude-desktop-mdm.md.
 Cowork uses short service-first aliases for generated UC MCP names, with collision qualifiers;
 custom registration names and full proxy URLs are preserved. Its name and display name
 are `ug`, with plugin ID `ug@unity-gateway-cowork`. Reconfigure removes the old

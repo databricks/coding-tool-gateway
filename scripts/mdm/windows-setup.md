@@ -1,232 +1,221 @@
-# Set up Unity Gateway on Windows with Intune
+# Deploy Unity Gateway with Microsoft Intune
 
-Deploy [windows-provision.ps1](windows-provision.ps1) as an Intune **Windows app (Win32)**,
-running as SYSTEM in 64-bit Windows PowerShell. This follows the Jamf flow: install shared tools,
-exchange service-principal credentials for a short-lived token, and run `ug configure --global`.
-Developers sign in with their own Databricks accounts when they launch an agent.
-
-This is a draft deployment procedure. The revised script has helper tests, but its full install,
-uninstall, and SYSTEM-to-standard-user flow still need to be tested on Windows and through Intune.
+Use this walkthrough to deploy the Windows provisioning script to one enrolled device as an
+Intune Win32 app. Prepare the package on a Windows computer, which can be different from the
+deployment device. Intune runs the installer as SYSTEM; developers use their own Databricks OAuth.
 
 ## Before you start
 
-- Windows 11 x64 or ARM64, enrolled in Intune with the Intune Management Extension installed.
-- A workspace with Claude Code and Codex enabled in the Unity Gateway coding-agent configuration,
-  and models available for both agents.
-- A dedicated provisioning service principal with **Workspace access** and access to the models,
-  MCP servers and skills in that configuration. Generate an OAuth secret with the shortest lifetime
-  that covers your rollout. Use the `ai-gateway` and `unity-catalog` **Read** scopes
-  (`ai-gateway:read unity-catalog:read`). See [Create the service principal](macos-setup.md#1-create-the-service-principal).
-- Network access to the workspace, GitHub (`github.com`, `raw.githubusercontent.com` and release
-  asset download hosts), PyPI (`pypi.org`, `files.pythonhosted.org`), `nodejs.org`, and the npm
-  registry (`registry.npmjs.org`). If required, configure your approved PyPI/npm proxies in a
-  deployment wrapper using `UV_DEFAULT_INDEX` and `npm_config_registry`.
-- Review your execution-policy requirements. The script changes an unset or `Restricted`
-  LocalMachine policy to `RemoteSigned` so the PowerShell aliases load. It keeps `AllSigned` and
-  does not override Group Policy. Under a policy requiring signatures, your organization must sign
-  the resulting profiles or use `ug claude` / `ug codex` directly.
+- Enroll a Windows 11 Pro, Enterprise or Education x64/ARM64 device in Intune. Have permission to
+  create Win32 apps and device groups. Keep an administrator account available for recovery;
+  removing administrator access from your only account is not part of this procedure.
+- Publish a workspace configuration with Claude Code and Codex and models for both. The
+  provisioning service principal needs workspace access and access to the configured models,
+  MCP servers and skills. Generate a dedicated OAuth secret with the
+  `ai-gateway:read unity-catalog:read` scopes.
+- Allow the device's SYSTEM account to reach your workspace, GitHub/release-download hosts, PyPI,
+  `nodejs.org`, and `registry.npmjs.org`. Configure approved registry mirrors before packaging if
+  public PyPI/npm are blocked on your network.
 
-## 1. Supply deployment inputs
+The example uses a secret argument in Intune. It can appear in management/process logs and app
+settings; it is not secure secret injection. Proceed only if your organization permits this
+handling, restrict access to the app settings, and use a short-lived dedicated secret. Do not put
+credentials in the script/package or share populated commands/logs. An approved runtime credential
+source can instead supply `DATABRICKS_CLIENT_SECRET` to the installer process; Intune does not
+provide that source or set the variable automatically.
 
-The script accepts these named PowerShell parameters. It does not prompt, so missing credentials
-fail the deployment rather than hanging an unattended install.
+The script changes an unset or `Restricted` LocalMachine execution policy to `RemoteSigned` and
+adds PowerShell profile functions. Group Policy is not overridden. Confirm these changes are
+permitted on the target device.
 
-| Parameter | Environment fallback | Purpose |
-| --- | --- | --- |
-| `-Workspace` | `DATABRICKS_HOST` | Workspace origin, starting with `https://` |
-| `-ClientId` | `DATABRICKS_CLIENT_ID` | Provisioning service principal client id |
-| `-ClientSecret` | `DATABRICKS_CLIENT_SECRET` | Provisioning service principal secret |
-| `-UgRef` | None | Release tag or commit; defaults to the commit pinned in the script |
-| `-Uninstall` | None | Revert and remove this deployment; no credentials required |
+## 1. Prepare the package
 
-### Credential handling
-
-Intune's Win32 **Install command** supports arguments, unlike the Platform scripts upload, which
-has no parameter field. Named arguments are the closest equivalent to Jamf policy parameters.
-They are **not a secure secret channel**: a secret supplied in the command can be visible to
-Intune administrators and through endpoint process auditing or management logs. Microsoft
-[advises against putting sensitive information in deployed scripts](https://learn.microsoft.com/en-us/intune/device-management/tools/run-powershell-scripts-windows#before-you-begin).
-
-The example install command below uses a `-ClientSecret` argument for Jamf-style parity. Use it
-only if your organization's credential-handling policy permits that exposure, restrict access to
-the Intune app configuration, and rotate or revoke the secret after the deployment window.
-Keep secrets out of the script and the `.intunewin` package. The script does not write its
-credentials into the installed copy, marker, or generated profiles, but this does not erase
-Intune's records or endpoint logs.
-
-If your organization already has an approved credential-delivery mechanism, use a wrapper that
-obtains the secret at runtime, sets `DATABRICKS_CLIENT_SECRET` **for that process only**, and calls
-the script. Omit `-ClientSecret` from the Intune command in that case. Intune does not populate this
-variable for you. Do not store the secret in machine environment variables or a packaged config
-file. This guide does not add a credential broker or assume that Windows devices can access a
-secret vault without authentication.
-
-## 2. Test the script manually
-
-Start with a clean VM snapshot. In **64-bit Windows PowerShell as administrator**, from the folder
-containing the script, prompt for the credential so it is not saved in the file or a literal
-command-line argument:
+On the package-building Windows computer, open **Windows PowerShell as administrator** and run:
 
 ```powershell
-$env:DATABRICKS_HOST = 'https://<workspace>.cloud.databricks.com'
-$credential = Get-Credential -UserName '<client-id>' -Message 'Provisioning service principal'
-$env:DATABRICKS_CLIENT_ID = $credential.UserName
-$env:DATABRICKS_CLIENT_SECRET = $credential.GetNetworkCredential().Password
-try {
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows-provision.ps1
-  if ($LASTEXITCODE -ne 0) { throw "Provisioning failed: $LASTEXITCODE" }
-} finally {
-  Remove-Item Env:DATABRICKS_CLIENT_SECRET -ErrorAction SilentlyContinue
-  Remove-Item Env:DATABRICKS_CLIENT_ID -ErrorAction SilentlyContinue
-  Remove-Item Env:DATABRICKS_HOST -ErrorAction SilentlyContinue
-  $credential = $null
-}
+New-Item -ItemType Directory -Force -Path C:\UGPackage, C:\UGTools, C:\UGOutput | Out-Null
+Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/databricks/unity-gateway/main/scripts/mdm/windows-provision.ps1' -OutFile C:\UGPackage\windows-provision.ps1
+Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/microsoft/Microsoft-Win32-Content-Prep-Tool/master/IntuneWinAppUtil.exe' -OutFile C:\UGTools\IntuneWinAppUtil.exe
 ```
 
-This administrator test is not an Intune/SYSTEM test. Do the pilot in step 5 before expanding the
-assignment. Rerun the script to check repeatability, then restart Windows and verify the aliases.
+This downloads the installer from `main`. These commands prepare files; do not run the provisioning
+script manually when testing Intune delivery.
 
-## 3. Package the script
+If your network requires package mirrors, edit `C:\UGPackage\windows-provision.ps1` before the
+next step. Add process settings below `$ErrorActionPreference = 'Stop'`, after the `param(...)`
+block, using your organization's approved endpoints:
 
-1. Create a source folder containing only `windows-provision.ps1` (and your approved wrapper, if
-   using one). Do not include credentials, test output or local configuration.
-2. Select the `ug` revision you have validated. The default is pinned in the script; pass a release
-   tag or full commit with `-UgRef` to use another one. Do not use a moving branch for a production
-   rollout.
-3. Use the [Microsoft Win32 Content Prep Tool](https://learn.microsoft.com/en-us/intune/app-management/deployment/create-win32-package):
+```powershell
+$env:UV_DEFAULT_INDEX = 'https://<approved-pypi-host>/simple'
+$env:npm_config_registry = 'https://<approved-npm-host>/'
+```
 
-   ```powershell
-   IntuneWinAppUtil.exe -c C:\UGPackage -s windows-provision.ps1 -o C:\UGOutput
-   Get-FileHash C:\UGPackage\windows-provision.ps1 -Algorithm SHA256
-   ```
+Omit those settings when public registries are reachable. Do not include proxy passwords in the
+package. Keep `C:\UGPackage` limited to `windows-provision.ps1`; the preparation tool packages
+that folder's contents.
 
-   Keep the output folder outside the source folder. Record the script hash for the detection rule.
+## 2. Build the .intunewin file
 
-Git and uv download versions/hashes are pinned in the script. A first install selects the current
-Node.js LTS and the Databricks CLI version from `setup-cli`, and `ug` selects the npm agent packages.
-The deployment is not fully reproducible unless your organization also pins or mirrors those
-inputs. Review the downloaded tools against your software policy before rollout.
+```powershell
+& C:\UGTools\IntuneWinAppUtil.exe -c C:\UGPackage -s windows-provision.ps1 -o C:\UGOutput -q
+if ($LASTEXITCODE -ne 0) { throw "Packaging failed: $LASTEXITCODE" }
+Get-Item C:\UGOutput\windows-provision.intunewin
+```
 
-## 4. Create the Win32 app
+The output is `C:\UGOutput\windows-provision.intunewin`. Keep the output and tool folders outside
+the package source. If uploading from another computer, transfer this file to that computer.
 
-In the Intune admin center, select **Apps > All apps > Create > Windows app (Win32)** and upload the
-`.intunewin` package. See Microsoft's [Win32 app instructions](https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32).
+## 3. Create a one-device group
 
-On **Program**, use **Command line** as the installer type:
+In the [Intune admin center](https://intune.microsoft.com):
+
+1. Open **Devices > All devices** and note the target device's name. `hostname` in its Windows
+   terminal also shows the computer name.
+2. Open **Groups > All groups > New group** in the main navigation.
+3. Set **Group type: Security**, **Group name: Unity Gateway Windows pilot**, and
+   **Membership type: Assigned**.
+4. Add only the target **device**, not the user account, as a member. Create the group.
+
+## 4. Upload the Win32 app
+
+1. Open **Apps > All apps > Create**. Choose **Windows app (Win32)** and click **Select**.
+2. Click **Select app package file**, upload `windows-provision.intunewin`, and click **OK**.
+3. Set **Name: Unity Gateway Windows pilot**, **Description: Unity Gateway Windows pilot**,
+   and **Publisher: Databricks**. Click **Next**.
+
+## 5. Set the Program fields
+
+Choose **Command line** as the installer type if the selector appears. In **Install command**,
+replace `<workspace-url>`, `<client-id>`, and `<client-secret>`. Keep the quoted `-UgRef` argument:
+
+```text
+C:\Windows\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\windows-provision.ps1" -Workspace "<workspace-url>" -ClientId "<client-id>" -ClientSecret "<client-secret>" -UgRef "main"
+```
+
+The workspace URL is the complete `https://` origin without a trailing path. Enter the populated
+command only in Intune. Keep `-UgRef`: the installer's default is an older revision. The example
+installs Unity Gateway from `main`, which can change between packaging and installation. To pin a
+specific version, pass a commit SHA or tag to `-UgRef` and download the script from that same ref;
+the ref must include `windows-provision.ps1`.
+
+For **Uninstall command**, use:
+
+```text
+C:\Windows\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\UnityGateway\windows-provision.ps1" -Uninstall
+```
+
+Both commands assume the Windows drive is `C:`. The uninstall field does not expand environment
+variables. `Sysnative` selects 64-bit PowerShell when launched by the 32-bit Intune management
+process.
 
 | Setting | Value |
 | --- | --- |
 | Install behavior | **System** |
+| Installation time required | **60 minutes** |
 | Device restart behavior | **No specific action** |
-| Allow available uninstall | **No** during the pilot |
+| Allow available uninstall | **No**, if shown, for the pilot |
+| Return codes | Leave defaults |
 
-**Install command** (replace placeholders; apply the credential warning in step 1):
+Click **Next**. On **Requirements**, select the architecture for the test device (x64 or ARM64,
+where listed) and a Windows 11 minimum version that it meets. Leave optional resource rules unset.
 
-```text
-%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\windows-provision.ps1" -Workspace "https://<workspace>.cloud.databricks.com" -ClientId "<client-id>" -ClientSecret "<client-secret>" -UgRef "<approved-tag-or-full-commit>"
-```
+## 6. Add detection and assign
 
-Do not paste a real secret into a terminal to test this command. Use the prompted test above.
-Verify quoting for your actual credential; do not print the populated command to diagnose it.
-An approved wrapper can instead provide the credential through the environment fallback.
+On **Detection rules**, select **Manually configure detection rules > Add > File**:
 
-**Uninstall command**:
+| Field | Value |
+| --- | --- |
+| Path | `C:\Program Files\UnityGateway` |
+| File or folder | `provisioned.json` |
+| Detection method | **File or folder exists** |
+| Associated with a 32-bit app on 64-bit clients | **No** |
 
-```text
-%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\UnityGateway\windows-provision.ps1" -Uninstall
-```
+The marker is written after configure, permission repair and profile setup finish. If it already
+exists, Intune can consider the app installed without running the new package. This initial-pilot
+rule does not detect software versions or schedule configuration refreshes.
 
-The script keeps an uncredentialed copy at that path after a successful install. For a custom
-Windows installation drive, adjust the path. `Sysnative` selects the 64-bit host when launched by
-the 32-bit Intune management process; running plain `powershell.exe` there can select 32-bit
-PowerShell, which the script refuses.
+1. Save the rule. Add nothing on **Dependencies** or **Supersedence** for this pilot.
+2. On **Assignments**, under **Required**, add **Unity Gateway Windows pilot**.
+3. Leave **Available** and **Uninstall** empty. Do not select **All users** or **All devices**.
+4. Review the summary and click **Create**.
 
-On **Requirements**, target Windows 11 and the architectures you tested (x64 and/or ARM64).
-Use separate pilot assignments if the architecture-specific dependencies differ.
+## 7. Sync and check installation
 
-On **Detection rules**, choose **Use a custom detection script**, with
-**Run script as 32-bit process on 64-bit clients: No**. Use the script below, replacing all three
-expected values with the exact script hash, workspace and `UgRef` used in the install command:
+1. Open **Devices > All devices > your device > Sync**. Keep the device online.
+2. Open **Apps > All apps > Unity Gateway Windows pilot > Device install status**.
+3. Wait for **Installed**. The device Sync pane is not the app's installation status, and a sync
+   request does not guarantee an immediate installation.
 
-```powershell
-$ErrorActionPreference = 'Stop'
-$expectedHash = '<script-sha256-from-step-3>'
-$expectedWorkspace = 'https://<workspace>.cloud.databricks.com'
-$expectedUgRef = '<approved-tag-or-full-commit>'
-$root = Join-Path $env:ProgramW6432 'UnityGateway'
-$marker = Join-Path $root 'provisioned.json'
-if (-not (Test-Path -LiteralPath $marker)) { exit 1 }
-try { $record = Get-Content -Raw -LiteralPath $marker | ConvertFrom-Json }
-catch { exit 1 }
-if ($record.scriptSha256 -ne $expectedHash -or
-    $record.workspace -ne $expectedWorkspace -or $record.ugRef -ne $expectedUgRef) { exit 1 }
-foreach ($relative in 'bin\ug.exe', 'bin\databricks.exe', 'node\node.exe',
-                      'npm\claude.cmd', 'npm\codex.cmd', 'windows-provision.ps1') {
-  if (-not (Test-Path -LiteralPath (Join-Path $root $relative))) { exit 1 }
-}
-Write-Output 'Unity Gateway provisioned'
-exit 0
-```
-
-The marker is written only after configure and profile installation finish. Intune detection needs
-both exit code 0 and output on stdout; a missing marker or binary returns 1. File existence alone
-does not establish that an agent can authenticate: verify that separately in the pilot.
-
-## 5. Pilot as SYSTEM, then verify as a user
-
-Assign the app as **Required** to a small test-device group. Check installation status in Intune
-and the device's logs under `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs`:
-`IntuneManagementExtension.log`, `AppWorkload.log`, and `AgentExecutor.log` where applicable.
-Treat collected logs as sensitive. Do not enable PowerShell tracing or dump environments containing
-credentials.
-
-After installation, sign out and back in (or restart Windows) so new terminals inherit the updated
-machine PATH. As a **standard user**, open Windows PowerShell and run:
+On the target device:
 
 ```powershell
-Get-Command ug, claude, codex | Select-Object Name, Source, CommandType
-$before = $env:UG_SKIP_OS_SETTINGS
-claude
-$env:UG_SKIP_OS_SETTINGS -eq $before
-codex
-$env:UG_SKIP_OS_SETTINGS -eq $before
+Test-Path 'C:\Program Files\UnityGateway\provisioned.json'
+Get-Content 'C:\Program Files\UnityGateway\provisioned.json'
 ```
 
-`claude` and `codex` should be functions. Launch each separately, sign in to Databricks as the
-developer when prompted, and complete a prompt before exiting. The environment comparisons should
-print `True`. Repeat after a Windows restart. Confirm the agent installations are under
-`C:\Program Files\UnityGateway\npm`, not SYSTEM's profile.
+Expect `True`, your workspace, and the requested `ugRef` in the marker. For this example, `ugRef`
+is the literal branch name `main`, not the resolved commit. If Intune reports failure, stop and
+inspect logs instead of installing manually over the failed attempt.
 
-If the profile is blocked, check `Get-ExecutionPolicy -List` against your organization's policy.
-In a shell that doesn't load the profile, launch directly:
+## 8. Restart and verify as a developer
+
+Restart Windows or sign out and back in. Opening a new tab in an existing terminal can retain a
+stale PATH and prevent Codex's npm launcher from finding `node`.
+
+Open normal, non-elevated **Windows PowerShell** (not `-NoProfile`):
 
 ```powershell
-$env:UG_SKIP_OS_SETTINGS = '1'; ug claude
-# Or ug codex
+Get-Command ug, node, claude, codex | Select-Object Name, Source, CommandType
 ```
 
-Aliases apply to Windows PowerShell and an existing PowerShell 7 installation, not cmd.exe or Git
-Bash. If PowerShell 7 is installed later, rerun provisioning to install its profile block.
+Expect `ug` and `node` under `C:\Program Files\UnityGateway`, and `claude`/`codex` as **Function**.
+Run `claude`, sign in to Databricks as the developer if prompted, and complete a prompt. Exit and
+test `codex` separately. The aliases apply to Windows PowerShell and PowerShell 7 when installed
+during provisioning, not cmd.exe or Git Bash.
 
-## Updates, secret rotation and removal
+Verify the configured models, MCP servers and skills before expanding the device group. Keep a
+separate recovery administrator; do not demote your only administrator to test ordinary-user launches.
 
-- **Policy refresh:** unlike a recurring Jamf policy, Win32 detection prevents another install
-  while the expected deployment is present. Plan a new deployment revision or a separate,
-  explicitly scheduled management action when the workspace policy needs to be refreshed.
-- **Software updates:** reruns reinstall the requested `ug` revision. They reuse existing Git,
-  uv, Node.js and Databricks CLI installations. Agent version handling remains `ug`'s existing
-  behavior; this is not a general fleet updater. Test updates in a pilot and distribute a revised
-  package/detection rule through Intune supersedence.
-- **Secret rotation:** rotate or revoke the provisioning secret after the rollout window. Before
-  a later rollout, replace it in your approved credential source or Intune install command. Existing
-  devices use each developer's OAuth and do not need the provisioning secret to launch agents.
-- **Removal:** remove the Required assignment before assigning Uninstall. Close running agents.
-  Uninstall runs `ug revert` as SYSTEM, removes the managed alias blocks and this deployment's
-  PATH entries, and deletes `C:\Program Files\UnityGateway` (including its npm agents and marker).
-  It leaves Git for Windows, execution policy, and individual users' Databricks credentials alone.
-  Review any pre-existing managed settings that `ug revert` restores from backups. If users also
-  ran per-user configuration, have them run `ug revert` in their own session where needed.
+To rotate the provisioning secret, generate a new secret and replace the `-ClientSecret` argument in
+the app's **Properties > Program > Edit > Install command**. If you use a runtime credential source
+instead, update the secret there. Complete a provisioning run on a pilot device with the new secret
+before deleting the old secret. Changing the install command does not rerun provisioning on devices
+already detected as installed; to test rotation on an installed device, use a deployment revision
+with version-aware detection. Developer sessions use their own OAuth.
 
-Do not delete the shared `ug` runtime before reverting managed settings: those settings can reference
-its absolute path for authentication. Do not delete all of `C:\ProgramData\UnityGateway`; it is a
-separate machine-policy location managed by `ug`, not the install directory.
+## Troubleshooting
+
+Intune logs are under `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs`.
+Start with `AppWorkload.log` and `AppActionProcessor.log`. Redact credentials, populated commands,
+Authorization headers and tokens before sharing excerpts. Those logs may show only an installer
+exit code, not PowerShell stderr.
+
+| Symptom | Next check |
+| --- | --- |
+| `0x80070001` with `lpExitCode 1` | PowerShell failed; this is not a specific PyPI diagnosis. Check which shared tools exist and collect the script error before retrying. Do not map code 1 to success. |
+| uv exists but ug does not | Check Git/PyPI reachability as SYSTEM and approved mirrors. Edit the package source and rebuild if settings need to change. |
+| `PermissionError` reading `ucode/managed_replace.sh` | Check the packaged script includes `Set-SharedReadAccess`. Standard users need RX, not write access; re-running that installer reapplies the permissions. |
+| Codex reports missing bundled models and its `.cmd` says Node is unrecognized | Sign out/restart, then verify `Get-Command node` resolves the shared runtime. |
+| The app shows Installed but never ran | Check whether the marker already existed before assignment. |
+| Profile scripts are blocked | Check `Get-ExecutionPolicy -List`. Do not override organization policy; direct launch is `$env:UG_SKIP_OS_SETTINGS = '1'; ug claude` or `ug codex`. |
+
+To retry with a changed script, rebuild the package on the packaging computer and upload the new
+`.intunewin` in the app's **Properties > App information > Edit > Select file**, then save and sync
+the target. Check the new attempt in **Device install status**; do not assume sync alone retried it.
+An already-present marker can prevent reinstalling an updated package.
+
+## Updates and removal
+
+For fleet updates, pilot a revised package, version-aware detection and supersedence. Existing
+Git/uv/Node/CLI installations are reused; npm agent compatibility handling is owned by `ug`.
+The script is not a general dependency updater. An administrator installing or upgrading shared
+packages outside this script can introduce private permissions again; rerun provisioning to reapply
+shared-runtime RX.
+
+Remove the Required assignment before assigning Uninstall, and close running agents. The script
+runs `ug revert` before removing its profiles, PATH entries and shared runtime. It leaves Git,
+execution policy and individual users' Databricks credentials alone. Do not delete the runtime
+before reverting managed settings, which can reference its absolute path.
+
+References: [Win32 app settings](https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32)
+and [Content Prep Tool](https://learn.microsoft.com/en-us/intune/app-management/deployment/create-win32-package).
