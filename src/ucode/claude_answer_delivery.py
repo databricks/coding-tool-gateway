@@ -433,8 +433,6 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
         marker.touch()
     try:
         with TemporaryFile() as captured:
-            # This spawn is the agent handoff; ending startup here keeps the whole
-            # headless session from being reported as ug startup time.
             metrics.agent_handoff()
             proc = subprocess_cross_os.popen(
                 argv,
