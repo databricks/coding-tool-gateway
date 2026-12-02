@@ -16,10 +16,9 @@ from ucode.constants import (
 from ucode.smart_routing import config, orchestrator, session_env
 from ucode.smart_routing.orchestrator import bound_owner_contract
 
-BUNDLED_SKILL = (
+SHIPPED_SKILL = (
     Path(__file__).parents[1] / "skills/smart-router-orchestrator/SKILL.codex.md"
 ).read_text(encoding="utf-8")
-BUNDLED_SKILL_HASH = hashlib.sha256(BUNDLED_SKILL.encode()).hexdigest()
 CONTRACT_MARKER = "<!-- DELEGATED_OWNER_CONTRACT_BEGIN -->"
 FORWARDING_INSTRUCTION = "This harness does not deliver the owner contract to children directly."
 
@@ -56,24 +55,38 @@ def _context(monkeypatch, *, agent: str, version: str, payload=None) -> str | No
     return output["hookSpecificOutput"]["additionalContext"]
 
 
+def _delivered_skill() -> str:
+    """The skill text the hook actually reads.
+
+    The venv's site-packages carries its own skills snapshot, which may lag the
+    checkout (CI restores a cached venv keyed by uv.lock and pyproject only), so
+    expectations must follow this source rather than the repository file.
+    """
+    entrypoint = skills.skill_entrypoint(orchestrator.skill_directory(), AGENT_CODEX)
+    return entrypoint.read_text(encoding="utf-8")
+
+
 def test_codex_context_carries_the_full_workflow_and_forwarding_instruction(monkeypatch):
     context = _context(monkeypatch, agent=AGENT_CODEX, version=config.SUBAGENT_ORCH_V2)
+    workflow = _delivered_skill()
 
     assert "Smart Router Orchestrator is on for this session" in context
     assert "If the workflow is truncated and not already in context" in context
     directory = orchestrator.skill_directory()
-    entrypoint = skills.skill_entrypoint(directory, AGENT_CODEX)
     assert f"Skill directory: {directory}" in context
     # The delivered workflow is the complete skill file, not a truncated copy.
-    assert entrypoint.read_text(encoding="utf-8") in context
-    if CONTRACT_MARKER in BUNDLED_SKILL:
-        # The skill's marked contract is the one the parent forwards; the appendix
-        # only states how, without duplicating the contract text.
-        assert context.count(FORWARDING_INSTRUCTION) == 1
-        assert BUNDLED_SKILL.count(CONTRACT_MARKER) == context.count(CONTRACT_MARKER)
-        assert "<delegated_owner_contract sha256=" not in context
-    else:
+    assert workflow in context
+    # The appendix follows the skill the hook actually read: one forwarding
+    # instruction when it carries a contract, none when it does not.
+    contract = bound_owner_contract(
+        {"body": workflow, "sha256": hashlib.sha256(workflow.encode()).hexdigest()}
+    )
+    if contract is None:
         assert FORWARDING_INSTRUCTION not in context
+    else:
+        assert context.count(FORWARDING_INSTRUCTION) == 1
+        assert workflow.count(CONTRACT_MARKER) == context.count(CONTRACT_MARKER)
+        assert "<delegated_owner_contract sha256=" not in context
 
 
 def test_compact_hook_delivers_the_same_owner_contract_context(monkeypatch):
@@ -83,8 +96,12 @@ def test_compact_hook_delivers_the_same_owner_contract_context(monkeypatch):
     output = orchestrator.hook_output(compact, agent=AGENT_CODEX)
 
     context = output["hookSpecificOutput"]["additionalContext"]
-    assert BUNDLED_SKILL in context
-    if CONTRACT_MARKER in BUNDLED_SKILL:
+    workflow = _delivered_skill()
+    assert workflow in context
+    contract = bound_owner_contract(
+        {"body": workflow, "sha256": hashlib.sha256(workflow.encode()).hexdigest()}
+    )
+    if contract is not None:
         assert context.count(FORWARDING_INSTRUCTION) == 1
 
 
@@ -97,7 +114,7 @@ def test_unreadable_or_corrupt_skill_never_activates(monkeypatch, tmp_path):
 
     corrupt = tmp_path / "SKILL.codex.md"
     corrupt.write_text(
-        BUNDLED_SKILL.replace("DELEGATED_OWNER_CONTRACT_END", "DELEGATED_OWNER_CONTRACT_CLOSE"),
+        SHIPPED_SKILL.replace("DELEGATED_OWNER_CONTRACT_END", "DELEGATED_OWNER_CONTRACT_CLOSE"),
         encoding="utf-8",
     )
     monkeypatch.setattr(skills, "skill_entrypoint", lambda directory, agent: corrupt)
@@ -145,3 +162,13 @@ def test_bound_owner_contract_skips_skills_without_contract_markers():
     assert (
         bound_owner_contract({"body": NO_MARKER_SKILL, "sha256": _digest(NO_MARKER_SKILL)}) is None
     )
+
+
+def test_shipped_skill_carries_at_most_one_intact_owner_contract():
+    if CONTRACT_MARKER in SHIPPED_SKILL:
+        assert (
+            bound_owner_contract({"body": SHIPPED_SKILL, "sha256": _digest(SHIPPED_SKILL)})
+            is not None
+        )
+    else:
+        assert "<!-- DELEGATED_OWNER_CONTRACT_END -->" not in SHIPPED_SKILL
