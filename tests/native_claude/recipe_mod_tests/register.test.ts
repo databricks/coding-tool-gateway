@@ -67,7 +67,7 @@ test('session controls override the launch flags', async ($, on) => {
 });
 
 test('Cowork toggles freeze the current turn and each launched child independently', async ($, on) => {
-  const env = setup(on, {...routed, SMART_ROUTER_NAME: 'task_v3',
+  const env = setup(on, {...routed, ENABLE_SMART_ROUTING_V2: '1', SMART_ROUTER_NAME: 'task_v3',
     UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json', CLAUDE_CODE_EXTRA_BODY: body});
   let enabled = true;
   const stored = new Map<string, any>();
