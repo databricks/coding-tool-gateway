@@ -4,7 +4,6 @@ import json
 import os
 import runpy
 import select
-import shutil
 import signal
 import stat
 import subprocess
@@ -19,6 +18,7 @@ redact = runpy.run_path(str(SCRIPTS / "diagnostics.py"))["redact"]
 matches_labels = runpy.run_path(str(SCRIPTS / "controls.py"))["matches_labels"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="macOS setup uses POSIX shell")
 @pytest.mark.parametrize("cache_hit", ["true", "false"])
 def test_macos_install_uses_cached_dependencies_but_always_installs_checkout(tmp_path, cache_hit):
     # Stand-ins record dependency installer calls; the shell script is the subject.
@@ -34,33 +34,19 @@ def test_macos_install_uses_cached_dependencies_but_always_installs_checkout(tmp
         (runtime / "python", 'echo python "$@" >> "$LOG"'),
         (cli / "claude", 'echo claude "$@" >> "$LOG"'),
     ):
-        path.write_text(f"#!/bin/sh\n{body}\n", newline="\n")
+        path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
-    bash = (
-        str(Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe")
-        if os.name == "nt"
-        else shutil.which("bash")
-    )
-    assert bash is not None and Path(bash).is_file()
-
-    def shell_path(path):
-        if os.name != "nt":
-            return str(path)
-        return subprocess.check_output(
-            [bash, "-c", 'cygpath -u "$1"', "bash", str(path)], text=True
-        ).strip()
-
     env = {
         **os.environ,
-        "PATH": str(tools) + os.pathsep + os.environ["PATH"],
+        "PATH": f"{tools}:/usr/bin:/bin",
         "GITHUB_ACTIONS": "true",
-        "RUNNER_TEMP": shell_path(tmp_path),
-        "GITHUB_PATH": shell_path(tmp_path / "github-path"),
-        "GITHUB_ENV": shell_path(tmp_path / "github-env"),
-        "LOG": shell_path(log),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_PATH": str(tmp_path / "github-path"),
+        "GITHUB_ENV": str(tmp_path / "github-env"),
+        "LOG": str(log),
         "COWORK_RUNTIME_CACHE_HIT": cache_hit,
     }
-    subprocess.run([bash, shell_path(SCRIPTS / "install-dependencies.sh")], env=env, check=True)
+    subprocess.run(["/bin/bash", str(SCRIPTS / "install-dependencies.sh")], env=env, check=True)
     calls = log.read_text()
     assert ("uv export" in calls) is (cache_hit != "true")
     assert ("--require-hashes" in calls) is (cache_hit != "true")
