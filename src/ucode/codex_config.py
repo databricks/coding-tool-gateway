@@ -228,12 +228,12 @@ def is_codex_interactive_launch(tool_args: list[str]) -> bool:
 
 
 def is_codex_app_server_launch(tool_args: list[str]) -> bool:
-    """Whether the arguments run Codex's app-server, after any leading ``-c`` settings."""
+    """Whether the arguments run Codex's app-server, after any leading ``-c`` settings and flags."""
     index = 0
     while index < len(tool_args):
         if tool_args[index] in _CONFIG_OPTIONS and index + 1 < len(tool_args):
             index += 2
-        elif tool_args[index].startswith("--config="):
+        elif tool_args[index].startswith("-") and tool_args[index] not in {"-", "--"}:
             index += 1
         else:
             break

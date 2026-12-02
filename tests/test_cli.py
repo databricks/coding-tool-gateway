@@ -862,6 +862,17 @@ class TestSubcommandRouting:
                 ],
                 True,
             ),
+            (
+                [
+                    "--dangerously-bypass-hook-trust",
+                    "-c",
+                    'model="gpt-5-5"',
+                    "app-server",
+                    "--listen",
+                    "ws://127.0.0.1:1",
+                ],
+                True,
+            ),
             (["app-server", "generate-ts", "--out", "ts"], False),
         ],
     )
