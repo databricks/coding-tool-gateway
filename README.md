@@ -608,7 +608,8 @@ SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug claude
 ```
 
 Use an Auto version for both configure and launch. `subagent_auto_v0_claude_only`
-also supports Claude, and `subagent_auto_savings_v0_claude_only` adds its savings estimate.
+also supports Claude. `subagent_auto_savings_v0` adds the Claude savings estimate while
+keeping Auto available to both agents; `subagent_auto_savings_v0_claude_only` opts Codex out.
 The version derives
 `ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
 Managed smart routing alone does not opt into Auto.
@@ -810,22 +811,22 @@ versions disable routing for Codex:
 | Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Codex runtime | Subagent model details | Claude savings |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Off | Shown | Off |
-| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Off | Shown | Off |
+| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | On | Shown | Off |
 | `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Off | Shown | Off |
 | `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Off | Shown | Off |
-| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Off | Shown | Off |
-| `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Off | Shown | Off |
-| `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Codex only | Shown | Off |
-| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Off | Hidden | Off |
+| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | On | Shown | Off |
+| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | On | Hidden | Off |
 | `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Off | Shown | Off |
 | `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Off | Hidden | Off |
 | `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Off | Hidden | Off |
-| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Off | Hidden | Off |
+| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | On | Hidden | Off |
+| `subagent_auto_savings_v0` | Claude, Codex | On | Off | On | On | On | Hidden | On |
 | `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Off | Shown | Off |
-| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Off | Hidden | On |
+| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | On | Hidden | On |
 | `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Off | Hidden | On |
 
-For Codex Auto, launch with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug codex`.
+For Codex Auto, launch with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug codex`
+or select `subagent_auto_savings_v0` for the shared savings preset.
 The native `/model` menu shows Auto first. Selecting it opens a main-model choice followed
 by that model's supported reasoning efforts. Canceling either choice keeps the current model,
 effort, and routing state. Shift+Tab still switches native modes without opening the picker.
@@ -840,15 +841,11 @@ from the first prompt with the orchestrator workflow. A routed `ug codex app-ser
 subagent routing and orchestrator but, as with any preset, no first-prompt routing.
 `first_prompt_and_subagent_orch_v0_claude_only` keeps those flags for Claude and turns all
 routing flags off for Codex. Every other version routes subagents only;
-`subagent_only_v1` and `subagent_orch_v1` route the same way as their `_v0` versions.
+`subagent_only_v1` routes the same way as its `_v0` version.
 
-`subagent_orch_v2` keeps those routing flags for both agents. It sets the UG-owned
-`ENABLE_CODEX_ORCHESTRATOR_RUNTIME=1` only for Codex; Claude keeps the V1 mapping and gets
-`ENABLE_CODEX_ORCHESTRATOR_RUNTIME=0`. These names are Unity Gateway controls, not native
-Codex settings. The flag alone does not enable routing: the runtime requires an
-eligible `ug codex` session with routing and orchestration active, and Smart Router
-off/on controls continue to gate it. This path uses the same Codex 0.171.0 minimum
-as other smart-routed terminal launches.
+The Codex runtime requires an eligible `ug codex` session with routing and orchestration
+active; Smart Router off/on controls continue to gate it.
+This path uses the same Codex 0.171.0 minimum as other smart-routed terminal launches.
 
 The active Codex runtime path supplies the complete bundled skill, waits for completed child evidence on eligible
 controller tasks instead of requesting provider-generated replacement work, and uses
@@ -859,7 +856,7 @@ a child contract; the parent's existing delegation instructions still apply. Off
 available; no live equivalence, quality, or savings claim is established.
 
 `subagent_orch_v0_claude_only` keeps Claude's `subagent_orch_v0` flags (`0`, `1`, `1`)
-and sets all routing flags to `"0"` for Codex, including the runtime flag. Codex uses its
+and sets all routing flags to `"0"` for Codex. Codex uses its
 ordinary launch and managed default model, without routing or orchestration.
 `--enable-smart-routing` and workspace smart routing keep this version, so Codex stays
 unrouted: ug warns and launches it like a plain `ug codex`, without the Smart Router skills
@@ -872,9 +869,10 @@ selected subagent models are unchanged. `subagent_orch_v0_blind_subagent_model_c
 that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 
 `subagent_orch_savings_v0_blind_subagent_model` preserves blinded subagent routing
-and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Claude Auto, use
-`subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
-in Auto, including a saved static-catalog choice. It leaves Codex routing off.
+and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. The shared
+`subagent_auto_savings_v0` adds Auto for both agents;
+`subagent_auto_savings_v0_claude_only` leaves Codex routing off. Claude Auto uses the
+real main model selected in Auto as its baseline, including a saved static-catalog choice.
 Savings tracking, endpoint-price refresh, pricing, and the above-prompt row are
 implemented for Claude. All other presets set savings to `"0"`, overriding an
 inherited `"1"`. Without a selector, `ENABLE_SMART_ROUTING_SAVINGS=1` works with
@@ -899,24 +897,21 @@ prompt. Explicit routing requests still require a supported version and direct p
 
 `SMART_ROUTER_NAME` still selects the router independently of the preset.
 
-Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_orch_v0`,
-`subagent_orch_v1`, `subagent_orch_v2`, and
-`subagent_orch_savings_v0_blind_subagent_model` versions also activate
-the bundled `smart-router-orchestrator` skill.
+Smart-routed Claude and Codex sessions install `smart-router`. Presets with orchestration
+active also activate the bundled `smart-router-orchestrator` skill.
 `--enable-smart-routing` and workspace smart routing
 select `subagent_orch_v0`, which installs both skills for Claude and Codex. An explicit
 Claude-only version still leaves Codex unrouted. For example:
 
 ```bash
-SMART_ROUTER_CONFIG_VERSION=subagent_orch_v2 ug codex
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_v0 ug codex
 ```
 
 The version takes precedence over conflicting legacy flags. Once the agent is selected,
 UG expands its mapping into
 `ENABLE_SMART_ROUTING_V2`, `ENABLE_SMART_ROUTING_SUBAGENT_ONLY`,
 `ENABLE_SMART_ROUTER_ORCHESTRATOR`, `ENABLE_SMART_ROUTING_SAVINGS`,
-`ENABLE_SMART_ROUTER_AUTO_MODE`, `ENABLE_CODEX_ORCHESTRATOR_RUNTIME`, and
-`ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI` for the launched session. The display flag is `0`
+`ENABLE_SMART_ROUTER_AUTO_MODE`, and `ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI` for the launched session. The display flag is `0`
 for Claude Auto, the blind orch v0 versions (both agents for the shared one), and `1`
 for every other version/agent mapping. Without a known version,
 setting it to `0` hides Claude's routed-subagent selections, reasons, timers and cards, and

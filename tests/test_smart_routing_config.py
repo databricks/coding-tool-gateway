@@ -7,7 +7,6 @@ import pytest
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
-    ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
@@ -26,7 +25,6 @@ _EXPECTED_PRESETS = {
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     },
     config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0: {
@@ -35,7 +33,6 @@ _EXPECTED_PRESETS = {
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     },
     config.SUBAGENT_ONLY_V0: {
@@ -44,7 +41,6 @@ _EXPECTED_PRESETS = {
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     },
     config.SUBAGENT_ONLY_V1: {
@@ -53,7 +49,6 @@ _EXPECTED_PRESETS = {
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     },
     config.SUBAGENT_ORCH_V0: {
@@ -62,20 +57,9 @@ _EXPECTED_PRESETS = {
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
-        ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
-    },
-    config.SUBAGENT_ORCH_V1: {
-        ENABLE_SMART_ROUTING_ENV_VAR: "1",
-        ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
-        ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     },
     config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL: {
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
         ENABLE_SMART_ROUTING_ENV_VAR: "0",
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
@@ -89,7 +73,6 @@ _EXPECTED_PRESETS = {
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "0",
     },
 }
@@ -100,17 +83,12 @@ _EXPECTED_PRESETS[config.SUBAGENT_AUTO_V0_CLAUDE_ONLY] = {
     ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "1",
-    ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "0",
 }
 _EXPECTED_PRESETS[config.SUBAGENT_AUTO_V0] = _EXPECTED_PRESETS[config.SUBAGENT_AUTO_V0_CLAUDE_ONLY]
 _EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY] = _EXPECTED_PRESETS[
     config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0
 ]
-_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V2] = {
-    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V1],
-    ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
-}
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_CLAUDE_ONLY] = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0]
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY] = _EXPECTED_PRESETS[
     config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL
@@ -119,16 +97,15 @@ _EXPECTED_PRESETS[config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_AUTO_V0_CLAUDE_ONLY],
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
 }
+_EXPECTED_PRESETS[config.SUBAGENT_AUTO_SAVINGS_V0] = _EXPECTED_PRESETS[
+    config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY
+]
 _EXPECTED_CODEX_ROUTING_OFF = {
     **dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
 }
 _EXPECTED_CODEX_PRESETS = {
     **_EXPECTED_PRESETS,
-    config.SUBAGENT_ORCH_V2: {
-        **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V2],
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "1",
-    },
     config.SUBAGENT_ORCH_V0_CLAUDE_ONLY: _EXPECTED_CODEX_ROUTING_OFF,
     config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY: _EXPECTED_CODEX_ROUTING_OFF,
     config.SUBAGENT_AUTO_V0_CLAUDE_ONLY: _EXPECTED_CODEX_ROUTING_OFF,
@@ -140,6 +117,7 @@ _EXPECTED_CODEX_PRESETS = {
 _HIDDEN_MODEL_DETAIL_AGENTS = {
     config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL: {AGENT_CLAUDE, AGENT_CODEX},
     config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY: {AGENT_CLAUDE},
+    config.SUBAGENT_AUTO_SAVINGS_V0: {AGENT_CLAUDE, AGENT_CODEX},
     config.SUBAGENT_AUTO_V0_CLAUDE_ONLY: {AGENT_CLAUDE},
     config.SUBAGENT_AUTO_V0: {AGENT_CLAUDE, AGENT_CODEX},
     config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL: {AGENT_CLAUDE, AGENT_CODEX},
@@ -156,7 +134,6 @@ def test_absent_or_unknown_selector_is_a_no_op(selector):
         ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "1",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "0",
         "INHERITED_SETTING": "preserved",
     }
@@ -175,11 +152,11 @@ def test_absent_or_unknown_selector_is_a_no_op(selector):
 @pytest.mark.parametrize(
     "legacy_values",
     [
-        (None, None, None, None, None, None, None),
-        ("0", "0", "0", "0", "0", "0", "0"),
-        ("1", "1", "1", "1", "1", "1", "1"),
-        ("1", "0", "1", "0", "1", "0", "1"),
-        ("0", "1", "0", "1", "0", "1", "0"),
+        (None, None, None, None, None, None),
+        ("0", "0", "0", "0", "0", "0"),
+        ("1", "1", "1", "1", "1", "1"),
+        ("1", "0", "1", "0", "0", "1"),
+        ("0", "1", "0", "1", "1", "0"),
     ],
     ids=["unset", "disabled", "enabled", "mixed", "mixed-inverse"],
 )
@@ -193,10 +170,9 @@ def test_absent_or_unknown_selector_is_a_no_op(selector):
         config.SUBAGENT_ONLY_V0,
         config.SUBAGENT_ONLY_V1,
         config.SUBAGENT_ORCH_V0,
-        config.SUBAGENT_ORCH_V1,
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+        config.SUBAGENT_AUTO_SAVINGS_V0,
         config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
-        config.SUBAGENT_ORCH_V2,
         config.SUBAGENT_ORCH_V0_CLAUDE_ONLY,
         config.SUBAGENT_AUTO_V0_CLAUDE_ONLY,
         config.SUBAGENT_AUTO_V0,
@@ -213,7 +189,6 @@ def test_smart_routing_config_precedence(agent, legacy_values, SMART_ROUTER_CONF
                 ENABLE_SUBAGENT_ROUTING_ENV_VAR,
                 ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
                 ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
-                ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR,
                 ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
                 ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
             ),
@@ -246,33 +221,44 @@ def test_smart_routing_config_precedence(agent, legacy_values, SMART_ROUTER_CONF
     assert applied == original
 
 
-def test_codex_runtime_flag_overrides_an_inherited_value():
-    # Codex's subagent_orch_v2 runtime "1" wins over an inherited "0".
-    applied = {
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
-        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V2,
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+@pytest.mark.parametrize(
+    ("version", "auto", "visible", "savings"),
+    [
+        (config.SUBAGENT_ORCH_V0, "0", "1", "0"),
+        (config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, "0", "0", "1"),
+        (config.SUBAGENT_AUTO_SAVINGS_V0, "1", "0", "1"),
+    ],
+)
+def test_shared_orchestration_preset_flags(agent, version, auto, visible, savings):
+    source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}
+    resolved = config.resolve_environment(source, agent=agent)
+    assert resolved == {
+        ENABLE_SMART_ROUTING_ENV_VAR: "0",
+        ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
+        ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
+        ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: auto,
+        ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: visible,
+        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: savings,
     }
-    resolved = config.resolve_environment(applied, agent=AGENT_CODEX)
-    assert resolved[ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR] == "1"
-    assert (
-        config.resolve_environment(applied, agent=AGENT_CLAUDE)[
-            ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR
-        ]
-        == "0"
+    assert config.auto_mode_enabled(source) is (auto == "1")
+    assert v2.smart_routing_enabled(source, default=False, agent=agent)
+    assert not v2.first_prompt_routing_enabled(source, agent=agent)
+    assert orchestrator.feature_enabled(source, agent=agent)
+
+
+@pytest.mark.parametrize("version", list(_EXPECTED_CODEX_PRESETS))
+def test_codex_runtime_follows_orchestration_for_every_preset(version, tmp_path):
+    source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}
+    assert not orchestrator.codex_runtime_enabled(source)
+    session_env.start_session(source, directory=tmp_path)
+    expected = _EXPECTED_CODEX_PRESETS[version]
+    routing_enabled = "1" in (
+        expected[ENABLE_SMART_ROUTING_ENV_VAR],
+        expected[ENABLE_SUBAGENT_ROUTING_ENV_VAR],
     )
-    # Claude's V1 mapping keeps the runtime off even when the flag is inherited on.
-    applied[ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR] = "1"
-    assert (
-        config.resolve_environment(applied, agent=AGENT_CLAUDE)[
-            ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR
-        ]
-        == "0"
-    )
-    assert (
-        config.resolve_environment(applied, agent=AGENT_CODEX)[
-            ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR
-        ]
-        == "1"
+    assert orchestrator.codex_runtime_enabled(source) is (
+        expected[ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR] == "1" and routing_enabled
     )
 
 
@@ -280,7 +266,7 @@ def test_codex_runtime_flag_overrides_an_inherited_value():
     ("version", "expected_routing"),
     [
         (config.SUBAGENT_ONLY_V1, (True, False, False)),
-        (config.SUBAGENT_ORCH_V1, (True, False, True)),
+        (config.SUBAGENT_ORCH_V0, (True, False, True)),
         (config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, (True, True, False)),
         (config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0, (True, True, True)),
     ],
@@ -311,7 +297,6 @@ def test_legacy_preset_equivalence(version, expected_routing):
         "missing_agent",
         "unknown_agent",
         "missing_flag",
-        "missing_runtime_flag",
         "missing_display_flag",
         "unknown_flag",
         "invalid_value",
@@ -327,8 +312,6 @@ def test_agent_presets_require_complete_valid_configuration(failure):
         agents["other"] = agents[AGENT_CODEX].copy()
     elif failure == "missing_flag":
         agents[AGENT_CODEX].pop(ENABLE_SMART_ROUTING_ENV_VAR)
-    elif failure == "missing_runtime_flag":
-        agents[AGENT_CODEX].pop(ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR)
     elif failure == "missing_display_flag":
         agents[AGENT_CODEX].pop(ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR)
     elif failure == "unknown_flag":
@@ -461,6 +444,8 @@ def test_enabled_version_keeps_a_known_version(agent, version):
             (config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY, AGENT_CLAUDE),
             (config.SUBAGENT_AUTO_V0, AGENT_CLAUDE),
             (config.SUBAGENT_AUTO_V0, AGENT_CODEX),
+            (config.SUBAGENT_AUTO_SAVINGS_V0, AGENT_CLAUDE),
+            (config.SUBAGENT_AUTO_SAVINGS_V0, AGENT_CODEX),
         }
         else "0"
     )
@@ -515,12 +500,14 @@ def test_enabled_version_routes(selector, routes):
     assert env == before
 
 
-def test_codex_orchestrator_runtime_flag_alone_does_not_enable_routing():
-    env = {ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "1"}
+def test_codex_orchestration_alone_does_not_enable_routing(tmp_path):
+    env = {ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1"}
+    session_env.start_session(env, directory=tmp_path)
 
     assert not v2.smart_routing_enabled(env, default=False, agent=AGENT_CODEX)
     assert not v2.first_prompt_routing_enabled(env, agent=AGENT_CODEX)
-    assert not orchestrator.feature_enabled(env, agent=AGENT_CODEX)
+    assert orchestrator.feature_enabled(env, agent=AGENT_CODEX)
+    assert not orchestrator.codex_runtime_enabled(env)
 
 
 @pytest.mark.parametrize("agent, enabled", [(AGENT_CLAUDE, "1"), (AGENT_CODEX, "0")])
@@ -534,7 +521,6 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
             "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
             "ENABLE_SMART_ROUTING_SAVINGS": "0",
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
-            ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
             ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         },
     )
@@ -545,7 +531,6 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": enabled,
         "ENABLE_SMART_ROUTING_SAVINGS": "0",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     }
     assert config.resolve_environment(source, agent=agent) == expected
@@ -606,14 +591,13 @@ def test_unreadable_controls_fallback_is_silent(tmp_path, capsys, agent):
         (config.SUBAGENT_ONLY_V0, (AGENT_CLAUDE, AGENT_CODEX)),
         (config.SUBAGENT_ONLY_V1, (AGENT_CLAUDE, AGENT_CODEX)),
         (config.SUBAGENT_ORCH_V0, (AGENT_CLAUDE, AGENT_CODEX)),
-        (config.SUBAGENT_ORCH_V1, (AGENT_CLAUDE, AGENT_CODEX)),
         (config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, (AGENT_CLAUDE, AGENT_CODEX)),
-        (config.SUBAGENT_ORCH_V2, (AGENT_CLAUDE, AGENT_CODEX)),
         (config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL, (AGENT_CLAUDE, AGENT_CODEX)),
         (config.SUBAGENT_ORCH_V0_CLAUDE_ONLY, (AGENT_CLAUDE,)),
         (config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY, (AGENT_CLAUDE,)),
         (config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY, (AGENT_CLAUDE,)),
         (config.SUBAGENT_AUTO_V0_CLAUDE_ONLY, (AGENT_CLAUDE,)),
+        (config.SUBAGENT_AUTO_SAVINGS_V0, (AGENT_CLAUDE, AGENT_CODEX)),
     ],
 )
 def test_describe_routing_reports_each_version_over_shell_flags(version, harnesses, shell_value):
@@ -708,6 +692,7 @@ def test_auto_requires_exact_version(version, legacy_flag):
         version
         in (
             config.SUBAGENT_AUTO_V0,
+            config.SUBAGENT_AUTO_SAVINGS_V0,
             config.SUBAGENT_AUTO_V0_CLAUDE_ONLY,
             config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
         )
@@ -792,6 +777,7 @@ def test_only_savings_presets_enable_accounting_over_inherited_flags(version):
     }
     enabled = version in {
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+        config.SUBAGENT_AUTO_SAVINGS_V0,
         config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
     }
     assert v2.savings_enabled(source) is enabled

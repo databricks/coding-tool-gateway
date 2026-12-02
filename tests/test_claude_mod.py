@@ -195,7 +195,6 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": "",
         "ENABLE_SMART_ROUTING_SAVINGS": "",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
-        "ENABLE_CODEX_ORCHESTRATOR_RUNTIME": "",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
         "unset": [
             key
@@ -223,6 +222,7 @@ def test_mod_auto_flag_is_derived_only_from_version(version):
         if version
         in (
             config.SUBAGENT_AUTO_V0,
+            config.SUBAGENT_AUTO_SAVINGS_V0,
             config.SUBAGENT_AUTO_V0_CLAUDE_ONLY,
             config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
         )

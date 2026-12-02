@@ -457,7 +457,7 @@ window and an explicit compaction preference.
 including an unreadable settings document. The existing Claude
 skill-toggle integration journeys check the live recipe payload field (launch recipe at
 launch and after off/on, DISABLED after off) and Agent/Task delegation descriptions.
-The native mod component test also checks runtime flag capture and off/on toggling.
+The native mod component test also checks routing and orchestrator off/on toggling.
 Native request-construction checks verify the
 description switches after both native commands and CLI session toggles, including
 native toggles after resuming a saved prompt-snapshot fixture. The description includes
@@ -775,8 +775,9 @@ the early startup draft is insufficient. These offline PTY checks do not run nat
 Agent-specific smart-routing preset component checks cover shared base presets, explicit agent mappings,
 complete per-agent validation, session precedence, and preserving the preset selector
 until managed-default agent selection.
-They also cover the Codex-only `subagent_orch_v2` flag, Claude's preserved V1 mapping,
-unknown-selector no-op behavior, and routing/environment restoration. These checks do not
+They also cover Codex runtime activation across presets, the shared Auto savings
+preset and Codex Auto picker activation, unknown-selector no-op behavior, and
+routing/environment restoration. These checks do not
 establish live agent coverage; runtime activation, child completion, and provider-relay behavior
 have no live run.
 
@@ -1472,7 +1473,7 @@ the smart-routing gate. Plain launches retain their existing version rules.
 first in PATH and a launching interpreter path containing spaces. Codex's skill uses
 `ug_smart_router`, a session-bound native tool serviced by the UG app-server interposer.
 A session without that tool runs the exact CLI toggle instead, with no added arguments.
-Disabling routing sets every registered flag, including the Codex orchestration runtime flag, to `0`.
+Disabling routing sets every registered flag to `0`.
 Launcher lifecycle checks isolate the developer machine's optional managed catalog. Existing CLI commands
 remain compatible. A denied CLI control-file read/write leaves saved controls unchanged.
 The shared CLI only validates the reason and toggles routing; neither harness's CLI
@@ -1550,15 +1551,15 @@ installed Codex discovery instruction requires both coverage and validation, and
 shared `SKILL.md` bundles. These are component checks, not live agent execution.
 
 `test_smart_routing_config.py` checks unset, disabled, enabled, and conflicting routing,
-orchestration, runtime, display, and savings flags against the supported presets for both agents. It uses the named
+orchestration, display, and savings flags against the supported presets for both agents. It uses the named
 version constants but independently hardcodes each preset's settings and asserts exact
 `resolve_environment` and `apply_config` settings, true-unset omission, unrelated-key and
 input preservation, valid-selector consumption, and environment restoration.
-Absent/unknown selectors are no-ops, and the runtime flag alone does not enable routing (a focused case checks
-Codex `subagent_orch_v2` precedence over an inherited value); CLI checks cover auth, revert, and launch dispatch.
+Absent/unknown selectors are no-ops; preset cases check that the runtime follows
+orchestration and routing. CLI checks cover auth, revert, and launch dispatch.
 These component checks do not establish live agent, hook, or gateway behavior.
 Three additional component cases compare the legacy flags with `subagent_only_v1`,
-`subagent_orch_v1`, and `first_prompt_and_subagent_no_orch_v0`, including first-prompt,
+`subagent_orch_v0`, and `first_prompt_and_subagent_no_orch_v0`, including first-prompt,
 subagent-routing activation, orchestration, and preservation of the chosen router name.
 `first_prompt_and_subagent_orch_v0` joins the shared presets, the grid, the legacy
 equivalence and describe cases; a first-prompt orchestration case checks its mapping for
@@ -2137,7 +2138,7 @@ verify that neither a sudo capability probe nor a prompting worker is started.
 | TUI initial prompt supplied on the launch command line | Not yet covered; headless prompt arguments are covered |
 | Follow-up turns and conversation resume | Not covered; reopen proves startup, not conversation resume |
 | Claude/Codex interactive smart routing | First-prompt routing through `first_prompt_and_subagent_no_orch_v0` is covered by the `managed_fixture` banner journeys and CUJ4's preset journeys. CUJ4's managed journeys verify that `smart_routing.enabled` alone leaves Claude's first prompt unrouted and turns on Smart Router Orchestrator for Claude, and that Codex's managed default stays unrouted and unorchestrated; the Claude managed-default skill-toggle cases and a Codex launch-only opt-out case cover those paths; `--enable-smart-routing` has component coverage only. The live subagent-only journeys spawn native children and invoke the installed Smart Router skill to verify routing at launch, off, and off -> on in separate Claude/Codex sessions. The scheduled harness-latest workflow repeats CUJ4, routing hooks, skill toggles, and banners with both latest agents. Plugin-refresh survival and native daemon/background dispatch remain deferred. |
-| Codex orchestration runtime | Offline preset and environment-registry checks cover `subagent_orch_v2` and the Codex-only runtime flag. No live activation, child-completion, provider-relay, prompt-cache, quality, equivalence, or savings result is established. |
+| Codex orchestration runtime | Offline preset, session-control and environment-registry checks cover the orchestration-enabled runtime. No live activation, child-completion, provider-relay, prompt-cache, quality, equivalence, or savings result is established. |
 | Full allow/deny tool-permission matrix | Not covered; onboarding/trust uses actual TUI choices |
 | Desktop Codex app, Isaac itself, auto-upgrades | Not covered by command forwarding or pinned-version tests. Codex desktop's shared-config catalog pointer (repeat configure and a user-owned pointer) is covered by `integration/test_ug_configure_codex_desktop.py`; GUI inference, local skill execution and MCP web-search invocation on macOS and Windows by `integration/test_ug_codex_desktop_macos.py` and `integration/test_ug_codex_desktop_windows.py`; UC skill downloads through the desktop, connector browser sign-in, desktop tracing and Linux GUI are not |
 | Native macOS/Windows live TUI, managed settings, resize/signals | Windows fresh-install, CLI, local helpers, and the Claude headless gateway journey are advisory; Codex Windows CI is blocked on npm proxy access. Live PTY/TUI, managed settings, and signal behavior still need separate platform implementation and coverage |

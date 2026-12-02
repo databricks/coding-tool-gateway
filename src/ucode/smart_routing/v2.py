@@ -91,6 +91,7 @@ from ucode.smart_routing.claude_hooks import (
 )
 from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks, routing_models
 from ucode.smart_routing.config import (
+    SUBAGENT_AUTO_SAVINGS_V0,
     SUBAGENT_AUTO_V0,
     apply_config,
     apply_enabled_version,
@@ -1546,7 +1547,9 @@ def launch_codex(
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
     session_env_path = _prepare_smart_router_session("codex")
-    auto_picker = selected_version() == SUBAGENT_AUTO_V0 and not app_server_launch
+    auto_picker = (
+        selected_version() in (SUBAGENT_AUTO_V0, SUBAGENT_AUTO_SAVINGS_V0) and not app_server_launch
+    )
     try:
         if auto_picker and (has_explicit_model_arg(tool_args) or tool_args[:1] == ["resume"]):
             from ucode.smart_routing.session_env import set_session_environment

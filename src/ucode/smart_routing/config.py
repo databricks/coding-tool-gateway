@@ -10,7 +10,6 @@ from contextvars import ContextVar
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
-    ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
@@ -33,12 +32,6 @@ SUBAGENT_ONLY_V1 = "subagent_only_v1"
 # Route only subagents and inject the Smart Router Orchestrator workflow.
 SUBAGENT_ORCH_V0 = "subagent_orch_v0"
 
-# Route only subagents with V2, subagent-only, and orchestration all enabled.
-SUBAGENT_ORCH_V1 = "subagent_orch_v1"
-
-# Add the Codex orchestration runtime while retaining Claude's V1 behavior.
-SUBAGENT_ORCH_V2 = "subagent_orch_v2"
-
 # Route only subagents with orchestration, hiding subagent model details in the main TUI.
 SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL = "subagent_orch_v0_blind_subagent_model"
 
@@ -55,6 +48,7 @@ SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v0_blind_
 
 SUBAGENT_AUTO_V0_CLAUDE_ONLY = "subagent_auto_v0_claude_only"
 SUBAGENT_AUTO_V0 = "subagent_auto_v0"
+SUBAGENT_AUTO_SAVINGS_V0 = "subagent_auto_savings_v0"
 SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY = "subagent_auto_savings_v0_claude_only"
 
 # Route the first prompt and subagents with orchestration.
@@ -75,7 +69,6 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     },
     FIRST_PROMPT_AND_SUBAGENT_ORCH_V0: {
@@ -84,7 +77,6 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     },
     SUBAGENT_ONLY_V0: {
@@ -93,7 +85,6 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     },
     SUBAGENT_ONLY_V1: {
@@ -102,7 +93,6 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     },
     SUBAGENT_ORCH_V0: {
@@ -111,25 +101,6 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
-        ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
-    },
-    SUBAGENT_ORCH_V1: {
-        ENABLE_SMART_ROUTING_ENV_VAR: "1",
-        ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
-        ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
-        ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
-    },
-    SUBAGENT_ORCH_V2: {
-        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
-        ENABLE_SMART_ROUTING_ENV_VAR: "1",
-        ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
-        ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
-        ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-        ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "1",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     },
 }
@@ -149,7 +120,6 @@ _ROUTING_OFF = {
     ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0",
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
-    ENABLE_CODEX_ORCHESTRATOR_RUNTIME_ENV_VAR: "0",
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
 }
 
@@ -158,6 +128,7 @@ _AUTO_V0 = {
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "1",
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "0",
 }
+_AUTO_SAVINGS_V0 = {**_AUTO_V0, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"}
 
 # Agents share the base preset unless explicitly changed; comment any intentional difference.
 _VERSIONS = {
@@ -181,17 +152,9 @@ _VERSIONS = {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0],
     },
-    SUBAGENT_ORCH_V1: {
-        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V1],
-        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V1],
-    },
     SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL],
-    },
-    SUBAGENT_ORCH_V2: {
-        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V1],
-        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V2],
     },
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
@@ -211,12 +174,16 @@ _VERSIONS = {
         AGENT_CLAUDE: _AUTO_V0,
         AGENT_CODEX: _AUTO_V0,
     },
+    SUBAGENT_AUTO_SAVINGS_V0: {
+        AGENT_CLAUDE: _AUTO_SAVINGS_V0,
+        AGENT_CODEX: _AUTO_SAVINGS_V0,
+    },
     SUBAGENT_AUTO_V0_CLAUDE_ONLY: {
         AGENT_CLAUDE: _AUTO_V0,
         AGENT_CODEX: _ROUTING_OFF,
     },
     SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY: {
-        AGENT_CLAUDE: {**_AUTO_V0, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"},
+        AGENT_CLAUDE: _AUTO_SAVINGS_V0,
         AGENT_CODEX: _ROUTING_OFF,
     },
     # Codex opts out of routing and orchestration; Claude keeps first_prompt_and_subagent_orch_v0.
@@ -278,9 +245,10 @@ def version_scope() -> Iterator[None]:
 
 
 def auto_mode_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Whether this launch selected a Claude Auto configuration version."""
+    """Whether this launch selected an Auto configuration version."""
     return selected_version(env) in (
         SUBAGENT_AUTO_V0,
+        SUBAGENT_AUTO_SAVINGS_V0,
         SUBAGENT_AUTO_V0_CLAUDE_ONLY,
         SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
     )
