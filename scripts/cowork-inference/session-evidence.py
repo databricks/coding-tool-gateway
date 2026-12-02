@@ -29,6 +29,34 @@ def content_text(content):
     )
 
 
+def command_output(row, action):
+    command = row.get("local_command_run") or row.get("commandRun") or {}
+    if (
+        not isinstance(command, dict)
+        or command.get("command") not in {"smart-router", "ug:smart-router"}
+        or command.get("args") != action
+    ):
+        return None
+    message = row.get("message")
+    if (
+        row.get("type") == "assistant"
+        and isinstance(message, dict)
+        and message.get("model") == "<synthetic>"
+    ):
+        return content_text(message.get("content"))
+    if row.get("type") == "system" and row.get("subtype") == "local_command":
+        output = row.get("content")
+        if (
+            isinstance(output, str)
+            and output.startswith("<local-command-stdout>")
+            and output.endswith("</local-command-stdout>")
+        ):
+            return output.removeprefix("<local-command-stdout>").removesuffix(
+                "</local-command-stdout>"
+            )
+    return None
+
+
 def databricks_urls(text):
     """Official Databricks URLs without Markdown, trailing slashes, or search attribution."""
     urls = set()
@@ -406,8 +434,12 @@ def inspect_sessions(root, task):
         if anchor := task.get("afterParentUuid"):
             index = next((i for i, row in enumerate(records) if row.get("uuid") == anchor), None)
             if index is None:
-                return {"status": "failed", "error": "Follow-up transcript checkpoint is missing", "transcript": str(path)}
-            records = records[index + 1:]
+                return {
+                    "status": "failed",
+                    "error": "Follow-up transcript checkpoint is missing",
+                    "transcript": str(path),
+                }
+            records = records[index + 1 :]
         if task["capability"] == "routing" and matches_task_prompt(records, task):
             children = {}
             child_paths = []
@@ -423,7 +455,7 @@ def inspect_sessions(root, task):
                         break
             log = Path(task["routerLogDirectory"]) / f"cowork-{path.stem}.jsonl"
             history = read_records(log) if log.exists() else []
-            history = history[task.get("routingHistoryOffset", 0):]
+            history = history[task.get("routingHistoryOffset", 0) :]
             decisions = [row for row in history if row.get("type") == "decision"]
             result = evaluate_routing(records, children, decisions, task)
             result["childTranscripts"] = child_paths

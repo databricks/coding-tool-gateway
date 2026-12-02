@@ -429,9 +429,7 @@ def run_session_toggles(desktop, task, report):
                     (
                         row
                         for row in rows
-                        if row.get("local_command_run", {}).get("command")
-                        in {"smart-router", "ug:smart-router"}
-                        and row["local_command_run"].get("args") == action
+                        if session_evidence["command_output"](row, action) is not None
                     ),
                     None,
                 )
@@ -440,8 +438,8 @@ def run_session_toggles(desktop, task, report):
                 time.sleep(1)
             desktop.save("command-ui.json", desktop.ui("snapshot"))
             if command is None or f"Smart Router is {action}" not in session_evidence[
-                "content_text"
-            ](command.get("message", {}).get("content")):
+                "command_output"
+            ](command, action):
                 raise RuntimeError(f"Native /smart-router {action} did not complete locally")
             if any(
                 row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows
