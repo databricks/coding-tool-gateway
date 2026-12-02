@@ -441,6 +441,11 @@ Off is recorded as `DISABLED`; on records the configured recipe. Gateway usage s
 the resolved name in `session_metadata.smart_router_name`, so `stable` can appear as
 a versioned recipe. Other request fields and the parent model are preserved.
 
+`/smart-router logs` displays this task's local routing history in the conversation.
+Use `/smart-router logs --id <ID>` to inspect a decision's model, assignment preview,
+timing and rationale. History remains available while routing is off. These native
+commands make no model request and require no authentication.
+
 Routing failures preserve normal delegation. Classifier requests use the shared
 30-second router deadline; the native hook allows 60 seconds for authentication,
 validation, and selection. Selection failures silently preserve the original

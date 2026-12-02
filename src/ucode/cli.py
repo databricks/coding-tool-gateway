@@ -3737,8 +3737,10 @@ def smart_router_logs_cmd(
             sys.stdout.write(json.dumps({"v": 1, "error": message}) + "\n")
         return typer.Exit(1)
 
-    if harness not in (AGENT_CLAUDE, AGENT_CODEX):
-        raise fail(f"unknown harness {harness!r}; expected {AGENT_CLAUDE} or {AGENT_CODEX}")
+    if harness not in (AGENT_CLAUDE, AGENT_CODEX, "cowork"):
+        raise fail(
+            f"unknown harness {harness!r}; expected {AGENT_CLAUDE}, {AGENT_CODEX}, or cowork"
+        )
     if output_format not in ("json", "table"):
         raise fail(f"unknown format {output_format!r}; expected json or table")
     if record_route_validation is not None:

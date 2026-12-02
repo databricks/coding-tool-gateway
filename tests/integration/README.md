@@ -15,6 +15,10 @@ configure component fixtures do not depend on a globally installed `ug` executab
 The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream
 component test; live Desktop traffic recording and downstream usage remain separate verification.
 
+Cowork logs have local reader and native command coverage for overview/detail, session
+isolation, history after off and rejected arguments. Native process checks require zero
+model turns for logs. Live Desktop log rendering remains a separate verification step.
+
 Cowork session controls have component coverage for on/off/on, session isolation and
 immutable attribution per main turn and child, including resume. A small-capacity cache
 regression checks that verdict eviction preserves explicit task controls and subsequent
