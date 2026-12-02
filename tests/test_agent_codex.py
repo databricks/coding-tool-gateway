@@ -3487,6 +3487,26 @@ class TestCodexManagedConfig:
         assert not path.exists()
         assert "model_catalog_json" not in read_toml_safe(app_path)
 
+    def test_desktop_workspace_auth_fallback_keeps_its_catalog(self, tmp_path, monkeypatch):
+        self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "_desktop_model_service_supported", lambda: False)
+        catalog = {"models": [{"slug": "main.team.mixed"}]}
+        monkeypatch.setattr(codex, "prepare_codex_catalog", Mock(return_value=catalog))
+        state = {"workspace": WS, "codex_static_models": codex.catalog_slugs(catalog)}
+        codex.write_tool_config(state, relayed=True)
+        app = read_toml_safe(codex._legacy_config_path())
+        provider = app["model_providers"][app["model_provider"]]
+        assert provider["base_url"] == codex.build_tool_base_url("codex", WS)
+        assert "auth" in provider and "gateway_oauth" not in provider
+
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        other = {"models": [{"slug": "another-workspace"}]}
+        codex.sync_app_model_catalog(other)
+        assert json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_text()) == other
+        assert read_toml_safe(codex._legacy_config_path()) == app
+        assert json.loads(Path(app["model_catalog_json"]).read_text()) == catalog
+
     @pytest.mark.parametrize("desktop", [True, False, None], ids=["installed", "older", "missing"])
     def test_schema_reconfigure_keeps_existing_managed_auth(self, tmp_path, monkeypatch, desktop):
         managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
@@ -3662,7 +3682,9 @@ class TestCodexManagedConfig:
             "codex",
             str(package / "app/resources/codex.exe"),
         ]
-        assert "Get-AppxPackage -Name OpenAI.Codex" in run.call_args.args[0][-1]
+        assert "OpenAI.Codex" in run.call_args.args[0][-1]
+        run.return_value = CompletedProcess([], 0, "")
+        assert codex._desktop_model_service_supported() is None
         run.side_effect = TimeoutExpired("powershell.exe", 5)
         assert not codex._desktop_model_service_supported()
 

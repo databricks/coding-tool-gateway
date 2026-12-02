@@ -728,7 +728,7 @@ def write_tool_config(
     # `ug configure --global` writes only the machine-wide file below.
     if not machine_wide_only():
         if catalog is not None:
-            if desktop_model_service_supported:
+            if _explicit_configure and desktop_model_service_relay:
                 # Desktop owns a separate catalog so later CLI discovery cannot replace its picker.
                 if catalog_path:
                     _write_model_catalog(CODEX_MODEL_CATALOG_PATH, catalog)
@@ -1311,7 +1311,8 @@ def _desktop_codex_binaries() -> list[str]:
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "(Get-AppxPackage -Name OpenAI.Codex -ErrorAction Stop).InstallLocation",
+                "Get-AppxPackage -ErrorAction Stop | Where-Object Name -eq OpenAI.Codex | "
+                "Select-Object -ExpandProperty InstallLocation",
             ],
             capture_output=True,
             timeout=5,
@@ -1477,7 +1478,7 @@ def _sync_desktop_relay(
                 }
         catalog_changed = False
         if (
-            model_service_supported
+            model_service_relay
             and catalog is not None
             and (
                 previous_catalog in (None, str(catalog_path))
@@ -1506,6 +1507,7 @@ def _sync_desktop_relay(
                 _remove_otel_service()
         if not model_service_supported:
             desktop_relay_token_path().unlink(missing_ok=True)
+        if doc.get("model_catalog_json") != str(catalog_path):
             catalog_path.unlink(missing_ok=True)
         return changed
     except (OSError, RuntimeError, ValueError) as exc:
