@@ -421,6 +421,18 @@ the role agents alongside the workspace's existing skills and connectors. Update
 implementation require regenerating the plugin; earlier experimental command hooks are
 no longer supported.
 
+Within an enabled Cowork task, `/smart-router off` stops routing and automatic
+orchestration; `/smart-router on` validates and restores them. No feedback is required.
+These commands apply immediately to this task, without restarting Desktop or changing the
+saved workspace preference. Other tasks are unaffected. Workspace `off` still clears session controls.
+
+Attribution uses the managed recipe plugin installed by `ug configure --agents claude`.
+Reconfigure after updating UG to refresh that plugin, then regenerate the Cowork plugin.
+The first inference request carries `smart_router_recipe_name`. Each main turn keeps its
+starting state; a new turn uses the latest setting. Children keep their launch state,
+including when resumed after a toggle. Off is recorded as `DISABLED`; on records the
+configured recipe. Other request fields and the parent model are preserved.
+
 Routing failures preserve normal delegation. Classifier requests use the shared
 30-second router deadline; the native hook allows 60 seconds for authentication,
 validation, and selection. Selection failures silently preserve the original

@@ -306,6 +306,8 @@ def main(private, capability="inference"):
             tasks.run_task(
                 sys.modules[__name__], task, report, deadline if capability == "mcp" else None
             )
+            if capability == "routing-on":
+                tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")

@@ -334,13 +334,13 @@ def runtime_task(task, root):
 
 
 def run_task(desktop, task, report, deadline=None):
-    if task["capability"] in {"file", "routing"}:
+    if task["capability"] in {"file", "routing"} and not task.get("followup"):
         select_folder(desktop, task)
         report["folderSelected"] = True
     desktop.ui("type", "Write your prompt to Claude", task["prompt"])
     if deadline is not None and time.monotonic() >= deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
-    desktop.ui("click", "Start task")
+    desktop.ui("click", "Send message" if task.get("followup") else "Start task")
     report["submitted"] = True
     if deadline is None:
         deadline = time.monotonic() + 300
@@ -382,6 +382,53 @@ def run_task(desktop, task, report, deadline=None):
         report.update(passed=True, responseAsserted=True)
         return
     raise RuntimeError("No completed native task with successful tool evidence within 300 seconds")
+
+
+def run_session_toggles(desktop, task, report):
+    session = report["session"]
+    transcript = Path(session["transcript"])
+    history = Path(task["routerLogDirectory"]) / f"cowork-{transcript.stem}.jsonl"
+    phases = []
+    report["togglePhases"] = phases
+    original_evidence = desktop.EVIDENCE
+    for action in ("off", "on"):
+        phase_dir = original_evidence / f"session-{action}"
+        phase_dir.mkdir()
+        desktop.EVIDENCE = phase_dir
+        try:
+            before = session_evidence["read_records"](transcript)
+            desktop.ui("type", "Write your prompt to Claude", f"/smart-router {action}")
+            desktop.ui("click", "Send message")
+            deadline = time.monotonic() + 60
+            command = None
+            while time.monotonic() < deadline:
+                rows = session_evidence["read_records"](transcript)[len(before):]
+                command = next((row for row in rows if
+                    row.get("local_command_run", {}).get("command") in {"smart-router", "ug:smart-router"}
+                    and row["local_command_run"].get("args") == action), None)
+                if command is not None:
+                    break
+                time.sleep(1)
+            desktop.save("command-ui.json", desktop.ui("snapshot"))
+            if command is None or f"Smart Router is {action}" not in session_evidence["content_text"](command.get("message", {}).get("content")):
+                raise RuntimeError(f"Native /smart-router {action} did not complete locally")
+            if any(row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows):
+                raise RuntimeError("Smart Router command unexpectedly invoked inference")
+            checkpoint = session_evidence["read_records"](transcript)[-1]["uuid"]
+            expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
+            Path(task["expectedFile"]).write_text(expected)
+            phase = {**task, "followup": True, "routingEnabled": action == "on", "expected": expected,
+                     "prompt": f"Next task {uuid.uuid4().hex[:8]}. {task['prompt']}", "sessionId": transcript.stem,
+                     "afterParentUuid": checkpoint,
+                     "routingHistoryOffset": len(session_evidence["read_records"](history)) if history.exists() else 0}
+            desktop.save("task.json", json.dumps(phase, indent=2))
+            phase_report = {"action": action, "nativeCommandVerified": True, "passed": False}
+            phases.append(phase_report)
+            run_task(desktop, phase, phase_report)
+            capture_sessions(desktop, phase)
+            desktop.save("result.json", json.dumps(phase_report, indent=2))
+        finally:
+            desktop.EVIDENCE = original_evidence
 
 
 def capture_sessions(desktop, task):

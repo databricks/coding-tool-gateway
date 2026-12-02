@@ -9,6 +9,7 @@ import shlex
 import sys
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -370,6 +371,82 @@ def test_stale_workspace_plugin_does_not_authenticate_or_send_assignment(
     monkeypatch.setattr(routing.urllib.request, "urlopen", unexpected)
     assert cowork_routing.run_hook(spawn(), path, WORKSPACE) == {}
     assert session_log.read_decisions("cowork", "session") == []
+
+
+def test_session_toggles_preserve_other_sessions_and_workspace(configured, monkeypatch):
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "session"}
+    validations = []
+
+    def validate(*args, **kwargs):
+        validations.append(args)
+        return {"is_supported": True}, None
+
+    monkeypatch.setattr(route_validation, "_http_post_json", validate)
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        assert cowork_routing.hook_output(spawn(), configured)["model"] == SONNET
+        assert (
+            cowork_routing.hook_output({**control, "action": "off"}, configured)["enabled"] is False
+        )
+        requests.clear()
+        assert cowork_routing.hook_output(spawn(tool_use_id="off"), configured) == {}
+        assert not requests
+        for event in (prompt, {**prompt, "hook_event_name": "SessionStart", "source": "compact"}):
+            assert (
+                cowork_routing.hook_output(event, configured)["hookSpecificOutput"][
+                    "additionalContext"
+                ]
+                == orchestrator.DISABLED_CONTEXT
+            )
+        assert (
+            cowork_routing.hook_output({**control, "session_id": "another"}, configured)["enabled"]
+            is True
+        )
+        enabled = cowork_routing.hook_output({**control, "action": "on"}, configured)
+        assert enabled["enabled"] is True
+        assert json.loads(Path(enabled["controls_path"]).read_text()) == {
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"
+        }
+        assert (
+            cowork_routing.hook_output(spawn(tool_use_id="back-on"), configured)["model"] == SONNET
+        )
+        assert (
+            "Smart Router Orchestrator is on"
+            in cowork_routing.hook_output(prompt, configured)["hookSpecificOutput"][
+                "additionalContext"
+            ]
+        )
+    assert len(validations) == 2
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    assert {row["tool_use_id"] for row in session_log.read_decisions("cowork", "session")} == {
+        "spawn-1",
+        "back-on",
+    }
+
+
+def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch):
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *a: pytest.fail("off must not authenticate")
+    )
+    assert cowork_routing.hook_output({**control, "action": "off"}, configured)["enabled"] is False
+    assert cowork_routing.hook_output(control, configured)["enabled"] is False
+    assert (
+        cowork_routing.hook_output({**control, "agent_id": "child", "action": "on"}, configured)
+        == {}
+    )
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", lambda *a: "token")
+    monkeypatch.setattr(
+        route_validation, "_http_post_json", lambda *a, **k: ({"is_supported": False}, None)
+    )
+    assert cowork_routing.hook_output({**control, "action": "on"}, configured)["enabled"] is False
+    status = cowork_routing.hook_output(control, configured)
+    assert status["enabled"] is False
+    assert (
+        json.loads(Path(status["controls_path"]).read_text())["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"]
+        == "0"
+    )
 
 
 @pytest.mark.parametrize(

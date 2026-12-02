@@ -15,6 +15,14 @@ configure component fixtures do not depend on a globally installed `ug` executab
 The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream
 component test; live Desktop traffic recording and downstream usage remain separate verification.
 
+Cowork session controls have component coverage for on/off/on, session isolation and
+immutable attribution per main turn and child, including resume. The native process check
+asserts actual Messages bodies against controlled upstream responses. It is not live
+gateway inference. The macOS routing-on task now adds same-task `/smart-router off` and
+`on` phases with exact hidden-file and child/model assertions. Checkpoints exclude earlier
+turns while still rejecting any new routing decision during the off phase. Usage-table
+correlation is a separate live verification step; no live result is implied here.
+
 Cowork native stream display has component coverage for independent child labels,
 parent-context fallback after a confirmed child launch, local display traces,
 permission-review guards, denied calls, failed selections and unchanged assignments.

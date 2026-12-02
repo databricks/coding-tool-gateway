@@ -401,6 +401,13 @@ def inspect_sessions(root, task):
             records = read_records(path)
         except FileNotFoundError:
             continue
+        if task.get("sessionId") and path.stem != task["sessionId"]:
+            continue
+        if anchor := task.get("afterParentUuid"):
+            index = next((i for i, row in enumerate(records) if row.get("uuid") == anchor), None)
+            if index is None:
+                return {"status": "failed", "error": "Follow-up transcript checkpoint is missing", "transcript": str(path)}
+            records = records[index + 1:]
         if task["capability"] == "routing" and matches_task_prompt(records, task):
             children = {}
             child_paths = []
@@ -416,6 +423,7 @@ def inspect_sessions(root, task):
                         break
             log = Path(task["routerLogDirectory"]) / f"cowork-{path.stem}.jsonl"
             history = read_records(log) if log.exists() else []
+            history = history[task.get("routingHistoryOffset", 0):]
             decisions = [row for row in history if row.get("type") == "decision"]
             result = evaluate_routing(records, children, decisions, task)
             result["childTranscripts"] = child_paths

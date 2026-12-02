@@ -23,6 +23,18 @@ async function hook($: any, payload: Record<string, any>, timeoutMs = 60000) {
     stdin: JSON.stringify({...payload, session_id: await $.session.id()}), timeoutMs,
   });
 }
+async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
+  const result = await hook($, {hook_event_name: 'NativeControl', action});
+  const response = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
+  if (typeof response?.enabled !== 'boolean') throw new Error('Controls unavailable');
+  if (typeof response.controls_path === 'string') {
+    await $.env.set('UCODE_SESSION_ENV_FILE', response.controls_path);
+    await $.env.set('ENABLE_SMART_ROUTING_SUBAGENT_ONLY', response.enabled ? '1' : '0');
+    await $.env.set('SMART_ROUTER_NAME', response.router_name);
+  }
+  if (!response.enabled) for (const id of state.decisions.keys()) if (!applied.has(id)) state.decisions.delete(id);
+  return response;
+}
 async function route($: any, state: RoutingState, tool: string, id: string, input: Record<string, any>, agentId?: string, origin = 'tool-call') {
   const {decisions, attempted} = state;
   if (attempted.has(id)) return decisions.get(id);
@@ -54,7 +66,23 @@ export function register(on: On): void {
   const launches = new Map<string, {model?: string; agentId?: string; deny?: string}>();
   const state = {decisions, attempted, guards, origins};
 
+  on('session.start', async ($, event, next) => {
+    await $.command.register({name: 'smart-router', description: 'Turn Smart Router on or off for this task', immediate: true});
+    try { await controls($, state, applied); } catch {}
+    return next(event);
+  });
+
+  on('command.run', {command: ['smart-router', 'ug:smart-router']}, async ($, event) => {
+    const action = event.args.trim();
+    if (action !== 'on' && action !== 'off') return {text: 'Usage: /smart-router on|off'};
+    try { return {text: (await controls($, state, applied, action)).text}; }
+    catch { return {text: 'Could not update Smart Router. Retry the command.'}; }
+  });
+
   on('turn.step', async function* ($, event, next) {
+    if (!event.agentId) {
+      try { await controls($, state, applied); } catch {}
+    }
     // A changed call needs native local permission review, as in the CLI stream integration.
     let guard = 'guard-read-failed';
     try {
