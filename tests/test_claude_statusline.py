@@ -1,0 +1,123 @@
+"""The cost-line adapter consumes only the active mod's valid estimate."""
+
+import json
+import subprocess
+import sys
+import time
+
+import pytest
+
+from ucode.smart_routing import claude_statusline
+
+
+@pytest.fixture
+def active(tmp_path):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    segment = {
+        "version": 1,
+        "session_id": "native-session",
+        "receipt": str(claude_statusline.receipt_path(controls)),
+        "saved": True,
+        "compact": True,
+        "amount": "$0.05",
+        "expires_at": time.time() * 1000 + 2500,
+    }
+    env = {
+        "UCODE_SESSION_ENV_FILE": str(controls),
+        "ENABLE_SMART_ROUTING_SAVINGS": "1",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        claude_statusline.ESTIMATE_ENV_VAR: json.dumps(segment),
+    }
+    return controls, segment, env
+
+
+@pytest.mark.parametrize("saved,color,label", [(True, 42, "savings"), (False, 43, "extra cost")])
+def test_colored_estimate_and_session_receipt(active, saved, color, label):
+    controls, segment, env = active
+    segment["saved"] = saved
+    env[claude_statusline.ESTIMATE_ENV_VAR] = json.dumps(segment)
+    assert claude_statusline.render({"session_id": "native-session"}, env) == (
+        f"\x1b[1;30;{color}m {label}: $0.05 \x1b[0m"
+    )
+    assert json.loads(claude_statusline.receipt_path(controls).read_text()) == {
+        "session_id": "native-session"
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"session_id": "another-session"},
+        {"receipt": "/another-workspace/env.savings-rendered.json"},
+        {"expires_at": 0},
+        {"expires_at": float("inf")},
+        {"expires_at": True},
+        {"expires_at": 10**1000},
+        {"expires_at": 1e20},
+        {"saved": "true"},
+        {"compact": False},
+        {"amount": "$0.05\nnext line"},
+        {"amount": "\x1b[31m$0.05"},
+    ],
+)
+def test_unreliable_or_other_session_estimate_is_omitted(active, change):
+    controls, segment, env = active
+    segment.update(change)
+    env[claude_statusline.ESTIMATE_ENV_VAR] = json.dumps(segment)
+    assert claude_statusline.render({"session_id": "native-session"}, env) == ""
+    assert not claude_statusline.receipt_path(controls).exists()
+
+
+@pytest.mark.parametrize(
+    "controls_value",
+    [
+        '{"ENABLE_SMART_ROUTING_SAVINGS":"0"}',
+        '{"ENABLE_SMART_ROUTING_V2":"0","ENABLE_SMART_ROUTING_SUBAGENT_ONLY":"0"}',
+        "{",
+        "[]",
+        None,
+    ],
+)
+def test_off_or_unreadable_controls_hide_the_estimate(active, controls_value):
+    controls, _, env = active
+    if controls_value is None:
+        controls.unlink()
+    else:
+        controls.write_text(controls_value)
+    assert claude_statusline.render({"session_id": "native-session"}, env) == ""
+
+
+def test_default_off_clear_and_subcent_amount(active):
+    _, segment, env = active
+    assert claude_statusline.render({"session_id": "native-session"}, {}) == ""
+    assert claude_statusline.render({"session_id": "cleared-session"}, env) == ""
+    assert claude_statusline.render({}, env) == ""
+    segment["amount"] = "<$0.01"
+    env[claude_statusline.ESTIMATE_ENV_VAR] = json.dumps(segment)
+    assert "savings: <$0.01" in claude_statusline.render({"session_id": "native-session"}, env)
+
+
+def test_receipt_failure_preserves_the_segment(active, monkeypatch):
+    _, _, env = active
+
+    def denied(*args, **kwargs):
+        raise PermissionError("receipt denied")
+
+    monkeypatch.setattr(claude_statusline, "atomic_write_json", denied)
+    assert "savings: $0.05" in claude_statusline.render({"session_id": "native-session"}, env)
+
+
+def test_native_command_reads_stdin_and_emits_only_the_colored_segment(active):
+    _, _, env = active
+    result = subprocess.run(
+        [sys.executable, "-P", "-m", "ucode.smart_routing.claude_statusline"],
+        input=json.dumps({"session_id": "native-session"}),
+        text=True,
+        capture_output=True,
+        env=env,
+        timeout=5,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "\x1b[1;30;42m savings: $0.05 \x1b[0m"

@@ -599,6 +599,7 @@ export function register(on: On, options: PluginOptions): void {
 
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
+    savingsIntroSubmitted ||= savingsIntroShown;
     await savingsPromptSubmit($, e, auto);
     return next(e);
   });
@@ -657,6 +658,7 @@ export function register(on: On, options: PluginOptions): void {
       if (pendingState) {
         pendingState.pendingSteps += 1;
         pendingState.dirty = true;
+        void publishSavingsStatusline($);
       }
       let completed = false;
       try {
@@ -1265,7 +1267,7 @@ type Entry = {
   usage: Totals;
 };
 // The pricer's segment: a saving, or a cost increase when routing chose pricier models.
-type Estimate = { saved: boolean; amount: string; percent: string; expiresAt: number };
+type Estimate = { saved: boolean; amount: string; percent: string; expiresAt: number; revision: number };
 
 const num = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : 0;
@@ -1275,6 +1277,13 @@ const str = (value: unknown): string | null => (typeof value === 'string' && val
 // Set from the launch's plugin options by register.
 let pricer: string[] = [];
 let usageDirectory: string | null = null;
+let savingsStatuslineReceipt: string | null = null;
+let savingsIntroShown = false;
+let savingsIntroSubmitted = false;
+let savingsCompact = false;
+let statuslinePublishing: Promise<void> | undefined;
+let statuslineRequested = false;
+let statuslineAvailable = false;
 let savingsConfigured = false;
 let version: string | null = null;
 let savingsSessionActive = true;
@@ -1484,6 +1493,7 @@ async function readSavingsState($: EngineInterface, snapshot?: Environment): Pro
 function setSavingsActive($: EngineInterface, active: boolean): void {
   if (savingsActive !== active) {
     savingsActive = active;
+    void publishSavingsStatusline($);
     $.ui.invalidate('ui.render');
   }
 }
@@ -1506,6 +1516,7 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
     const sessionId = str(await $.session.id());
     if (!sessionId || sessionId === endedSessionId || !savingsSessionActive || epoch !== sessionEpoch) return false;
     if (sessionUsage?.sessionId !== sessionId) {
+      savingsIntroShown = savingsIntroSubmitted = savingsCompact = false;
       endedSessionId = null;
       if (sessionUsage) endedUsage.set(sessionUsage.sessionId, sessionUsage);
       const previous = endedUsage.get(sessionId);
@@ -1565,7 +1576,7 @@ async function savingsNow($: EngineInterface): Promise<number | undefined> {
   }
 }
 
-function estimateOf(output: any, startedAt: number | undefined): Estimate | null {
+function estimateOf(output: any, startedAt: number | undefined, revision: number): Estimate | null {
   const value = output?.savings;
   const validForMs = num(output?.valid_for_ms);
   if (startedAt === undefined || validForMs <= 0) return null;
@@ -1574,7 +1585,7 @@ function estimateOf(output: any, startedAt: number | undefined): Estimate | null
   const percent = str(value.percent);
   const expiresAt = startedAt + validForMs;
   return amount && percent && Number.isFinite(expiresAt)
-    ? { saved: value.saved, amount, percent, expiresAt } : null;
+    ? { saved: value.saved, amount, percent, expiresAt, revision } : null;
 }
 
 async function expireEstimate($: EngineInterface): Promise<void> {
@@ -1628,7 +1639,7 @@ async function priceUsage($: EngineInterface, state: SessionUsage): Promise<void
     const run = await $.process.run([...pricer, '--usage', state.usagePath], { timeoutMs: PRICER_TIMEOUT_MS });
     if (run?.exitCode !== 0) throw new Error('Could not price savings usage.');
     const out = JSON.parse(String(run.stdout ?? '').trim().split('\n').pop() ?? '');
-    const next = estimateOf(out, startedAt);
+    const next = estimateOf(out, startedAt, revision);
     const now = next === null ? undefined : await savingsNow($);
     if (!current()) return;
     await refreshSavingsState($);
@@ -1662,6 +1673,44 @@ function markUsageIncomplete($: EngineInterface, state: SessionUsage): void {
   if (state === sessionUsage) setEstimate($, null);
 }
 
+// Native status-line commands inherit this process's environment. A short lease
+// suppresses stale values after a denied update, hot reload, or interrupted hook.
+function publishSavingsStatusline($: EngineInterface): Promise<void> {
+  if (!savingsStatuslineReceipt) return Promise.resolve();
+  statuslineRequested = true;
+  if (statuslinePublishing) return statuslinePublishing;
+  statuslinePublishing = (async () => {
+    while (statuslineRequested) {
+      statuslineRequested = false;
+      try {
+        const now = await savingsNow($);
+        const state = sessionUsage;
+        const value = savingsSessionActive && savingsActive && estimate && state?.canPersist
+          && !state.dirty && !state.incompleteUsage && state.pendingSteps === 0
+          && estimate.revision === state.writeRevision && now !== undefined && now < estimate.expiresAt
+          ? JSON.stringify({
+            version: 1, session_id: state.sessionId, receipt: savingsStatuslineReceipt,
+            saved: estimate.saved, amount: estimate.amount, compact: savingsIntroSubmitted,
+            expires_at: Math.min(estimate.expiresAt, now + 3000),
+          }) : undefined;
+        const result = await $.env.set('UCODE_CLAUDE_SAVINGS', value);
+        if (result?.deny) throw new Error('Savings status-line publication denied');
+        statuslineAvailable = value !== undefined;
+      } catch {
+        statuslineAvailable = false;
+        if (savingsCompact) {
+          savingsCompact = false;
+          $.ui.invalidate('ui.render');
+        }
+      }
+    }
+  })().finally(() => {
+    statuslinePublishing = undefined;
+    if (statuslineRequested) void publishSavingsStatusline($);
+  });
+  return statuslinePublishing;
+}
+
 function setEstimate($: EngineInterface, next: Estimate | null): void {
   if (next === null) stopSavingsRefresh();
   if (JSON.stringify(next) !== JSON.stringify(estimate)) {
@@ -1669,6 +1718,7 @@ function setEstimate($: EngineInterface, next: Estimate | null): void {
     // Claude Code only redraws the band when its props change, not when module state does.
     $.ui.invalidate('ui.render');
   }
+  void publishSavingsStatusline($);
 }
 
 // Serialize saves, including ending sessions, independently of controls and pricing.
@@ -1741,7 +1791,19 @@ async function recordSavingsModelSwitch($: EngineInterface, auto?: AutoPicker): 
 }
 
 function savingsVisible(): boolean {
-  return savingsSessionActive && savingsActive && estimate !== null && !statusBandTakesPriority();
+  return savingsSessionActive && savingsActive && estimate !== null && !savingsCompact && !statusBandTakesPriority();
+}
+
+async function collapseSavingsIntro($: EngineInterface): Promise<void> {
+  if (savingsCompact || !statuslineAvailable || !savingsIntroSubmitted || !savingsStatuslineReceipt || !sessionUsage) return;
+  const state = sessionUsage;
+  try {
+    const receipt = JSON.parse(await $.fs.read(savingsStatuslineReceipt));
+    if (statuslineAvailable && state === sessionUsage && receipt?.session_id === state.sessionId) {
+      savingsCompact = true;
+      $.ui.invalidate('ui.render');
+    }
+  } catch {}
 }
 
 function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
@@ -1752,6 +1814,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       ? (raw.savings_pricer as string[])
       : [];
   usageDirectory = str(raw.savings_usage_dir);
+  savingsStatuslineReceipt = str(raw.savings_statusline_receipt);
   savingsConfigured = pricer.length > 0 && usageDirectory !== null;
   version = str(raw.orchestrator_version);
 
@@ -1780,6 +1843,8 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       return next(e);
     }
     await expireEstimate($);
+    void publishSavingsStatusline($);
+    await collapseSavingsIntro($);
     // Only an existing estimate needs refreshes for expiry and file-based off/on toggles.
     if (!savingsSessionActive || estimate === null) {
       stopSavingsRefresh();
@@ -1793,6 +1858,8 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
           }
           try {
             await refreshSavingsState($);
+            void publishSavingsStatusline($);
+            await collapseSavingsIntro($);
           } catch {}
         });
       } catch {}
@@ -1802,6 +1869,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     const ui = $.ui.resolve(e);
     const row = savingsRow(ui);
     if (row === null) return theirs;
+    savingsIntroShown = true;
     return theirs ? ui.Box({ flexDirection: 'column', children: [theirs, row] }) : row;
   });
 }

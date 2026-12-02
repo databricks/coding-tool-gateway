@@ -82,7 +82,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     usage: null as any, sessionId: 'session', usageReads: 0,
     denySavingsWrites: false, failControls: false, denyEnvironmentRead: false,
     denySavingsRead: false, denySessionPathRead: false, denySubagentRead: false,
-    denyRoutingWrites: false,
+    denyRoutingWrites: false, denyStatuslineWrites: false,
     startupVerdict: null as { routing_disabled: boolean; validation_failed?: boolean } | null,
     selectedModel: fixture.selectedModel ?? 'claude-opus-4-8',
     responseUsage: { input_tokens: 1, output_tokens: 1 } as any,
@@ -108,6 +108,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     return { value: env[e.name] };
   });
   on('env.set', (_, e) => {
+    if (state.denyStatuslineWrites && e.name === 'UCODE_CLAUDE_SAVINGS') return { deny: 'status line unavailable' };
     if (state.denySavingsWrites && e.name === 'ENABLE_SMART_ROUTING_SAVINGS') return { deny: 'savings write denied' };
     if (state.denyRoutingWrites && e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY') return { deny: 'routing write denied' };
     env[e.name] = e.value;
@@ -122,6 +123,9 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     } };
   });
   on('fs.read', (_, e) => {
+    if (e.path === '/session/env.savings-rendered.json') {
+      return files.has(e.path) ? { value: files.get(e.path)! } : { deny: 'no status-line reader' };
+    }
     if (e.path === '/session/env.validation.json') return { value: JSON.stringify(state.startupVerdict) };
     if (e.path === '/session/env.json') {
       state.controlReads += 1;
@@ -228,6 +232,58 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
   expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(!incompleteUsage && !pendingSteps && !legacyBaseline && !legacyChild && !legacySession && usageFile === undefined && invalidSavedUsage === undefined && (fixture.usageAgeMs ?? 0) < 30 * 24 * 60 * 60 * 1000);
   return { state, clock, row, env, files };
 }
+
+const costLineOptions = { ...options, savings_statusline_receipt: '/session/env.savings-rendered.json' };
+
+test('the savings introduction collapses after the cost line accepts the same session', { options: costLineOptions }, async ($, on) => {
+  const { clock, row, env, files, state } = await savingsRow($, on, { launchOptions: costLineOptions });
+  const segment = JSON.parse(String(env.UCODE_CLAUDE_SAVINGS));
+  expect(segment.session_id).toBe('session');
+  expect(segment.amount).toBe('$0.18');
+  expect(segment.saved).toBe(true);
+  expect(segment.compact).toBe(false);
+  expect(segment.expires_at).toBeGreaterThan(clock.now());
+  expect(segment.expires_at).toBeLessThanOrEqual(clock.now() + 3000);
+  files.set(costLineOptions.savings_statusline_receipt, JSON.stringify({ session_id: 'another-session' }));
+  await $.prompt.submit({ text: 'next' });
+  await clock.advance(1000);
+  expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+  expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).compact).toBe(true);
+  files.set(costLineOptions.savings_statusline_receipt, JSON.stringify({ session_id: 'session' }));
+  await clock.advance(1000);
+  expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+  expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).amount).toBe('$0.18');
+  state.controls = { ENABLE_SMART_ROUTING_SAVINGS: '0' };
+  await clock.advance(1000);
+  expect(env.UCODE_CLAUDE_SAVINGS).toBeUndefined();
+});
+
+test('missing readers and denied publication keep the full savings fallback', { options: costLineOptions }, async ($, on) => {
+  const { state, clock, row, env, files } = await savingsRow($, on, { launchOptions: costLineOptions });
+  await $.prompt.submit({ text: 'next' });
+  await clock.advance(1000);
+  expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+  files.set(costLineOptions.savings_statusline_receipt, JSON.stringify({ session_id: 'session' }));
+  state.denyStatuslineWrites = true;
+  const oldLease = JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).expires_at;
+  await clock.advance(4000);
+  expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+  expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).expires_at).toBe(oldLease);
+  expect(oldLease).toBeLessThan(clock.now());
+});
+
+test('failed saves and clear cannot leave the old estimate in the cost line', { options: costLineOptions }, async ($, on) => {
+  const { state, clock, env } = await savingsRow($, on, { launchOptions: costLineOptions });
+  state.failWrites = true;
+  await $.turn.step({ turnId: 'save-fails', index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(env.UCODE_CLAUDE_SAVINGS).toBeUndefined();
+  await $.session.end({ reason: 'clear', sessionId: 'session' });
+  state.sessionId = 'new-session';
+  await clock.advance(1);
+  expect(env.UCODE_CLAUDE_SAVINGS).toBeUndefined();
+});
 
 async function spawnChild($: any, id: string, parent: string, model?: string) {
   await $.tool.call({

@@ -367,14 +367,34 @@ Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing f
 one of these savings presets to include savings.
 Session off/on hides/restores the row and excludes disabled turns from its totals.
 
-The row above the prompt shows the estimated amount and percentage saved, or the
-extra cost, using cached endpoint rates. It replaces the ordinary routing status band.
+The first savings row above the prompt shows the estimated amount and percentage saved,
+or the extra cost, using cached endpoint rates. It replaces the ordinary routing status band.
+With a compatible status-line command, the next prompt collapses that explanation into
+the cost line: a green `savings: $0.05` segment with black text, or a yellow
+`extra cost: $0.05` segment. The compact segment omits the percentage. The full row
+remains available when the status-line command does not support savings, including
+older Isaac versions and custom commands that have not opted in.
 A toggle confirmation or validation warning takes priority until the next turn ends;
 the prompt hint still shows routing state. An active orchestrator also shows its
 skill version. Rate refresh runs in the background; failure to start its optional
 worker preserves the launch and cached prices. Each launch has separate
 controls and workspace-scoped prices in its temporary directory, removed on normal exit.
 Late refresh and validation results cannot recreate that directory.
+
+Status-line commands can append the output of
+`"$UCODE_SMART_ROUTER_PYTHON" -P -m ucode.smart_routing.claude_statusline`, passing
+Claude's native JSON input on stdin. The helper emits only the colored segment or an
+empty string. It reads the mod's existing estimate from the process-local
+`UCODE_CLAUDE_SAVINGS` output; this is derived display data, not a configuration flag.
+It checks the native session, launch controls and a short expiry, then acknowledges
+that session in the launch directory so the mod can collapse its introduction.
+The command must enable Claude's native `statusLine.refreshInterval` (Isaac uses
+two seconds): a mod redraw alone does not rerun an external status-line command.
+Until the next prompt, the helper returns nothing so only the introduction appears.
+No price calculation, authentication or network call runs in the helper. The existing
+one-second refresh renews the display data while it is valid. Missing data, disabled
+routing, incomplete usage, pending requests and failed saves suppress the segment.
+The launcher never changes the user's configured status-line command.
 
 Routed children use the main model selected when they run as their baseline.
 Auto aliases resolve to their real model, including the saved static-catalog variant;

@@ -73,6 +73,7 @@ from ucode.skills import (
 )
 from ucode.smart_routing import (
     claude_routing,
+    claude_statusline,
     codex_routing,
     codex_statusline,
     orchestrator,
@@ -137,6 +138,7 @@ CLAUDE_ROUTING_PLUGIN_NAME = "ug-smart-router"
 CLAUDE_SAVINGS_OPTION_DEFAULTS: dict[str, str | list[str]] = {
     "savings_pricer": [],
     "savings_usage_dir": "",
+    "savings_statusline_receipt": "",
     "orchestrator_version": "",
 }
 CLAUDE_ROUTED_AGENT_PROMPT = (
@@ -651,6 +653,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["savings_usage_dir"],
                     "title": "Savings usage directory",
                     "description": "Workspace directory for durable native-session token sums",
+                },
+                "savings_statusline_receipt": {
+                    "type": "string",
+                    "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["savings_statusline_receipt"],
+                    "title": "Savings status-line receipt",
+                    "description": "Launch-local acknowledgement from a compatible status line",
                 },
                 "orchestrator_version": {
                     "type": "string",
@@ -1190,6 +1198,7 @@ def launch_claude(
                     provider=state.get("_claude_launch_provider"),
                 )
             env[SESSION_ENV_VAR] = str(session_path)
+            env[claude_statusline.ESTIMATE_ENV_VAR] = ""
             env["UCODE_AGENT_LABELS_DIR"] = str(APP_DIR / "claude-agent-labels")
             env[SESSION_PYTHON_ENV_VAR] = os.environ[SESSION_PYTHON_ENV_VAR]
             # Prices belong to this launch; native-session usage survives exit and resume.
@@ -1228,6 +1237,9 @@ def launch_claude(
                 "options"
             ] = mod_options
             if savings_enabled():
+                mod_options["savings_statusline_receipt"] = str(
+                    claude_statusline.receipt_path(session_path)
+                )
                 _start_savings_price_refresh(
                     state_workspace_key(state) or workspace,
                     token,

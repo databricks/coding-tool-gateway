@@ -2437,6 +2437,12 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
+`test_claude_statusline.py` covers the green savings/yellow extra-cost segment,
+session and launch isolation, expiry, malformed data, OFF controls, and the native
+stdin/stdout command. Native mod fixtures cover the one-time introduction, reader
+acknowledgement, missing/denied readers, and invalidation after failed saves and clear.
+These are component checks; the native recording validates the combined cost-line UI.
+
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
 Launch tests check the reused token/model list, workspace-scoped per-launch prices,
