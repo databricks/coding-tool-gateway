@@ -64,7 +64,6 @@ from ucode.custom_oauth import (
     launch_token,
 )
 from ucode.databricks import (
-    CODEX_NOT_RELAYED_TTL_S,
     CODEX_RELAY_LOOKUP_MAX_AGE_S,
     CodexCatalogSource,
     CodexMpsModelCatalogUnavailable,
@@ -2185,12 +2184,10 @@ def relay_model_services(state: dict, models: list[str], *, configuring: bool) -
             if result is RelayLookup.UNKNOWN:
                 unknown.append(name)
             else:
-                ttl = (
-                    CODEX_RELAY_LOOKUP_MAX_AGE_S
-                    if result is RelayLookup.RELAYED
-                    else CODEX_NOT_RELAYED_TTL_S
-                )
-                entries[name] = {"relayed": result is RelayLookup.RELAYED, "expires_at": now + ttl}
+                entries[name] = {
+                    "relayed": result is RelayLookup.RELAYED,
+                    "expires_at": now + CODEX_RELAY_LOOKUP_MAX_AGE_S,
+                }
         if unknown:
             print_warning(
                 f"Couldn't check whether {', '.join(unknown)} need your subscription, so they "

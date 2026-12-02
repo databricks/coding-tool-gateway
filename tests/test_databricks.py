@@ -7676,7 +7676,7 @@ class TestModelServicesNeedSubscriptionRelay:
             is db_mod.RelayLookup.RELAYED
         )
 
-    def test_codex_discovers_a_new_seat_after_five_minutes(self, monkeypatch):
+    def test_codex_refreshes_relay_detection_on_expiry_or_configure(self, monkeypatch):
         from ucode.agents import codex
 
         monkeypatch.setattr(codex, "_launch_token", lambda *_: "tok")
@@ -7695,7 +7695,7 @@ class TestModelServicesNeedSubscriptionRelay:
 
         assert discover(False) == []
         relayed.add(provider)
-        now += 299
+        now += 24 * 60 * 60 - 1
         assert discover(False) == []
         assert len(calls) == 1
         now += 1

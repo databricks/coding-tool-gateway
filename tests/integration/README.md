@@ -2994,4 +2994,6 @@ These checks do not establish live staging recovery or native MCP proxy retry co
 
 Codex model-service relay component tests reuse the existing subscription relay factory,
 including saved-provider and stored-auth model switching. No separate model-service listener
-or local session credential is configured. Live gateway fallback remains a separate check.
+or local session credential is configured. Relay lookup component coverage checks 24-hour
+reuse and explicit configure refresh, matching Claude’s saved-result lifetime.
+Live gateway fallback remains a separate check.

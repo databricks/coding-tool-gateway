@@ -4015,7 +4015,6 @@ def model_services_need_subscription_relay(workspace: str, token: str, models: l
 
 
 CODEX_RELAY_LOOKUP_MAX_AGE_S = 24 * 60 * 60
-CODEX_NOT_RELAYED_TTL_S = 5 * 60
 _CODEX_RELAY_LOOKUP_CACHE: dict[tuple[str, str, str], tuple[RelayLookup, float]] = {}
 
 
@@ -4033,12 +4032,11 @@ def codex_model_service_relay_lookup(
     if use_cache and cached and time.monotonic() < cached[1]:
         return cached[0]
     result = _fetch_model_service_relay_lookup(name, workspace, token, OPENAI_PROVIDER_TYPE, True)
-    if result is RelayLookup.UNKNOWN:
-        ttl = _RELAY_LOOKUP_RETRY_AFTER_S
-    elif result is RelayLookup.NOT_RELAYED:
-        ttl = CODEX_NOT_RELAYED_TTL_S
-    else:
-        ttl = CODEX_RELAY_LOOKUP_MAX_AGE_S
+    ttl = (
+        _RELAY_LOOKUP_RETRY_AFTER_S
+        if result is RelayLookup.UNKNOWN
+        else CODEX_RELAY_LOOKUP_MAX_AGE_S
+    )
     _CODEX_RELAY_LOOKUP_CACHE[key] = (result, time.monotonic() + ttl)
     return result
 
