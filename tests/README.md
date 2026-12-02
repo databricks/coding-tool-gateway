@@ -441,7 +441,7 @@ Claude mod entry-point coverage lives in `test_claude_mod.py` (generated plugin 
 `native_claude/test_mod.py` suite. Claude 2.1.290 validates the module and runs its
 TypeScript event-forwarding and launch-option tests in CI. Auto picker tests cover
 selecting the last model in a large catalog, silent saves, and restoring a kept per-model alias.
-`mod_tests/auto-validation.test.ts` covers Auto with the route validation: Auto routes while the
+`mod_tests/auto-validation.test.ts` and `native_claude/auto_validation.py` cover Auto with route validation: Auto routes while the
 startup check is pending and stops on an unsupported, failed or missing result (a missing result
 after 11 seconds records a timeout row). Rejection switches to Auto's underlying model at main
 turn completion, or immediately while idle, with one reason-specific transcript warning before
@@ -456,7 +456,7 @@ stay quiet and offer Auto again, while an unsupported list shows a plain OFF ban
 A later Auto pick reuses the saved result,
 or routes until a pending check fails. Choosing Auto after a failed check routes while the check
 reruns (or stays off with no validate command), and explicit `/model auto` entry retries before
-opening its main-model chooser (`mod_tests/auto-static.test.ts`). Rejected validation closes
+opening its main-model chooser (`auto_validation.py`, with validation held asynchronously). Rejected validation closes
 an open chooser and cancels its pending focus callbacks. A saved unsupported verdict
 keeps that chooser closed even when a managed native hook bypasses the selection refusal.
 HTTP 400 timing cases check that validation failure does not implicitly retry a pending Auto
@@ -474,6 +474,15 @@ opens preserve that request and its fallback after cancellation. A newer direct 
 supersedes queued manual-selection feedback. A session restart clears an unfinished turn's
 fallback deferral. A feedback form placement failure after rejection offers retry guidance
 without a routing-state claim and allows the pending fallback to finish.
+Confirmation-dependent Auto validation runs through real Claude 2.1.290 and 2.1.325 pickers,
+feedback forms, and command receipts. Watcher errors, narrow retries, feedback timing, and newer
+manual/static selections retain their behavioral assertions. Task matching excludes native title requests.
+Engine/plugin fallback-warning checks remain in TypeScript; native Set receipts cover manual clearing.
+Messages, route validation, and feedback upload use fixtures, so this is not live Gateway E2E.
+A stale active selection may require Claude's normal cache-change consent after its prior manual response.
+That case verifies one retry, routing OFF, the fallback request/warning, and no ug feedback before Yes;
+it then requires a fresh native receipt. It does not prove unattended fallback across native cache consent.
+
 `mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto with a validate
 command adds the retry hint. These control the validation result and
 the validate command's reply; the live journeys use the real Gateway.

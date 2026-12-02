@@ -578,7 +578,7 @@ export function register(on: On, options: PluginOptions): void {
   let autoSave: AutoSaveRequest | undefined;
   let publicAutoEcho: { model: string; args: string; origin: PromptOrigin } | undefined;
   // The main model a public /model command enters the static Auto row with.
-  let modelRequest: { entry: string; retry: boolean } | undefined;
+  let modelRequest: { entry: string; retry: boolean; baseline: string } | undefined;
   let pendingSelection: { cancel: () => void } | undefined;
   let pendingManualOff: { cancel: () => void } | undefined;
   const feedback = createIsaacFeedbackState();
@@ -819,10 +819,10 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   if (auto) {
-    on('ui.render', {component:'Pane', requestId:AUTO_MODELS_PANE.id}, ($, e, next) => {
+    on('ui.render', {component:'Pane', requestId:AUTO_MODELS_PANE.id}, ($, e) => {
       const chooser = pendingChooser;
-      if (!chooser?.options || !chooser.choose) return next(e);
       const {Box, Text, Select} = $.ui.resolve(e);
+      if (!chooser?.options || !chooser.choose) return Box({children:[]});
       const current = chooser.options[0];
       const heading = `${AUTO_MAIN_TITLE} (currently ${current.label}).`;
       // Native Select appends its value and caret after the label. Cover that line with the routing hint.
@@ -1062,7 +1062,7 @@ export function register(on: On, options: PluginOptions): void {
         resetChooser();
         awaitingModelChoice = true;
         entry = await entryMainModel($, auto);
-        modelRequest = { entry, retry };
+        modelRequest = { entry, retry, baseline: await selectedModel($, auto) };
         await customAutoRow($, auto, entry);
       }
       let command = e;
@@ -1086,12 +1086,10 @@ export function register(on: On, options: PluginOptions): void {
         try {
           // Narrow terminals only seat panes opened by the person's command.
           await $.ui.open(AUTO_MODELS_PANE);
-          if (autoUnavailable()) {
+          if (autoUnavailable() && (routingSync.verdict !== 'failed' || !canRetryValidation)) {
             await $.ui.close({id:AUTO_MODELS_PANE.id});
-            if (routingSync.verdict !== 'failed' || !canRetryValidation) {
-              dismissAutoChooser();
-              return result;
-            }
+            dismissAutoChooser();
+            return result;
           }
           if (envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))) {
             await $.ui.open({id:'auto-main', title:'Smart Router feedback'});
@@ -1104,7 +1102,7 @@ export function register(on: On, options: PluginOptions): void {
           return result;
         }
       }
-      if (e.args.trim().toLowerCase() === 'auto' && awaitingModelChoice && await autoSelected($, auto)) {
+      if (e.args.trim().toLowerCase() === 'auto' && awaitingModelChoice && !autoUnavailable() && await autoSelected($, auto)) {
         awaitingModelChoice = false;
         await openChooser();
       }
@@ -1389,7 +1387,21 @@ export function register(on: On, options: PluginOptions): void {
     endSubagentRoutingTurn(e.isAborted);
     if (endStatusBandTurn()) $.ui.invalidate('ui.render');
     const result = await next(e);
-    if (auto && !e.agentId && routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
+    if (auto && !e.agentId && modelRequest && !manualOffRequest && !autoSave && !switchingAuto) {
+      const request = modelRequest;
+      $.clock.after(0, async () => {
+        if (!routingSync.sessionActive || routingSync.turnActive || modelRequest !== request
+          || manualOffRequest || autoSave || switchingAuto) return;
+        const selected = await selectedModel($, auto);
+        if (modelRequest !== request) return;
+        if (selected !== request.baseline && auto.models.some(row => row.autoModel === selected)) {
+          if (isStaticAuto(auto, selected)) auto.variant = request.entry;
+          modelRequest = undefined;
+          await syncAutoRouting($, options, auto, routingSync, request.retry ? 'picked' : undefined);
+        }
+        if (routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
+      });
+    } else if (auto && !e.agentId && routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
     // Start the reader after turn completion, as the spawn hook does, so a slow read cannot
     // hold up completion or status cleanup.
     void refreshRoutingLogsPane($, options).catch(() => {});

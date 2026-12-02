@@ -398,26 +398,6 @@ test('each /model auto main-model save updates the hint without logging', { opti
   }
 });
 
-test('choosing /model auto after a failed check reruns it before opening the chooser', {
-  options: { ...OPTIONS, startupValidation: '1', validateCommand: ['/bin/ug', 'validate'] },
-}, async ($, on) => {
-  const session = staticCatalogSession($, on, DEFAULT_ALIAS);
-  await $.session.start(START);
-  // The result file never reports, so the startup check times out as failed.
-  await session.clock.advance(11000);
-  expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-  session.chooser.confirmModel = async model => { await appendNativeNotice($, `Set model to \`${model}\``); };
-  let finishValidation: () => void = () => {};
-  session.chooser.validation = new Promise<void>(resolve => { finishValidation = resolve; });
-  await $.command.run({ command: 'model', args: 'auto' });
-  expect(session.runs.filter(argv => argv[1] === 'validate')).toHaveLength(1);
-  const picker = await session.picker();
-  expect((await picker.find({type:'Select'})).props.options[0].value).toBe(MAIN);
-  expect(session.opened).toContain('auto-models');
-  finishValidation();
-  await picker.unmount();
-});
-
 test('ending a session dismisses the chooser and keeps the model for the next launch', {options:OPTIONS}, async ($, on) => {
   const session = staticCatalogSession($, on, DEFAULT_ALIAS, OTHER);
   const rows = captureNotices(on);

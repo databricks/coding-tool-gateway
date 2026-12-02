@@ -450,35 +450,6 @@ test('a failed OFF save reports an error without retrying or switching models', 
   expect(session.toasts[0]).toContain('Restart ug claude');
 });
 
-for (const {initial, delayed} of [
-  {initial:AUTO_ALIAS, delayed:false},
-  {initial:AUTO_ALIAS, delayed:true},
-  {initial:MANUAL, delayed:false},
-]) {
-  test(`a validation watcher error ${delayed ? 'during polling' : 'at startup'} fails closed on ${initial === AUTO_ALIAS ? 'Auto' : 'a manual model'}`, {options:OPTIONS}, async ($, on) => {
-    const clock = queuedClock(on);
-    const session = autoSession($, on, initial, clock);
-    if (!delayed) session.files[RESULT_PATH] = '1';
-    await $.session.start(START);
-    if (delayed) {
-      session.files[RESULT_PATH] = '1';
-      await clock.advance(100);
-    }
-    await clock.drain();
-    expect(session.routed()).toBe(false);
-    expect(session.selected()).toBe(initial === AUTO_ALIAS ? MAIN : MANUAL);
-    expect(session.commands).toEqual(initial === AUTO_ALIAS ? [MAIN] : []);
-    expect(session.transcript).toEqual(initial === AUTO_ALIAS ? [
-      "Smart Router couldn't be reached. Switching to Sonnet 5.", `Set model to ${MAIN}`,
-    ] : []);
-    session.setSelected(AUTO_ALIAS);
-    await confirmModel($, AUTO_ALIAS);
-    await flush();
-    expect(session.validator.runs).toBe(1);
-    expect(session.routed()).toBe(true);
-  });
-}
-
 test('reselecting Auto while it is selected retries a failed check', { options: OPTIONS }, async ($, on) => {
   const session = autoSession($, on, AUTO_ALIAS);
   await $.session.start(START);
@@ -559,21 +530,6 @@ for (const {name, result} of [
   });
 }
 
-test('an unsupported Auto pick with a skipped native guard never opens its chooser', {options:OPTIONS}, async ($, on) => {
-  const session = autoSession($, on, MANUAL);
-  await $.session.start(START);
-  await session.publish(UNSUPPORTED);
-  await $.command.run({command:'model', args:''});
-  session.native.confirmModel = model => confirmModel($, model);
-  await $.command.run({command:'model', args:'auto'});
-  await $.command.run({command:'auto', args:''});
-  await session.clock.advance(0);
-  await flush();
-  expect(session.opened).not.toContain('auto-models');
-  expect(session.panes.has('auto-models')).toBe(false);
-  expect(session.selected()).toBe(MAIN);
-});
-
 for (const pendingCommand of [false, true]) {
   test(`a failed startup verdict after a pending ${pendingCommand ? 'public' : 'native'} Auto selection does not implicitly retry`, {options:OPTIONS}, async ($, on) => {
     const session = autoSession($, on, MANUAL);
@@ -593,123 +549,15 @@ for (const pendingCommand of [false, true]) {
   });
 }
 
-for (const activeTurn of [false, true]) {
-  test(`an Auto pick from a menu opened before a failed check falls back ${activeTurn ? 'after the turn' : 'while idle'}`, {options:OPTIONS}, async ($, on) => {
-    const session = autoSession($, on, MANUAL);
-    await $.session.start(START);
-    if (activeTurn) await session.select(MANUAL);
-    await $.command.run({command:'model', args:''});
-    session.validator.stdout = JSON.stringify(FAILED_BAD_REQUEST);
-    await session.publish(FAILED_BAD_REQUEST);
-    session.setSelected(AUTO_ALIAS);
-    await confirmModel($, AUTO_ALIAS);
-    await flush();
-    expect(session.validator.runs).toBe(1);
-    expect(session.routed()).toBe(false);
-    expect(session.panes.has('auto-models')).toBe(false);
-    if (activeTurn) {
-      expect(session.selected()).toBe(AUTO_ALIAS);
-      await session.complete();
-    } else {
-      await session.clock.advance(0);
-      await flush();
-    }
-    expect(session.selected()).toBe(MAIN);
-  });
-}
-
-test('an explicit same-alias Auto confirmation retries after native fallback is blocked', {options:OPTIONS}, async ($, on) => {
-  const session = autoSession($, on, AUTO_ALIAS);
-  await $.session.start(START);
-  session.native.confirmModel = async model => {
-    if (model === MAIN) {
-      session.setSelected(AUTO_ALIAS);
-      throw new Error('Native model switch blocked');
-    }
-    await confirmModel($, model);
-  };
-  await session.publish(FAILED);
-  await session.clock.advance(0);
-  await flush();
-  expect(session.selected()).toBe(AUTO_ALIAS);
-  expect(session.validator.runs).toBe(0);
-  await $.command.run({command:'model', args:'auto'});
-  await flush();
-  expect(session.validator.runs).toBe(1);
-  expect(session.routed()).toBe(true);
-});
-
-test('a failed check preserves the main model of an open static Auto picker', {
-  options:{...OPTIONS, autoPicker:JSON.stringify({
-    ...AUTO, staticModel:AUTO_ALIAS,
-    models:[...AUTO.models, {model:MANUAL, label:'Opus 5', autoModel:'ug-auto-222222222222-claude-opus-5'}],
-  })},
-}, async ($, on) => {
-  const session = autoSession($, on, MANUAL);
-  await $.session.start(START);
-  await $.command.run({command:'model', args:''});
-  session.validator.stdout = JSON.stringify(FAILED);
-  await session.publish(FAILED);
-  session.setSelected(AUTO_ALIAS);
-  await confirmModel($, AUTO_ALIAS);
-  await flush();
-  expect(session.validator.runs).toBe(1);
-  await session.clock.advance(0);
-  await flush();
-  expect(session.selected()).toBe(MANUAL);
-  expect(session.routed()).toBe(false);
-});
-
-test('a saved failed verdict reserves a narrow-terminal chooser seat for an explicit Auto retry', {options:OPTIONS}, async ($, on) => {
-  const session = autoSession($, on, MANUAL);
-  session.env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
-  session.files['/session/env.json'] = JSON.stringify({ENABLE_SMART_ROUTING_V2:'0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY:'0'});
-  let reserved = false;
-  let feedbackReserved = false;
-  let nativePickerOpen = false;
-  session.native.placePane = id => {
-    if (id === 'auto-main') {
-      if (nativePickerOpen) feedbackReserved = true;
-      return feedbackReserved;
-    }
-    if (id !== 'auto-models') return true;
-    if (nativePickerOpen) reserved = true;
-    return reserved;
-  };
-  await $.session.start(START);
-  await session.publish(FAILED);
-  nativePickerOpen = true;
-  await $.command.run({command:'model', args:''});
-  nativePickerOpen = false;
-  expect(session.panes.has('auto-models')).toBe(false);
-  expect(session.panes.has('auto-main')).toBe(false);
-  expect(feedbackReserved).toBe(true);
-  let finishValidation: () => void = () => {};
-  session.validator.gate = new Promise<void>(resolve => { finishValidation = resolve; });
-  session.validator.stdout = JSON.stringify(FAILED);
-  session.setSelected(AUTO_ALIAS);
-  await confirmModel($, AUTO_ALIAS);
-  await session.clock.advance(0);
-  await flush();
-  expect(session.validator.runs).toBe(1);
-  expect(session.toasts).toEqual([]);
-  expect(session.panes.has('auto-models')).toBe(true);
-  finishValidation();
-  await flush();
-  await session.clock.advance(0);
-  await flush();
-  expect(session.panes.has('auto-models')).toBe(false);
-  expect(session.selected()).toBe(MAIN);
-});
-
 for (const operation of ['open', 'close']) {
   test(`a failed retry-seat ${operation} preserves the native model picker result`, {options:OPTIONS}, async ($, on) => {
     const session = autoSession($, on, MANUAL);
     await $.session.start(START);
     await session.publish(FAILED);
+    if (operation === 'close') session.env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
     let rejected = false;
     const rejectOnce = (id: string) => {
-      if (id !== 'auto-models' || rejected) return;
+      if (id !== (operation === 'open' ? 'auto-models' : 'auto-main') || rejected) return;
       rejected = true;
       throw new Error('Panel reservation unavailable');
     };
@@ -718,163 +566,18 @@ for (const operation of ['open', 'close']) {
     const result = await $.command.run({command:'model', args:''});
     expect(result.ref).toBe(1);
     expect(session.selected()).toBe(MANUAL);
-    expect(session.panes.has('auto-models')).toBe(false);
+    const pane = await $.ui.mount({
+      plugin:'ug-smart-router', surface:'terminal', component:'Pane', requestId:'auto-models',
+      props:{title:'Auto mode: Choose your main model', isFocused:false, bodyColumns:56, placement:'dock', scroll:{offset:0, bodyRows:6}, view:{}},
+    });
+    expect(await drawn(pane)).not.toContain('Subagents will be smart routed.');
+    expect(await drawn(pane)).not.toContain('Why are you turning Smart Router off?');
+    await pane.unmount();
     expect(session.panes.has('auto-main')).toBe(false);
     expect(session.toasts).toHaveLength(1);
     expect(session.toasts[0]).toContain('model');
   });
 }
-
-for (const {name, result, action} of [
-  {name:'unsupported', result:UNSUPPORTED, action:'submit'},
-  {name:'failed', result:FAILED, action:'cancel'},
-]) {
-  test(`${name} validation keeps pending manual-selection feedback open until ${action}`, {
-    options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
-  }, async ($, on) => {
-    const session = await feedbackSession($, on);
-    session.native.confirmModel = model => confirmModel($, model, false, {kind:'plugin', name:'ug-smart-router'});
-    session.setSelected(MANUAL);
-    await confirmModel($, MANUAL);
-    await session.clock.advance(0);
-    await flush();
-    await session.clock.advance(0);
-    await flush();
-    expect(session.selected()).toBe(AUTO_ALIAS);
-    expect(session.panes.has('auto-main')).toBe(true);
-    const form = await $.ui.mount({
-      plugin:'ug-smart-router', surface:'terminal', component:'Pane', requestId:'auto-main',
-      props:{title:'Turn Smart Router off', isFocused:true, bodyColumns:56, placement:'dock', scroll:{offset:0, bodyRows:6}, view:{}},
-    });
-    await session.publish(result);
-    await session.clock.advance(0);
-    await flush();
-    expect(session.routed()).toBe(false);
-    expect(session.selected()).toBe(AUTO_ALIAS);
-    expect(session.panes.has('auto-main')).toBe(true);
-    expect(session.transcript.some(line => line.includes('Switching to'))).toBe(false);
-    if (action === 'submit') await form.input({key:'reason', text:'The routed model was too slow'});
-    else await form.press({key:'cancel'});
-    await session.clock.advance(0);
-    await flush();
-    expect(session.selected()).toBe(action === 'submit' ? MANUAL : MAIN);
-    expect(session.routed()).toBe(false);
-    expect(session.panes.has('auto-main')).toBe(false);
-    expect(session.transcript.some(line => line.includes('Switching to'))).toBe(action === 'cancel');
-    await form.unmount();
-  });
-}
-
-for (const phase of ['before restoration', 'before the form opens']) {
-  test(`failed validation ${phase} preserves manual-selection feedback and cancel fallback`, {
-    options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
-  }, async ($, on) => {
-    const clock = queuedClock(on);
-    const session = await feedbackSession($, on, clock);
-    let accept: () => void = () => {};
-    const nativeAcceptance = new Promise<void>(resolve => { accept = resolve; });
-    session.native.confirmModel = async model => {
-      if (model === AUTO_ALIAS && phase === 'before restoration') {
-        session.setSelected(MANUAL);
-        await nativeAcceptance;
-        session.setSelected(AUTO_ALIAS);
-        Object.assign(session.env, FLAGS);
-      }
-      await confirmModel($, model, false, {kind:'plugin', name:'ug-smart-router'});
-    };
-    session.setSelected(MANUAL);
-    await confirmModel($, MANUAL);
-    await clock.advance(0);
-    expect(session.selected()).toBe(phase === 'before restoration' ? MANUAL : AUTO_ALIAS);
-    expect(session.panes.has('auto-main')).toBe(false);
-    await session.publish(FAILED);
-    expect(session.routed()).toBe(false);
-    accept();
-    await flush();
-    await clock.drain();
-    expect(session.selected()).toBe(AUTO_ALIAS);
-    expect(session.panes.has('auto-main')).toBe(true);
-    expect(session.routed()).toBe(false);
-    const form = await $.ui.mount({
-      plugin:'ug-smart-router', surface:'terminal', component:'Pane', requestId:'auto-main',
-      props:{title:'Turn Smart Router off', isFocused:true, bodyColumns:56, placement:'dock', scroll:{offset:0, bodyRows:6}, view:{}},
-    });
-    await form.press({key:'cancel'});
-    await clock.drain();
-    expect(session.selected()).toBe(MAIN);
-    expect(session.routed()).toBe(false);
-    expect(session.panes.has('auto-main')).toBe(false);
-    await form.unmount();
-  });
-}
-
-test('a feedback form placement failure after rejected validation offers retry guidance and finishes fallback', {
-  options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
-}, async ($, on) => {
-  const session = await feedbackSession($, on);
-  session.native.placePane = id => id !== 'auto-main';
-  let accept: () => void = () => {};
-  const nativeAcceptance = new Promise<void>(resolve => { accept = resolve; });
-  session.native.confirmModel = async model => {
-    if (model === AUTO_ALIAS) {
-      session.setSelected(MANUAL);
-      await nativeAcceptance;
-      session.setSelected(AUTO_ALIAS);
-      Object.assign(session.env, FLAGS);
-    }
-    await confirmModel($, model, false, {kind:'plugin', name:'ug-smart-router'});
-  };
-  session.setSelected(MANUAL);
-  await confirmModel($, MANUAL);
-  await session.clock.advance(0);
-  await session.publish(FAILED);
-  accept();
-  await flush();
-  await session.clock.advance(0);
-  await flush();
-  await session.clock.advance(0);
-  await flush();
-  expect(session.toasts.some(text => text.includes('Smart Router is'))).toBe(false);
-  expect(session.toasts.some(text => text.includes('Retry selecting a model in /model'))).toBe(true);
-  expect(session.selected()).toBe(MAIN);
-  expect(session.routed()).toBe(false);
-  expect(session.panes.has('auto-main')).toBe(false);
-});
-
-test('a direct Auto command cannot interrupt a submitted manual selection', {
-  options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
-}, async ($, on) => {
-  const session = await feedbackSession($, on);
-  session.native.confirmModel = model => confirmModel($, model, false, {kind:'plugin', name:'ug-smart-router'});
-  session.setSelected(MANUAL);
-  await confirmModel($, MANUAL);
-  await session.clock.advance(0);
-  await flush();
-  await session.clock.advance(0);
-  await flush();
-  expect(session.panes.has('auto-main')).toBe(true);
-  const form = await $.ui.mount({
-    plugin:'ug-smart-router', surface:'terminal', component:'Pane', requestId:'auto-main',
-    props:{title:'Turn Smart Router off', isFocused:true, bodyColumns:56, placement:'dock', scroll:{offset:0, bodyRows:6}, view:{}},
-  });
-  let finishOff: () => void = () => {};
-  const offGate = new Promise<void>(resolve => { finishOff = resolve; });
-  let started: () => void = () => {};
-  const offStarted = new Promise<void>(resolve => { started = resolve; });
-  session.native.beforeOff = async () => { started(); await offGate; };
-  const submitted = form.input({key:'reason', text:'The routed model was too slow'});
-  await offStarted;
-  await $.command.run({command:'auto', args:''});
-  finishOff();
-  await submitted;
-  await session.clock.advance(0);
-  await flush();
-  expect(session.selected()).toBe(MANUAL);
-  expect(session.routed()).toBe(false);
-  expect(session.panes.has('auto-models')).toBe(false);
-  expect(session.transcript.some(text => text.includes('Could not turn Smart Router off'))).toBe(false);
-  await form.unmount();
-});
 
 test('a newer direct Auto chooser supersedes queued manual-selection feedback', {
   options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
@@ -913,7 +616,9 @@ for (const {name, result, warning, origin, selection} of [
   {name:'unsupported', result:UNSUPPORTED, warning:UNSUPPORTED_MODEL_LIST_WARNING, origin:{kind:'plugin', name:'ug-smart-router'}, selection:'same-model Set'},
   {name:'failed', result:FAILED, warning:VALIDATION_FAILED_WARNING, origin:{kind:'plugin', name:'ug-smart-router'}, selection:'same-model Kept'},
 ] satisfies {name:string; result:typeof UNSUPPORTED | typeof FAILED; warning:string; origin:PromptOrigin; selection:string}[]) {
-  test(`${name} warning survives ${origin.kind} fallback confirmation and clears on manual ${selection}`, {options:OPTIONS}, async ($, on) => {
+  test(selection === 'same-model Set'
+    ? `${name} warning survives ${origin.kind} fallback confirmation`
+    : `${name} warning survives ${origin.kind} fallback confirmation and clears on manual ${selection}`, {options:OPTIONS}, async ($, on) => {
     const session = autoSession($, on, AUTO_ALIAS);
     const ui = await $.ui.mount(ABOVE_PROMPT);
     await $.session.start(START);
@@ -923,6 +628,10 @@ for (const {name, result, warning, origin, selection} of [
     await flush();
     expect(session.selected()).toBe(MAIN);
     await expectState(ui, session, warning, false);
+    if (selection === 'same-model Set') {
+      await ui.unmount();
+      return;
+    }
     const target = selection === 'change' ? MANUAL : MAIN;
     session.setSelected(target);
     await confirmModel($, target, selection === 'same-model Kept');
