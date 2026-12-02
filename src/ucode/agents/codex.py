@@ -2248,7 +2248,7 @@ def use_model_service_relay(
         login_checked = bool(
             os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"])
         )
-        if not login_checked and (configuring or selection is not None):
+        if not login_checked and (configuring or selected_model is not None):
             return workspace_auth
         if not relay_model_services(state, candidates, configuring=configuring):
             return workspace_auth

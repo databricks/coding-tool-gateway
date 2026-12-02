@@ -1863,8 +1863,9 @@ class TestCodexLaunch:
 
     @pytest.mark.parametrize("signed_in", [True, False])
     @pytest.mark.parametrize("selection", [None, "system.ai.gpt"])
+    @pytest.mark.parametrize("default_model", [None, "system.ai.gpt"])
     def test_static_relay_uses_developers_chatgpt_login(
-        self, tmp_path, monkeypatch, signed_in, selection
+        self, tmp_path, monkeypatch, signed_in, selection, default_model
     ):
         self._patch(tmp_path, monkeypatch)
         monkeypatch.delenv("CODEX_ACCESS_TOKEN", raising=False)
@@ -1873,6 +1874,8 @@ class TestCodexLaunch:
         detect = Mock(return_value=databricks.RelayLookup.RELAYED)
         monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", detect)
         state = {"workspace": WS, "codex_static_models": ["system.ai.gpt", "cat.s.seat"]}
+        if default_model:
+            state["codex_default_model"] = default_model
         auth = codex.use_model_service_relay(
             state, selection, configuring=False, selected_only=False
         )

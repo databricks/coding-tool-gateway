@@ -5599,10 +5599,28 @@ class TestAutoConfigureOnFirstRun:
             (
                 [],
                 False,
-                False,
+                True,
                 {
                     "model_services": ["main.team.stored", "main.team.seat"],
                     "default_model": "main.team.stored",
+                },
+            ),
+            (
+                [],
+                False,
+                True,
+                {
+                    "model_services": ["system.ai.gpt-5-5", "main.team.seat"],
+                    "default_model": "system.ai.gpt-5-5",
+                },
+            ),
+            (
+                ["--model", "system.ai.gpt-5-5"],
+                False,
+                False,
+                {
+                    "model_services": ["system.ai.gpt-5-5", "main.team.seat"],
+                    "default_model": "system.ai.gpt-5-5",
                 },
             ),
         ],

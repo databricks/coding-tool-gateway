@@ -2997,5 +2997,6 @@ including saved-provider and stored-auth model switching. No separate model-serv
 or local session credential is configured. Relay lookup component coverage checks 24-hour
 reuse and explicit configure refresh, matching Claude’s saved-result lifetime.
 CLI component coverage also checks native login invocation for signed-out plain/default relay
-launches, no prompt for ordinary selections or configure, and no agent launch after failed
-or timed-out login. Browser consent and live gateway fallback remain separate checks.
+launches (including a mixed list with an ordinary default), no prompt for explicit ordinary
+selections or configure, and no agent launch after failed or timed-out login. Browser consent
+and live gateway fallback remain separate checks.
