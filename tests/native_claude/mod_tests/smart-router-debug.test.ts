@@ -8,6 +8,33 @@ const PANE = {
   props: { title: 'Smart Router debug', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
 } as const;
 
+for (const installed of [false, true]) {
+test(`debug command starts with installed skill ${installed}`, { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  let registered = false;
+  let registrationRefused = false;
+  on('session.start', ($, e) => ({ cwd: e.cwd }));
+  on('command.list', () => ({ value: installed
+    ? [{ name: 'smart-router', description: 'Smart Router', source: 'user' }] : [] }));
+  on('command.register', ($, e) => {
+    if (installed && e.name === 'smart-router') {
+      registrationRefused = true;
+      throw new Error('Command already belongs to the user');
+    }
+    if (e.name === 'smart-router') registered = true;
+    return { value: { command: e.name } };
+  });
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' });
+  expect(registrationRefused).toBe(false);
+  expect(installed || registered).toBe(true);
+  await $.command.run({ command: 'smart-router', args: 'debug' });
+  const pane = await $.ui.mount(PANE);
+  expect(JSON.stringify(await pane.drawn())).toContain('Smart Router debug');
+  expect(host.forbidden).not.toContain('smart-router');
+  await pane.unmount();
+});
+}
+
 function signal() {
   let resolve!: () => void;
   const ready = new Promise<void>(done => { resolve = done; });

@@ -4,7 +4,7 @@
 nonblocking capture, feedback identity and evidence reuse, complete question/answer exchanges, interrupted follow-up questions, cancellation and session resume,
 failed capture and result retries, pending-checkpoint failure across restart, retained follow-ups,
 restored context, invalid saved results, reset failures,
-missing or unsupported Isaac, questions retained after early cancellation, and unchanged main-session controls. The existing
+startup with or without an installed Smart Router skill, missing or unsupported Isaac, questions retained after early cancellation, and unchanged main-session controls. The existing
 native plugin validation runner executes these with controlled model and Isaac boundaries;
 these are component checks, not live feedback delivery or inference coverage.
 The native launch-option check includes the packaged diagnostic guide while verifying

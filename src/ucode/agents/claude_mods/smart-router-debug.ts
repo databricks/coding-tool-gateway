@@ -259,12 +259,17 @@ export function registerSmartRouterDebug(
     }
   };
 
+  const commandDetails = {
+    description: auto ? 'Diagnose Smart Routing' : 'Smart Routing controls, logs and diagnosis',
+    argumentHint: auto ? 'debug [question]' : 'on|off|logs|debug [question]', immediate: true,
+  };
   on('session.start', { surface: 'terminal' }, async ($, e, next) => {
-    await $.command.register({ name: 'smart-router',
-      description: auto ? 'Diagnose Smart Routing' : 'Smart Routing controls, logs and diagnosis',
-      argumentHint: auto ? 'debug [question]' : 'on|off|logs|debug [question]', immediate: true });
+    if (!(await $.command.list()).some(command => command.name === 'smart-router')) {
+      await $.command.register({ name: 'smart-router', ...commandDetails });
+    }
     return next(e);
   });
+  on('command.describe', { command: 'smart-router' }, ($, e, next) => next({ ...e, ...commandDetails }));
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     const match = /^debug(?:\s+([\s\S]*))?$/.exec(e.args.trim());
     if (!match) return next(e);
