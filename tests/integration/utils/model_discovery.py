@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+import sys
 import tomllib
 
 _CLAUDE_GATEWAY_ALIAS = re.compile(r"^anthropic-aigw-[0-9a-fA-F]{8}-(?P<model>.*)$")
@@ -27,6 +28,8 @@ def claude_discovery_model_id(model_id: str) -> str:
 
 def claude_desktop_model_id(model_id: str) -> str:
     """Expected Desktop wire ID for canonical or legacy gateway catalog entries."""
+    if re.fullmatch(r"anthropic-aigw-[0-9]+(?:\.[0-9]+)*(?:\[(?:1m|200k)\])?", model_id):
+        return model_id
     if match := _CLAUDE_GATEWAY_ALIAS.fullmatch(model_id):
         original = match.group("model")
         assert claude_discovery_model_id(original) == model_id, model_id
@@ -180,3 +183,7 @@ def assert_codex_default_models(session, models):
     assert models and len(models) == len(set(models)), models
     assert any(model.startswith("gpt-") for model in models), models
     assert not list((session.home / ".ucode").glob("codex-model-catalog-*.json"))
+
+
+if __name__ == "__main__":
+    print(claude_desktop_model_id(sys.argv[1]))

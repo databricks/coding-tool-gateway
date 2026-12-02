@@ -1425,7 +1425,8 @@ user-authored skills. These checks substitute skill APIs and the native plugin C
 the integration suite does not validate native Cowork skill discovery or invocation.
 
 CUJ1 requires the complete static Desktop inventory, including its configured GPT routes,
-with non-Claude models encoded as dotted numeric IDs and Claude names preserved.
+with non-Claude models encoded as dotted numeric IDs and Claude names preserved. Desktop
+labels must match the live catalog, independently of Claude Code's static picker labels.
 CUJ2 verifies provider target handling and CUJ3 verifies
 custom entity labels alongside the existing metadata/reader MCP registrations. The custom-service lifecycle
 exercises interactive location selection and reconfiguration.
@@ -1437,6 +1438,11 @@ Static allowlists preserve selection and never gain catalog models. Tests preser
 ordering, duplicates, labels, input lists and disabled live discovery. No new header or server
 advertisement is required; the backend dual-format decoder must deploy before the client.
 Component checks do not establish native inference or which model backs a service.
+The lifecycle journey compares the entire mixed inventory against the catalog's expected
+Desktop IDs rather than requiring Claude IDs to be aliases. Native Windows and macOS
+runners translate canonical requested names using the independent evidence helper. Model
+evidence ignores synthetic recovery records, rejects missing or mismatched real response
+identities, and includes the verified models in file, skill and MCP results.
 
 Model-label component tests require custom UC services outside `system.ai` to use their
 full entity names without gateway alias prefixes, including static lists and services

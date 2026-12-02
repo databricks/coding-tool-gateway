@@ -518,6 +518,33 @@ def test_target_model_label_is_unambiguous(harness, label):
     )
 
 
+@pytest.mark.parametrize(
+    ("model", "wire_id"),
+    [
+        ("system.ai.gpt-5", "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"),
+        ("main.models.custom", "anthropic-aigw-109097105110.109111100101108115.099117115116111109"),
+        ("claude-haiku-4-5", "claude-haiku-4-5"),
+    ],
+)
+def test_canonical_model_selects_its_desktop_wire_id(harness, monkeypatch, model, wire_id):
+    monkeypatch.setattr(harness.probe, "MODEL", model)
+    profile = {"inferenceModels": [{"name": wire_id, "labelOverride": "Requested model"}]}
+
+    assert harness.probe.configured_model_label(profile) == "Requested model"
+    converted = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS.parents[2] / "tests/integration/utils/model_discovery.py"),
+            model,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert converted.stdout.strip() == wire_id
+
+
 @pytest.mark.parametrize("other", [{"name": "Haiku"}, {"name": "other", "labelOverride": "Haiku"}])
 def test_target_model_rejects_duplicate_display_labels(harness, other):
     models = [{"name": harness.probe.MODEL, "labelOverride": "Haiku"}, other]

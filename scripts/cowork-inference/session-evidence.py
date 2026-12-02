@@ -157,7 +157,9 @@ def evaluate(records, task):
     expected_model = task.get("expectedModel")
     if expected_model:
         assistant_models = [
-            message.get("model") for message in messages if message.get("role") == "assistant"
+            message.get("model")
+            for message in messages
+            if message.get("role") == "assistant" and message.get("model") != "<synthetic>"
         ]
         if not assistant_models or any(
             response_model_identity(model) != response_model_identity(expected_model)
@@ -187,7 +189,10 @@ def evaluate(records, task):
         and not results[block["id"]].get("is_error")
     ]
     if task["capability"] == "mcp":
-        return evaluate_mcp(answer, calls, results, task, blocks, records)
+        result = evaluate_mcp(answer, calls, results, task, blocks, records)
+        if expected_model:
+            result["assistantModels"] = assistant_models
+        return result
     if answer != task["expected"]:
         return {
             "status": "failed",

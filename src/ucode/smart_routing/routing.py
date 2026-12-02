@@ -224,6 +224,7 @@ def claude_desktop_model_id(model_id: str) -> str:
     if hint:
         target = model[: hint.start()]
         numeric_alias = _ANTHROPIC_AIGW_DESKTOP_MODEL_RE.fullmatch(model_id)
+        # Custom service names can contain literal brackets; only an outer alias hint is metadata.
         has_context_hint = (
             model.startswith("system.ai.")
             or len(target.split(".")) < 3

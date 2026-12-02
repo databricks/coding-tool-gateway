@@ -1,5 +1,10 @@
 # Cowork desktop tests
 
+`UG_COWORK_MODEL` accepts the canonical model or its Desktop wire ID. Both native runners
+resolve the canonical name to the expected profile entry using the independent discovery
+evidence helper. `UG_COWORK_VERIFY_MODEL` remains the canonical response-model identity;
+it is checked against real assistant responses, excluding synthetic recovery records.
+
 The `cowork-inference-windows`, `cowork-inference-staging`, and `cowork-inference-macos` jobs in `.github/workflows/integration.yml` exercise real
 Claude Desktop inference, local file reads, and native skill execution through Unity Gateway
 on disposable Windows and macOS runners. All three tasks run sequentially in each blocking job;

@@ -464,8 +464,9 @@ gain `[1m]`, while GPT-OSS does not. The hint stays outside the numeric payload,
 names remain part of the encoded target rather than becoming context hints.
 
 Deploy the backend's dual-format decoder before upgrading UG and reconfiguring Desktop.
-The existing coding-agent alias gate accepts both old and new IDs. No additional header or
-advertisement flag is required. Keep decoding enabled for existing profiles.
+Enable the existing `enableClaudeCodeModelAliases` gate for every affected workspace; deploying
+the decoder alone does not activate it. The gate accepts both old and new IDs. No additional
+header or advertisement flag is required. Keep decoding enabled for existing profiles.
 
 Interactive custom-location selections and later configure runs reuse Claude Code's saved
 model location. An explicit location, provider service, or managed static model list takes

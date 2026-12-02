@@ -413,6 +413,13 @@ class TestCujManagedConfiguration(BaseCujTest):
         entries = _managed_entries(raw)
         claude_headers = _assert_published_config(raw, entries)
         _assert_generated_configs(session, claude_headers, workspace.url)
+        catalog = workspace.client.api_client.do(
+            "GET", "/ai-gateway/anthropic/v1/models", query={"limit": 1000}
+        )
+        assert not catalog.get("has_more"), "Desktop label assertions require the full catalog"
+        desktop_labels = {
+            claude_desktop_model_id(model["id"]): model["display_name"] for model in catalog["data"]
+        }
         assert_claude_desktop_profile(
             session,
             config_library,
@@ -420,7 +427,9 @@ class TestCujManagedConfiguration(BaseCujTest):
             models=[
                 {
                     "name": claude_desktop_model_id(option["model"].removesuffix("[1m]")),
-                    "labelOverride": option["label"],
+                    "labelOverride": desktop_labels[
+                        claude_desktop_model_id(option["model"].removesuffix("[1m]"))
+                    ],
                 }
                 for option in CLAUDE_PICKER_OPTIONS
             ],

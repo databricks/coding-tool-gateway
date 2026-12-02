@@ -65,15 +65,20 @@ if (($helperArgs -ccontains '--relay') -ne $relay) {
 if (($helperArgs -ccontains '--claude-binary') -ne $relay) {
     throw "Desktop credential helper Claude CLI binary presence is $(-not $relay), expected $relay"
 }
-$models = @($desktopProfile.inferenceModels | Where-Object { $_.name -eq $targetModel })
+$python = Join-Path (Split-Path -Parent $env:UG_COWORK_TEST_BINARY) 'python.exe'
+$modelIdHelper = Join-Path $PSScriptRoot '../../tests/integration/utils/model_discovery.py'
+$targetModelId = & $python $modelIdHelper $targetModel
+if ($LASTEXITCODE -ne 0 -or -not $targetModelId) { throw 'Could not resolve the Desktop model ID' }
+$models = @($desktopProfile.inferenceModels | Where-Object { $_.name -ceq $targetModelId })
 if ($models.Count -ne 1) { throw "Expected Claude model $targetModel is missing from the configured profile" }
 $label = $models[0].labelOverride
-if (-not $label) { $label = $targetModel }
+if (-not $label) { $label = $targetModelId }
 $matchingLabels = @($desktopProfile.inferenceModels | Where-Object { $_.labelOverride -eq $label -or $_.name -eq $label })
 if ($matchingLabels.Count -ne 1) { throw 'Configured target model label is ambiguous' }
 $report.configured = $true
 $report.provider = $desktopProfile.inferenceProvider
 $report.targetModel = $targetModel
+$report.targetModelId = $targetModelId
 $report.targetModelLabel = $label
 $report | ConvertTo-Json |
     Set-Content "$env:RUNNER_TEMP/cowork-inference/configuration.json"

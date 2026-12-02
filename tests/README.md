@@ -1252,7 +1252,10 @@ or prove which model backs a service.
 `test_cowork_session_evidence.py` also rejects missing or mismatched response model IDs for
 explicit-model native file/skill tasks, including successful tasks that silently used Claude.
 It recognizes the provider's dotted numeric versions, such as `glm-5.3-flash`, while rejecting
-different versions and variants.
+different versions and variants. Synthetic recovery records do not count as inference;
+missing or wrong real model identities still fail. MCP task results retain the same verified
+identity ledger. Native runner model lookups accept canonical names and select their encoded
+profile entries through the independent discovery-evidence helper.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
 decoded model identity and order/duplicates, and readable fallback labels for missing/empty names
