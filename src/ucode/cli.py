@@ -5432,13 +5432,15 @@ def _launch_tool(
             if provider:
                 state["_claude_launch_provider"] = provider
         elif codex_auth is not None:
-            state = codex_agent.with_launch_source(
-                state,
-                pinned_provider=explicit_provider or managed_provider,
-                model_service=overriding_relay_service,
-                parent_schema=parent_schema,
-                login_checked=codex_auth.login_checked,
-            )
+            state = state.copy()
+            if parent_schema:
+                state["_codex_launch_parent_schema"] = parent_schema
+            elif overriding_relay_service:
+                state["_codex_launch_model_service"] = overriding_relay_service
+            elif explicit_provider or managed_provider:
+                state["_codex_launch_provider"] = explicit_provider or managed_provider
+            if codex_auth.login_checked:
+                state["_codex_launch_login_checked"] = True
         elif tool == AGENT_COPILOT:
             if provider:
                 state[copilot_agent.LAUNCH_PROVIDER_SERVICE_KEY] = provider

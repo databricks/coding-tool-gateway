@@ -5599,7 +5599,7 @@ class TestAutoConfigureOnFirstRun:
                 ensure_login(binary)
 
         with (
-            patch.object(db_mod, "model_service_relay_lookup", return_value=lookup),
+            patch.object(db_mod, "codex_model_service_relay_lookup", return_value=lookup),
             patch.object(codex, "_has_chatgpt_login", return_value=signed_in),
             patch.object(codex, "_ensure_chatgpt_login", side_effect=login),
             patch("ucode.cli.redirect_output_to_stderr"),
@@ -5643,7 +5643,7 @@ class TestAutoConfigureOnFirstRun:
         original = b'# installed by the administrator\nmodel_provider = "Enterprise"\n'
         policy.write_bytes(original)
         with patch.object(
-            db_mod, "model_service_relay_lookup", return_value=db_mod.RelayLookup.RELAYED
+            db_mod, "codex_model_service_relay_lookup", return_value=db_mod.RelayLookup.RELAYED
         ):
             result = runner.invoke(
                 app, ["codex", "--disable-smart-routing", "--model", "main.team.seat"]

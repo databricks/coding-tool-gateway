@@ -15,6 +15,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -24,7 +25,7 @@ from xml.sax.saxutils import escape
 import tomlkit
 from tomlkit.exceptions import ParseError
 
-from ucode import agents, metrics
+from ucode import agents, databricks, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
     catalog_slugs,
@@ -64,9 +65,11 @@ from ucode.custom_oauth import (
     launch_token,
 )
 from ucode.databricks import (
-    OPENAI_PROVIDER_TYPE,
+    CODEX_NOT_RELAYED_TTL_S,
+    CODEX_RELAY_LOOKUP_MAX_AGE_S,
     CodexCatalogSource,
     CodexMpsModelCatalogUnavailable,
+    RelayLookup,
     _fetch_codex_model_catalog,
     build_auth_token_argv,
     build_mcp_proxy_argv,
@@ -74,7 +77,6 @@ from ucode.databricks import (
     build_tool_base_url,
     custom_model_services,
     get_model_provider_service,
-    relay_backed_model_services,
     ug_binary,
 )
 from ucode.launcher import exec_or_spawn
@@ -118,7 +120,7 @@ from ucode.smart_routing.routing import configured_router_name
 from ucode.state import get_provider_service, is_tool_managed, mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import published_agent_config_headers_warning, ug_headers
-from ucode.ui import print_note, print_success, print_warning_err
+from ucode.ui import print_note, print_success, print_warning, print_warning_err
 from ucode.workspace import mcp_entry_matches_workspace, workspace_headers, workspace_id_args
 
 from .args import LaunchOptions
@@ -2153,18 +2155,54 @@ def _has_chatgpt_login(binary: str) -> bool:
 
 
 def relay_model_services(state: dict, models: list[str], *, configuring: bool) -> list[str]:
-    """Return the selected UC services with a ChatGPT relay destination."""
+    """Return selected ChatGPT relay services, reusing fresh results in this workspace."""
     if machine_wide_only():
         return []
-    return relay_backed_model_services(
-        state,
-        custom_model_services(models),
-        agent=AGENT_CODEX,
-        provider_type=OPENAI_PROVIDER_TYPE,
-        include_fallbacks=True,
-        configuring=configuring,
-        token_provider=lambda: _launch_token(state, state["workspace"]),
-    )
+    candidates = custom_model_services(models)
+    saved = state.get("codex_relay_detection")
+    now = time.time()
+    entries = {
+        name: entry
+        for name, entry in (saved.items() if isinstance(saved, dict) else ())
+        if isinstance(entry, dict)
+        and isinstance(entry.get("relayed"), bool)
+        and isinstance(entry.get("expires_at"), (float, int))
+        and now < entry["expires_at"] <= now + CODEX_RELAY_LOOKUP_MAX_AGE_S
+    }
+    pending = [name for name in dict.fromkeys(candidates) if configuring or name not in entries]
+    if pending:
+        try:
+            token = _launch_token(state, state["workspace"])
+        except RuntimeError:
+            token = None
+        unknown = []
+        for name in pending:
+            entries.pop(name, None)
+            if token is None:
+                unknown.append(name)
+                continue
+            result = databricks.codex_model_service_relay_lookup(
+                state["workspace"], token, name, use_cache=not configuring
+            )
+            if result is RelayLookup.UNKNOWN:
+                unknown.append(name)
+            else:
+                ttl = (
+                    CODEX_RELAY_LOOKUP_MAX_AGE_S
+                    if result is RelayLookup.RELAYED
+                    else CODEX_NOT_RELAYED_TTL_S
+                )
+                entries[name] = {"relayed": result is RelayLookup.RELAYED, "expires_at": now + ttl}
+        if unknown:
+            print_warning(
+                f"Couldn't check whether {', '.join(unknown)} need your subscription, so they "
+                "use Databricks authentication this time. Run `ug codex` again to retry."
+            )
+    if entries:
+        state["codex_relay_detection"] = entries
+    else:
+        state.pop("codex_relay_detection", None)
+    return [name for name in candidates if entries.get(name, {}).get("relayed")]
 
 
 def selected_service_overrides_saved_provider(
@@ -2276,27 +2314,6 @@ def launch_relay_and_routing(
                 )
             return replace(auth, routing_unavailable=str(exc))
     return auth
-
-
-def with_launch_source(
-    state: dict,
-    *,
-    pinned_provider: str | None,
-    model_service: str | None,
-    parent_schema: str | None,
-    login_checked: bool,
-) -> dict:
-    """Apply the session's resolved source after configure has saved the workspace state."""
-    state = state.copy()
-    if parent_schema:
-        state["_codex_launch_parent_schema"] = parent_schema
-    elif model_service:
-        state["_codex_launch_model_service"] = model_service
-    elif pinned_provider:
-        state["_codex_launch_provider"] = pinned_provider
-    if login_checked:
-        state["_codex_launch_login_checked"] = True
-    return state
 
 
 def _ensure_chatgpt_login(binary: str) -> None:

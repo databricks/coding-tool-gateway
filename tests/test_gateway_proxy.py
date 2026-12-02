@@ -989,16 +989,16 @@ class TestCodexRelayProxy:
         cache.token_snapshot.return_value = ("tok1", 1)
         monkeypatch.setattr(gateway_proxy, "TokenCache", lambda *_a, **_k: cache)
 
-        def lookup(workspace, token, name, *, provider_type, include_fallbacks, use_cache):
-            assert include_fallbacks
-            assert (workspace, token, provider_type) == ("https://w", "tok1", "openai")
+        def lookup(workspace, token, name, *, use_cache):
+            assert use_cache
+            assert (workspace, token) == ("https://w", "tok1")
             return (
                 databricks.RelayLookup.RELAYED
                 if name == "cat.s.seat"
                 else databricks.RelayLookup.NOT_RELAYED
             )
 
-        monkeypatch.setattr(databricks, "model_service_relay_lookup", lookup)
+        monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", lookup)
         if pinned:
             server, _cache, upstream = gateway_proxy.start_relay_proxy(
                 "https://w", lambda _: "t", 0, agent="codex"

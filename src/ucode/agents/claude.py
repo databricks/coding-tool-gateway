@@ -54,7 +54,6 @@ from ucode.custom_oauth import (
 )
 from ucode.databricks import (
     ANTHROPIC_FAMILIES,
-    ANTHROPIC_PROVIDER_TYPE,
     AnthropicModelCatalog,
     RelayLookup,
     _debug,
@@ -1776,15 +1775,7 @@ def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[st
     except RuntimeError:  # the configure/launch path reports auth itself
         return []
     lookups = {
-        model: model_service_relay_lookup(
-            state["workspace"],
-            token,
-            model,
-            provider_type=ANTHROPIC_PROVIDER_TYPE,
-            include_fallbacks=False,
-            use_cache=True,
-        )
-        for model in candidates
+        model: model_service_relay_lookup(state["workspace"], token, model) for model in candidates
     }
     relay_backed = [model for model, lookup in lookups.items() if lookup is RelayLookup.RELAYED]
     unknown = [model for model, lookup in lookups.items() if lookup is RelayLookup.UNKNOWN]

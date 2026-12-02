@@ -778,10 +778,7 @@ class TestStaticModelsNeedSubscriptionRelay:
         monkeypatch.delenv(claude.CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, raising=False)
         monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_k: "token")
 
-        def lookup(_ws, _token, model, *, provider_type, include_fallbacks, use_cache):
-            assert provider_type == "anthropic"
-            assert not include_fallbacks
-            assert use_cache
+        def lookup(_ws, _token, model):
             looked_up.append(model)
             if model in unknown:
                 return RelayLookup.UNKNOWN
@@ -895,7 +892,7 @@ class TestStaticModelsNeedSubscriptionRelay:
     def test_no_relay_backed_service_skips_the_login_check(self, monkeypatch):
         self._relay_backed(monkeypatch)
         monkeypatch.setattr(
-            claude, "model_service_relay_lookup", lambda *_a, **_k: RelayLookup.NOT_RELAYED
+            claude, "model_service_relay_lookup", lambda *_a: RelayLookup.NOT_RELAYED
         )
         monkeypatch.setattr(
             claude, "_has_subscription_login", lambda: pytest.fail("no login check needed")

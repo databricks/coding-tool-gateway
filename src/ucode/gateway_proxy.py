@@ -1253,18 +1253,11 @@ def start_codex_model_service_proxy(
     session_secret: str,
     default_provider: str | None,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
-    from ucode.databricks import OPENAI_PROVIDER_TYPE, RelayLookup, model_service_relay_lookup
+    from ucode.databricks import RelayLookup, codex_model_service_relay_lookup
 
     def relayed(model: str, token: str) -> bool:
         return (
-            model_service_relay_lookup(
-                workspace,
-                token,
-                model,
-                provider_type=OPENAI_PROVIDER_TYPE,
-                include_fallbacks=True,
-                use_cache=True,
-            )
+            codex_model_service_relay_lookup(workspace, token, model, use_cache=True)
             is RelayLookup.RELAYED
         )
 

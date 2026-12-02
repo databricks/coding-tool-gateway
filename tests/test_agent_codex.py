@@ -1871,7 +1871,7 @@ class TestCodexLaunch:
         monkeypatch.setattr(codex, "_has_chatgpt_login", lambda _: signed_in)
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
         detect = Mock(return_value=databricks.RelayLookup.RELAYED)
-        monkeypatch.setattr(databricks, "model_service_relay_lookup", detect)
+        monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", detect)
         state = {"workspace": WS, "codex_static_models": ["system.ai.gpt", "cat.s.seat"]}
         assert (
             codex.use_model_service_relay(
@@ -1888,12 +1888,39 @@ class TestCodexLaunch:
                 WS,
                 "tok",
                 "cat.s.seat",
-                provider_type="openai",
-                include_fallbacks=True,
                 use_cache=True,
             )
         else:
             detect.assert_not_called()
+
+    def test_invalid_saved_entries_and_token_failure_are_retried(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        self._patch(tmp_path, monkeypatch)
+        now = 1000.0
+        monkeypatch.setattr(databricks.time, "time", lambda: now)
+        state = {
+            "workspace": "https://ws",
+            "codex_relay_detection": {
+                "cat.s.bad": {"relayed": "true", "expires_at": now + 1},
+                "cat.s.future": {"relayed": True, "expires_at": now + 2 * 86400},
+                "cat.s.good": {"relayed": True, "expires_at": now + 10},
+            },
+        }
+        token = Mock(side_effect=[RuntimeError("expired"), "tok"])
+        monkeypatch.setattr(codex, "_launch_token", token)
+        lookup = Mock(return_value=databricks.RelayLookup.RELAYED)
+        monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", lookup)
+        names = list(state["codex_relay_detection"])
+
+        def discover():
+            return codex.relay_model_services(state, names, configuring=False)
+
+        assert discover() == ["cat.s.good"]
+        assert "cat.s.bad, cat.s.future" in capsys.readouterr().out
+        lookup.assert_not_called()
+        assert discover() == names
+        assert [call.args[2] for call in lookup.call_args_list] == names[:2]
 
     @pytest.mark.parametrize("configuring", [False, True])
     def test_signed_out_explicit_relay_selects_browser_login_at_launch(
@@ -1904,7 +1931,7 @@ class TestCodexLaunch:
         monkeypatch.setattr(codex, "_has_chatgpt_login", lambda _: False)
         monkeypatch.setattr(
             databricks,
-            "model_service_relay_lookup",
+            "codex_model_service_relay_lookup",
             lambda *args, **kwargs: databricks.RelayLookup.RELAYED,
         )
 
@@ -1952,7 +1979,7 @@ class TestCodexLaunch:
         (tmp_path / filename).write_text('model_provider = "Databricks"')
         monkeypatch.setattr(
             databricks,
-            "model_service_relay_lookup",
+            "codex_model_service_relay_lookup",
             lambda *args, **kwargs: databricks.RelayLookup.RELAYED,
         )
         state = {"workspace": WS, "codex_static_models": ["cat.s.seat"]}

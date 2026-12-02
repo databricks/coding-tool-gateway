@@ -7249,9 +7249,7 @@ class TestModelServiceDestinationModels:
             }
         }
 
-        assert db_mod.model_service_providers(service, include_fallbacks=False) == [
-            "main.team.provider"
-        ]
+        assert db_mod.model_service_primary_providers(service) == ["main.team.provider"]
         assert db_mod.model_service_destination_models(service) is None
 
     def test_single_primary_without_traffic_is_live_for_both_consumers(self):
@@ -7270,9 +7268,7 @@ class TestModelServiceDestinationModels:
             }
         }
 
-        assert db_mod.model_service_providers(service, include_fallbacks=False) == [
-            "main.team.provider"
-        ]
+        assert db_mod.model_service_primary_providers(service) == ["main.team.provider"]
         assert db_mod.model_service_destination_models(service) == ["gpt-6-luna"]
 
     @pytest.mark.parametrize(
@@ -7348,17 +7344,6 @@ class TestModelServiceDestinationModels:
 
 class TestModelServicesNeedSubscriptionRelay:
     """A static model-service list launches relayed when a service routes to a relayed MPS."""
-
-    @staticmethod
-    def _lookup_anthropic_primary(workspace, name):
-        return db_mod.model_service_relay_lookup(
-            workspace,
-            "tok",
-            name,
-            provider_type=db_mod.ANTHROPIC_PROVIDER_TYPE,
-            include_fallbacks=False,
-            use_cache=True,
-        )
 
     @pytest.fixture(autouse=True)
     def _fresh_cache(self):
@@ -7436,9 +7421,7 @@ class TestModelServicesNeedSubscriptionRelay:
             {"main.default.anthropic"},
         )
         assert db_mod.model_services_need_subscription_relay(
-            "https://ws",
-            "tok",
-            ["main.default.oss", "main.default.sonnet[1m]"],
+            "https://ws", "tok", ["main.default.oss", "main.default.sonnet[1m]"]
         )
         # Lookups use the short relay timeout, not the 30s default.
         assert {timeout for _name, timeout in calls} == {db_mod._RELAY_LOOKUP_TIMEOUT_S}
@@ -7457,37 +7440,16 @@ class TestModelServicesNeedSubscriptionRelay:
             },
             {"main.default.anthropic"},
         )
+        lookup = db_mod.model_service_relay_lookup
         assert (
-            self._lookup_anthropic_primary("https://ws", "system.ai.claude-sonnet-5-5")
+            lookup("https://ws", "tok", "system.ai.claude-sonnet-5-5")
             is db_mod.RelayLookup.NOT_RELAYED
         )
-        assert (
-            self._lookup_anthropic_primary("https://ws", "main.default.keyed")
-            is db_mod.RelayLookup.NOT_RELAYED
-        )
-        assert (
-            self._lookup_anthropic_primary("https://ws", "main.default.gone")
-            is db_mod.RelayLookup.UNKNOWN
-        )
+        assert lookup("https://ws", "tok", "main.default.keyed") is db_mod.RelayLookup.NOT_RELAYED
+        assert lookup("https://ws", "tok", "main.default.gone") is db_mod.RelayLookup.UNKNOWN
         # system.* ids are never looked up, and a confirmed answer is cached.
-        self._lookup_anthropic_primary("https://ws", "main.default.keyed")
+        lookup("https://ws", "tok", "main.default.keyed")
         assert [name for name, _timeout in calls] == ["main.default.keyed", "main.default.gone"]
-
-    @pytest.mark.parametrize("relayed", [False, True])
-    def test_claude_confirmed_lookup_keeps_its_process_lifetime_cache(self, monkeypatch, relayed):
-        name, provider = "main.default.sonnet", "main.default.anthropic"
-        calls = self._patch(
-            monkeypatch,
-            {name: self._service(name, self._external(provider))},
-            {provider} if relayed else set(),
-        )
-        now = 1000.0
-        monkeypatch.setattr(db_mod.time, "monotonic", lambda: now)
-        expected = db_mod.RelayLookup.RELAYED if relayed else db_mod.RelayLookup.NOT_RELAYED
-        assert self._lookup_anthropic_primary("https://ws", name) is expected
-        now += 2 * 24 * 60 * 60
-        assert self._lookup_anthropic_primary("https://ws", name) is expected
-        assert len(calls) == 1
 
     def test_relayed_openai_provider_does_not_need_the_claude_relay(self, monkeypatch):
         self._patch(
@@ -7503,112 +7465,6 @@ class TestModelServicesNeedSubscriptionRelay:
         assert not db_mod.model_services_need_subscription_relay(
             "https://ws", "tok", ["main.default.gpt"]
         )
-
-        assert (
-            db_mod.model_service_relay_lookup(
-                "https://ws",
-                "tok",
-                "main.default.gpt",
-                provider_type="openai",
-                include_fallbacks=True,
-                use_cache=True,
-            )
-            is db_mod.RelayLookup.RELAYED
-        )
-
-    @pytest.mark.parametrize("budget", [False, True])
-    def test_codex_seat_only_in_fallback(self, monkeypatch, budget):
-        service = self._service("main.default.gpt", self._hosted("system.ai.gpt"))
-        fallback = self._external("main.default.chatgpt")
-        routing = service["config"]["routing"]
-        if budget:
-            routing["budget_fallbacks"] = [{"destination": fallback}]
-        else:
-            routing["fallback"] = {"destinations": [fallback]}
-        self._patch(
-            monkeypatch,
-            {"main.default.gpt": service},
-            {"main.default.chatgpt"},
-            openai=frozenset({"main.default.chatgpt"}),
-        )
-        assert (
-            db_mod.model_service_relay_lookup(
-                "https://ws",
-                "tok",
-                "main.default.gpt",
-                provider_type="openai",
-                include_fallbacks=True,
-                use_cache=True,
-            )
-            is db_mod.RelayLookup.RELAYED
-        )
-
-    def test_codex_discovers_a_new_seat_after_five_minutes(self, monkeypatch):
-        name = "main.default.gpt"
-        provider = "main.default.chatgpt"
-        relayed = set()
-        services = {name: self._service(name, self._external(provider))}
-        calls = self._patch(monkeypatch, services, relayed, openai=frozenset({provider}))
-        now = 1000.0
-        monkeypatch.setattr(db_mod.time, "time", lambda: now)
-        monkeypatch.setattr(db_mod.time, "monotonic", lambda: now)
-        state = {"workspace": "https://ws"}
-
-        def discover(configuring):
-            return db_mod.relay_backed_model_services(
-                state,
-                [name],
-                agent="codex",
-                provider_type="openai",
-                include_fallbacks=True,
-                configuring=configuring,
-                token_provider=lambda: "tok",
-            )
-
-        assert discover(False) == []
-        relayed.add(provider)
-        now += 299
-        assert discover(False) == []
-        assert len(calls) == 1
-        now += 1
-        assert discover(False) == [name]
-        assert len(calls) == 2
-        relayed.clear()
-        assert discover(True) == []
-        assert len(calls) == 3
-
-    def test_invalid_saved_entries_and_token_failure_are_retried(self, monkeypatch, capsys):
-        now = 1000.0
-        monkeypatch.setattr(db_mod.time, "time", lambda: now)
-        state = {
-            "workspace": "https://ws",
-            "codex_relay_detection": {
-                "cat.s.bad": {"relayed": "true", "expires_at": now + 1},
-                "cat.s.future": {"relayed": True, "expires_at": now + 2 * 86400},
-                "cat.s.good": {"relayed": True, "expires_at": now + 10},
-            },
-        }
-        token = Mock(side_effect=[RuntimeError("expired"), "tok"])
-        lookup = Mock(return_value=db_mod.RelayLookup.RELAYED)
-        monkeypatch.setattr(db_mod, "model_service_relay_lookup", lookup)
-        names = list(state["codex_relay_detection"])
-
-        def discover():
-            return db_mod.relay_backed_model_services(
-                state,
-                names,
-                agent="codex",
-                provider_type="openai",
-                include_fallbacks=True,
-                configuring=False,
-                token_provider=token,
-            )
-
-        assert discover() == ["cat.s.good"]
-        assert "cat.s.bad, cat.s.future" in capsys.readouterr().out
-        lookup.assert_not_called()
-        assert discover() == names
-        assert [call.args[2] for call in lookup.call_args_list] == names[:2]
 
     def test_failed_lookup_waits_before_retrying_then_recovers(self, monkeypatch):
         service = self._service("main.default.sonnet", self._external("main.default.anthropic"))
@@ -7627,22 +7483,14 @@ class TestModelServicesNeedSubscriptionRelay:
             "get_model_provider_service",
             lambda name, *_a, timeout: (self._mps(name, relayed=True), None),
         )
-        assert (
-            self._lookup_anthropic_primary("https://ws", "main.default.sonnet")
-            is db_mod.RelayLookup.UNKNOWN
-        )
+        lookup = db_mod.model_service_relay_lookup
+        assert lookup("https://ws", "tok", "main.default.sonnet") is db_mod.RelayLookup.UNKNOWN
         # Within the retry window the failure is reused, so a per-request caller isn't stalled.
         now[0] += db_mod._RELAY_LOOKUP_RETRY_AFTER_S - 1
-        assert (
-            self._lookup_anthropic_primary("https://ws", "main.default.sonnet")
-            is db_mod.RelayLookup.UNKNOWN
-        )
+        assert lookup("https://ws", "tok", "main.default.sonnet") is db_mod.RelayLookup.UNKNOWN
         assert calls == ["main.default.sonnet"]
         now[0] += 2
-        assert (
-            self._lookup_anthropic_primary("https://ws", "main.default.sonnet")
-            is db_mod.RelayLookup.RELAYED
-        )
+        assert lookup("https://ws", "tok", "main.default.sonnet") is db_mod.RelayLookup.RELAYED
         assert calls == ["main.default.sonnet", "main.default.sonnet"]
 
     def test_failed_provider_lookup_is_unknown(self, monkeypatch):
@@ -7652,7 +7500,7 @@ class TestModelServicesNeedSubscriptionRelay:
             db_mod, "get_model_provider_service", lambda *_a, timeout: (None, "timeout")
         )
         assert (
-            self._lookup_anthropic_primary("https://ws", "main.default.sonnet")
+            db_mod.model_service_relay_lookup("https://ws", "tok", "main.default.sonnet")
             is db_mod.RelayLookup.UNKNOWN
         )
 
@@ -7692,7 +7540,9 @@ class TestModelServicesNeedSubscriptionRelay:
             openai=frozenset({"main.default.mps"}) if provider_type == "openai" else frozenset(),
         )
         assert (
-            self._lookup_anthropic_primary("https://ws", "main.default.mps.claude-sonnet-4.6[1m]")
+            db_mod.model_service_relay_lookup(
+                "https://ws", "tok", "main.default.mps.claude-sonnet-4.6[1m]"
+            )
             is expected
         )
         assert not calls, "Provider-qualified models must not be fetched as model services"
@@ -7702,7 +7552,9 @@ class TestModelServicesNeedSubscriptionRelay:
             db_mod, "get_model_provider_service", lambda *_a, timeout: (None, "timeout")
         )
         assert (
-            self._lookup_anthropic_primary("https://ws", "main.default.mps.claude-haiku-4-5")
+            db_mod.model_service_relay_lookup(
+                "https://ws", "tok", "main.default.mps.claude-haiku-4-5"
+            )
             is db_mod.RelayLookup.UNKNOWN
         )
 
@@ -7724,7 +7576,10 @@ class TestModelServicesNeedSubscriptionRelay:
         monkeypatch.setattr(db_mod, "get_model_provider_service", get_provider)
         for workspace in ("https://ws", "https://other-ws"):
             for target in ("claude-haiku-5-5", "claude-sonnet-4.6[1m]"):
-                assert self._lookup_anthropic_primary(workspace, f"{provider}.{target}") is expected
+                assert (
+                    db_mod.model_service_relay_lookup(workspace, "tok", f"{provider}.{target}")
+                    is expected
+                )
         assert get_provider.call_count == 2
         assert [call.args[:2] for call in get_provider.call_args_list] == [
             (provider, "https://ws"),
@@ -7739,18 +7594,26 @@ class TestModelServicesNeedSubscriptionRelay:
             side_effect=[(None, "timeout"), (self._mps(provider, relayed=True), None)]
         )
         monkeypatch.setattr(db_mod, "get_model_provider_service", get_provider)
-        lookup = self._lookup_anthropic_primary
-        assert lookup("https://ws", f"{provider}.claude-haiku-5-5") is db_mod.RelayLookup.UNKNOWN
+        lookup = db_mod.model_service_relay_lookup
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-haiku-5-5")
+            is db_mod.RelayLookup.UNKNOWN
+        )
         now[0] += db_mod._RELAY_LOOKUP_RETRY_AFTER_S - 1
         assert (
-            lookup("https://ws", f"{provider}.claude-sonnet-4.6[1m]") is db_mod.RelayLookup.UNKNOWN
+            lookup("https://ws", "tok", f"{provider}.claude-sonnet-4.6[1m]")
+            is db_mod.RelayLookup.UNKNOWN
         )
         assert get_provider.call_count == 1
         now[0] += 2
         assert (
-            lookup("https://ws", f"{provider}.claude-sonnet-4.6[1m]") is db_mod.RelayLookup.RELAYED
+            lookup("https://ws", "tok", f"{provider}.claude-sonnet-4.6[1m]")
+            is db_mod.RelayLookup.RELAYED
         )
-        assert lookup("https://ws", f"{provider}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-haiku-5-5")
+            is db_mod.RelayLookup.RELAYED
+        )
         assert get_provider.call_count == 2
 
     def test_provider_and_model_service_cache_entries_stay_distinct(self, monkeypatch):
@@ -7758,10 +7621,89 @@ class TestModelServicesNeedSubscriptionRelay:
         self._patch(
             monkeypatch, {name: self._service(name, self._hosted("system.ai.kimi"))}, {name}
         )
-        lookup = self._lookup_anthropic_primary
-        assert lookup("https://ws", name) is db_mod.RelayLookup.NOT_RELAYED
-        assert lookup("https://ws", f"{name}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
-        assert lookup("https://ws", name) is db_mod.RelayLookup.NOT_RELAYED
+        lookup = db_mod.model_service_relay_lookup
+        assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
+        assert lookup("https://ws", "tok", f"{name}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
+        assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
+
+    def test_codex_and_claude_relay_caches_are_independent(self, monkeypatch):
+        self._patch(
+            monkeypatch,
+            {
+                "main.default.gpt": self._service(
+                    "main.default.gpt", self._external("main.default.chatgpt")
+                )
+            },
+            {"main.default.chatgpt"},
+            openai=frozenset({"main.default.chatgpt"}),
+        )
+        assert not db_mod.model_services_need_subscription_relay(
+            "https://ws", "tok", ["main.default.gpt"]
+        )
+
+        assert (
+            db_mod.codex_model_service_relay_lookup(
+                "https://ws",
+                "tok",
+                "main.default.gpt",
+                use_cache=True,
+            )
+            is db_mod.RelayLookup.RELAYED
+        )
+
+    @pytest.mark.parametrize("budget", [False, True])
+    def test_codex_seat_only_in_fallback(self, monkeypatch, budget):
+        service = self._service("main.default.gpt", self._hosted("system.ai.gpt"))
+        fallback = self._external("main.default.chatgpt")
+        routing = service["config"]["routing"]
+        if budget:
+            routing["budget_fallbacks"] = [{"destination": fallback}]
+        else:
+            routing["fallback"] = {"destinations": [fallback]}
+        self._patch(
+            monkeypatch,
+            {"main.default.gpt": service},
+            {"main.default.chatgpt"},
+            openai=frozenset({"main.default.chatgpt"}),
+        )
+        assert (
+            db_mod.codex_model_service_relay_lookup(
+                "https://ws",
+                "tok",
+                "main.default.gpt",
+                use_cache=True,
+            )
+            is db_mod.RelayLookup.RELAYED
+        )
+
+    def test_codex_discovers_a_new_seat_after_five_minutes(self, monkeypatch):
+        from ucode.agents import codex
+
+        monkeypatch.setattr(codex, "_launch_token", lambda *_: "tok")
+        name = "main.default.gpt"
+        provider = "main.default.chatgpt"
+        relayed = set()
+        services = {name: self._service(name, self._external(provider))}
+        calls = self._patch(monkeypatch, services, relayed, openai=frozenset({provider}))
+        now = 1000.0
+        monkeypatch.setattr(db_mod.time, "time", lambda: now)
+        monkeypatch.setattr(db_mod.time, "monotonic", lambda: now)
+        state = {"workspace": "https://ws"}
+
+        def discover(configuring):
+            return codex.relay_model_services(state, [name], configuring=configuring)
+
+        assert discover(False) == []
+        relayed.add(provider)
+        now += 299
+        assert discover(False) == []
+        assert len(calls) == 1
+        now += 1
+        assert discover(False) == [name]
+        assert len(calls) == 2
+        relayed.clear()
+        assert discover(True) == []
+        assert len(calls) == 3
 
 
 def test_model_service_backing_model_reads_the_first_live_foundation_model():
