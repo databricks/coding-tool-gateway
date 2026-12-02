@@ -182,7 +182,11 @@ def keyboard(desktop, action, text=""):
         set frontmost of (first process whose unix id is (item 1 of argv as integer)) to true
         if item 2 of argv is "go-to-folder" then
             keystroke "g" using {command down, shift down}
-        else if item 2 of argv is "path" then
+        else if item 2 of argv is "path" or item 2 of argv is "text" then
+            if item 2 of argv is "text" then
+                keystroke "a" using {command down}
+                key code 51
+            end if
             keystroke (item 3 of argv)
         else if item 2 of argv is "return" then
             key code 36
@@ -198,6 +202,11 @@ end run"""
     )
     if result.returncode:
         raise RuntimeError(f"Native keyboard input failed: {result.stderr.strip()}")
+
+
+def type_followup(desktop, text):
+    desktop.ui("type", "Write your prompt to Claude", "")
+    keyboard(desktop, "text", text)
 
 
 def pointer_click(desktop, role, label):
@@ -343,7 +352,10 @@ def run_task(desktop, task, report, deadline=None):
     if task["capability"] in {"file", "routing"} and not task.get("followup"):
         select_folder(desktop, task)
         report["folderSelected"] = True
-    desktop.ui("type", "Write your prompt to Claude", task["prompt"])
+    if task.get("followup"):
+        type_followup(desktop, task["prompt"])
+    else:
+        desktop.ui("type", "Write your prompt to Claude", task["prompt"])
     if deadline is not None and time.monotonic() >= deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
     if task.get("followup"):
@@ -406,7 +418,7 @@ def run_session_toggles(desktop, task, report):
         desktop.EVIDENCE = phase_dir
         try:
             before = session_evidence["read_records"](transcript)
-            desktop.ui("type", "Write your prompt to Claude", f"/smart-router {action}")
+            type_followup(desktop, f"/smart-router {action}")
             desktop.save("command-before-ui.json", desktop.ui("snapshot"))
             pointer_click(desktop, "AXButton", "Send message")
             deadline = time.monotonic() + 60

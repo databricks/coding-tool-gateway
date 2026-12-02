@@ -9,3 +9,8 @@ native pointer driver already used by the folder menu. Both command receipts and
 completed child inference are still required; a successful click is not a pass.
 The folder error-path test checks failure semantics without pinning its old wording.
 Live verification of this candidate is still pending.
+
+Run 46883705611 reproduced the same composer state with real mouse input, so
+AXPress alone was not the cause. Follow-up typing now also uses real keystrokes
+rather than only setting the Accessibility value, preserving the strict command
+and inference assertions. Live verification of this input candidate is pending.
