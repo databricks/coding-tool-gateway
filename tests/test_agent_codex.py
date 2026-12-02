@@ -2036,7 +2036,10 @@ class TestCodexLaunch:
                 "session_secret": secret,
                 "default_provider": provider,
             }
-            assert any("UG_CODEX_SESSION_SECRET" in arg for arg in argv)
+            assert 'shell_environment_policy.set.UG_CODEX_SESSION_SECRET=""' in argv
+            assert any(
+                "env_http_headers" in arg and "UG_CODEX_SESSION_SECRET" in arg for arg in argv
+            )
             assert all(secret not in arg for arg in argv)
         assert any("http://127.0.0.1:54321/v1" in arg for arg in argv)
         assert argv[-2:] == ["exec", "hi"]

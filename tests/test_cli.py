@@ -2485,6 +2485,17 @@ class TestManagedConfigLaunchSourceGuard:
             {"lookup", "relay", "login_checked", "upgrade", "warning"},
         ),
     ],
+    ids=[
+        "mixed-list-uses-seat",
+        "stored-only-list-uses-workspace",
+        "routing-without-model-skips-discovery",
+        "explicit-seat-disables-routing",
+        "explicit-stored-keeps-routing",
+        "forwarded-exec-seat-disables-routing",
+        "declined-upgrade-rechecks-list",
+        "explicit-seat-skips-upgrade",
+        "declined-upgrade-keeps-seat-for-picker",
+    ],
 )
 def test_codex_managed_model_service_launch(monkeypatch, args, services, old_codex, expected):
     managed = {

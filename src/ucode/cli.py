@@ -13,9 +13,10 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
-from contextlib import contextmanager, nullcontext, redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from functools import partial
 from importlib import metadata
 from pathlib import Path
 from typing import Annotated, Any
@@ -35,6 +36,7 @@ from ucode.agents import (
     TOOL_SPECS,
     LaunchOptions,
     check_gateway_endpoint,
+    configure_and_record_tool,
     configure_selected_tools,
     configure_single_tool,
     configure_tool,
@@ -44,12 +46,10 @@ from ucode.agents import (
     install_databricks_ai_tools_for_agents,
     install_tool_binary,
     normalize_tool,
-    record_configured_tool,
     refuse_user_scope_over_managed_config,
     refuse_user_scope_over_managed_files,
     request_vscode_code,
     request_vscode_with_copilot,
-    require_gateway_endpoint,
     resolve_gemini_provider_model,
     resolve_launch_model,
     resolve_provider_models,
@@ -5338,28 +5338,29 @@ def _launch_tool(
                 launch_model=model or forwarded_model or route_root_model,
                 discovered_catalog=picker_catalog,
             )
-        if first_codex_launch and not (provider or parent_schema or relayed):
-            require_gateway_endpoint(state, tool)
-        with (
-            managed_files.managed_write_batch([TOOL_SPECS[tool]["display"]])
-            if first_codex_launch
-            else nullcontext()
-        ):
-            state = configure_tool(
+        write_config = partial(
+            configure_tool,
+            tool,
+            state,
+            resolved_model,
+            provider=provider,
+            provider_models=provider_models,
+            picker_catalog=picker_catalog,
+            relayed=relayed,
+            route_root_model=route_root_model,
+            custom_model=None,
+            coding_agent_config_defaults=coding_agent_config_defaults,
+            parent_schema=parent_schema,
+        )
+        if first_codex_launch:
+            state = configure_and_record_tool(
                 tool,
                 state,
-                resolved_model,
-                provider=provider,
-                provider_models=provider_models,
-                picker_catalog=picker_catalog,
-                relayed=relayed,
-                route_root_model=route_root_model,
-                custom_model=None,
-                coding_agent_config_defaults=coding_agent_config_defaults,
-                parent_schema=parent_schema,
+                write_config,
+                check_availability=not (provider or parent_schema or relayed),
             )
-        if first_codex_launch:
-            record_configured_tool(state, tool)
+        else:
+            state = write_config()
         # A plain launch keeps Claude Code's own starting model, as its own picker did.
         if (
             picker_catalog

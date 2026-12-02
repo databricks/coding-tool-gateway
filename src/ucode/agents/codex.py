@@ -2510,6 +2510,8 @@ def launch(
         else:
             secret = secrets.token_urlsafe(32)
             child_env = {**os.environ, "UG_CODEX_SESSION_SECRET": secret}
+            # Shell tools must not inherit the credential even if default secret filtering is off.
+            profile_doc["shell_environment_policy.set.UG_CODEX_SESSION_SECRET"] = ""
             provider_config.setdefault("env_http_headers", {})[
                 gateway_proxy.CODEX_SESSION_HEADER
             ] = "UG_CODEX_SESSION_SECRET"

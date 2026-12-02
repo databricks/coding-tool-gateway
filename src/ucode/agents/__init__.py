@@ -825,33 +825,36 @@ def configure_single_tool(
     sets up VS Code after Copilot."""
     parent_schema = parent_schema or _persisted_model_location(tool, state, provider)
     provider = None if parent_schema else provider or get_provider_service(state, tool)
-    # A Model Provider Service or parent schema routes through the same gateway and pins no
-    # globally discovered Databricks model, so the availability check doesn't apply.
-    if not provider and not parent_schema:
-        require_gateway_endpoint(state, tool)
+
+    def write_config() -> dict:
+        configured = _configure_one(tool, state, provider, parent_schema=parent_schema)
+        if with_vscode and tool == AGENT_COPILOT:
+            configure_vscode(configured, provider=provider, parent_schema=parent_schema)
+            configure_copilot_app(configured, provider=provider, parent_schema=parent_schema)
+        return configured
+
+    return configure_and_record_tool(
+        tool, state, write_config, check_availability=not (provider or parent_schema)
+    )
+
+
+def configure_and_record_tool(
+    tool: str, state: dict, write_config: Callable[[], dict], *, check_availability: bool
+) -> dict:
+    """Configure from the caller's resolved source and record a successful first setup."""
+    if check_availability:
+        with spinner(f"Checking {TOOL_SPECS[tool]['display']} availability..."):
+            ok = check_gateway_endpoint(state, tool)
+        if not ok:
+            detail = _availability_failure_detail(tool, state)
+            raise RuntimeError(
+                f"{TOOL_SPECS[tool]['display']} is not available on this workspace.{detail}"
+            )
     with managed_write_batch(_managed_settings_displays([tool])):
-        state = _configure_one(tool, state, provider, parent_schema=parent_schema)
-    if with_vscode and tool == AGENT_COPILOT:
-        configure_vscode(state, provider=provider, parent_schema=parent_schema)
-        configure_copilot_app(state, provider=provider, parent_schema=parent_schema)
-    record_configured_tool(state, tool)
-    return state
-
-
-def require_gateway_endpoint(state: dict, tool: str) -> None:
-    with spinner(f"Checking {TOOL_SPECS[tool]['display']} availability..."):
-        ok = check_gateway_endpoint(state, tool)
-    if not ok:
-        detail = _availability_failure_detail(tool, state)
-        raise RuntimeError(
-            f"{TOOL_SPECS[tool]['display']} is not available on this workspace.{detail}"
-        )
-
-
-def record_configured_tool(state: dict, tool: str) -> None:
-    available_tools = list(set((state.get("available_tools") or []) + [tool]))
-    state["available_tools"] = available_tools
-    save_state(state)
+        configured = write_config()
+    configured["available_tools"] = list(set((configured.get("available_tools") or []) + [tool]))
+    save_state(configured)
+    return configured
 
 
 def _persisted_model_location(tool: str, state: dict, provider: str | None) -> str | None:
