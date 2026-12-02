@@ -3487,11 +3487,35 @@ class TestCodexManagedConfig:
         assert not path.exists()
         assert "model_catalog_json" not in read_toml_safe(app_path)
 
+    @pytest.mark.parametrize("desktop", [True, False, None], ids=["installed", "older", "missing"])
+    def test_schema_reconfigure_keeps_existing_managed_auth(self, tmp_path, monkeypatch, desktop):
+        managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+        monkeypatch.setattr(codex, "_desktop_model_service_supported", lambda: desktop)
+        monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+        discover = Mock(return_value={"models": [{"slug": "main.andy.mixed"}]})
+        monkeypatch.setattr(codex, "_fetch_codex_model_catalog", discover)
+        lookup = Mock(return_value=["main.andy.mixed"])
+        monkeypatch.setattr(codex, "relay_model_services", lookup)
+        state = codex.write_tool_config({"workspace": WS})
+        assert read_toml_safe(managed)["model_provider"] == "Databricks"
+
+        state = codex.write_tool_config(state, parent_schema="main.andy")
+
+        assert discover.called is bool(desktop)
+        assert lookup.called is bool(desktop)
+        assert not state.get("codex_relayed")
+        assert "auth" in read_toml_safe(managed)["model_providers"]["Databricks"]
+        assert not codex._desktop_relay_catalog_path().exists()
+        assert not codex._service_port("model-service-relay-port")
+
     def test_invalid_desktop_schema_catalog_keeps_cli_workspace_auth(
         self, tmp_path, monkeypatch, capsys
     ):
         self._sudo_counting_env(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "_desktop_model_service_supported", lambda: True)
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
         monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
         monkeypatch.setattr(
@@ -3618,7 +3642,8 @@ class TestCodexManagedConfig:
         else:
             assert provider["base_url"] == codex.build_tool_base_url("codex", WS)
             assert "ws-profile" in provider["auth"]["args"]
-            assert "Using workspace authentication for Codex Desktop" in capsys.readouterr().err
+            warned = "Using workspace authentication for Codex Desktop" in capsys.readouterr().err
+            assert warned is (desktop != "missing")
         assert "gateway_oauth" not in provider
         assert app["projects"]["mine"]["trust_level"] == "trusted"
         assert checked == (["codex", str(binary)] if desktop != "missing" else [])

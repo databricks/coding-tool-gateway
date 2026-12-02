@@ -2139,7 +2139,7 @@ It uploads `integration-headless-windows-claude` evidence and is part of the
 required gate. Codex's Windows CI
 journey is deferred while the npm proxy rejects its package metadata; the runner
 still supports explicitly selecting it once the requested package is available.
-Desktop model-service subscription relay has component coverage for the login service and credential selection. The macOS and Windows GUI inference jobs exercise their configured models. Forced failover with a personal ChatGPT seat is a separate staging check.
+Desktop model-service subscription relay has component coverage for the login service and credential selection. The macOS and Windows GUI inference jobs do not configure a subscription relay. There is no live Desktop GUI relay journey. The manual native app-server staging run and the separate forced CLI failover are documented in [#1985](https://github.com/databricks/unity-gateway/pull/1985) and [#1865](https://github.com/databricks/unity-gateway/pull/1865).
 
 The required **Codex desktop inference · macOS** job installs the ChatGPT desktop app from
 OpenAI's versioned appcast zip, pinned by version and SHA256 in `integration.yml`, and runs the
