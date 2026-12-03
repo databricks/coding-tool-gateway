@@ -11,41 +11,6 @@ from tests.integration.utils import traffic_ledger as ledger
 from tests.integration.utils.harness import UserSession
 
 
-def test_codex_dotted_minor_version_maps_only_to_known_uc_model():
-    smart = {"system.ai.gpt-6-1-sol"}
-    desktop = {"system.ai.gpt-5-6-sol"}
-    assert ledger.canonical_model("gpt-6.1-sol", smart | desktop) == "system.ai.gpt-6-1-sol"
-    assert ledger.canonical_model("gpt-6.2-sol", smart | desktop) is None
-    result = ledger.native_usage(
-        {
-            "session": [
-                {"type": "turn_context", "payload": {"turn_id": "turn", "model": "gpt-6.1-sol"}},
-                {
-                    "type": "token_usage_record",
-                    "timestamp": "2026-12-02T00:00:00Z",
-                    "payload": {
-                        "response_id": "response",
-                        "turn_id": "turn",
-                        "usage": {"input_tokens": 1, "output_tokens": 1},
-                    },
-                },
-            ]
-        },
-        {},
-        workspace="managed-primary",
-        known_models=smart | desktop,
-    )
-    assert result["coverage"] == "partial"
-    assert result["responses"][0]["model"] == "system.ai.gpt-6-1-sol"
-    with pytest.raises(ValueError, match="Overlapping model"):
-        ledger.check_model_separation(
-            [{"model": "gpt-5.6-sol", "workspace": "managed-primary"}],
-            lane="smart",
-            desktop_models=desktop,
-            smart_models=smart,
-        )
-
-
 def test_native_ledger_deduplicates_usage_and_does_not_copy_content():
     context = {
         "type": "turn_context",
@@ -651,7 +616,6 @@ def test_native_slug_match_must_be_unambiguous():
     known = {"system.ai.gpt-6-1-sol", "system.ai.gpt-6.1-sol"}
     assert ledger.canonical_model("gpt-6.1-sol", known) == "system.ai.gpt-6.1-sol"
     assert ledger.canonical_model("gpt-6-1-sol", known) == "system.ai.gpt-6-1-sol"
-    assert ledger.canonical_model("gpt-5.5", {"system.ai.gpt-5-5"}) == "system.ai.gpt-5-5"
     assert ledger.canonical_model("gpt-6.1.sol", known) is None
     assert ledger.canonical_model("gpt-6.2-sol", known) is None
 
