@@ -1582,17 +1582,6 @@ def apply_settings_passthrough(
         for path, value in previous
         if path not in shared_paths and _is_shared(path, value, is_shared_list)
     ]
-    for path, value in passthrough.leaves:
-        if path not in shared_paths:
-            _set_path_value(doc, path, value)
-    for path in shared_paths:
-        _merge_shared_list(
-            doc,
-            path,
-            passthrough.items_at(path),
-            withdrawn=withdrawn_list_items(path, passthrough, previous_leaves),
-        )
-
     stale = [path for path, _ in previous if path not in applied and path not in shared_paths]
     if stale:
         if restore_baseline:
@@ -1603,6 +1592,16 @@ def apply_settings_passthrough(
         else:
             for path in stale:
                 _delete_path_value(doc, path)
+    for path, value in passthrough.leaves:
+        if path not in shared_paths:
+            _set_path_value(doc, path, value)
+    for path in shared_paths:
+        _merge_shared_list(
+            doc,
+            path,
+            passthrough.items_at(path),
+            withdrawn=withdrawn_list_items(path, passthrough, previous_leaves),
+        )
     return doc
 
 

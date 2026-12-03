@@ -1944,9 +1944,8 @@ class TestOrdinaryCodexNativeConfig:
         assert not user_config.exists()
         assert tomllib.loads(win_req.read_text())["allowed_sandbox_modes"] == ["read-only"]
 
-    @pytest.mark.parametrize("mode", ["relayed", "tracing"])
-    def test_relayed_and_tracing_write_requirements_without_provider_lock(
-        self, monkeypatch, tmp_path, mode
+    def test_relayed_writes_requirements_without_provider_lock_while_tracing_keeps_it(
+        self, monkeypatch, tmp_path
     ):
         managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
@@ -1959,9 +1958,7 @@ class TestOrdinaryCodexNativeConfig:
             config={"tui": {"animations": False}},
             requirements={"allowed_sandbox_modes": ["read-only"]},
         )
-        if mode == "tracing":
-            state["codex_otel_tracing"] = True
-        codex.write_tool_config(state, relayed=(mode == "relayed"))
+        codex.write_tool_config(state, relayed=True)
 
         req = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
         assert req == {"allowed_sandbox_modes": ["read-only"]}
@@ -1970,9 +1967,35 @@ class TestOrdinaryCodexNativeConfig:
         cfg = tomllib.loads(managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text())
         assert cfg["tui"]["animations"] is False
 
-    @pytest.mark.parametrize("mode", ["relayed", "tracing"])
-    def test_windows_relayed_and_tracing_write_requirements_without_provider_lock(
-        self, monkeypatch, tmp_path, mode
+        # Tracing only sets otel.trace_exporter, so requirements.toml keeps the provider lock.
+        tracing_state = {**state, "codex_otel_tracing": True}
+        codex.write_tool_config(tracing_state, relayed=False)
+        tracing_req = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        assert tracing_req["allowed_sandbox_modes"] == ["read-only"]
+        assert tracing_req["model_provider"] == "Databricks"
+        assert "Databricks" in tracing_req["model_providers"]
+
+    def test_relayed_conflict_aborts_before_writing_native_files(self, monkeypatch, tmp_path):
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        managed_path.parent.mkdir(parents=True, exist_ok=True)
+        managed_path.write_text('model_provider = "Databricks"\n')
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+        state = self.state(
+            config={"tui": {"animations": False}},
+            requirements={"allowed_sandbox_modes": ["read-only"]},
+        )
+        with pytest.raises(RuntimeError, match="model_provider"):
+            codex.write_tool_config(state, relayed=True)
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+
+    def test_windows_relayed_omits_provider_lock_while_tracing_keeps_it(
+        self, monkeypatch, tmp_path
     ):
         win_req = tmp_path / "ProgramData" / "OpenAI" / "Codex" / "requirements.toml"
         monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
@@ -1985,9 +2008,7 @@ class TestOrdinaryCodexNativeConfig:
         monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
         monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
         state = self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
-        if mode == "tracing":
-            state["codex_otel_tracing"] = True
-        codex.write_tool_config(state, relayed=(mode == "relayed"))
+        codex.write_tool_config(state, relayed=True)
 
         req = tomllib.loads(win_req.read_text())
         assert req == {"allowed_sandbox_modes": ["read-only"]}
@@ -1995,6 +2016,88 @@ class TestOrdinaryCodexNativeConfig:
         assert "model_providers" not in req
         assert codex.revert_managed_config() == "removed"
         assert not win_req.exists()
+
+        # Tracing without agent_native_config still writes the gateway provider on Windows.
+        codex.write_tool_config({"workspace": WS, "codex_otel_tracing": True}, relayed=False)
+        tracing_req = tomllib.loads(win_req.read_text())
+        assert tracing_req["model_provider"] == "Databricks"
+        assert "Databricks" in tracing_req["model_providers"]
+
+    def test_windows_relayed_without_native_config_leaves_unrelated_requirements_untouched(
+        self, monkeypatch, tmp_path
+    ):
+        win_req = tmp_path / "ProgramData" / "OpenAI" / "Codex" / "requirements.toml"
+        win_req.parent.mkdir(parents=True, exist_ok=True)
+        original = '# enterprise policy\nallowed_sandbox_modes = ["read-only"]\n'
+        win_req.write_text(original)
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+
+        writes: list[Path] = []
+        monkeypatch.setattr(
+            managed_files_mod,
+            "_privileged_replace",
+            lambda path, text: writes.append(path),
+        )
+        codex.write_tool_config({"workspace": WS}, relayed=True)
+        assert writes == []
+        assert win_req.read_text() == original
+
+    def test_scalar_to_table_shape_change_keeps_new_table(self):
+        path = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        machine.reconcile_codex_native_config(self.state(config={"feature_x": "legacy"}))
+        assert tomllib.loads(path.read_text()) == {"feature_x": "legacy"}
+        machine.reconcile_codex_native_config(self.state(config={"feature_x": {"nested": True}}))
+        assert tomllib.loads(path.read_text()) == {"feature_x": {"nested": True}}
+
+    def test_smart_routing_statusline_added_to_requirements_mcp_allowlist(self):
+        import sys
+
+        from ucode.smart_routing import codex_statusline
+
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "smart_routing": {"enabled": True},
+                    "codex": {
+                        "requirements": {
+                            "mcp_servers": {"corp": {"identity": {"url": "https://corp"}}}
+                        }
+                    },
+                }
+            )
+        )
+        requirements, _ = machine.build_codex(manifest, WS)
+        assert requirements.doc["mcp_servers"][codex_statusline.SERVER_NAME] == {
+            "identity": {"command": sys.executable}
+        }
+        assert requirements.doc["mcp_servers"]["corp"] == {"identity": {"url": "https://corp"}}
+
+    def test_launch_warns_when_requirements_locks_different_workspace(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        before = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text()
+
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        codex.write_tool_config({"workspace": "https://other.cloud.databricks.com"})
+
+        assert managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text() == before
+        assert "ug configure --agents codex" in capsys.readouterr().err
 
 
 class TestWindowsPublishedAgentConfig:
