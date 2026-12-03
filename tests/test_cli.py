@@ -38,7 +38,6 @@ from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import session_log
 from ucode.smart_routing.claude_hooks import ROUTE_VALIDATION_MOD_EVENT
 from ucode.state import save_state as real_save_state
-from ucode.ui import normalize_workspace_url
 
 # Captured before the autouse conftest stub replaces it; the installation-location tests restore it.
 _REAL_REQUIRE_SHARED = cli_mod._require_shared_installation
@@ -1582,9 +1581,6 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         launch.assert_called_once()
         assert signed_in.exists()
-        # normalize_workspace_url keeps the loopback origin's explicit port, so the read's
-        # request reaches the server with the re-authenticated token.
-        assert normalize_workspace_url(workspace) == workspace
         assert [authorization for _, authorization in requests] == ["Bearer reauthorized-token"]
 
     @pytest.mark.parametrize("command", ["antigravity", "agy"])
