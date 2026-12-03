@@ -4434,7 +4434,11 @@ class TestReconcileManagedMcpServers:
         captured,
         claude_delivered=True,
         codex_delivered=True,
+        published=False,
     ):
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: published)
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *_a: {})
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *_a: {})
         monkeypatch.setattr(
             mcp.claude, "managed_mcp_uses_managed_file", lambda ws, *, use_pat: claude_eligible
         )
@@ -4513,7 +4517,8 @@ class TestReconcileManagedMcpServers:
             setup_calls=setup_calls,
         )
         self._wire_managed_file(
-            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured
+            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured,
+            published=True,
         )
         lookups = []
         monkeypatch.setattr(
@@ -4530,6 +4535,38 @@ class TestReconcileManagedMcpServers:
         assert applied["working"] == []
         assert saved["managed_mcp_servers"] == []
         assert [s["name"] for s in out] == ["system-ai-github"]
+
+    def test_regular_configure_keeps_claude_in_user_scope(self, monkeypatch):
+        # A writable OS file is not enough: Claude does not consume managedMcpServers without a
+        # published policy. Codex can still receive its native entry on the same configure run.
+        url = f"https://host{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": []}
+        applied: dict = {}
+        saved: dict = {}
+        captured: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["claude", "codex"],
+            resolved=[{"name": "system-ai-github", "url": url}],
+            applied=applied,
+            saved=saved,
+            setup_calls=[],
+        )
+        self._wire_managed_file(
+            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github"]}}, {"claude", "codex"}
+        )
+
+        assert captured["claude"] == {}
+        assert "system-ai-github" in captured["codex"]
+        assert applied["working"] == [
+            {"name": "system-ai-github", "url": url, "clients": ["claude"]}
+        ]
+        assert saved["managed_mcp_servers"] == applied["working"]
 
     def test_claude_non_mcp_services_url_falls_back_while_mcp_services_goes_native(
         self, monkeypatch
@@ -4556,7 +4593,8 @@ class TestReconcileManagedMcpServers:
             setup_calls=setup_calls,
         )
         self._wire_managed_file(
-            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured
+            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured,
+            published=True,
         )
         mcp.reconcile_managed_mcp_servers(
             {"mcp_servers": {"names": ["system.ai.github", "system.ai.custom"]}},
@@ -4624,6 +4662,7 @@ class TestReconcileManagedMcpServers:
             codex_eligible=False,
             captured=captured,
             claude_delivered=False,
+            published=True,
         )
         mcp.reconcile_managed_mcp_servers(
             {"mcp_servers": {"names": ["system.ai.github"]}}, {"claude"}
@@ -4652,7 +4691,8 @@ class TestReconcileManagedMcpServers:
             setup_calls=setup_calls,
         )
         self._wire_managed_file(
-            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured
+            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured,
+            published=True,
         )
         for client in ("claude", "codex"):
             monkeypatch.setattr(
@@ -4696,7 +4736,8 @@ class TestReconcileManagedMcpServers:
             setup_calls=setup_calls,
         )
         self._wire_managed_file(
-            monkeypatch, claude_eligible=True, codex_eligible=False, captured=captured
+            monkeypatch, claude_eligible=True, codex_eligible=False, captured=captured,
+            published=True,
         )
         monkeypatch.setattr(
             mcp.claude,

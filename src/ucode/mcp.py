@@ -1440,9 +1440,16 @@ def reconcile_managed_mcp_servers(
             working, workspace, profile, oauth_clients
         )
 
+    published = published_agent_config_used()
     eligible = set()
     if not user_only:
-        if "claude" in scope and claude.managed_mcp_uses_managed_file(workspace, use_pat=use_pat):
+        # Claude only reads managedMcpServers from a managed policy source. A normal per-user
+        # configure can write the file, but that alone does not make the entries visible to Claude.
+        if (
+            "claude" in scope
+            and (machine_wide_only() or published)
+            and claude.managed_mcp_uses_managed_file(workspace, use_pat=use_pat)
+        ):
             eligible.add("claude")
         if "codex" in scope and codex.managed_mcp_uses_managed_file():
             eligible.add("codex")
@@ -1495,7 +1502,6 @@ def reconcile_managed_mcp_servers(
         if is_eligible and written:
             delivered.update((name, agent) for name in entries)
 
-    published = published_agent_config_used()
     if published or user_only:
         # A published MDM config or an earlier regular configure may already have installed
         # native entries. A launch must not add a new user copy when configure delivered only
