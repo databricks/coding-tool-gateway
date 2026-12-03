@@ -491,6 +491,77 @@ def evidence():
     return records, task
 
 
+@pytest.mark.parametrize(
+    ("expected_model", "model", "status"),
+    [
+        ("system.ai.gpt-6-luna", "system.ai.gpt-6-luna", "passed"),
+        ("system.ai.gpt-6-luna", "gpt-6-luna", "passed"),
+        ("system.ai.gpt-6-luna", None, "failed"),
+        ("system.ai.gpt-6-luna", "claude-haiku-4-5", "failed"),
+        ("system.ai.gpt-6-luna", "system.ai.glm-5-2", "failed"),
+        ("system.ai.claude-haiku-4-5", "claude-haiku-4-5-20251001", "passed"),
+        ("system.ai.claude-haiku-4-5", "claude-haiku-4-6-20251001", "failed"),
+        ("system.ai.claude-haiku-4-5", "claude-haiku-4-5-20251002", "passed"),
+        ("system.ai.glm-5-3-flash", "glm-5.3-flash", "passed"),
+        ("system.ai.glm-5-3-flash", "system.ai.glm-5-3-flash", "passed"),
+        ("system.ai.glm-5-3-flash", "glm-5-3-flash-on-sp-v1", "passed"),
+        ("system.ai.glm-5-3-flash", "glm-5-3-on-sp-v1", "failed"),
+        ("system.ai.glm-5-3-flash", "glm-5-3-flash-on-sp-v2", "failed"),
+        ("system.ai.gpt-6-luna", "glm-5-3-flash-on-sp-v1", "failed"),
+        ("system.ai.glm-5-3-flash", "glm-5.3", "failed"),
+        ("system.ai.glm-5-3-flash", "glm-5.2-flash", "failed"),
+    ],
+)
+def test_completed_tool_task_requires_requested_response_model(
+    evidence, expected_model, model, status
+):
+    records, task = evidence
+    task["expectedModel"] = expected_model
+    for record in records:
+        if record["message"]["role"] == "assistant":
+            record["message"]["model"] = model
+    result = evaluate(records, task)
+    assert result["status"] == status
+    assert result["assistantModels"] == [model, model]
+
+
+@pytest.mark.parametrize("other_model", ["claude-haiku-4-5", None])
+@pytest.mark.parametrize("wrong_index", [0, 1])
+def test_every_real_response_must_match_requested_model(evidence, other_model, wrong_index):
+    records, task = evidence
+    task["expectedModel"] = "system.ai.gpt-6-luna"
+    assistant = [
+        record["message"] for record in records if record["message"]["role"] == "assistant"
+    ]
+    for message in assistant:
+        message["model"] = "gpt-6-luna"
+    assistant[wrong_index]["model"] = other_model
+
+    result = evaluate(records, task)
+
+    assert result["status"] == "failed"
+    assert result["assistantModels"][wrong_index] == other_model
+
+
+@pytest.mark.parametrize("real_model", ["gpt-6-luna", "claude-haiku-4-5", None, "<synthetic>"])
+def test_response_identity_ignores_synthetic_recovery_records(evidence, real_model):
+    records, task = evidence
+    task["expectedModel"] = "system.ai.gpt-6-luna"
+    for record in records:
+        if record["message"]["role"] == "assistant":
+            record["message"]["model"] = real_model
+    records.insert(
+        1, {"message": {"role": "assistant", "model": "<synthetic>", "content": "API error"}}
+    )
+
+    result = evaluate(records, task)
+
+    assert result["status"] == ("passed" if real_model == "gpt-6-luna" else "failed")
+    assert result["assistantModels"] == (
+        [] if real_model == "<synthetic>" else [real_model, real_model]
+    )
+
+
 @pytest.mark.parametrize("capability", ["file", "skill"])
 def test_requires_completed_native_file_and_skill_results(evidence, capability):
     records, task = evidence
@@ -737,6 +808,20 @@ def test_mcp_search_requires_a_shared_official_databricks_url(mcp_evidence):
     assert result["status"] == "passed", result
     assert result["mcpToolName"] == "mcp__web_search__web_search"
     assert result["url"] == "https://www.databricks.com"
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", "claude-haiku-4-5", None])
+def test_mcp_search_records_verified_response_models(mcp_evidence, model):
+    records, task = mcp_evidence
+    task["expectedModel"] = "system.ai.gpt-6-luna"
+    for record in records:
+        if record["message"]["role"] == "assistant":
+            record["message"]["model"] = model
+
+    result = evaluate(records, task)
+
+    assert result["status"] == ("passed" if model == "gpt-6-luna" else "failed")
+    assert result["assistantModels"] == [model, model]
 
 
 def test_mcp_search_ignores_utm_source_attribution(mcp_evidence):
