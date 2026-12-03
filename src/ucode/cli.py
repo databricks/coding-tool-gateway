@@ -89,8 +89,6 @@ from ucode.databricks import (
     apply_pat_environment,
     build_shared_base_urls,
     cached_model_service_entries,
-    classify_discovery_failure,
-    clear_gateway_probe_cache,
     databricks_cli_installed,
     discover_claude_models,
     discover_codex_models,
@@ -671,10 +669,10 @@ def configure_shared_state(
     in ``_launch_tool``) and the gateway was verified by that earlier configure.
     Only the local profile resolution and the shared state assembly still run;
     the saved model lists are preserved.
-    If allow_cached_gateway_verification is True (warm launches), a successful Unity Gateway
-    probe recorded within ``GATEWAY_VERIFICATION_TTL_SECONDS`` by the same ug version for the same
-    workspace, profile and auth configuration skips the probe, and the web-search model lookup
-    when one is already saved. Auth validation still runs.
+    If allow_cached_gateway_verification is True (warm launches that skip model discovery),
+    a successful Unity Gateway probe recorded within ``GATEWAY_VERIFICATION_TTL_SECONDS`` by
+    the same ug version for the same workspace, profile and auth configuration skips the probe
+    and the web-search model lookup when one is already saved. Auth validation still runs.
     """
     workspace = normalize_workspace_url(workspace)
     if not split_workspace_key(workspace)[1]:
@@ -859,13 +857,14 @@ def configure_shared_state(
     verified_at = verification.get("at")
     gateway_verified = (
         allow_cached_gateway_verification
+        and skip_model_discovery
         and previous_key == key
         and isinstance(verified_at, int | float)
         and 0 <= time.time() - verified_at < GATEWAY_VERIFICATION_TTL_SECONDS
         and (verification.get("profile"), verification.get("auth"), verification.get("version"))
         == (profile, auth_mode, ug_version())
         and verification.get("custom_oauth") == oauth_verification
-        and not (skip_model_discovery and want_claude and not state.get("web_search_model"))
+        and not (want_claude and not state.get("web_search_model"))
     )
 
     def clear_saved_gateway_verification() -> None:
@@ -892,14 +891,6 @@ def configure_shared_state(
         else:
             clear_saved_gateway_verification()
             print_warning(f"Model service: {model_service_probe.detail}")
-
-    def check_discovery_failure(reason: str | None) -> None:
-        nonlocal gateway_verified
-        if gateway_verified and classify_discovery_failure(reason) == "definitive":
-            clear_saved_gateway_verification()
-            clear_gateway_probe_cache()
-            gateway_verified = False
-            verify_gateway()
 
     spinner_label = "Authenticating..." if gateway_verified else "Verifying Unity Gateway..."
     with nullcontext() if gateway_verified and cli_custom_oauth else spinner(spinner_label):
@@ -963,22 +954,18 @@ def configure_shared_state(
         assert model_services_discovery is not None
         with spinner("Fetching available models..."):
             ms_claude, ms_codex, ms_gemini, ms_oss, ms_reason = model_services_discovery.result()
-            check_discovery_failure(ms_reason)
             if want_claude:
                 claude_models, claude_reason = ms_claude, ms_reason
                 if not claude_models:
                     claude_models, claude_reason = discover_claude_models(workspace, token)
-                    check_discovery_failure(claude_reason)
             if want_gemini:
                 gemini_models, gemini_reason = ms_gemini, ms_reason
                 if not gemini_models:
                     gemini_models, gemini_reason = discover_gemini_models(workspace, token)
-                    check_discovery_failure(gemini_reason)
             if want_codex:
                 codex_models, codex_reason = ms_codex, ms_reason
                 if not codex_models:
                     codex_models, codex_reason = discover_codex_models(workspace, token)
-                    check_discovery_failure(codex_reason)
             if want_oss:
                 oss_models, oss_reason = ms_oss, ms_reason
             if want_copilot:
@@ -988,28 +975,12 @@ def configure_shared_state(
                     list_anthropic_model_catalog(workspace, token),
                 )
                 copilot_reason = ms_reason or claude_reason or codex_reason
-        for state_key, wanted, models, reason in (
-            ("claude_models", want_claude, claude_models, claude_reason),
-            ("gemini_models", want_gemini, gemini_models, gemini_reason),
-            ("codex_models", want_codex, codex_models, codex_reason),
-            ("oss_models", want_oss, oss_models, oss_reason),
-        ):
-            if wanted:
-                saved_models = state.get(state_key)
-                if (
-                    gateway_verified
-                    and not models
-                    and classify_discovery_failure(reason) == "transient"
-                    and isinstance(saved_models, type(models))
-                ):
-                    models = saved_models
-                state[state_key] = models
-        if want_claude and state["claude_models"]:
-            opencode_models["anthropic"] = list(state["claude_models"].values())
-        if want_gemini and state["gemini_models"]:
-            opencode_models["gemini"] = state["gemini_models"]
-        if want_oss and state["oss_models"]:
-            opencode_models["oss"] = state["oss_models"]
+        if claude_models:
+            opencode_models["anthropic"] = list(claude_models.values())
+        if gemini_models:
+            opencode_models["gemini"] = gemini_models
+        if oss_models:
+            opencode_models["oss"] = oss_models
 
     if skip_model_discovery:
         # Don't clobber any previously-discovered Databricks model lists; provider
@@ -1018,6 +989,14 @@ def configure_shared_state(
         if web_search_model:
             state["web_search_model"] = web_search_model
     else:
+        if want_claude:
+            state["claude_models"] = claude_models
+        if want_gemini:
+            state["gemini_models"] = gemini_models
+        if want_codex:
+            state["codex_models"] = codex_models
+        if want_oss:
+            state["oss_models"] = oss_models
         if want_copilot and copilot_models is not None:
             state[copilot_agent.CATALOG_STATE_KEY] = copilot_agent.catalog_state(copilot_models)
         elif want_copilot and state.get(copilot_agent.CATALOG_STATE_KEY):
