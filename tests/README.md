@@ -1479,7 +1479,7 @@ checks, not live gateway timing, agent launch, or launch-time savings evidence.
 model-services listing from a loopback HTTP server, so requests use the real HTTP client and
 the saved state file. A cold launch probes and records verification; a warm launch within 7 days
 by the same ug version, profile and auth mode that skips model discovery sends no request, for
-for Claude (a warm launch sends no request) and for Codex. Full discovery, explicit configure, a missing, malformed, expired or
+Claude and Codex. Full discovery, explicit configure, a missing, malformed, expired or
 future-dated record, a changed ug version, profile or auth mode, changed custom OAuth settings
 (reordered scopes excepted), a workspace switch on another host or workspace ID, and a missing
 saved web-search model still probe. PAT and external-bearer launches always probe live and never
