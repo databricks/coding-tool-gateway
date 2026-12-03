@@ -1664,6 +1664,21 @@ def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
     return urls
 
 
+def managed_mcp_entries_present() -> bool:
+    """Check machine MCP entries strictly before clearing a known launch conflict."""
+    path = codex_managed_config_path()
+    if path is None or path.name == CODEX_REQUIREMENTS_FILE:
+        return False
+    text = read_managed_file(path)
+    doc = _parse_managed_config(text) if text else {}
+    servers = doc.get(MANAGED_MCP_CONFIG_KEY)
+    if servers is None:
+        return False
+    if not isinstance(servers, dict):
+        raise RuntimeError(f"Invalid Codex managed MCP settings at {path}")
+    return bool(servers)
+
+
 WEB_SEARCH_MCP_SERVICE = "system.ai.web_search"
 WEB_SEARCH_MCP_NAME = WEB_SEARCH_MCP_SERVICE.replace(".", "-")  # same name `ug mcp add` registers
 # Bedrock's runtime Responses API rejects Codex's built-in web_search tool and the stream dies before

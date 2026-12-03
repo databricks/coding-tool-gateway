@@ -5531,12 +5531,49 @@ class TestAutoConfigureOnFirstRun:
         }
         with (
             patch("ucode.cli.load_user_mcp_delivery", return_value=(None, [])),
+            patch("ucode.cli.codex_agent.managed_mcp_entries_present", return_value=True),
             patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
         ):
-            with pytest.raises(ManagedMcpNativeConflict, match="without a managed MCP policy"):
+            with pytest.raises(ManagedMcpNativeConflict, match="machine MCP conflict"):
                 cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
         reconcile.assert_not_called()
+
+    @pytest.mark.parametrize("managed", [None, {"mcp_servers": {}}])
+    def test_known_codex_conflict_clears_after_confirmed_absence_and_machine_removal(self, managed):
+        state = {
+            "workspace": "https://ws.example.com",
+            cli_mod.MANAGED_MCP_RETRY_KEY: {"partial_conflict": True, "key": "old policy"},
+        }
+        with (
+            patch("ucode.cli.load_user_mcp_delivery", return_value=(None, [])),
+            patch("ucode.cli.managed_config_absence_confirmed", return_value=True),
+            patch("ucode.cli.codex_agent.managed_mcp_entries_present", return_value=False),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.save_state") as save,
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+        assert cli_mod.MANAGED_MCP_RETRY_KEY not in state
+        save.assert_called_once()
+
+    def test_known_codex_conflict_blocks_on_unreadable_machine_settings(self):
+        from ucode.mcp import ManagedMcpNativeConflict
+
+        state = {
+            "workspace": "https://ws.example.com",
+            cli_mod.MANAGED_MCP_RETRY_KEY: {"partial_conflict": True, "key": "old policy"},
+        }
+        with (
+            patch("ucode.cli.load_user_mcp_delivery", return_value=(None, [])),
+            patch("ucode.cli.managed_config_absence_confirmed", return_value=True),
+            patch(
+                "ucode.cli.codex_agent.managed_mcp_entries_present",
+                side_effect=RuntimeError("unreadable machine file"),
+            ),
+            pytest.raises(ManagedMcpNativeConflict, match="unreadable machine file"),
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, None, "codex")
+        assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["partial_conflict"] is True
 
     def test_partial_machine_conflict_backs_off_other_agents_but_rechecks_codex(self):
         from ucode.mcp import ManagedMcpNativeConflict

@@ -3996,6 +3996,13 @@ def _save_mcp_retry(state: dict, retry: dict) -> None:
         pass  # A failed bookkeeping write must not mask reconciliation's result.
 
 
+def _clear_mcp_retry(state: dict) -> None:
+    persisted = load_state()
+    persisted.pop(MANAGED_MCP_RETRY_KEY, None)
+    save_state(persisted)
+    state.pop(MANAGED_MCP_RETRY_KEY, None)
+
+
 def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: str) -> None:
     """Keep user MCP entries current without touching machine files.
 
@@ -4014,15 +4021,30 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         if delivery_workspace is not None
         else state.get("managed_mcp_servers") or []
     )
-    if (
-        tool == AGENT_CODEX
-        and known_conflict
-        and (managed is None or (not (managed.get("mcp_servers")) and not previous))
-    ):
-        raise ManagedMcpNativeConflict(
-            "Cannot verify that Codex's machine MCP conflict is resolved without "
-            "a managed MCP policy. Retry after the policy is available."
-        )
+    missing_policy = managed is None or not managed.get("mcp_servers")
+    if tool == AGENT_CODEX and known_conflict and missing_policy:
+        confirmed_absence = managed is not None or managed_config_absence_confirmed(workspace_key)
+        try:
+            machine_entries_present = (
+                codex_agent.managed_mcp_entries_present() if confirmed_absence else True
+            )
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise ManagedMcpNativeConflict(
+                f"Cannot verify Codex's machine MCP settings: {exc}"
+            ) from exc
+        if machine_entries_present:
+            raise ManagedMcpNativeConflict(
+                "Cannot verify that Codex's machine MCP conflict is resolved. "
+                "Retry after the managed policy is available or its machine MCP entries are removed."
+            )
+        if not previous:
+            try:
+                _clear_mcp_retry(state)
+            except (RuntimeError, OSError, ValueError) as exc:
+                raise ManagedMcpNativeConflict(
+                    f"Cannot clear the resolved Codex machine MCP conflict: {exc}"
+                ) from exc
+            known_conflict = False
     if managed is None and not previous:
         return
     if managed is None and not managed_config_absence_confirmed(workspace_key):

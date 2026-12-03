@@ -9,4 +9,6 @@ conflicting machine entry. A direct Codex conflict also lacked a saved flag. Pre
 the flag through discovery failures and policy changes, and block Codex launch until
 reconciliation verifies the conflict has been removed. Other agents may continue to
 back off. A missing policy copy or empty selector also used to return before checking
-the saved conflict; Codex now blocks on those paths, while Claude can continue.
+the saved conflict; Codex now blocks on those paths, while Claude can continue. A
+confirmed policy removal can clear the marker after a strict read verifies that the
+Codex machine MCP table is empty. Unreadable or malformed machine settings stay blocked.

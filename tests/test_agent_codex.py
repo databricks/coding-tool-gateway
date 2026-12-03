@@ -3358,6 +3358,30 @@ class TestCodexManagedMcpUsesManagedFile:
         assert codex.read_managed_mcp_urls() == {}
 
 
+class TestCodexManagedMcpEntriesPresent:
+    @pytest.mark.parametrize(
+        "contents,expected",
+        [
+            (None, False),
+            ('model = "gpt-5"\n', False),
+            ('[mcp_servers.fixture]\nurl = "https://ws.example.com/mcp"\n', True),
+        ],
+    )
+    def test_reads_machine_entries(self, tmp_path, monkeypatch, contents, expected):
+        path = tmp_path / "managed_config.toml"
+        if contents is not None:
+            path.write_text(contents)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
+        assert codex.managed_mcp_entries_present() is expected
+
+    def test_malformed_machine_file_does_not_appear_empty(self, tmp_path, monkeypatch):
+        path = tmp_path / "managed_config.toml"
+        path.write_text("not valid = = toml")
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
+        with pytest.raises(RuntimeError, match="invalid TOML"):
+            codex.managed_mcp_entries_present()
+
+
 class TestCodexReconcileManagedMcp:
     URL = "https://w/ai-gateway/mcp-services/system.ai.github"
     ARGV = ["/opt/ug", "mcp-proxy", "--url", URL, "--host", WS]
