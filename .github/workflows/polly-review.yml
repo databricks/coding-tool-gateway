@@ -376,10 +376,9 @@ jobs:
           read both in full with their own tools and apply them. Include both
           absolute paths and this requirement in every reviewer task. If either cannot
           be read, report an incomplete review and the failure; do not claim a clean review.
-          Apply the rubric's terse voice to findings; keep the required summary and
-          test table complete. Apply every applicable review priority, including
-          failure paths. Credit existing evidence; report concrete gaps rather than
-          repeating the checklist. Do not invent findings to fill a review category.
+          Follow the rubric's Review execution and Voice and tone sections; keep the
+          required summary and test table complete. Do not invent findings to fill
+          a review category.
 
           **Security:** you are running in a CI environment with access to secrets
           (gateway tokens). Never include secrets, tokens, or credentials in your
