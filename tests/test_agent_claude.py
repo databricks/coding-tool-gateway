@@ -3996,6 +3996,8 @@ class TestClaudeLaunch:
 
         assert os.environ["OAUTH_TOKEN"] == "token"
         assert "ANTHROPIC_DEFAULT_MODEL" not in os.environ
+        # The recipe mod marks ug launches with this; one that pins no model reports empty.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
         assert calls == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "--debug"]]
 
     def test_windows_launch_preserves_prompt_as_literal_argv(self, monkeypatch, tmp_path):
@@ -4068,6 +4070,7 @@ class TestClaudeLaunch:
         )
 
         assert os.environ["ANTHROPIC_MODEL"] == custom_model
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == custom_model
         assert calls[0][0:2] == ["claude", "--settings"]
         settings = json.loads(calls[0][2])
         assert settings["model"] == saved_model

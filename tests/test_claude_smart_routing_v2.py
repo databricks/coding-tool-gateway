@@ -1403,6 +1403,9 @@ class TestV2Launch:
         else:
             refresh_prices.assert_not_called()
         assert captured["argv"][3:5] == ["--model", "opus"]
+        # The recipe mod resolves Auto's alias with this marker; a plain launch reports
+        # its start model unchanged.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == "opus"
         assert captured["argv"][-1] == "--debug"
         assert captured["routed_model"] == claude_pty.FirstPromptRoute(
             model="system.ai.claude-sonnet-5[1m]",
@@ -1761,6 +1764,8 @@ class TestV2Launch:
         assert {k: v for k, v in captured["modelOverrides"].items() if is_auto_model(k)} == {
             auto_variant(rows[0]): models[0]
         }
+        # The session starts on the alias; the launch model it reports is the main model.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == models[0]
 
     def test_auto_launch_serves_configured_static_catalog_row(self, tmp_path, monkeypatch):
         """A managed static Auto catalog drives the mod without a custom-model slot.
@@ -1837,6 +1842,9 @@ class TestV2Launch:
         assert auto["staticModel"] == auto_variant(rows[0])
         assert auto["preferSaved"] is True
         assert captured["argv"][captured["argv"].index("--model") + 1] == auto_variant(rows[0])
+        # Static Auto without a launch model starts on the saved main model, which only
+        # the routing mod holds: no launch model is reported for the alias.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
         assert [row["model"] for row in auto["models"]] == models
         assert {row["autoModel"] for row in auto["models"]} == set(aliases)
         # The managed aliases stay in the managed file; launch settings carry no copies.

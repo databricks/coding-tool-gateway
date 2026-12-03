@@ -3592,6 +3592,11 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             server_side_web_search=server_side_search,
         )
         return
+    # The recipe mod sends default_model for any ug-launched session with the opt-in, so it
+    # needs to tell a ug launch from a foreign one and to resolve Auto's alias; this marker,
+    # empty when the launch pins no model, carries both. The relay above is excluded: its
+    # requests reach the subscription, not the gateway.
+    os.environ["UG_CLAUDE_LAUNCH_MODEL"] = start_model or ""
     with _claude_launch_argv(
         binary,
         launch_args,

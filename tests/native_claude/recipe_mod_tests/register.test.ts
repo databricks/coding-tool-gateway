@@ -53,6 +53,32 @@ test('a never-routed body does not gain a disabled recipe', async ($, on) => {
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(body);
 });
 
+test('a non-routed ug launch gains the model field but no recipe', async ($, on) => {
+  // No routing flags at all: the launch-model marker alone says ug launched this session.
+  const {env} = setup(on, {
+    UG_CLAUDE_SEND_DEFAULT_MODEL: '1', UG_CLAUDE_LAUNCH_MODEL: 'system.ai.claude-opus-5-5',
+    CLAUDE_CODE_EXTRA_BODY: body,
+  });
+  on('session.model', () => ({ value: 'system.ai.claude-sonnet-4-6' }));
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-sonnet-4-6',
+  });
+});
+
+test('an Auto alias resolves to the main model the launch reported', async ($, on) => {
+  const {env} = setup(on, {
+    ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1',
+    UG_CLAUDE_LAUNCH_MODEL: 'system.ai.claude-opus-5-5',
+    CLAUDE_CODE_EXTRA_BODY: body,
+  });
+  on('session.model', () => ({ value: 'ug-auto-0123456789ab-claude-opus-5-5' }));
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
+});
+
 test('a default-model-only body is cleared without gaining a recipe', async ($, on) => {
   // Routing is off and the gate is off, but the inherited default_model is ug's field: a
   // stale value would reach older gateways, so it is cleared without gaining a recipe.

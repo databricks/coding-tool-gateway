@@ -350,7 +350,17 @@ class TestLaunchCodex:
             options=LaunchOptions(),
         )
 
-        assert launches == [["codex", "--config", 'model_provider="ucode-databricks"', *tool_args]]
+        # A launch that names its model reports it in the gateway metadata.
+        metadata = (
+            ["--config", 'responses_api_metadata.default_model="gpt-5.6-sol"']
+            if any(
+                arg == "--model" or arg.startswith("--model=") or arg == "-m" for arg in tool_args
+            )
+            else []
+        )
+        assert launches == [
+            ["codex", "--config", 'model_provider="ucode-databricks"', *metadata, *tool_args]
+        ]
 
     @pytest.mark.parametrize(
         ("installed_version", "routed"), [("0.170.0", False), ("0.171.0", True)]

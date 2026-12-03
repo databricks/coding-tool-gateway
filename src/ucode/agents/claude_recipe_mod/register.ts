@@ -46,8 +46,15 @@ async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Prom
   launch.read = true;
   try {
     const model = await $.session.model();
-    // An Auto alias's real target is the routing mod's held main model, not readable here.
-    if (typeof model === 'string' && model && !isAutoModel(model)) launch.value = model;
+    if (typeof model !== 'string' || !model) return;
+    if (!isAutoModel(model)) {
+      launch.value = model;
+      return;
+    }
+    // An Auto alias stands for the main model the launch reported; without one the
+    // field is omitted rather than guessed.
+    const reported = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
+    if (typeof reported === 'string' && reported && !isAutoModel(reported)) launch.value = reported;
   } catch {
     // A session that cannot report its model still starts; the field is just skipped.
   }
@@ -77,13 +84,16 @@ async function routingFlags($: EngineInterface): Promise<Record<string, unknown>
 
 async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
   const flags = await routingFlags($);
-  if (flags === null) return;
+  const launchModel = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
+  // A ug launch carries routing flags or its launch-model marker; neither means the
+  // session is not ug's, and its body is left alone.
+  if (flags === null && typeof launchModel !== 'string') return;
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
   let recipe: string | undefined;
-  if (isRoutingEnabled(flags)) {
+  if (flags !== null && isRoutingEnabled(flags)) {
     const configured = await $.env.get('SMART_ROUTER_NAME');
     recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
-  } else {
+  } else if (flags !== null) {
     // A body carrying neither of ug's fields is not ours: a session that never routed keeps
     // it. A default-model-only body is still ours to clean — the stale field would reach
     // older gateways — without gaining a recipe.
@@ -96,6 +106,7 @@ async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
       return;
     }
   }
+  // A non-routed ug launch never carries a recipe; only its model field is sent.
   const fields: Record<string, unknown> = {};
   if (recipe !== undefined) fields[RECIPE_FIELD] = recipe;
   // Only a gated launch sends the field; an undefined value is dropped by the JSON merge,
