@@ -10,6 +10,8 @@ import argparse
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -17,6 +19,7 @@ from ucode.databricks import get_databricks_token
 
 LIFETIME_SECONDS = 2 * 60 * 60
 COMMENT = "ug-ci-cowork-desktop"
+REVOKE_ATTEMPTS = 3
 
 
 def call(path, payload):
@@ -48,10 +51,39 @@ def create(config, profile, state):
     print(created["token_value"])
 
 
+def _token_not_found(error):
+    if error.code == 404:
+        return True
+    try:
+        body = json.loads(error.read() or b"{}")
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("error_code") == "RESOURCE_DOES_NOT_EXIST"
+
+
 def revoke(state):
     if not state.exists():
         return
-    call("/api/2.0/token/delete", {"token_id": state.read_text().strip()})
+    token_id = state.read_text().strip()
+    for attempt in range(1, REVOKE_ATTEMPTS + 1):
+        try:
+            call("/api/2.0/token/delete", {"token_id": token_id})
+            break
+        except urllib.error.HTTPError as error:
+            # An earlier attempt may have deleted the token before its response was dropped.
+            if attempt > 1 and _token_not_found(error):
+                break
+            raise
+        except urllib.error.URLError as error:
+            # Windows runners intermittently drop the TLS handshake to the workspace
+            # (SSL UNEXPECTED_EOF); the token id is unchanged, so retrying is safe.
+            if attempt == REVOKE_ATTEMPTS:
+                raise
+            print(
+                f"Revoking the Desktop PAT failed ({error.reason}); retrying.",
+                file=sys.stderr,
+            )
+            time.sleep(2 * attempt)
     state.unlink()
 
 

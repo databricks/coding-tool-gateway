@@ -17,6 +17,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from auto_validation import AUTO_VALIDATION_CASES, check_auto_validation_case
 from session import Session, install_header_mod
 from test_credentials import _STREAM
 
@@ -69,6 +70,12 @@ def _recorded_usage(path: Path, entry_count: int, *, output_tokens: int = 0) -> 
 
 
 _MOD_TEST_ROOT = Path(__file__).with_name("mod_tests")
+
+
+@pytest.mark.parametrize("case", AUTO_VALIDATION_CASES)
+def test_auto_validation_native_confirmations(native_binary, tmp_path, case):
+    """Exercise Auto validation and feedback through native model confirmations."""
+    check_auto_validation_case(native_binary, tmp_path, case)
 
 
 @pytest.mark.parametrize(

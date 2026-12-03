@@ -44,6 +44,11 @@ jobs:
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'issue_comment' }}
         env:
           GH_TOKEN: ${{ github.event_name == 'issue_comment' && github.token || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ inputs.pr-number || github.event.pull_request.number }}
           HEAD_SHA: ${{ inputs.head-sha || github.event.pull_request.head.sha }}
@@ -65,6 +70,17 @@ jobs:
           ))
           if not re.fullmatch(r"[1-9][0-9]*", pr) or not re.fullmatch(r"[0-9a-f]{40}", sha):
               sys.exit("::error::Security Gate requires a PR number and an authorized commit SHA.")
+          # Match should-scan.sh, which always runs from main.
+          association = os.environ.get("AUTHOR_ASSOCIATION", "")
+          if os.environ.get("EVENT_NAME") == "pull_request" and (
+              association in {"OWNER", "MEMBER", "COLLABORATOR"}
+              or (os.environ.get("PR_AUTHOR") == "dependabot[bot]"
+                  and os.environ.get("PR_AUTHOR_TYPE") == "Bot"
+                  and os.environ.get("REPO")
+                  and os.environ.get("PR_HEAD_REPO") == repo)
+          ):
+              print(f"Security Gate passed for trusted author (author_association={association}).")
+              sys.exit(0)
           secondary_backoff = 60
           last_api_error = None
           explicit_reset = False
