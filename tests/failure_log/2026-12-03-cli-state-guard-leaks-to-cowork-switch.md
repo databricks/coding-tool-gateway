@@ -1,7 +1,7 @@
 - date: 2026-12-03
 - test: `tests/test_cowork_routing.py::test_configure_switch_keeps_workspace_routing_preferences`
 - kind: test bug
-- PR: pending
+- PR: #2061
 
 All four workspace-switch cases failed when a previous CLI test left a mocked
 state writer behind. Configure returned the right destination settings but could
