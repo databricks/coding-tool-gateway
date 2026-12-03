@@ -300,7 +300,12 @@ def render_overlay(
             "apiKey": api_key,
             "authHeader": True,
             "disableStrictTools": True,
-            "compat": {"supportsEagerToolInputStreaming": False},
+            "compat": {
+                "supportsEagerToolInputStreaming": False,
+                # Newer Claude models reject `temperature` (e.g. omp's background
+                # skill-description optimization sends `temperature: 0`).
+                "supportsSamplingParams": False,
+            },
             "headers": dict(ua_headers),
             "models": [_render_model_entry(m, model_metadata) for m in claude_ids],
         }

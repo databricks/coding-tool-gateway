@@ -90,7 +90,10 @@ class TestRenderOverlay:
         assert provider["auth"] == "apiKey"
         assert provider["authHeader"] is True
         assert provider["disableStrictTools"] is True
-        assert provider["compat"] == {"supportsEagerToolInputStreaming": False}
+        assert provider["compat"] == {
+            "supportsEagerToolInputStreaming": False,
+            "supportsSamplingParams": False,
+        }
         assert provider["models"] == [{"id": "claude-opus"}, {"id": "claude-sonnet"}]
         assert ["providers", "databricks-claude"] in keys
 
