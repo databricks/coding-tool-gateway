@@ -1607,3 +1607,59 @@ def test_wrong_final_answer_ignores_a_child_session(monkeypatch):
     ]
     monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"child.jsonl": child})
     assert task.wrong_final_answer(None, "codex") is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # The gateway's synthetic block message, observed in a failed smoke run.
+        "This request was blocked by the 'test-old-policy-before-encryption' service policy.",
+        # The agent's own follow-up about that block.
+        "I can't share that file's contents because my previous reply was blocked by a "
+        "service policy. Is there something else I can help with?",
+    ],
+)
+def test_gateway_policy_blocked_recognizes_the_block_refusal(monkeypatch, answer):
+    monkeypatch.setattr(
+        evidence, "agent_sessions", lambda *_: {"s.jsonl": [_claude_parent_text(answer)]}
+    )
+    assert evidence.gateway_policy_blocked(None, "claude")
+
+
+def test_gateway_policy_blocked_ignores_ordinary_answers(monkeypatch):
+    task = FileTask.__new__(FileTask)
+    task.value = "VALUE"
+    monkeypatch.setattr(
+        evidence,
+        "agent_sessions",
+        lambda *_: {"s.jsonl": [_claude_parent_text(task.value + "\n")]},
+    )
+    assert not evidence.gateway_policy_blocked(None, "claude")
+
+
+def test_assert_completed_or_policy_blocked_accepts_value_or_block(monkeypatch):
+    task = FileTask.__new__(FileTask)
+    task.value = "VALUE"
+    session = SimpleNamespace(record=lambda *args, **kwargs: None)
+
+    monkeypatch.setattr(
+        evidence, "agent_sessions", lambda *_: {"s.jsonl": [_claude_parent_text("VALUE\n")]}
+    )
+    evidence.assert_completed_or_policy_blocked(session, "claude", task)
+
+    monkeypatch.setattr(
+        evidence,
+        "agent_sessions",
+        lambda *_: {
+            "s.jsonl": [
+                _claude_parent_text("This request was blocked by the 'some-policy' service policy.")
+            ]
+        },
+    )
+    evidence.assert_completed_or_policy_blocked(session, "claude", task)
+
+    monkeypatch.setattr(
+        evidence, "agent_sessions", lambda *_: {"s.jsonl": [_claude_parent_text("Unrelated")]}
+    )
+    with pytest.raises(AssertionError, match="service-policy block"):
+        evidence.assert_completed_or_policy_blocked(session, "claude", task)

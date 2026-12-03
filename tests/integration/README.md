@@ -1270,7 +1270,10 @@ routing selector. The live Hosted configure journeys additionally execute the ac
 auth helper written into each agent's configuration before completing a real TUI task.
 The Claude journey also opens `/model` after a plain `ug claude` launch, requires
 its native gateway cache to contain `system.ai` models, and checks that a discovered
-model appears in the picker. No managed config, provider, model location, discovery
+model appears in the picker. That journey accepts a completed gateway service-policy
+refusal in place of the file value — the workspace's own policy may block the response,
+and the gateway serves the block as HTTP 200 — while a terminal HTTP error still fails.
+No managed config, provider, model location, discovery
 flag, or inherited discovery environment variable enables this path. This runs with
 the pinned Claude version (currently 2.1.280 in CI).
 

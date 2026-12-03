@@ -173,6 +173,32 @@ def assistant_answer_contains(session, agent: str, value: str, *, child: bool = 
     )
 
 
+# The gateway serves a service-policy block as HTTP 200 with a synthetic refusal message;
+# the agent records that block, or its own follow-up about it, verbatim as an assistant
+# answer, so the completed turn never carries the task's value.
+_GATEWAY_POLICY_BLOCK = re.compile(r"blocked by (?:the|a) .{0,120}?\bservice policy")
+
+
+def gateway_policy_blocked(session, agent: str) -> bool:
+    """Whether an assistant answer reports the gateway blocking a response with a service policy."""
+    return any(
+        _GATEWAY_POLICY_BLOCK.search(answer)
+        for records in agent_sessions(session, agent).values()
+        for answer in assistant_answers(agent, records)
+    )
+
+
+def assert_completed_or_policy_blocked(session, agent: str, task) -> None:
+    """The turn ended with the file's value, or the gateway blocked it with a service policy."""
+    if task.completed(session, agent):
+        task.assert_completed(session, agent)
+        return
+    assert gateway_policy_blocked(session, agent), (
+        "No assistant answer contained the file's value and none reported a gateway "
+        "service-policy block"
+    )
+
+
 def assert_no_bearer_on_disk(session) -> None:
     """No file under the session home holds the Databricks bearer."""
     bearer = session.env.get("DATABRICKS_BEARER")
