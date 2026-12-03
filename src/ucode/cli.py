@@ -182,6 +182,7 @@ from ucode.managed_resolve import (
 from ucode.mcp import (
     CONFIG_WRITABLE_MCP_CLIENTS,
     MCP_CLIENTS,
+    ManagedMcpNativeConflict,
     McpServiceListingRateLimited,
     add_mcp_command,
     add_skills_command,
@@ -3886,6 +3887,8 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         ):
             with spinner("Registering workspace MCP servers..."):
                 reconcile_managed_mcp_servers(managed or {}, ready_agents, user_only=True)
+    except ManagedMcpNativeConflict:
+        raise
     except (
         RuntimeError,
         OSError,

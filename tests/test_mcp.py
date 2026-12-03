@@ -4219,9 +4219,7 @@ class TestReconcileManagedMcpServers:
             user_only=True,
         )
         assert len(result) == 2
-        expected = (
-            ["system-ai-web_search"] if same_url else ["system-ai-github", "system-ai-web_search"]
-        )
+        expected = ["system-ai-github", "system-ai-web_search"]
         assert [entry["name"] for entry in applied["working"]] == expected
         assert [entry["name"] for entry in saved["managed_mcp_servers"]] == expected
 
@@ -4264,6 +4262,15 @@ class TestReconcileManagedMcpServers:
             lambda *args: pytest.fail("managed cleanup must not remove project MCP entries"),
         )
 
+        if client == "codex" and not published and not same_url:
+            with pytest.raises(mcp.ManagedMcpNativeConflict, match="Run `ug configure`"):
+                mcp.reconcile_managed_mcp_servers(
+                    {"mcp_servers": {"names": ["system.ai.github"]}},
+                    {client},
+                    user_only=True,
+                )
+            assert removed == []
+            return
         mcp.reconcile_managed_mcp_servers(
             {"mcp_servers": {"names": ["system.ai.github"]}},
             {client},
@@ -4276,7 +4283,38 @@ class TestReconcileManagedMcpServers:
         assert applied["working"] == expected
         assert saved["managed_mcp_servers"] == expected
 
-    def test_codex_machine_entry_for_another_workspace_does_not_own_fallback(self, monkeypatch):
+    def test_unpublished_claude_machine_entry_does_not_suppress_first_launch(self, monkeypatch):
+        url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": []}
+        applied: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["claude"],
+            resolved=[{"name": "system-ai-github", "url": url}],
+            applied=applied,
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(
+            mcp.claude, "read_managed_mcp_urls", lambda *_a: {"system-ai-github": url}
+        )
+        monkeypatch.setattr(
+            mcp.claude,
+            "reconcile_managed_mcp",
+            lambda *_a, **_kw: pytest.fail("launch writes machine file"),
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github"]}}, {"claude"}, user_only=True
+        )
+
+        assert applied["working"] == [
+            {"name": "system-ai-github", "url": url, "clients": ["claude"]}
+        ]
+
+    def test_codex_machine_entry_for_another_workspace_blocks_user_fallback(self, monkeypatch):
         url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
         previous = {"name": "system-ai-github", "url": url, "clients": ["codex"]}
         state = {
@@ -4318,13 +4356,39 @@ class TestReconcileManagedMcpServers:
             lambda add, names: removed.append((add, names)) or set(names),
         )
 
-        mcp.reconcile_managed_mcp_servers(
-            {"mcp_servers": {"names": ["system.ai.github"]}}, {"codex"}, user_only=True
-        )
+        with pytest.raises(mcp.ManagedMcpNativeConflict, match="Run `ug configure`"):
+            mcp.reconcile_managed_mcp_servers(
+                {"mcp_servers": {"names": ["system.ai.github"]}}, {"codex"}, user_only=True
+            )
 
         assert removed == []
-        assert applied["working"] == [previous]
-        assert saved["managed_mcp_servers"] == [previous]
+        assert applied == {}
+        assert saved == {}
+
+    def test_codex_native_entry_from_other_workspace_blocks_proxy_collision(self, monkeypatch):
+        current_url = f"{WS}{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
+        old_url = f"https://old.example.com{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
+        applied: dict = {}
+        self._wire(
+            monkeypatch,
+            state={"workspace": WS, "profile": None, "managed_mcp_servers": []},
+            configured=["codex"],
+            resolved=[{"name": "system-ai-github", "url": current_url}],
+            applied=applied,
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(
+            mcp.codex,
+            "read_managed_mcp_urls",
+            lambda workspace=None: {"system-ai-github": old_url} if workspace is None else {},
+        )
+
+        with pytest.raises(mcp.ManagedMcpNativeConflict, match="Run `ug configure`"):
+            mcp.reconcile_managed_mcp_servers(
+                {"mcp_servers": {"names": ["system.ai.github"]}}, {"codex"}, user_only=True
+            )
+        assert applied == {}
 
     def test_global_flag_skips_user_scope_fallback(self, monkeypatch, capsys):
         # `ug configure --global` writes no per-user MCP registrations: a server that no managed file

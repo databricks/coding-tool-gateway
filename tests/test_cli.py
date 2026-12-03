@@ -5405,9 +5405,29 @@ class TestAutoConfigureOnFirstRun:
         assert "refusing to launch with another workspace's tools" in result.output.replace(
             "\n", ""
         )
-        assert str(error) in result.output.replace("\n", "")
+        assert " ".join(str(error).split()) in " ".join(result.output.split())
         assert "run `ug configure`" in result.output.replace("\n", "")
         calls["launch"].assert_not_called()
+
+    def test_codex_machine_mcp_conflict_blocks_launch_reconcile(self):
+        from ucode.mcp import ManagedMcpNativeConflict
+
+        state = {"workspace": "https://ws.example.com", "available_tools": ["codex"]}
+        managed = {
+            "enabled_agents": {"codex": {}},
+            "mcp_servers": {"names": ["system.ai.github"]},
+        }
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["codex"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["codex"]),
+            patch(
+                "ucode.cli.reconcile_managed_mcp_servers",
+                side_effect=ManagedMcpNativeConflict("Run `ug configure`"),
+            ),
+        ):
+            with pytest.raises(ManagedMcpNativeConflict, match="Run `ug configure`"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+        assert cli_mod.MANAGED_MCP_RETRY_KEY not in state
 
     def test_newly_installed_managed_agent_gets_mcp_on_next_launch(self):
         managed = {

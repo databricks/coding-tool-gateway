@@ -1215,6 +1215,10 @@ def _named_mcp_server_entries(names: list[str], workspace: str, clients: list[st
 _MANAGED_FILE_AGENTS = {"claude": claude, "codex": codex}
 
 
+class ManagedMcpNativeConflict(RuntimeError):
+    """A user-only launch cannot replace a stale same-name machine MCP entry."""
+
+
 def managed_mcp_servers(state: dict, agents: set[str] | None = None) -> list[dict]:
     """Every MCP server that managed config already provides, as server dicts.
 
@@ -1375,7 +1379,8 @@ def reconcile_managed_mcp_servers(
       admin-owned files that never touch the developer's own servers. The managed file is the source
       of truth, so ug overwrites its own entries from the freshly resolved set every run (a dropped
       server disappears, a switch to an unmanaged workspace clears them). Used when the agent
-      qualifies (see :func:`claude.managed_mcp_uses_managed_file` / :func:`codex...`).
+      qualifies (see :func:`claude.managed_mcp_uses_managed_file` / :func:`codex...`). Claude
+      requires a published MDM policy or explicit global configure; otherwise user scope is used.
     - **User-scope registration** (today's model, diffed against ``managed_mcp_servers`` state): the
       fallback for agents that can't use the managed file this run (a non-interactive run, an old
       Claude CLI, PAT auth, or a workspace without the OAuth client), plus every non-Claude/Codex
@@ -1503,10 +1508,9 @@ def reconcile_managed_mcp_servers(
             delivered.update((name, agent) for name in entries)
 
     if published or user_only:
-        # A published MDM config or an earlier regular configure may already have installed
-        # native entries. A launch must not add a new user copy when configure delivered only
-        # through the managed file. Keep an existing same-URL user fallback from regular
-        # configure: the file alone does not prove this agent session consumes its entries.
+        # A published MDM config may already have installed native entries. Codex also reads its
+        # machine file without a published policy; Claude does not, so an unmarked Claude file
+        # cannot suppress a user registration on launch.
         previous_user_urls = {
             (_server_name(server), client): server.get("url")
             for server in previous
@@ -1514,6 +1518,8 @@ def reconcile_managed_mcp_servers(
         }
         for agent, module in _MANAGED_FILE_AGENTS.items():
             if agent not in configured:
+                continue
+            if agent == "claude" and not published:
                 continue
             in_managed_file = module.read_managed_mcp_urls(delivery_key)
             for server in working:
@@ -1573,6 +1579,22 @@ def reconcile_managed_mcp_servers(
     # each server's own clients, so a client that is no longer configured is still unregistered.
     previous_fallback = _servers_without_clients(previous, delivered)
     working_fallback = _servers_without_clients(working, delivered)
+    if user_only and "codex" in configured:
+        machine_urls = codex.read_managed_mcp_urls()
+        current_machine_urls = codex.read_managed_mcp_urls(delivery_key)
+        conflicts = sorted(
+            name
+            for server in working_fallback
+            if "codex" in _mcp_server_clients(server)
+            if (name := _server_name(server))
+            and name in machine_urls
+            and current_machine_urls.get(name) != server.get("url")
+        )
+        if conflicts:
+            raise ManagedMcpNativeConflict(
+                "Codex's machine-wide MCP settings conflict with this workspace for "
+                f"{', '.join(conflicts)}. Run `ug configure` to update them before launching Codex."
+            )
     # A managed-file agent stays a fallback target only while it still has an undelivered server here
     # (e.g. a non-mcp-services Claude server on the proxy); a fully-delivered agent drops out.
     fallback_agents = {
