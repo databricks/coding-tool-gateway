@@ -730,6 +730,22 @@ class TestRun:
         assert "main.default.down.*" in str(exc.value)
         assert written == {}
 
+    def test_a_failed_codex_expansion_writes_nothing_for_claude_either(self, monkeypatch, writes):
+        written, saved = writes
+        self._expansions(
+            monkeypatch, {"system.ai.*": ["system.ai.claude-a"]}, codex={"system.ai.*": "HTTP 503"}
+        )
+        sources = ["system.ai.*"]
+        raw = _raw_config(
+            claude_config={"models": {"sources": sources}},
+            codex_config={"models": {"sources": sources}},
+        )
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw)
+        assert exc.value.code == machine.EXIT_FETCH
+        assert written == {}
+        assert saved == []
+
     def test_codex_provider_with_no_codex_models_is_left_out(self, monkeypatch, writes):
         written, _saved = writes
         self._expansions(monkeypatch, {"system.ai.*": ["system.ai.gpt-a"]})
