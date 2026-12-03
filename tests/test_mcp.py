@@ -4245,9 +4245,9 @@ class TestReconcileManagedMcpServers:
             user_only=not published,
         )
 
-        delivered_by_published_file = published and same_url
-        assert removed == ([({}, {"system-ai-github"})] if delivered_by_published_file else [])
-        expected = [] if delivered_by_published_file else [previous]
+        delivered_by_managed_file = same_url
+        assert removed == ([({}, {"system-ai-github"})] if delivered_by_managed_file else [])
+        expected = [] if delivered_by_managed_file else [previous]
         assert applied["working"] == expected
         assert saved["managed_mcp_servers"] == expected
 

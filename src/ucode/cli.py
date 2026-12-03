@@ -3846,14 +3846,9 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         if delivery_workspace is not None
         else state.get("managed_mcp_servers") or []
     )
-    cross_workspace = delivery_workspace is not None and delivery_workspace != workspace_key
     if managed is None and not previous:
         return
-    if (
-        managed is None
-        and not managed_config_absence_confirmed(workspace_key)
-        and not cross_workspace
-    ):
+    if managed is None and not managed_config_absence_confirmed(workspace_key):
         return
     selector = (managed or {}).get("mcp_servers")
     if not selector and not previous:
@@ -3887,7 +3882,7 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
             metrics.MANAGED_MCP_RECONCILE_DURATION_MS,
             operation=metrics.MANAGED_MCP_RECONCILE_OPERATION,
             workspace=workspace_key,
-            continued_with_fallback=not cross_workspace,
+            continued_with_fallback=bool(previous),
         ):
             with spinner("Registering workspace MCP servers..."):
                 reconcile_managed_mcp_servers(managed or {}, ready_agents, user_only=True)
@@ -3897,11 +3892,6 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         ValueError,
         subprocess.TimeoutExpired,
     ) as exc:
-        if cross_workspace:
-            raise RuntimeError(
-                "Could not replace MCP servers from the previous workspace; "
-                "refusing to launch with another workspace's tools."
-            ) from exc
         previous_failures = (
             retry.get("failures", 0)
             if isinstance(retry, dict) and retry.get("key") == reconcile_key
@@ -4533,7 +4523,7 @@ def _launch_tool(
         if tool in MCP_CLIENTS:
             try:
                 clear_previous_workspace_user_mcp_servers(existing)
-            except (RuntimeError, OSError, ValueError) as exc:
+            except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 raise RuntimeError(
                     "Could not remove MCP servers from the previous workspace; "
                     "refusing to launch with another workspace's tools."

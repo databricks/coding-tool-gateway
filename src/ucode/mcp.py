@@ -1495,10 +1495,11 @@ def reconcile_managed_mcp_servers(
         if is_eligible and written:
             delivered.update((name, agent) for name in entries)
 
-    if published_agent_config_used():
-        # A published MDM config may already have installed native entries. A user's fallback
-        # must not shadow them. For a regular configure, keep its user fallback: the managed
-        # file alone is not proof that this agent session is consuming those entries.
+    if published_agent_config_used() or user_only:
+        # A published MDM config or an earlier regular configure may already have installed
+        # native entries. A launch must not add user entries that shadow matching managed ones.
+        # During regular configure, keep its user fallback: a pre-existing managed file alone
+        # is not proof that this agent session is consuming those entries.
         for agent, module in _MANAGED_FILE_AGENTS.items():
             if agent not in configured:
                 continue

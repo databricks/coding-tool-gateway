@@ -5392,23 +5392,20 @@ class TestAutoConfigureOnFirstRun:
 
         assert calls == [a, b, a]
 
-    def test_workspace_switch_cleanup_failure_blocks_launch(self):
-        a, b = "https://a.example.com", "https://b.example.com"
-        state = {"workspace": a, "available_tools": ["claude"]}
+    @pytest.mark.parametrize(
+        "error", [OSError("write failed"), subprocess.TimeoutExpired("claude mcp remove", 30)]
+    )
+    def test_workspace_switch_cleanup_failure_blocks_launch(self, error):
         with (
-            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
-            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
-            patch(
-                "ucode.cli.load_user_mcp_delivery",
-                return_value=(b, [{"name": "from-b", "url": f"{b}/mcp", "clients": ["claude"]}]),
-            ),
-            patch("ucode.cli.managed_config_absence_confirmed", return_value=False),
-            patch(
-                "ucode.cli.reconcile_managed_mcp_servers", side_effect=RuntimeError("write failed")
-            ),
+            _launch_policy_patches(None) as calls,
+            patch("ucode.cli.clear_previous_workspace_user_mcp_servers", side_effect=error),
         ):
-            with pytest.raises(RuntimeError, match="refusing to launch"):
-                cli_mod._reconcile_managed_mcp_on_launch(state, None, "claude")
+            result = runner.invoke(app, ["claude", "--skip-preflight"])
+        assert result.exit_code != 0
+        assert "refusing to launch with another workspace's tools" in result.output.replace(
+            "\n", ""
+        )
+        calls["launch"].assert_not_called()
 
     def test_newly_installed_managed_agent_gets_mcp_on_next_launch(self):
         managed = {
