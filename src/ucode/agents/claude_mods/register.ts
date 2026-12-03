@@ -693,7 +693,9 @@ export function register(on: On, options: PluginOptions): void {
           pendingState.pendingSteps -= 1;
           pendingState.dirty = true;
           // A background step can finish after the parent's last turn.complete.
-          if ((pendingState.pendingSteps === 0 && pendingState.flushAfterPending) || epoch !== sessionEpoch
+          const turnFinished = pendingState.flushAfterPending && pendingState.pendingSteps === 0;
+          if (turnFinished) pendingState.flushAfterPending = false;
+          if (turnFinished || epoch !== sessionEpoch
             || pendingState !== sessionUsage || !savingsSessionActive) void flush($);
         }
       }
@@ -1316,8 +1318,7 @@ type SessionUsage = {
   // Later totals cannot recover an unmetered response's possibly billed usage.
   incompleteUsage: boolean;
   pendingSteps: number;
-  // Retry a turn's save once the requests it could not include have finished.
-  flushAfterPending?: boolean;
+  flushAfterPending: boolean;
   seeding?: Promise<void>;
   // A failed load must never replace an existing snapshot with partial totals.
   canPersist: boolean;
@@ -1540,7 +1541,8 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
           sessionId, usagePath: `${usageDirectory}/${encodeURIComponent(sessionId)}.json`,
           entries: new Map(), routedAgents: new Set(), startModel: null, firstPromptSeen: false,
           lastMainModel: null, firstMainModel: null, userSwitched: false,
-          incompleteUsage: false, pendingSteps: 0, canPersist: false, dirty: false, writeRevision: 0,
+          incompleteUsage: false, pendingSteps: 0, flushAfterPending: false,
+          canPersist: false, dirty: false, writeRevision: 0,
         };
       }
       endedUsage.delete(sessionId);
@@ -1746,7 +1748,6 @@ function flush($: EngineInterface): Promise<void> {
       const states = new Map(endedUsage);
       if (sessionUsage) states.set(sessionUsage.sessionId, sessionUsage);
       for (const state of states.values()) {
-        state.flushAfterPending = state.pendingSteps > 0;
         if (!state.canPersist) {
           // No request is admitted until loading succeeds; the original file stays untouched.
           if (state.pendingSteps === 0 && endedUsage.get(state.sessionId) === state) endedUsage.delete(state.sessionId);
@@ -1863,6 +1864,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   on('turn.complete', { isAborted: [false, true] }, async ($, e, next) => {
     const result = await next(e);
     await ready($);
+    if (sessionUsage) sessionUsage.flushAfterPending = sessionUsage.pendingSteps > 0;
     if (sessionUsage?.dirty || endedUsage.size) void flush($);
     return result;
   });

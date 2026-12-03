@@ -174,42 +174,6 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
             assert "ANTHROPIC_BASE_URL" not in writes
 
 
-def test_statusline_receipt_uses_the_native_clock(native_binary, tmp_path):
-    controls = tmp_path / "env.json"
-    controls.write_text("{}")
-    receipt_path = claude_statusline.receipt_path(controls)
-    with Session(native_binary, tmp_path / "native", {}) as native:
-        observed = native.observe()
-        before = observed["clock"]
-        session_id = observed["sessionId"]
-        env = {
-            "UCODE_SESSION_ENV_FILE": str(controls),
-            "ENABLE_SMART_ROUTING_SAVINGS": "1",
-            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
-            claude_statusline.ESTIMATE_ENV_VAR: json.dumps(
-                {
-                    "version": 1,
-                    "session_id": session_id,
-                    "activation": "native-clock-test",
-                    "receipt": str(receipt_path),
-                    "saved": True,
-                    "compact": True,
-                    "amount": "$0.05",
-                    "expires_at": before + claude_statusline.PUBLICATION_TTL_MS,
-                }
-            ),
-        }
-        # Use the reader's real wall clock and receipt writer, with no startup
-        # delay inside the short publication lease. CLI IO is covered separately.
-        assert "savings: $0.05" in claude_statusline.render({"session_id": session_id}, env)
-        receipt = json.loads(receipt_path.read_text())
-        after = native.observe()["clock"]
-        assert receipt["session_id"] == session_id
-        assert receipt["activation"] == "native-clock-test"
-        assert before <= receipt["rendered_at"] <= after
-        assert after - receipt["rendered_at"] < claude_statusline.PUBLICATION_TTL_MS
-
-
 def test_native_options_are_launch_local(native_binary, tmp_path):
     env = {
         "SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
@@ -881,6 +845,44 @@ def test_saved_custom_auto_alias_window_on_startup(
     assert f"**Model:** {alias}" in report
     tokens = next(line for line in report.splitlines() if line.startswith("**Tokens:**"))
     assert f" / {window} " in tokens, tokens
+
+
+def test_native_savings_reader_receipt_uses_the_native_clock(native_binary, tmp_path):
+    """The real reader's receipt must fall within the native clock's subprocess interval."""
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    script = """
+import json, os, time
+from ucode.smart_routing import claude_statusline as reader
+
+controls = reader.session_env_path(os.environ)
+os.environ[reader.ESTIMATE_ENV_VAR] = json.dumps({
+    'version': 1, 'session_id': 'reader-session', 'activation': 'reader-activation',
+    'receipt': str(reader.receipt_path(controls)), 'saved': True, 'compact': True,
+    'amount': '$0.05', 'expires_at': time.time() * 1000 + reader.PUBLICATION_TTL_MS,
+})
+print(reader.render({'session_id': 'reader-session'}), end='')
+"""
+    with Session(
+        native_binary,
+        tmp_path / "reader",
+        {
+            "UCODE_SESSION_ENV_FILE": str(controls),
+            "ENABLE_SMART_ROUTING_SAVINGS": "1",
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        },
+        route_command=[sys.executable, "-P", "-c", script],
+    ) as session:
+        observed = session.observe()
+    result = observed["route"]
+    assert result["exitCode"] == 0, result
+    assert result["stdout"] == "\x1b[1;30;42m savings: $0.05 \x1b[0m"
+    receipt = json.loads(claude_statusline.receipt_path(controls).read_text())
+    assert receipt["session_id"] == "reader-session"
+    assert receipt["activation"] == "reader-activation"
+    assert (
+        observed["clock"]["startedAt"] <= receipt["rendered_at"] <= observed["clock"]["finishedAt"]
+    )
 
 
 def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp_path):
