@@ -2815,8 +2815,8 @@ and failed saves or clear. They also check that pending requests suppress the co
 amount without losing the reader, and that the full fallback retains completed totals.
 Background-child completion must refresh the compact amount without another completed
 turn. OFF and missing-estimate recovery must not hide the banner using stale reader state.
-Launch component tests also cover clearing an inherited publication and providing a
-receipt path only when savings is enabled.
+Launch components also check that inherited estimates cannot reach a new session
+and that disabled savings gets no status-line receipt path.
 These checks do not establish live behavior; PR recordings document their own observed
 journeys separately.
 

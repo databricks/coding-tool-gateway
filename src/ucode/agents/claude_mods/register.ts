@@ -692,6 +692,7 @@ export function register(on: On, options: PluginOptions): void {
         if (pendingState) {
           pendingState.pendingSteps -= 1;
           pendingState.dirty = true;
+          // A background step can finish after the parent's last turn.complete.
           if (pendingState.pendingSteps === 0 || epoch !== sessionEpoch
             || pendingState !== sessionUsage || !savingsSessionActive) void flush($);
         }
@@ -1854,7 +1855,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     return result;
   });
 
-  // Price at the end of each turn, off the turn's critical path. The status band holds the
+  // Flush completed turns too, off the turn's critical path. The status band holds the
   // event's one unmatched hook, so this one matches every turn instead.
   on('turn.complete', { isAborted: [false, true] }, async ($, e, next) => {
     const result = await next(e);

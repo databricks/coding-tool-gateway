@@ -281,6 +281,7 @@ from ucode.workspace import (
     resolve_workspace,
     selector_headers,
     split_workspace_key,
+    split_workspace_url,
     state_workspace_key,
     workspace_id_args,
     workspace_key,
@@ -545,21 +546,47 @@ def _parse_workspace_option(workspace: str) -> list[tuple[str, str | None]]:
     return [(resolve_workspace(workspace), None)]
 
 
-def _parse_profile_option(profile: str) -> list[tuple[str, str | None]]:
+def _parse_profile_option(
+    profile: str, *, workspace: str | None = None, use_pat: bool = False
+) -> list[tuple[str, str | None]]:
     """Parse `--profile` into a single-element [(url, profile_name)] entry.
 
-    The name must be an existing Databricks CLI profile; its host supplies the
-    workspace URL. Auth behaves the same as `--workspace`: OAuth login is forced
-    unless `--use-pat` is also passed. The single entry is wrapped in a list so
-    it flows through the same plumbing as `--workspace`.
+    An explicit workspace supplies the target URL and the profile selects auth.
+    Otherwise the name must be an existing Databricks CLI profile whose host
+    supplies the workspace URL. OAuth login is forced unless `--use-pat` is
+    also passed.
     """
     name = profile.strip()
-    if "," in name:
+    if not name or "," in name:
         raise RuntimeError(
             "--profile takes a single Databricks CLI profile, e.g. `--profile DEFAULT`."
         )
-    available = {str(p.get("name")): p for p in list_profile_entries() if p.get("name")}
+    target = _parse_workspace_option(workspace)[0][0] if workspace is not None else None
+    entries = list_profile_entries(strict=True) if target is not None else list_profile_entries()
+    available = {str(p.get("name")): p for p in entries if p.get("name")}
     entry = available.get(name)
+    if target is not None:
+        if entry is not None:
+            host = str(entry.get("host") or "").strip()
+            if not host:
+                raise RuntimeError(f"Databricks CLI profile '{name}' has no host configured.")
+            if split_workspace_url(host).host.lower() != split_workspace_url(target).host.lower():
+                raise RuntimeError(
+                    f"Databricks CLI profile '{name}' belongs to a different host ({host}). "
+                    "Use a profile for the selected workspace host or a new profile name."
+                )
+            if use_pat and entry.get("auth_type") == "pat":
+                target_id = split_workspace_key(target)[1]
+                profile_id = (
+                    str(entry.get("workspace_id") or "").strip()
+                    or split_workspace_url(host).workspace_id
+                )
+                if target_id and profile_id and target_id != profile_id:
+                    raise RuntimeError(
+                        f"PAT profile '{name}' belongs to a different workspace ({profile_id}). "
+                        "Use a PAT profile for the selected workspace or omit --use-pat for OAuth."
+                    )
+        return [(target, name)]
     if entry is None:
         known = ", ".join(sorted(available)) or "none"
         raise RuntimeError(
@@ -5711,8 +5738,8 @@ def configure(
         str | None,
         typer.Option(
             "--profile",
-            help="Configure a single existing Databricks CLI profile without the "
-            "workspace prompt. The profile's host from ~/.databrickscfg supplies the "
+            help="Use a Databricks CLI profile for authentication. Without --workspace, "
+            "the existing profile's host from ~/.databrickscfg supplies the "
             "workspace URL. Auth behaves like --workspace: OAuth login is forced "
             "unless --use-pat is also passed.",
         ),
@@ -6003,16 +6030,17 @@ def configure(
         profile = profile if profile is not None else profiles
         if workspace is None and profile is None:
             workspace = os.environ.get("UG_WORKSPACE") or None
-        if workspace is not None and profile is not None:
-            raise RuntimeError("Use either --workspace or --profile, not both.")
         if use_pat and profile is None:
             raise RuntimeError(
                 "--use-pat requires --profile. Pass the PAT-backed Databricks CLI "
                 "profile explicitly, e.g. `ug configure --profile DEFAULT --use-pat`."
             )
-        workspace_entries = _parse_workspace_option(workspace) if workspace is not None else None
         if profile is not None:
-            workspace_entries = _parse_profile_option(profile)
+            workspace_entries = _parse_profile_option(profile, workspace=workspace, use_pat=use_pat)
+        else:
+            workspace_entries = (
+                _parse_workspace_option(workspace) if workspace is not None else None
+            )
         flag_driven_workspace = workspace_entries is not None
         # Only forward the opt-in flags when set so existing call expectations
         # (and defaults) stay unchanged for the common interactive path.
@@ -6177,7 +6205,8 @@ def configure(
 
 def _global_workspace(workspace: str | None, profile: str | None) -> str | None:
     """The workspace a ``ug configure --global`` run targets without prompting, if one is known."""
-    workspace = workspace or os.environ.get("UG_WORKSPACE") or None
+    if workspace is None and profile is None:
+        workspace = os.environ.get("UG_WORKSPACE") or None
     if workspace is None and profile is not None:
         workspace = _parse_profile_option(profile)[0][0]
     if workspace is None and (marker := managed_files.published_agent_config_marker()) is not None:
@@ -6217,6 +6246,8 @@ def _configure_global_from_agent_config(
                 )
             return
         try:
+            if profile is not None:
+                profile = profile.strip()
             target = _global_workspace(workspace, profile)
         except RuntimeError as exc:
             raise published_agent_config.ManagedRunError(
@@ -6250,6 +6281,10 @@ def _configure_global_from_agent_config(
         else:
             try:
                 install_databricks_cli()
+                if profile is not None:
+                    _parse_profile_option(
+                        profile, workspace=key, use_pat=conflicting.get("--use-pat", False)
+                    )
             except RuntimeError as exc:
                 raise published_agent_config.ManagedRunError(
                     published_agent_config.EXIT_USAGE, str(exc)

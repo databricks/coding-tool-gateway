@@ -2516,19 +2516,19 @@ stdin/stdout command. Native mod fixtures cover the one-time introduction, reade
 acknowledgement renewal, fallback after reader loss, fresh receipts after same-session
 or cross-session resume, and suppression after failed saves or clear. During pending
 requests the compact amount is hidden while reader acknowledgements continue; the
-fallback banner retains the last completed estimate. Redraws reuse the cached reader
+fallback banner retains the last completed estimate. A background response finishing
+after the parent turn refreshes the cost line without another prompt. Recovery from OFF
+or a missing estimate shows the full banner until a fresh reader acknowledgement permits
+collapse. Redraws reuse the cached reader
 state without filesystem reads. These are component checks with controlled responses.
 PR recordings provide separate evidence for the combined native cost-line UI.
-Background-child completion refreshes saved totals and the compact amount without
-another turn completion. Recovery from OFF or a missing estimate shows the full
-banner until a fresh reader acknowledgement permits collapse.
 
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
-Launch tests check inherited savings publication is cleared without altering the parent,
-and only savings-enabled launches provide a status-line receipt path. They also check
-the reused token/model list, workspace-scoped per-launch prices,
-exit cleanup and durable per-session totals. Late price/validation results cannot
+Launch tests check the reused token/model list, workspace-scoped per-launch prices,
+exit cleanup and durable per-session totals. First-prompt and subagent-only launches
+clear inherited estimates without changing the parent's environment; disabled savings
+gets no status-line receipt path. Late price/validation results cannot
 recreate removed launch files. Snapshot tests cover 30-day inactivity retention,
 workspace isolation and write/cleanup failures. Windows read-denial cases preserve
 the validation result reader's three-second deadline and persistent-failure signal.

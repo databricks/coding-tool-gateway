@@ -205,6 +205,10 @@ ug configure --agent claude --model-location main.models
 ug configure --agents claude,codex --provider main.default.anthropic
 ```
 
+With both flags, `--workspace` is the target UG saves and uses; `--profile` selects authentication.
+An existing profile must belong to the same host. Login preserves the profile's saved workspace;
+`--use-pat` also rejects a profile that specifies a different workspace ID.
+
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to
 Claude Code, Codex, and Copilot (CLI, VS Code and app); `--provider` also applies to Gemini CLI. Either

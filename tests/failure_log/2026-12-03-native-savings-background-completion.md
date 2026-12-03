@@ -1,5 +1,5 @@
 - date: 2026-12-03
-- test: `tests/native_claude/mod_tests/savings.test.ts` — a running cost line stays compact across a long request
+- test: `tests/native_claude/mod_tests/savings.test.ts` — a late background completion refreshes the compact cost line
 - kind: caught regression
 - PR: #2014
 
