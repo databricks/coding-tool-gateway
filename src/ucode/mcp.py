@@ -1495,11 +1495,17 @@ def reconcile_managed_mcp_servers(
         if is_eligible and written:
             delivered.update((name, agent) for name in entries)
 
-    if published_agent_config_used() or user_only:
+    published = published_agent_config_used()
+    if published or user_only:
         # A published MDM config or an earlier regular configure may already have installed
-        # native entries. A launch must not add user entries that shadow matching managed ones.
-        # During regular configure, keep its user fallback: a pre-existing managed file alone
-        # is not proof that this agent session is consuming those entries.
+        # native entries. A launch must not add a new user copy when configure delivered only
+        # through the managed file. Keep an existing same-URL user fallback from regular
+        # configure: the file alone does not prove this agent session consumes its entries.
+        previous_user_urls = {
+            (_server_name(server), client): server.get("url")
+            for server in previous
+            for client in _mcp_server_clients(server)
+        }
         for agent, module in _MANAGED_FILE_AGENTS.items():
             if agent not in configured:
                 continue
@@ -1510,6 +1516,7 @@ def reconcile_managed_mcp_servers(
                 if (name := _server_name(server)) in in_managed_file
                 and in_managed_file[name] == server.get("url")
                 and agent in _mcp_server_clients(server)
+                and (published or previous_user_urls.get((name, agent)) != server.get("url"))
             )
 
     if machine_wide_only():

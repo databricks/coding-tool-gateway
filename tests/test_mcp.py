@@ -4176,7 +4176,7 @@ class TestReconcileManagedMcpServers:
             saved=saved,
             setup_calls=[],
         )
-        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
         monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
         monkeypatch.setattr(
             mcp.claude,
@@ -4245,9 +4245,9 @@ class TestReconcileManagedMcpServers:
             user_only=not published,
         )
 
-        delivered_by_managed_file = same_url
-        assert removed == ([({}, {"system-ai-github"})] if delivered_by_managed_file else [])
-        expected = [] if delivered_by_managed_file else [previous]
+        delivered_by_published_file = published and same_url
+        assert removed == ([({}, {"system-ai-github"})] if delivered_by_published_file else [])
+        expected = [] if delivered_by_published_file else [previous]
         assert applied["working"] == expected
         assert saved["managed_mcp_servers"] == expected
 
