@@ -1,7 +1,7 @@
 - date: 2026-12-03
 - test: `native_claude/mod_tests/background-wait.test.ts`
 - kind: test bug
-- PR: headless background waiting
+- PR: #2037
 
 The new component fixture omitted native event result fields (`turnId`,
 `sessionId`, and a text chunk's `index`). Claude rejected those fixture responses
