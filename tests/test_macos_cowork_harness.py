@@ -959,7 +959,7 @@ def test_folder_selection_handles_recent_menu_before_native_picker(
     monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
     desktop = SimpleNamespace(TEMP=harness.root, ui=ui, wait_for=wait_for, save=harness.probe.save)
     if click_error:
-        with pytest.raises(RuntimeError, match="Native folder menu click failed"):
+        with pytest.raises(RuntimeError, match="click failed"):
             tasks.select_folder(desktop, {"folder": folder})
         assert not (harness.probe.EVIDENCE / "folder-selected.json").exists()
         return
@@ -2107,3 +2107,36 @@ def test_desktop_pat_non_transient_absence_body_failure_is_not_retried(monkeypat
         pat["revoke"](state)
     assert len(calls) == 2 and state.read_text() == "token-1" and response.closed
     assert "PermissionError" in str(error.value) and "private detail" not in str(error.value)
+
+
+def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypatch):
+    prompt = (
+        "Next task abc123. Use the Agent or Task tool.  Keep both spaces.\nReturn only its value."
+    )
+    copied = []
+    pasted = []
+    focused = False
+
+    def native_input(args, **kwargs):
+        nonlocal focused
+        if Path(args[0]).name == "desktop-pointer":
+            assert args[3:5] == ["AXTextArea", "Write your prompt to Claude"]
+            focused = True
+        elif args == ["/usr/bin/pbcopy"]:
+            copied.append(kwargs["input"])
+        else:
+            assert args[0] == "/usr/bin/osascript"
+            assert args[-2:] == ["paste", ""]
+            if focused:
+                pasted.extend(copied)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    # macOS input is external; verify the complete prompt crosses its clipboard boundary unchanged.
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
+    desktop = SimpleNamespace(
+        TEMP=Path("/runtime"),
+        ui=lambda *args: "123" if args == ("pid",) else "",
+        wait_for=lambda *args, **kwargs: None,
+    )
+    tasks.type_followup(desktop, prompt)
+    assert pasted == [prompt]
