@@ -56,6 +56,8 @@ def prepare_task(capability, desktop):
         "startedAfter": datetime.now(UTC).isoformat(),
         "expected": f"{capability}-proof-{uuid.uuid4().hex[:12]}",
     }
+    if expected_model := os.environ.get("UG_COWORK_VERIFY_MODEL"):
+        task["expectedModel"] = expected_model
     if capability.startswith("routing-"):
         task["expected"] = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
     if capability in {"file", "routing-on", "routing-off"}:

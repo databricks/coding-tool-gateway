@@ -12,6 +12,8 @@ import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from .model_discovery import claude_desktop_model_id
+
 
 def desktop_config_library(session) -> Path:
     if os.name == "nt":
@@ -36,7 +38,11 @@ def assert_desktop_model_labels(
     models = profile["inferenceModels"]
     labels = {model["name"]: model["labelOverride"] for model in models}
     session.record("desktop-model-labels.json", {"models": models, "expected": expected_labels})
-    assert expected_labels.items() <= labels.items(), (labels, expected_labels)
+    wire_labels = {
+        model if provider else claude_desktop_model_id(model): label
+        for model, label in expected_labels.items()
+    }
+    assert wire_labels.items() <= labels.items(), (labels, wire_labels)
     assert all(isinstance(label, str) and label.strip() for label in labels.values()), labels
     headers = {key.casefold(): value for key, value in profile["inferenceCustomHeaders"].items()}
     assert headers.get("databricks-model-provider-service") == provider, headers

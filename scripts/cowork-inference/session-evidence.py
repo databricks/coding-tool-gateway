@@ -158,6 +158,16 @@ def matches_task_prompt(records, task):
     )
 
 
+def response_model_identity(model):
+    if not isinstance(model, str) or not model:
+        return None
+    model = model.removeprefix("system.ai.")
+    if model.startswith("claude-"):
+        model = re.sub(r"-\d{8}$", "", model)
+    model = re.sub(r"(?<=\d)\.(?=\d)", "-", model)
+    return {"glm-5-3-flash-on-sp-v1": "glm-5-3-flash"}.get(model, model)
+
+
 def evaluate(records, task):
     paths = posixpath if task.get("platform") == "macos" else ntpath
     messages = [
@@ -176,6 +186,23 @@ def evaluate(records, task):
     if not answers:
         return {"status": "pending"}
     answer = answers[-1].strip()
+    expected_model = task.get("expectedModel")
+    if expected_model:
+        assistant_models = [
+            message.get("model")
+            for message in messages
+            if message.get("role") == "assistant" and message.get("model") != "<synthetic>"
+        ]
+        if not assistant_models or any(
+            response_model_identity(model) != response_model_identity(expected_model)
+            for model in assistant_models
+        ):
+            return {
+                "status": "failed",
+                "error": "Native assistant model differs from the requested model",
+                "expectedModel": expected_model,
+                "assistantModels": assistant_models,
+            }
     blocks = [block for message in messages for block in content_blocks(message.get("content"))]
     results = {
         block["tool_use_id"]: block
@@ -194,7 +221,10 @@ def evaluate(records, task):
         and not results[block["id"]].get("is_error")
     ]
     if task["capability"] == "mcp":
-        return evaluate_mcp(answer, calls, results, task, blocks, records)
+        result = evaluate_mcp(answer, calls, results, task, blocks, records)
+        if expected_model:
+            result["assistantModels"] = assistant_models
+        return result
     if answer != task["expected"]:
         return {
             "status": "failed",
@@ -227,6 +257,7 @@ def evaluate(records, task):
         return {"status": "failed", "error": "No successful invocation of the expected skill"}
     return {
         "status": "passed",
+        **({"assistantModels": assistant_models} if expected_model else {}),
         "answer": answer,
         "file": read["input"]["file_path"],
         "readToolId": read["id"],
