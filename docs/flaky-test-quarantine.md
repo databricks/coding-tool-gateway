@@ -14,18 +14,36 @@ automation owns the list: it quarantines a test that fails in at least 2 of the 
   PR code, never hold credentials. It reuses the `UCODE_TEST_WORKSPACE` and `DATABRICKS_BEARER`
   secrets that the integration tests use. With no secrets (fork PRs) or on any error it writes an
   empty list and CI runs every test (fail open).
-- Each unit shard downloads the file and sets `UG_QUARANTINE_FILE`; `tests/quarantine.py` marks
-  matching cases `skip` with reason `quarantined (flaky): <reason>`. They are skipped, not
-  deselected, so `scripts/unit_test_times.py` still sees every collected case once.
-- `test_id` is the repo-relative path plus the pytest node tail, for example
-  `tests/test_cowork_routing.py::TestRoutes::test_case[param]`.
-- Scope: unit tests only (the root `conftest.py` path). Integration and CUJ suites run with their
-  own conftest root and fail on skips, so a `test_id` outside `tests/` unit files has no effect.
+- Every CI job that runs pytest downloads the artifact (`Download the quarantine list`, `continue-on-error`)
+  to `$RUNNER_TEMP/quarantine/quarantine.json`; the plugin `tests/quarantine.py` reads
+  `UG_QUARANTINE_FILE`, else that path, and marks matching cases `skip` with reason
+  `quarantined (flaky): <reason>`. Cases are skipped, not deselected, so reports that count cases
+  (`scripts/unit_test_times.py`, `tests.live_shard verify`) still see each once.
+- `test_id` is the repo-relative path from the repository root plus the pytest node tail,
+  whatever the pytest rootdir is, e.g. `tests/integration/test_installation.py::test_x` or
+  `tests/test_e2e.py::TestGeminiLaunch::test_launch_gemini_per_model[param]`.
+
+## Coverage
+
+| Suite | Plugin loaded by | List reaches it by |
+| --- | --- | --- |
+| Unit shards (Linux, Windows) | root `conftest.py` | download step, `UG_QUARANTINE_FILE` exported |
+| Agent launch tests (`tests/test_e2e.py`) | root `conftest.py` | download step, default path |
+| Claude mod (`tests/native_claude`) | root `conftest.py` | download step, default path |
+| Integration (`scripts/run_integration.py`, `live-steps` action and direct lanes) | `tests/integration/conftest.py` | download step; `run_integration.py` forwards `UG_QUARANTINE_FILE` into the isolated pytest |
+| CUJs (`tests/e2e_cuj`, `dedicated-cuj`) | `tests/e2e_cuj/conftest.py` | download step, default path |
+
+`run_integration.py` normally fails on any skipped test. It now tolerates skips whose JUnit message
+starts with `quarantined (flaky):`; every other skip still fails the run.
+
+Not covered: `harness-latest.yml` and `publish-skills-test.yml` run pytest in separate workflows
+that have no `quarantine-list` job, and `integration-advisory.yml` and `fork-integration.yml` call
+the integration lanes without one. There the download fails open, so every test runs.
 
 ## Recovery lane
 
 The hourly `schedule` run writes an empty list, so quarantined tests still run on `main` and
-produce real results in the `unit-shard-<OS>-<n>` artifacts (`junit.xml`). A quarantined test that
+produce real results in every suite's JUnit (for example the `unit-shard-<OS>-<n>` artifacts). A quarantined test that
 fails there turns that scheduled run red like any other failure; the automation reads these results
 to decide when to un-quarantine. Push, pull_request and merge_group runs apply the skips.
 

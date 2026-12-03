@@ -590,6 +590,37 @@ def select_marker(marker: str) -> str:
     return f"{marker} and not advisory"
 
 
+QUARANTINE_SKIP_PREFIX = "quarantined (flaky):"
+
+
+def quarantine_list_path() -> str | None:
+    """The CI quarantine list for the plugin in the isolated pytest, if this run has one."""
+    explicit = os.environ.get("UG_QUARANTINE_FILE")
+    if explicit:
+        return explicit
+    temp = os.environ.get("RUNNER_TEMP")
+    default = Path(temp) / "quarantine" / "quarantine.json" if temp else None
+    return str(default) if default and default.is_file() else None
+
+
+def quarantined_skips(junit: Path) -> int:
+    """Count JUnit skips whose message carries the quarantine prefix (anything else is a real skip)."""
+    return sum(
+        1
+        for case in ET.parse(junit).getroot().iter("testcase")
+        for skipped in case.findall("skipped")
+        if (skipped.get("message") or "").startswith(QUARANTINE_SKIP_PREFIX)
+    )
+
+
+def require_only_quarantine_skips(junit: Path, skipped_total: int) -> int:
+    """Return the quarantined skip count; any other skip means a requested test did not run."""
+    quarantined = quarantined_skips(junit)
+    if skipped_total != quarantined:
+        raise RuntimeError("Requested integration tests were skipped; see junit.xml.")
+    return quarantined
+
+
 def arguments(
     argv: list[str] | None = None,
     *,
@@ -1310,6 +1341,9 @@ def main() -> int:
                 else:
                     (tool_bin / name).symlink_to(source)
         runtime_env = dict(base_env)
+        quarantine_file = quarantine_list_path()
+        if quarantine_file:
+            runtime_env["UG_QUARANTINE_FILE"] = quarantine_file
         runtime_paths = [runtime_bin, agent_bin, native_bin, tool_bin]
         if "vscode" in agents:
             # ug finds VS Code through its `code` command on PATH, as for a user.
@@ -1513,8 +1547,9 @@ def main() -> int:
                 for key in totals:
                     totals[key] += int(suite_result.get(key, "0"))
             report["results"] = totals
-            if totals["skipped"]:
-                raise RuntimeError("Requested integration tests were skipped; see junit.xml.")
+            report["results"]["quarantined"] = require_only_quarantine_skips(
+                junit, totals["skipped"]
+            )
             if not totals["tests"] and not exitcode:
                 raise RuntimeError(
                     "No integration tests executed; see the selected pytest filters."

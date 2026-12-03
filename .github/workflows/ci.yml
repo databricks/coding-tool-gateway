@@ -190,9 +190,6 @@ jobs:
           path: ${{ runner.temp }}/managed-quota-probe.jsonl
       - *budget-check
 
-  # Each shard runs its time-balanced files and chunks of the slow files (tests/shard.py), so the
-  # shards together run every unit test once. Main uploads JUnit reports and coverage counts
-  # so `Unit test times` can record fresh timings and prove nothing was missed.
   # Fetches the flaky-test quarantine list once per run, in a job of its own so the unit shards that
   # run PR code never hold credentials. It never fails the run: without secrets (fork PRs) or on any
   # error the list is empty. The hourly schedule writes an empty list on purpose so quarantined tests
@@ -234,6 +231,9 @@ jobs:
           path: ${{ runner.temp }}/quarantine/quarantine.json
       - *budget-check
 
+  # Each shard runs its time-balanced files and chunks of the slow files (tests/shard.py), so the
+  # shards together run every unit test once. Main uploads JUnit reports and coverage counts
+  # so `Unit test times` can record fresh timings and prove nothing was missed.
   unit-linux:
     name: Unit tests · Linux · ${{ matrix.shard }}/24
     needs: [security-gate, quarantine-list]
@@ -414,7 +414,7 @@ jobs:
   claude-mod:
     name: Claude mod · ${{ matrix.claude-version }}
     runs-on: ${{ matrix.os }}
-    needs: security-gate
+    needs: [security-gate, quarantine-list]
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -459,6 +459,7 @@ jobs:
           wait "$npm_pid"
           wait "$uv_pid"
       - *budget-setup-done
+      - *quarantine-download
       - name: Validate and test the mod entry point
         run: |
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
@@ -529,7 +530,7 @@ jobs:
   e2e-shards:
     name: ${{ matrix.name }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
     runs-on: ${{ matrix.os }}
-    needs: security-gate
+    needs: [security-gate, quarantine-list]
     # The merge queue runs only lint and unit tests; e2e already ran on the PR.
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     defaults:
@@ -693,6 +694,7 @@ jobs:
           fi
           echo "Gemini CLI $target is below the supported ceiling (<$ceiling); per-model launch tests will run."
       - *budget-setup-done
+      - *quarantine-download
       # Redirect stdin so any interactive `databricks auth login --no-browser`
       # fallback EOFs instead of hanging the runner. With DATABRICKS_BEARER
       # set, the auth code path doesn't shell out at all — this is a safety
@@ -794,7 +796,7 @@ jobs:
 
   integration:
     name: Integration
-    needs: security-gate
+    needs: [security-gate, quarantine-list]
     # Integration needs CI secrets, so it runs only after the security gate passes.
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.security-gate.result == 'success' && !cancelled() }}
     uses: ./.github/workflows/integration.yml

@@ -1,8 +1,11 @@
-"""Skip tests listed in the CI quarantine file (UG_QUARANTINE_FILE), failing open.
+"""Skip tests listed in the CI quarantine file, failing open.
 
 Quarantined tests are marked skip, not deselected, so every collected case still appears exactly
-once in the shard JUnit that scripts/unit_test_times.py checks. The scheduled CI run does not set
-UG_QUARANTINE_FILE, so quarantined tests keep running there. See docs/flaky-test-quarantine.md.
+once in JUnit reports that count cases. The file is UG_QUARANTINE_FILE, else the artifact the
+`quarantine-list` CI job downloads to $RUNNER_TEMP/quarantine/. The scheduled CI run's list is
+empty, so quarantined tests keep running there. Every pytest root loads this module: the root
+conftest.py, tests/integration/conftest.py and tests/e2e_cuj/conftest.py.
+See docs/flaky-test-quarantine.md.
 """
 
 from __future__ import annotations
@@ -16,14 +19,32 @@ import pytest
 REASON_PREFIX = "quarantined (flaky)"
 
 
-def canonical_test_id(item: pytest.Item, root: Path) -> str:
-    """Repo-relative posix path + node tail; identical on every runner regardless of rootdir."""
+def repo_root(path: Path) -> Path | None:
+    """The checkout root: the nearest ancestor holding both pyproject.toml and tests/."""
+    for parent in path.resolve().parents:
+        if (parent / "pyproject.toml").is_file() and (parent / "tests").is_dir():
+            return parent
+    return None
+
+
+def canonical_test_id(item: pytest.Item) -> str:
+    """Repo-relative posix path + node tail, whatever the pytest rootdir or confcutdir is."""
     tail = item.nodeid.split("::", 1)[1] if "::" in item.nodeid else ""
-    try:
-        path = Path(str(item.path)).resolve().relative_to(root.resolve()).as_posix()
-    except (ValueError, OSError):
-        path = item.nodeid.split("::", 1)[0].replace("\\", "/")
-    return f"{path}::{tail}" if tail else path
+    path = Path(str(item.path))
+    root = repo_root(path)
+    if root is not None:
+        relative = path.resolve().relative_to(root).as_posix()
+    else:
+        relative = item.nodeid.split("::", 1)[0].replace("\\", "/")
+    return f"{relative}::{tail}" if tail else relative
+
+
+def quarantine_path() -> str | None:
+    explicit = os.environ.get("UG_QUARANTINE_FILE")
+    if explicit:
+        return explicit
+    temp = os.environ.get("RUNNER_TEMP")
+    return str(Path(temp) / "quarantine" / "quarantine.json") if temp else None
 
 
 def load_quarantine(path: str | None) -> dict[str, str]:
@@ -41,12 +62,11 @@ def load_quarantine(path: str | None) -> dict[str, str]:
 
 
 def pytest_collection_modifyitems(config, items):
-    quarantined = load_quarantine(os.environ.get("UG_QUARANTINE_FILE"))
+    quarantined = load_quarantine(quarantine_path())
     if not quarantined:
         return
-    root = Path(str(config.rootpath))
     for item in items:
-        reason = quarantined.get(canonical_test_id(item, root))
+        reason = quarantined.get(canonical_test_id(item))
         if reason is not None:
             item.add_marker(pytest.mark.skip(reason=f"{REASON_PREFIX}: {reason}"))
 

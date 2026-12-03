@@ -4007,7 +4007,7 @@ def test_ci_runs_every_integration_lane_after_security_gate():
     assert "github.event_name != 'merge_group'" in required
     assert "secrets: inherit" in required
     assert "uses: ./.github/workflows/integration.yml" in required
-    assert "needs: security-gate" in required
+    assert re.search(r"needs: \[?security-gate\b", required)
     assert "needs: [security-gate, e2e, integration]" in jobs["required-e2e"]
 
 
