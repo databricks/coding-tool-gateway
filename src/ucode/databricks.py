@@ -1689,7 +1689,9 @@ def find_profile_name_for_host(workspace: str) -> str | None:
     return None
 
 
-def find_profile_name_for_workspace(workspace: str, workspace_id: str | None) -> str | None:
+def find_profile_name_for_workspace(
+    workspace: str, workspace_id: str | None, *, entries: list[dict] | None = None
+) -> str | None:
     """Like :func:`find_profile_name_for_host`, preferring the profile for ``workspace_id``.
 
     On a host that serves several workspaces any of its profiles mints the account token ug needs,
@@ -1699,7 +1701,7 @@ def find_profile_name_for_workspace(workspace: str, workspace_id: str | None) ->
         return find_profile_name_for_host(workspace)
     normalized = workspace.rstrip("/")
     fallback: str | None = None
-    for entry in list_profile_entries():
+    for entry in entries if entries is not None else list_profile_entries():
         name = entry.get("name")
         host = str(entry.get("host") or "").rstrip("/")
         if not name or host != normalized or entry.get("auth_type") == "pat":
@@ -1710,9 +1712,9 @@ def find_profile_name_for_workspace(workspace: str, workspace_id: str | None) ->
     return fallback
 
 
-def _new_profile_name(workspace: str) -> str:
+def _new_profile_name(workspace: str, entries: list[dict]) -> str:
     label = (urlparse(workspace).hostname or "workspace").split(".")[0]
-    taken = {str(entry.get("name")) for entry in list_profile_entries() if entry.get("name")}
+    taken = {str(entry.get("name")) for entry in entries if entry.get("name")}
     name = f"ug-{label}"
     suffix = 2
     while name in taken:
@@ -1820,11 +1822,14 @@ def run_databricks_login(
     print_kv("Workspace", workspace)
     print_note("A browser may open for `databricks auth login`.")
     try:
-        profile_name = profile or find_profile_name_for_workspace(workspace, workspace_id)
+        entries = list_profile_entries(strict=True) if workspace_id else []
+        profile_name = profile or find_profile_name_for_workspace(
+            workspace, workspace_id, entries=entries
+        )
         login_host = workspace_key(workspace, workspace_id)
         if workspace_id and profile_name:
             entry = next(
-                (p for p in list_profile_entries(strict=True) if p.get("name") == profile_name),
+                (p for p in entries if p.get("name") == profile_name),
                 None,
             )
             if entry is not None:
@@ -1835,7 +1840,7 @@ def run_databricks_login(
                 )
                 login_host = workspace_key(workspace, saved_id)
         if workspace_id and profile_name is None:
-            profile_name = _new_profile_name(workspace)
+            profile_name = _new_profile_name(workspace, entries)
         cmd = [
             databricks_cli_path(),
             "auth",

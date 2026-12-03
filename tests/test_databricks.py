@@ -7218,6 +7218,19 @@ class TestSharedHostProfiles:
             ["databricks", "auth", "login", "--host", "https://dbc-1.cloud.databricks.com"]
         ]
 
+    def test_failed_profile_listing_never_starts_login(self, monkeypatch):
+        calls = []
+
+        def fail_listing(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unreadable config")
+
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        monkeypatch.setattr(db_mod, "run", fail_listing)
+        with pytest.raises(RuntimeError, match="Could not read Databricks profiles"):
+            db_mod.run_databricks_login(self.SHARED, workspace_id="111")
+        assert calls and all(cmd[1:3] == ["auth", "profiles"] for cmd in calls)
+
 
 class TestModelServiceDestinationModels:
     def test_malformed_primary_keeps_known_relay_providers_but_not_catalog_identity(self):
