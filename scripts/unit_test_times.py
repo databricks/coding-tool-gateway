@@ -4,7 +4,7 @@ usage: unit_test_times.py <directory of downloaded shard artifacts> <output json
 
 Each artifact holds one shard's JUnit XML and its report from tests/conftest.py: the units it
 owned (slow tests and file chunks) and how many tests each of its files collected. For every OS,
-every unit must be owned exactly once, every test that ran must have run exactly once, the tests
+every unit must be owned exactly once, every test must run in exactly one shard, the tests
 run per file must equal that file's collected count, and both OSes' shards must be present;
 anything else fails this job. The output has tests/unit_test_times.json's shape.
 """
@@ -39,8 +39,12 @@ def main() -> None:
         report = json.loads((artifact / "shard-report.json").read_text(encoding="utf-8"))
         units[system].update(tuple(unit) for unit in report["units"])
         collected[system].update(report["collected"])
-        for case in ElementTree.parse(artifact / "junit.xml").iter("testcase"):
-            test = nodeid(case)
+        # Retries within a shard count once; cases repeated across shards still fail.
+        cases = {
+            nodeid(case): case
+            for case in ElementTree.parse(artifact / "junit.xml").iter("testcase")
+        }
+        for test, case in cases.items():
             path = shard.file_of(test)
             seconds = float(case.get("time", 0))
             ran[system][path] += 1

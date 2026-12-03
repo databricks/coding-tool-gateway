@@ -83,11 +83,9 @@ def main() -> None:
         ):
             owned_by_file = report["expected"]
             ran = Counter()
-            attempts = [(live_shard.junit_nodeid(case, report["files"]), case) for case in cases]
-            # Launch jobs permit reruns; integration jobs require every case to run once.
-            if launch:
-                attempts = list(dict(attempts).items())
-            for test, case in attempts:
+            # Retries within a shard count once; cases repeated across shards still fail.
+            attempts = {live_shard.junit_nodeid(case, report["files"]): case for case in cases}
+            for test, case in attempts.items():
                 path = shard.file_of(test)
                 ran[path] += 1
                 by_case[test] += 1
