@@ -5,7 +5,6 @@ import json
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
-from decimal import Decimal
 
 import pytest
 
@@ -80,18 +79,26 @@ def _smart_router_band_hidden(tui):
     return not any(re.match(pattern, line) for line in tui.screen.display)
 
 
-def _codex_positive_savings_shown(screen):
-    """Require a positive amount in the native footer, below the current prompt."""
+def _codex_savings_matches_selection(screen, *, model_changed):
+    """Require an estimate only when routing changed a model, below the current prompt."""
     prompts = list(re.finditer(r"(?m)^\s*›[^\n]*\n", screen))
     if not prompts:
         return False
     footer = screen[prompts[-1].end() :]
-    match = re.search(
-        r"(?m)^\s*smart\s+router\s+ON\s*·\s*est\.\s+saved\s+<?\$([\d,]+\.\d{2})"
-        r"\s+\(\d+%\s+vs\s+main\s+model\)",
-        footer,
+    indicator = re.search(r"(?m)^\s*smart\s+router\s+ON\s*·\s*", footer)
+    if indicator is None:
+        return False
+    segment = footer[indicator.end() :]
+    if not model_changed:
+        return re.search(r"est\.\s+(?:saved|extra\s+cost)", segment) is None
+    return (
+        re.match(
+            r"est\.\s+(?:saved|extra\s+cost)\s+<?\$[\d,]+\.\d{2}"
+            r"\s+\(\d+%\s+vs\s+main\s+model\)",
+            segment,
+        )
+        is not None
     )
-    return match is not None and Decimal(match[1].replace(",", "")) > 0
 
 
 @dataclass(frozen=True)
@@ -572,8 +579,9 @@ class TestCujSmartRouting(BaseCujTest):
         then reports no running background tasks. Blind presets show no routed-model
         notices or cards while the child runs or after it completes. For every Claude preset,
         /smart-router logs shows a nonempty session decision list, including when inline
-        model details are hidden. The opted-in Codex savings preset must display a positive
-        savings amount in its native footer after the completed child and parent turns.
+        model details are hidden. After the completed child and parent turns, the opted-in
+        Codex savings preset shows an estimate when routing changed a model and omits it
+        when every routed response used the main model. Savings may be zero or negative.
         The agent exits cleanly after closing the logs pane.
         """
         with smart_router_preset(cuj, SMART_ROUTER_CONFIG_VERSION) as (
@@ -808,14 +816,28 @@ class TestCujSmartRouting(BaseCujTest):
                         "the prompt after closing Smart Router logs",
                     )
                 elif flags.savings_enabled:
+                    baseline = canonical_model(configs[agent]["default_models"]["default_model"])
+                    # Routing can keep the main model. The matched native child turns above
+                    # establish what actually ran; the prompt cannot guarantee a saving.
+                    routed_models = {canonical_model(d["requested_model"]) for d in decisions}
+                    model_changed = any(
+                        model != baseline
+                        for model in {canonical_model(expected_model), *routed_models}
+                    )
                     tui.wait_for(
-                        _codex_positive_savings_shown,
-                        "positive estimated savings versus the main model in the Codex footer",
+                        lambda screen: _codex_savings_matches_selection(
+                            screen, model_changed=model_changed
+                        ),
+                        "Codex savings footer matching the actual routed model selection",
+                        stable_for=0.5,
                     )
                     # Retain the native ANSI output before /exit clears the footer.
                     session.record(
                         "codex-savings-footer.json",
                         {
+                            "baseline_model": baseline,
+                            "routed_models": sorted(routed_models),
+                            "estimate_expected": model_changed,
                             "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
                             "transcript": "".join(tui.output),
                             "screen": tui.visible,

@@ -216,9 +216,11 @@ preference cannot change later preset journeys. Its native evidence baseline is 
 before Claude starts, including sessions whose transcript begins with model commands.
 The existing parent/child journey also runs Codex with
 `subagent_orch_savings_v0_blind_subagent_model`. After the hidden-file tasks complete,
-it requires `est. saved` with a positive amount and the main-model comparison in the
-native footer. It accepts sub-cent savings without fixing a percentage or dollar
-amount, rejects transcript quotations, and retains the native ANSI screen before exit.
+it requires an estimate with the main-model comparison in the native footer when
+routing changes a model. If every routed child keeps the main model, it requires
+the ON footer without an estimate. Changed models can save money, cost more, or
+cost the same; the journey accepts each outcome without fixing a dollar amount.
+It rejects transcript quotations and retains the native ANSI screen and model evidence before exit.
 This uses the workspace's published main model and the router's actual child choice;
 no model response or price is injected.
 

@@ -2632,9 +2632,10 @@ live Codex savings or Windows rendering coverage.
 Collector tests join their background worker before fixture teardown releases the shared locks.
 
 CUJ4 extends its existing parent/child file-task journey with the opted-in Codex savings
-preset. It requires positive savings in the native footer after both tasks complete,
-and retains the native ANSI output before exit. Its offline evidence check rejects
-quoted transcript text, zero savings, extra cost and routing OFF. Live CI is required
+preset. After both tasks complete, matched native child models determine whether the
+footer must show an estimate or omit it because routing kept the main model. The journey
+retains the native ANSI output and model evidence before exit. Its offline check covers
+savings, extra cost, zero savings and unchanged models, rejecting quoted text and routing OFF. Live CI is required
 to establish the result; this is not a fixed-dollar or full billing-reconciliation test.
 
 Config tests preserve model blinding and legacy defaults,

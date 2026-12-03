@@ -2883,8 +2883,10 @@ The selected-credential catalog component case controls its clock; the separate
 deadline case still verifies lookup suppression after the shared budget expires.
 
 CUJ4 adds the savings preset to its existing Codex parent/child file-task journey.
-After both native tasks complete, it requires a positive footer amount, without
-asserting an exact price, and saves the native ANSI screen before exit. Its current
+After both native tasks complete, it requires a footer estimate if routing changed
+a model, or no estimate if all routed children kept the main model. It accepts extra
+cost and zero savings for changed models without asserting an exact price, and saves
+the native ANSI screen and model evidence before exit. Its current
 live CI result must be checked separately from the component suite.
 
 ## CUJ2 request matching
