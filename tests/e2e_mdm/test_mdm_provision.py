@@ -111,6 +111,9 @@ def test_claude_machine_wide_settings(machine, provisioned):
     assert machine.workspace in helper
     assert settings["env"]["ANTHROPIC_BASE_URL"] == f"{machine.workspace}/ai-gateway/anthropic"
     assert settings["availableModels"]
+    # Claude Code matches entries exactly, so the managed run expands the workspace's wildcard
+    # sources into the concrete ids listed here; a wildcard entry would block every model.
+    assert not any("*" in model for model in settings["availableModels"])
 
 
 def test_codex_machine_wide_config(machine, provisioned):
@@ -165,16 +168,8 @@ def test_shell_aliases_installed(machine, demoted):
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_demoted_user_launches_agent(machine, demoted, agent):
-    argv = LAUNCH[agent]
-    if agent == "claude":
-        # The machine-wide Claude catalog carries only wildcard patterns, so Claude Code's own
-        # default is not routable. Forward the Codex-pinned model, which the gateway serves,
-        # verbatim past the separator the way the integration lanes pin theirs; ug's own --model
-        # appends the [1m] hint, for which this workspace's picker has no row.
-        model = tomllib.loads(CODEX_CONFIG.read_text())["model"]
-        argv = ["ug", "claude", "--", "--model", model, *argv[2:]]
     result = machine.as_user(
-        with_secret("DATABRICKS_BEARER", argv),
+        with_secret("DATABRICKS_BEARER", LAUNCH[agent]),
         timeout=240,
         secret=demoted.bearer,
         merge_stderr=False,
