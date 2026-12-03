@@ -113,6 +113,30 @@ test('Cowork toggles freeze the current turn and each launched child independent
   expect(stored.size).toBe(2);
 });
 
+test('invalid Cowork controls disable attribution until repaired', async ($, on) => {
+  const env = setup(on, {...routed, ENABLE_SMART_ROUTING_V2: '1', SMART_ROUTER_NAME: 'task_v3',
+    UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json', CLAUDE_CODE_EXTRA_BODY: body});
+  let contents = '';
+  on('fs.read', () => {
+    if (contents === 'unreadable') throw new Error('Controls are unreadable');
+    return {value: contents};
+  });
+  on('turn.step', async function* ($, e) {
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], stopReason: 'end_turn', usage: null};
+  });
+  const cases = ['{broken', 'null', '[]', '{}',
+    '{"ENABLE_SMART_ROUTING_SUBAGENT_ONLY":"yes"}',
+    '{"ENABLE_SMART_ROUTING_SUBAGENT_ONLY":true}', 'unreadable',
+    '{"ENABLE_SMART_ROUTING_SUBAGENT_ONLY":"1"}'];
+  for (const [index, value] of cases.entries()) {
+    contents = value;
+    const stream = $.turn.step({turnId: `turn-${index}`, index: 0, model: 'parent', messageCount: 1});
+    await stream.next();
+    expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({caller_field: 'keep',
+      [RECIPE_FIELD]: index === cases.length - 1 ? 'task_v3' : 'DISABLED'});
+  }
+});
+
 test('unavailable attribution storage preserves an admitted Cowork child', async ($, on) => {
   setup(on, {...routed, UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json'});
   on('fs.read', () => ({value: JSON.stringify(routed)}));

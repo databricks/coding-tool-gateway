@@ -26,6 +26,9 @@ async function routingFlags($: EngineInterface): Promise<Record<string, unknown>
       for (const key of Object.keys(environment)) {
         if (typeof controls?.[key] === 'string') environment[key] = controls[key];
       }
+      if (sessionFile.endsWith('.cowork.json')) {
+        environment.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = controls?.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '1' ? '1' : '0';
+      }
     } catch {
       if (sessionFile.endsWith('.cowork.json')) {
         environment.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '0';

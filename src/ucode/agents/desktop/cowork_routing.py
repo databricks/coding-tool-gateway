@@ -9,10 +9,12 @@ import re
 import shutil
 import sys
 import time
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
 from ucode import claude_answer_delivery, config_io, metrics
+from ucode.agents.desktop import claude_config
 from ucode.agents.desktop.claude import active_gateway_profile
 from ucode.constants import (
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
@@ -151,9 +153,8 @@ def _controls_path(config: dict, payload: dict) -> Path | None:
 
 def _enabled(config: dict, payload: dict) -> bool:
     path = _controls_path(config, payload)
-    controls = config_io.read_json_safe(path) if path is not None else {}
-    if controls.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) in {"0", "1"}:
-        return controls[ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
+    if path is not None and path.exists():
+        return config_io.read_json_safe(path).get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) == "1"
     full = read_state_file(config_io.APP_DIR / "state.json")
     key = workspace_key(config["workspace"], config.get("workspace_id"))
     saved = full.get("workspaces", {}).get(key, {})
@@ -182,6 +183,10 @@ def _orchestrator_output(payload: dict, config: dict) -> dict:
     }
 
 
+def session_controls_lock() -> AbstractContextManager[None]:
+    return claude_config.locked(config_io.APP_DIR / "cowork-routing-sessions.lock")
+
+
 def _control_output(config: dict, payload: dict) -> dict:
     path = _controls_path(config, payload)
     if path is None or payload.get("agent_id"):
@@ -189,39 +194,40 @@ def _control_output(config: dict, payload: dict) -> dict:
     action = payload.get("action", "status")
     if action not in {"on", "off", "status"}:
         return {}
-    if action != "status":
-        enabled = action == "on"
-        if enabled:
-            if config["use_pat"]:
-                ensure_pat_bearer(config["profile"])
-            token = get_databricks_token(config["workspace"], config["profile"])
-            validation = _validation_path(config, payload)
-            if validation is not None:
-                validation.unlink(missing_ok=True)
-            if not _validated(config, payload, token):
+    if action == "on":
+        if config["use_pat"]:
+            ensure_pat_bearer(config["profile"])
+        token = get_databricks_token(config["workspace"], config["profile"])
+        validation = _validation_path(config, payload)
+        if validation is not None:
+            validation.unlink(missing_ok=True)
+        if not _validated(config, payload, token):
+            with session_controls_lock():
                 config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
-                return {
-                    "enabled": False,
-                    "text": "Smart Router could not validate this session's model list.",
-                }
-        config_io.atomic_write_json(
-            path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if enabled else "0"}
-        )
-        _prune_cache(path.parent)
-    enabled = _enabled(config, payload)
-    verdict_path = _validation_path(config, payload)
-    verdict = config_io.read_json_safe(verdict_path) if verdict_path else {}
-    enabled = enabled and verdict.get("routing_disabled") is not True
-    if not path.exists() or verdict.get("routing_disabled") is True:
-        config_io.atomic_write_json(
-            path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if enabled else "0"}
-        )
-    return {
-        "enabled": enabled,
-        "controls_path": str(path),
-        "router_name": config["router_name"],
-        "text": f"Smart Router is {'on' if enabled else 'off'}",
-    }
+            return {
+                "enabled": False,
+                "text": "Smart Router could not validate this session's model list.",
+            }
+    with session_controls_lock():
+        if action != "status":
+            config_io.atomic_write_json(
+                path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if action == "on" else "0"}
+            )
+            _prune_cache(path.parent)
+        enabled = _enabled(config, payload)
+        verdict_path = _validation_path(config, payload)
+        verdict = config_io.read_json_safe(verdict_path) if verdict_path else {}
+        enabled = enabled and verdict.get("routing_disabled") is not True
+        if not path.exists() or verdict.get("routing_disabled") is True:
+            config_io.atomic_write_json(
+                path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if enabled else "0"}
+            )
+        return {
+            "enabled": enabled,
+            "controls_path": str(path),
+            "router_name": config["router_name"],
+            "text": f"Smart Router is {'on' if enabled else 'off'}",
+        }
 
 
 def _provider(config: dict) -> str | None:

@@ -424,7 +424,10 @@ no longer supported.
 Within an enabled Cowork task, `/smart-router off` stops routing and automatic
 orchestration; `/smart-router on` validates and restores them. No feedback is required.
 These commands apply immediately to this task, without restarting Desktop or changing the
-saved workspace preference. Other tasks are unaffected. Workspace `off` still clears session controls.
+saved workspace preference. Other tasks are unaffected. `ug cowork-smart-routing off`
+clears task overrides, including when a status check is initializing them concurrently.
+If an existing task controls file becomes invalid or unreadable, routing stays off
+until `/smart-router on` successfully validates and saves the controls again.
 
 Same-task on/off/on, exact hidden-file completion and model-only labels passed on
 Intel macOS 15.7.9 with Desktop 7.37095.0 / agent 2.1.331 in [run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577).
