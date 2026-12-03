@@ -671,8 +671,8 @@ def configure_shared_state(
     the saved model lists are preserved.
     If allow_cached_gateway_verification is True (warm launches), a successful Unity Gateway
     probe recorded within ``GATEWAY_VERIFICATION_TTL_SECONDS`` by the same ug version for the same
-    workspace, profile and auth mode skips the probe, and the web-search model lookup when one is already saved.
-    Auth validation still runs.
+    workspace, profile and auth configuration skips the probe, and the web-search model lookup
+    when one is already saved. Auth validation still runs.
     """
     workspace = normalize_workspace_url(workspace)
     if not split_workspace_key(workspace)[1]:
@@ -825,7 +825,17 @@ def configure_shared_state(
         profile = _find_profile_name(workspace, workspace_id)
         if profile:
             state["profile"] = profile
-    auth_mode = "pat" if use_pat else "custom_oauth" if cli_custom_oauth else "cli"
+    auth_mode = "custom_oauth" if cli_custom_oauth else "pat" if use_pat else "cli"
+    oauth_verification = (
+        {
+            "client_id": cli_custom_oauth["client_id"],
+            "scopes": sorted(cli_custom_oauth["scopes"]),
+            "redirect_url": cli_custom_oauth["redirect_url"],
+            "profile": cli_custom_oauth.get("profile"),
+        }
+        if cli_custom_oauth
+        else None
+    )
     want_claude = (
         fetch_all
         or "claude" in tools
@@ -843,9 +853,14 @@ def configure_shared_state(
         and 0 <= time.time() - verified_at < GATEWAY_VERIFICATION_TTL_SECONDS
         and (verification.get("profile"), verification.get("auth"), verification.get("version"))
         == (profile, auth_mode, ug_version())
+        and verification.get("custom_oauth") == oauth_verification
         and not (skip_model_discovery and want_claude and not state.get("web_search_model"))
     )
-    with nullcontext() if gateway_verified else spinner("Verifying Unity Gateway..."):
+    with (
+        nullcontext()
+        if gateway_verified and cli_custom_oauth
+        else spinner("Authenticating..." if gateway_verified else "Verifying Unity Gateway...")
+    ):
         if not cli_custom_oauth:
             token = get_databricks_token(workspace, profile)
         # A skip-discovery launch still needs the listing for Claude's web-search model.
@@ -865,6 +880,7 @@ def configure_shared_state(
                 "at": time.time(),
                 "profile": profile,
                 "auth": auth_mode,
+                "custom_oauth": oauth_verification,
                 "version": ug_version(),
             }
         else:

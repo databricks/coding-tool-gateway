@@ -9466,6 +9466,10 @@ class TestConfigureSharedStateCachedGatewayVerification:
             monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
         )
 
+        auth = MagicMock()
+        token = MagicMock(return_value="token")
+        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", auth)
+        monkeypatch.setattr(cli_mod, "get_databricks_token", token)
         cold = self._configure(allow_cached_gateway_verification=False, skip_model_discovery=True)
 
         assert len(urls) == 2
@@ -9477,9 +9481,13 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert cold["gateway_verified"]["profile"] == "DEFAULT"
         recorded_at = cold["gateway_verified"]["at"]
         after_cold = list(urls)
+        auth.reset_mock()
+        token.reset_mock()
 
         warm = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
 
+        auth.assert_called_once_with(self.WS, "DEFAULT")
+        token.assert_called_once_with(self.WS, "DEFAULT")
         assert urls == after_cold
         assert warm["web_search_model"] == "system.ai.gpt-5"
         assert warm["gateway_verified"]["at"] == recorded_at
@@ -9499,7 +9507,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         "verified",
         [
             None,
-            {"age": 7 * 24 * 60 * 60 + 60},
+            {"age": cli_mod.GATEWAY_VERIFICATION_TTL_SECONDS + 60},
             {"version": "0.0.0-older"},
             {"age": -3600},
             {"profile": "other"},
@@ -9527,6 +9535,44 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert probe_urls[0].startswith(f"{self.WS}{self.ENDPOINT}?")
         assert state["gateway_verified"]["profile"] == "DEFAULT"
         assert state["gateway_verified"]["version"] == cli_mod.ug_version()
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("client_id", "other-client"),
+            ("scopes", ["offline_access", "other-scope"]),
+            ("redirect_url", "http://localhost:8021"),
+            ("profile", "other-profile"),
+        ],
+    )
+    def test_custom_oauth_change_reprobes(self, monkeypatch, field, value):
+        store = self._saved()
+        urls = self._install(
+            monkeypatch,
+            store,
+            probe_pages=[self.PROBE_PAGE, self.PROBE_PAGE],
+            listing_pages=[self.LISTING_PAGE, self.LISTING_PAGE],
+        )
+        monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
+        monkeypatch.setattr(cli_mod, "ensure_custom_oauth_cli_token", lambda *args: "token")
+        oauth = {
+            "client_id": "client",
+            "scopes": ["offline_access", "all-apis"],
+            "redirect_url": "http://localhost:8020",
+            "profile": "custom-profile",
+        }
+        kwargs = {"allow_cached_gateway_verification": True, "skip_model_discovery": True}
+
+        self._configure(custom_oauth=oauth, **kwargs)
+        after_cold = list(urls)
+        self._configure(custom_oauth={**oauth, "scopes": list(reversed(oauth["scopes"]))}, **kwargs)
+        assert urls == after_cold
+
+        self._configure(custom_oauth={**oauth, field: value}, **kwargs)
+
+        probe_urls = [url for url in urls if "parent=" not in url]
+        assert len(probe_urls) == 2
+        assert all(url.startswith(f"{self.WS}{self.ENDPOINT}?") for url in probe_urls)
 
     def test_workspace_switch_probes_despite_fresh_verification(self, monkeypatch):
         seeded = self._record()
@@ -9659,7 +9705,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
         assert result.exit_code == 0, result.output
         assert shared.call_count == 1
-        assert "allow_cached_gateway_verification" not in shared.call_args.kwargs
+        assert shared.call_args.kwargs.get("allow_cached_gateway_verification") is not True
 
 
 class TestConfigureSharedStateCopilotCatalog:
