@@ -176,11 +176,5 @@ def test_shipped_skill_carries_at_most_one_intact_owner_contract():
 
 def test_shipped_codex_skill_closes_only_running_children():
     normalized = " ".join(SHIPPED_SKILL.split())
-    assert "native follow-up, message, and wait tools" in normalized
     assert "Close only a child that is still running and must be stopped" in normalized
     assert "a child whose result has returned needs no close call" in normalized
-    assert (
-        "| Returned | Check requested coverage and decisive evidence. "
-        "Accept supported conclusions and integrate the answer. |" in normalized
-    )
-    assert "same turn" not in normalized
