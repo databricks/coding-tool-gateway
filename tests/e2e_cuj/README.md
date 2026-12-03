@@ -214,6 +214,14 @@ and verifies its correlated routing decision, real model IDs, and completed answ
 The selector journey has its own class-scoped user session so its saved main-model
 preference cannot change later preset journeys. Its native evidence baseline is captured
 before Claude starts, including sessions whose transcript begins with model commands.
+The existing parent/child journey also runs Codex with
+`subagent_orch_savings_v0_blind_subagent_model`. After the hidden-file tasks complete,
+it requires `est. saved` with a positive amount and the main-model comparison in the
+native footer. It accepts sub-cent savings without fixing a percentage or dollar
+amount, rejects transcript quotations, and retains the native ANSI screen before exit.
+This uses the workspace's published main model and the router's actual child choice;
+no model response or price is injected.
+
 Component tests independently verify the preset values. The resulting expectations are:
 
 | Selector | First prompt routed | Orchestrator context | Child on first prompt | Explicitly requested child |

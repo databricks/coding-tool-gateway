@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import tomllib
+import traceback
 from importlib import metadata
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
@@ -30,6 +31,7 @@ from tests.conftest import metric_observations
 from ucode import agents, tls
 from ucode.agents import copilot as copilot_agent
 from ucode.cli import app
+from ucode.codex_config import CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR
 from ucode.databricks import GatewayProbe
 from ucode.managed_config import ManagedConfigResult, normalize_managed_config
 from ucode.smart_routing import config as smart_routing_config
@@ -879,6 +881,35 @@ class TestSubcommandRouting:
 
         assert result.exit_code == 0, result.output
         assert observed == ["1" if routed else None]
+
+    @pytest.mark.parametrize("marked", [True, False])
+    def test_marked_codex_app_server_keeps_inherited_smart_routing(self, monkeypatch, marked):
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+        if marked:
+            monkeypatch.setenv(CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR, "1")
+        observed = []
+
+        with patch(
+            "ucode.cli._launch_tool",
+            side_effect=lambda *_args, **_kwargs: observed.append(
+                os.environ.get(cli_mod.smart_routing_v2.ENABLE_SMART_ROUTING_ENV_VAR)
+            ),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "codex",
+                    "--dangerously-bypass-hook-trust",
+                    "-c",
+                    'model="gpt-5-5"',
+                    "app-server",
+                    "--listen",
+                    "ws://127.0.0.1:1",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        assert observed == ["1" if marked else None]
 
     @pytest.mark.parametrize("tool, subcommand", [("codex", "app"), ("claude", "update")])
     def test_native_subcommand_suppresses_inherited_subagent_routing(
@@ -6893,7 +6924,7 @@ class TestParseProfileOption:
     def _patch_profiles(monkeypatch, entries):
         import ucode.cli as cli_mod
 
-        monkeypatch.setattr(cli_mod, "list_profile_entries", lambda: entries)
+        monkeypatch.setattr(cli_mod, "list_profile_entries", lambda **kw: entries)
         return cli_mod
 
     def test_resolves_profile_to_workspace_entry(self, monkeypatch):
@@ -6909,13 +6940,14 @@ class TestParseProfileOption:
             ("https://first.databricks.com", "DEFAULT"),
         ]
 
-    def test_comma_separated_list_raises(self, monkeypatch):
+    @pytest.mark.parametrize("workspace", [None, "https://first.databricks.com"])
+    def test_comma_separated_list_raises(self, monkeypatch, workspace):
         cli_mod = self._patch_profiles(
             monkeypatch,
             [{"name": "DEFAULT", "host": "https://first.databricks.com", "auth_type": "pat"}],
         )
         with pytest.raises(RuntimeError, match="single Databricks CLI profile"):
-            cli_mod._parse_profile_option("DEFAULT,second")
+            cli_mod._parse_profile_option("DEFAULT,second", workspace=workspace)
 
     def test_unknown_profile_raises_with_available_names(self, monkeypatch):
         cli_mod = self._patch_profiles(
@@ -6925,10 +6957,11 @@ class TestParseProfileOption:
         with pytest.raises(RuntimeError, match=r"'missing' was not found.*DEFAULT"):
             cli_mod._parse_profile_option("missing")
 
-    def test_profile_without_host_raises(self, monkeypatch):
+    @pytest.mark.parametrize("workspace", [None, "https://target.databricks.com"])
+    def test_profile_without_host_raises(self, monkeypatch, workspace):
         cli_mod = self._patch_profiles(monkeypatch, [{"name": "DEFAULT", "auth_type": "pat"}])
         with pytest.raises(RuntimeError, match="no host configured"):
-            cli_mod._parse_profile_option("DEFAULT")
+            cli_mod._parse_profile_option("DEFAULT", workspace=workspace)
 
     def test_profile_workspace_id_selects_the_workspace_on_a_shared_host(self, monkeypatch):
         import ucode.workspace as workspace_mod
@@ -6958,6 +6991,54 @@ class TestParseProfileOption:
         )
         monkeypatch.setattr(workspace_mod, "host_type", lambda host: "workspace")
         assert cli_mod._parse_profile_option("ws") == [("https://dbc-1.cloud.databricks.com", "ws")]
+
+    def test_explicit_workspace_preserves_selector_and_selects_auth_profile(self, monkeypatch):
+        import ucode.workspace as workspace_mod
+
+        cli_mod = self._patch_profiles(
+            monkeypatch,
+            [{"name": "acme", "host": "https://acme.cloud.databricks.com", "workspace_id": "111"}],
+        )
+        monkeypatch.setattr(workspace_mod, "host_type", lambda host: "unified")
+        assert cli_mod._parse_profile_option(
+            " acme ", workspace="https://acme.cloud.databricks.com/?o=222"
+        ) == [("https://acme.cloud.databricks.com?w=222", "acme")]
+
+    def test_explicit_workspace_can_name_a_new_login_profile(self, monkeypatch):
+        cli_mod = self._patch_profiles(monkeypatch, [])
+        assert cli_mod._parse_profile_option(
+            "new-profile", workspace="https://target.databricks.com/"
+        ) == [("https://target.databricks.com", "new-profile")]
+
+    @pytest.mark.parametrize("use_pat,target_id", [(False, "111"), (True, "111"), (False, "222")])
+    def test_pat_profile_allows_its_workspace_or_oauth(self, monkeypatch, use_pat, target_id):
+        import ucode.workspace as workspace_mod
+
+        shared = "https://acme.cloud.databricks.com"
+        cli_mod = self._patch_profiles(
+            monkeypatch,
+            [{"name": "ci", "host": shared, "workspace_id": "111", "auth_type": "pat"}],
+        )
+        monkeypatch.setattr(workspace_mod, "host_type", lambda host: "unified")
+        assert cli_mod._parse_profile_option(
+            "ci", workspace=f"{shared}?o={target_id}", use_pat=use_pat
+        ) == [(f"{shared}?w={target_id}", "ci")]
+
+    @pytest.mark.parametrize(
+        ("profile", "workspace", "reason"),
+        [
+            (" ", "https://target.databricks.com", "single Databricks CLI profile"),
+            ("ci", "https://first.com,https://second.com", "single workspace URL"),
+        ],
+    )
+    def test_combined_options_still_require_one_workspace_and_profile(
+        self, monkeypatch, profile, workspace, reason
+    ):
+        cli_mod = self._patch_profiles(
+            monkeypatch, [{"name": "ci", "host": "https://target.databricks.com"}]
+        )
+        with pytest.raises(RuntimeError, match=reason):
+            cli_mod._parse_profile_option(profile, workspace=workspace)
 
 
 class TestParseWorkspaceOptionSelectors:
@@ -7180,24 +7261,138 @@ class TestConfigureProfilesFlag:
         assert result.exit_code == 0, result.output
         assert "skip_unavailable" not in mock_cfg.call_args.kwargs
 
-    def test_profile_and_workspace_are_mutually_exclusive(self):
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    @pytest.mark.parametrize("use_pat", [False, True])
+    def test_explicit_workspace_uses_selected_profile_for_auth(self, scope, use_pat):
+        from ucode import published_agent_config
+
         with (
             patch("ucode.cli.install_databricks_cli"),
+            patch("ucode.cli.install_tool_binary"),
+            patch("ucode.cli.list_profile_entries", return_value=self.PROFILE_ENTRIES),
             patch("ucode.cli.configure_workspace_command") as mock_cfg,
+            patch.object(published_agent_config, "sign_in", return_value="token"),
+            patch.object(published_agent_config, "fetch_published", return_value=None),
         ):
             result = runner.invoke(
                 app,
                 [
                     "configure",
+                    "--agents",
+                    "claude,codex",
                     "--profile",
                     "DEFAULT",
                     "--workspace",
-                    "https://first.databricks.com",
+                    "https://first.databricks.com/",
+                    *([scope] if scope else []),
+                    *(["--use-pat"] if use_pat else []),
                 ],
             )
-        assert result.exit_code == 1
-        assert "not both" in _strip_ansi(result.output)
-        mock_cfg.assert_not_called()
+        assert result.exit_code == 0, result.output
+        assert mock_cfg.call_args.kwargs["workspaces"] == [
+            ("https://first.databricks.com", "DEFAULT")
+        ]
+        assert mock_cfg.call_args.kwargs.get("use_pat", False) is use_pat
+
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    @pytest.mark.parametrize("use_pat", [False, True])
+    def test_mismatched_profile_host_fails_before_authentication(self, scope, use_pat):
+        with (
+            patch("ucode.cli.install_databricks_cli"),
+            patch("ucode.cli.install_tool_binary"),
+            patch("ucode.cli.list_profile_entries", return_value=self.PROFILE_ENTRIES),
+            patch(
+                "ucode.databricks.run", side_effect=AssertionError("must not authenticate")
+            ) as run,
+            patch("ucode.cli.configure_workspace_command") as configure,
+            patch("ucode.cli.resolve_pat_token") as pat,
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "configure",
+                    "--agents",
+                    "claude,codex",
+                    "--workspace",
+                    "https://other.databricks.com",
+                    "--profile",
+                    "DEFAULT",
+                    *([scope] if scope else []),
+                    *(["--use-pat"] if use_pat else []),
+                ],
+            )
+        assert result.exit_code != 0
+        assert "different host" in _strip_ansi(result.output)
+        run.assert_not_called()
+        pat.assert_not_called()
+        configure.assert_not_called()
+
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    def test_pat_workspace_mismatch_stops_before_authentication(self, monkeypatch, scope):
+        from ucode import published_agent_config
+        from ucode import workspace as workspace_mod
+
+        shared = "https://acme.cloud.databricks.com"
+        monkeypatch.setattr(workspace_mod, "host_type", lambda host: "unified")
+        entries = [{"name": "ci", "host": shared, "workspace_id": "111", "auth_type": "pat"}]
+        with (
+            patch("ucode.cli.install_databricks_cli"),
+            patch("ucode.cli.list_profile_entries", return_value=entries),
+            patch("ucode.cli.configure_workspace_command") as configure,
+            patch("ucode.cli.resolve_pat_token") as pat,
+            patch.object(published_agent_config, "sign_in", return_value="token") as sign_in,
+            patch.object(published_agent_config, "fetch_published", return_value=None),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "configure",
+                    "--workspace",
+                    f"{shared}?o=222",
+                    "--profile",
+                    "ci",
+                    "--use-pat",
+                    *([scope] if scope else []),
+                ],
+            )
+        assert result.exit_code != 0
+        assert "different workspace" in _strip_ansi(result.output)
+        pat.assert_not_called()
+        sign_in.assert_not_called()
+        configure.assert_not_called()
+
+    def test_unreadable_profiles_stop_configure_before_login(self, monkeypatch):
+        calls = []
+
+        def fail_listing(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unreadable config")
+
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        monkeypatch.setattr(db_mod, "run", fail_listing)
+        result = runner.invoke(
+            app,
+            ["configure", "--workspace", "https://target.databricks.com", "--profile", "DEFAULT"],
+        )
+        assert result.exit_code != 0
+        assert "Could not read Databricks profiles" in _strip_ansi(result.output)
+        assert calls and all(cmd[1:3] == ["auth", "profiles"] for cmd in calls)
+
+    @pytest.mark.parametrize("workspace_flag", ["--workspace", "--workspaces"])
+    @pytest.mark.parametrize("profile_flag", ["--profile", "--profiles"])
+    def test_workspace_and_profile_aliases_can_be_combined(self, workspace_flag, profile_flag):
+        with (
+            patch("ucode.cli.install_databricks_cli"),
+            patch("ucode.cli.list_profile_entries", return_value=[]),
+            patch("ucode.cli.configure_workspace_command") as mock_cfg,
+        ):
+            result = runner.invoke(
+                app,
+                ["configure", workspace_flag, "https://target.databricks.com", profile_flag, "ci"],
+            )
+        assert result.exit_code == 0, result.output
+        assert mock_cfg.call_args.kwargs["workspaces"] == [("https://target.databricks.com", "ci")]
 
 
 class TestConfigureScopeFlags:
@@ -7734,6 +7929,35 @@ class TestConfigureSharedStateUsePat:
         assert os_mod.environ["DATABRICKS_BEARER"] == "dapi-pat"
         assert state["use_pat"] is True
         assert saved and saved[-1]["use_pat"] is True
+
+    def test_named_profile_login_preserves_profile_and_saves_explicit_workspace(self, monkeypatch):
+        import ucode.workspace as workspace_mod
+
+        cli, _, _, saved = self._stub_deps(monkeypatch, pat_token=None)
+        shared = "https://acme.cloud.databricks.com"
+        monkeypatch.setattr(workspace_mod, "host_type", lambda host: "unified")
+        monkeypatch.setattr(
+            cli,
+            "list_profile_entries",
+            lambda **kw: [{"name": "mine", "host": shared, "workspace_id": "111"}],
+        )
+        monkeypatch.setattr(db_mod, "list_profile_entries", cli.list_profile_entries)
+        monkeypatch.setattr(cli, "run_databricks_login", db_mod.run_databricks_login)
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+        calls = []
+        monkeypatch.setattr(db_mod, "run", lambda cmd, **kw: calls.append(cmd))
+        [(workspace, profile)] = cli._parse_profile_option("mine", workspace=f"{shared}?w=222")
+
+        state = cli.configure_shared_state(workspace, profile=profile, force_login=True)
+
+        assert calls == [
+            ["databricks", "auth", "login", "--host", f"{shared}?w=111", "--profile", "mine"]
+        ]
+        assert state["workspace_id"] == "222"
+        assert saved[-1]["workspace"] == shared
+        assert saved[-1]["workspace_id"] == "222"
+        assert saved[-1]["profile"] == "mine"
 
     def test_happy_path_prints_success_without_model_service_detail(self, monkeypatch, capsys):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
@@ -10009,9 +10233,17 @@ class TestChildStdoutLaunch:
             result = runner.invoke(app, [tool, *separator, *tool_args])
 
         captured = capfd.readouterr()
+        diagnostics = (
+            f"exit code: {result.exit_code}\n"
+            f"output: {result.output}\n"
+            f"stderr: {result.stderr}\n"
+            f"captured stderr: {captured.err}\n"
+            f"traceback: {''.join(traceback.format_exception(result.exception)) if result.exception else 'None'}"
+        )
+        assert result.exception is None, diagnostics
+        assert result.exit_code == 0, diagnostics
         assert captured.out == child_output.decode()
         assert captured.err == ""
-        assert result.exit_code == 0, result.output
         assert result.stdout == ""
         stderr = _strip_ansi(result.stderr)
         assert "Checking agent dependencies" in stderr

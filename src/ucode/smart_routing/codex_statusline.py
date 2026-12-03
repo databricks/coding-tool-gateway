@@ -148,7 +148,8 @@ def _savings_indicator(controls: Path, thread_id: object) -> dict | None:
         saving = segment["saved"]
         label = "est. saved" if saving else "est. extra cost"
         return _text(
-            f"{label} {segment['amount']} ({segment['percent']})", "green" if saving else "yellow"
+            f"{label} {segment['amount']} ({segment['percent']} vs main model)",
+            "green" if saving else "yellow",
         )
     except (OSError, UnicodeError, ValueError, KeyError, TypeError):
         return None

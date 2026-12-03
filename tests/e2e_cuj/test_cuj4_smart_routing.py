@@ -5,6 +5,7 @@ import json
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 
 import pytest
 
@@ -21,13 +22,10 @@ from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
     SUBAGENT_AUTO_V0,
     SUBAGENT_AUTO_V0_CLAUDE_ONLY,
-    SUBAGENT_ONLY_V0,
-    SUBAGENT_ONLY_V1,
+    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
     SUBAGENT_ORCH_V0,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
-    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
     SUBAGENT_ORCH_V0_CLAUDE_ONLY,
-    SUBAGENT_ORCH_V1,
     resolve_environment,
     subagent_model_visible,
 )
@@ -55,13 +53,8 @@ AGENTS = (CLAUDE, CODEX)
 ORCHESTRATOR_CONTEXT = "Smart Router Orchestrator is on for this session."
 SMART_ROUTER_CONFIG_VERSIONS = (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
-    SUBAGENT_ONLY_V0,
-    SUBAGENT_ONLY_V1,
     SUBAGENT_ORCH_V0,
-    SUBAGENT_ORCH_V1,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
-    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
-    SUBAGENT_ORCH_V0_CLAUDE_ONLY,
 )
 
 
@@ -87,11 +80,26 @@ def _smart_router_band_hidden(tui):
     return not any(re.match(pattern, line) for line in tui.screen.display)
 
 
+def _codex_positive_savings_shown(screen):
+    """Require a positive amount in the native footer, below the current prompt."""
+    prompts = list(re.finditer(r"(?m)^\s*›[^\n]*\n", screen))
+    if not prompts:
+        return False
+    footer = screen[prompts[-1].end() :]
+    match = re.search(
+        r"(?m)^\s*smart\s+router\s+ON\s*·\s*est\.\s+saved\s+<?\$([\d,]+\.\d{2})"
+        r"\s+\(\d+%\s+vs\s+main\s+model\)",
+        footer,
+    )
+    return match is not None and Decimal(match[1].replace(",", "")) > 0
+
+
 @dataclass(frozen=True)
 class PresetFlags:
     subagent_routed: bool
     first_prompt_routed: bool
     orchestrator_enabled: bool
+    savings_enabled: bool
 
 
 def _preset_flags(version, agent):
@@ -104,6 +112,7 @@ def _preset_flags(version, agent):
         subagent_routed=subagent_routed,
         first_prompt_routed=v2_enabled and not subagent_only,
         orchestrator_enabled=env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1" and subagent_routed,
+        savings_enabled=env["ENABLE_SMART_ROUTING_SAVINGS"] == "1" and subagent_routed,
     )
 
 
@@ -542,9 +551,10 @@ class TestCujAutoModelPicker(BaseCujTest):
 class TestCujSmartRouting(BaseCujTest):
     WORKSPACE_URL = "https://dbc-1a9622fc-2e91.cloud.databricks.com/"
 
-    @pytest.mark.parametrize("agent", AGENTS)
     @pytest.mark.parametrize(
-        "SMART_ROUTER_CONFIG_VERSION", (*SMART_ROUTER_CONFIG_VERSIONS, SUBAGENT_AUTO_V0_CLAUDE_ONLY)
+        "SMART_ROUTER_CONFIG_VERSION, agent",
+        [(version, agent) for version in SMART_ROUTER_CONFIG_VERSIONS for agent in AGENTS]
+        + [(SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, CODEX)],
     )
     def test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent(
         self, cuj, agent, SMART_ROUTER_CONFIG_VERSION
@@ -562,7 +572,8 @@ class TestCujSmartRouting(BaseCujTest):
         then reports no running background tasks. Blind presets show no routed-model
         notices or cards while the child runs or after it completes. For every Claude preset,
         /smart-router logs shows a nonempty session decision list, including when inline
-        model details are hidden.
+        model details are hidden. The opted-in Codex savings preset must display a positive
+        savings amount in its native footer after the completed child and parent turns.
         The agent exits cleanly after closing the logs pane.
         """
         with smart_router_preset(cuj, SMART_ROUTER_CONFIG_VERSION) as (
@@ -796,19 +807,23 @@ class TestCujSmartRouting(BaseCujTest):
                         lambda screen: not re.search(routed_count, screen),
                         "the prompt after closing Smart Router logs",
                     )
+                elif flags.savings_enabled:
+                    tui.wait_for(
+                        _codex_positive_savings_shown,
+                        "positive estimated savings versus the main model in the Codex footer",
+                    )
+                    # Retain the native ANSI output before /exit clears the footer.
+                    session.record(
+                        "codex-savings-footer.json",
+                        {
+                            "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
+                            "transcript": "".join(tui.output),
+                            "screen": tui.visible,
+                        },
+                    )
                 tui.exit_normally()
 
-    @pytest.mark.parametrize(
-        "SMART_ROUTER_CONFIG_VERSION",
-        (
-            FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
-            SUBAGENT_ONLY_V0,
-            SUBAGENT_ONLY_V1,
-            SUBAGENT_ORCH_V0,
-            SUBAGENT_ORCH_V1,
-            SUBAGENT_ORCH_V0_CLAUDE_ONLY,
-        ),
-    )
+    @pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", SMART_ROUTER_CONFIG_VERSIONS)
     def test_smart_router_preset_claude_status_band_and_hint_row_follow_launch_and_toggles(
         self, cuj, SMART_ROUTER_CONFIG_VERSION
     ):

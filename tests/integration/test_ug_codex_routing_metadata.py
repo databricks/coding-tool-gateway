@@ -116,7 +116,7 @@ def test_codex_routing_toggle_preserves_busy_child_and_nested_registry(
     usage-table validation is separate.
     """
     session = live_session
-    _select_smart_router_version(session, "codex", workspace, tmp_path, False, "subagent_only_v0")
+    _select_smart_router_version(session, "codex", workspace, tmp_path, "subagent_only_v0")
     session.run(
         "configure", "--workspace", workspace, "--skip-upgrade", "--disable-databricks-ai-tools"
     )
@@ -276,7 +276,7 @@ def test_codex_routing_toggle_without_children_and_repeated_state(
     The native history contains only the three submitted user prompts.
     """
     session = live_session
-    _select_smart_router_version(session, "codex", workspace, tmp_path, False, "subagent_only_v0")
+    _select_smart_router_version(session, "codex", workspace, tmp_path, "subagent_only_v0")
     session.run(
         "configure", "--workspace", workspace, "--skip-upgrade", "--disable-databricks-ai-tools"
     )

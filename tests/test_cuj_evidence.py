@@ -21,12 +21,30 @@ from tests.e2e_cuj.helpers.evidence import (
 )
 from tests.e2e_cuj.helpers.tui_request_recorder import RecordedRequest, RecordedResponse
 from tests.e2e_cuj.test_cuj4_smart_routing import (
+    _codex_positive_savings_shown,
     _smart_router_band_hidden,
     _smart_router_band_shown,
     _smart_router_hint_shown,
 )
 from tests.integration.utils.evidence import FileTask, read_jsonl
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
+
+
+def test_cuj4_savings_requires_a_positive_native_footer_not_quoted_prose():
+    prompt = "› Ask Codex to do anything\n\n"
+    estimate = "smart router ON · est. saved $0.53 (53% vs main model) · Main model"
+    assert _codex_positive_savings_shown(prompt + estimate)
+    assert _codex_positive_savings_shown(
+        prompt + "smart router ON ·\n est. saved <$0.01 (0% vs main\n model) · Main model"
+    )
+    for footer in (
+        estimate.replace("$0.53", "$0.00"),
+        estimate.replace("est. saved", "est. extra cost"),
+        estimate.replace("ON", "OFF"),
+        "smart router ON · Main model",
+    ):
+        assert not _codex_positive_savings_shown(estimate + "\n\n" + prompt + footer)
+    assert not _codex_positive_savings_shown(estimate)
 
 
 @pytest.mark.parametrize("enabled, first_prompt", [(True, True), (True, False), (False, False)])

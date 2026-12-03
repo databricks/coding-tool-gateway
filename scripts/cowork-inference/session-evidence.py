@@ -1,6 +1,7 @@
 """Assert completed Desktop tasks against their native session transcripts."""
 
 import argparse
+import hashlib
 import json
 import ntpath
 import posixpath
@@ -205,6 +206,185 @@ def evaluate(records, task):
     }
 
 
+def reads_input_file(block):
+    return (
+        block.get("type") == "tool_use"
+        and block.get("name") == "Read"
+        and str((block.get("input") or {}).get("file_path", ""))
+        .replace("\\", "/")
+        .rsplit("/", 1)[-1]
+        == "input.txt"
+    )
+
+
+def evaluate_routing(records, children, decisions, task):
+    messages = [row["message"] for row in records if isinstance(row.get("message"), dict)]
+    final = [
+        content_text(message.get("content"))
+        for message in messages
+        if message.get("role") == "assistant" and message.get("stop_reason") == "end_turn"
+    ]
+    final = [answer for answer in final if answer.strip()]
+    if not final:
+        return {"status": "pending"}
+    failure = {"status": "failed", "answer": final[-1].strip()}
+    if final[-1].strip() != task["expected"]:
+        return {**failure, "error": "Parent did not return the hidden file value"}
+    models = {
+        message["model"]
+        for message in messages
+        if message.get("role") == "assistant"
+        and message.get("model")
+        and message["model"] != "<synthetic>"
+    }
+    if models != {task["parentModel"]}:
+        return {**failure, "error": "Parent model changed during subagent routing"}
+    if any(
+        reads_input_file(block)
+        for message in messages
+        for block in content_blocks(message.get("content"))
+    ):
+        return {**failure, "error": "Parent used Read on the delegated file"}
+    calls = {
+        block["id"]: block
+        for message in messages
+        for block in content_blocks(message.get("content"))
+        if block.get("type") == "tool_use" and block.get("name") in {"Agent", "Task"}
+    }
+    delegation_results = {
+        block["tool_use_id"]: block
+        for message in messages
+        for block in content_blocks(message.get("content"))
+        if block.get("type") == "tool_result" and block.get("tool_use_id") in calls
+    }
+    receipts = {
+        block["tool_use_id"]: row["toolUseResult"]
+        for row in records
+        if isinstance(row.get("toolUseResult"), dict)
+        for block in content_blocks(row.get("message", {}).get("content"))
+        if block.get("tool_use_id") in calls
+    }
+    incomplete = {
+        tool_id
+        for tool_id, result in delegation_results.items()
+        if result.get("is_error")
+        or (
+            isinstance(status := receipts.get(tool_id, {}).get("status"), str)
+            and status
+            and status != "completed"
+        )
+    }
+    completed = {
+        tool_id: receipt
+        for tool_id, receipt in receipts.items()
+        if receipt.get("status") == "completed" and tool_id not in incomplete
+    }
+    if not completed:
+        return {**failure, "error": "No completed native delegation receipt"}
+    if task["routingEnabled"] and not decisions:
+        return {**failure, "error": "No real Smart Router decision for the native session"}
+    if not task["routingEnabled"] and decisions:
+        return {**failure, "error": "Disabled routing produced a classifier decision"}
+    if not task["routingEnabled"]:
+        for tool_id, call in calls.items():
+            agent_types = (
+                receipts.get(tool_id, {}).get("agentType", ""),
+                call.get("input", {}).get("subagent_type", ""),
+            )
+            if any(str(name).startswith("ug:") for name in agent_types):
+                return {**failure, "error": "Disabled routing still selected a UG routing role"}
+    completed_decisions = []
+    for decision in decisions:
+        tool_id = decision.get("tool_use_id")
+        if tool_id not in calls or decision.get("selected_model") not in task["candidates"]:
+            return {**failure, "error": "Routing decision does not match a completed offered route"}
+        call_prompt = calls[tool_id].get("input", {}).get("prompt", "")
+        digest = hashlib.sha256(call_prompt.encode()).hexdigest()
+        if decision.get("prompt", {}).get("sha256") != digest:
+            return {**failure, "error": "Classifier assignment differs from native delegation"}
+        if tool_id in incomplete:
+            continue
+        if tool_id not in completed:
+            return {
+                **failure,
+                "error": "Routing decision has no completed or failed native outcome",
+            }
+        receipt = completed[tool_id]
+        if receipt.get("resolvedModel") != decision["selected_model"]:
+            return {**failure, "error": "Native child silently used a different model"}
+        completed_decisions.append(decision)
+    read_proof = False
+    routed_tools = {decision["tool_use_id"] for decision in completed_decisions}
+    child_models = []
+    for tool_id, receipt in completed.items():
+        rows = children.get(receipt.get("agentId"), [])
+        if not rows:
+            return {**failure, "error": "Missing native child transcript"}
+        expected_model = next(
+            (d["selected_model"] for d in completed_decisions if d.get("tool_use_id") == tool_id),
+            receipt.get("resolvedModel"),
+        )
+        assistant = [
+            row["message"]
+            for row in rows
+            if row.get("message", {}).get("role") == "assistant"
+            and row["message"].get("model")
+            and row["message"]["model"] != "<synthetic>"
+        ]
+        if not assistant or any(message.get("model") != expected_model for message in assistant):
+            return {**failure, "error": "Child transcript differs from resolved model"}
+        child_answers = [
+            content_text(message.get("content")).strip()
+            for message in assistant
+            if message.get("stop_reason") == "end_turn"
+        ]
+        if not child_answers:
+            return {**failure, "error": "Child has no completed assistant turn"}
+        child_models.append(expected_model)
+        blocks = [
+            block for row in rows for block in content_blocks(row.get("message", {}).get("content"))
+        ]
+        results = {
+            block["tool_use_id"]: block
+            for block in blocks
+            if block.get("type") == "tool_result" and not block.get("is_error")
+        }
+        child_read = any(
+            reads_input_file(block)
+            and task["expected"] in content_text(results.get(block.get("id"), {}).get("content"))
+            for block in blocks
+        )
+        read_proof |= (
+            child_read
+            and child_answers[-1] == task["expected"]
+            and (not task["routingEnabled"] or tool_id in routed_tools)
+        )
+    if not read_proof:
+        return {**failure, "error": "No eligible child read and returned the hidden file value"}
+    return {
+        "status": "passed",
+        "answer": final[-1].strip(),
+        "parentModels": sorted(models),
+        "childModels": child_models,
+        "routingDecisions": completed_decisions,
+        "incompleteDelegations": sorted(incomplete),
+        "childReadVerified": True,
+        "childAnswerVerified": True,
+    }
+
+
+def read_records(path):
+    records = []
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            records.append(row)
+    return records
+
+
 def inspect_sessions(root, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
     paths = []
@@ -218,20 +398,34 @@ def inspect_sessions(root, task):
     pending = {"status": "pending"}
     for _, path in sorted(paths, reverse=True):
         try:
-            text = path.read_text(encoding="utf-8-sig")
+            records = read_records(path)
         except FileNotFoundError:
             continue
-        records = []
-        for line in text.splitlines():
-            try:
-                records.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue  # The running app can still be appending the final record.
-        result = evaluate(records, task)
+        if task["capability"] == "routing" and matches_task_prompt(records, task):
+            children = {}
+            child_paths = []
+            for child_path in (path.parent / path.stem).glob("subagents/*.jsonl"):
+                try:
+                    child = read_records(child_path)
+                except FileNotFoundError:
+                    continue
+                for row in child:
+                    if row.get("agentId"):
+                        children[row["agentId"]] = child
+                        child_paths.append(str(child_path))
+                        break
+            log = Path(task["routerLogDirectory"]) / f"cowork-{path.stem}.jsonl"
+            history = read_records(log) if log.exists() else []
+            decisions = [row for row in history if row.get("type") == "decision"]
+            result = evaluate_routing(records, children, decisions, task)
+            result["childTranscripts"] = child_paths
+            result["routingHistory"] = history
+        else:
+            result = evaluate(records, task)
         if result["status"] != "pending":
             return {**result, "transcript": str(path)}
         if "transcript" not in pending and matches_task_prompt(records, task):
-            pending["transcript"] = str(path)
+            pending = {**result, "transcript": str(path)}
     return pending
 
 
