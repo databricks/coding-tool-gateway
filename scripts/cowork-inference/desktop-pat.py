@@ -7,13 +7,10 @@ DATABRICKS_BEARER_COMMAND and writes the profile; `revoke` deletes it. Only the 
 """
 
 import argparse
-import errno
 import http.client
 import json
 import os
 import queue
-import socket
-import ssl
 import sys
 import threading
 import time
@@ -22,6 +19,20 @@ import urllib.request
 from pathlib import Path
 
 from ucode.databricks import get_databricks_token
+
+
+def _load_transport_classifier():
+    # The helpers also run as standalone scripts with only this directory on sys.path.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    try:
+        from ci_http_retry import is_transient_transport
+    finally:
+        sys.path.pop(0)
+    return is_transient_transport
+
+
+_is_transient_transport = _load_transport_classifier()
+
 
 LIFETIME_SECONDS = 2 * 60 * 60
 COMMENT = "ug-ci-cowork-desktop"
@@ -64,24 +75,6 @@ def create(config, profile, state):
         config.chmod(0o600)
     # Let the job redact the new credential from its evidence.
     print(created["token_value"])
-
-
-def _is_transient_transport(error):
-    reason = error.reason if isinstance(error, urllib.error.URLError) else error
-    if isinstance(reason, ssl.SSLCertVerificationError):
-        return False
-    if isinstance(reason, socket.gaierror):
-        return reason.errno == socket.EAI_AGAIN
-    if isinstance(reason, (ConnectionError, TimeoutError, ssl.SSLError)):
-        return True
-    if isinstance(reason, http.client.IncompleteRead):
-        return True
-    return isinstance(reason, OSError) and reason.errno in (
-        errno.ENETUNREACH,
-        errno.EHOSTUNREACH,
-        errno.ENETDOWN,
-        errno.ETIMEDOUT,
-    )
 
 
 def _token_not_found(error, token_id):

@@ -5,19 +5,31 @@ tasks never outlive the one-hour service-principal token.
 """
 
 import base64
-import errno
 import http.client
 import json
 import os
 import queue
-import socket
-import ssl
 import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
+
+
+def _load_transport_classifier():
+    # The helpers also run as standalone scripts with only this directory on sys.path.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    try:
+        from ci_http_retry import is_transient_transport
+    finally:
+        sys.path.pop(0)
+    return is_transient_transport
+
+
+_is_transient_transport = _load_transport_classifier()
+
 
 ATTEMPTS = 3
 TOTAL_TIMEOUT = 12.0
@@ -26,24 +38,6 @@ ATTEMPT_TIMEOUT = 4.0
 
 class TokenRequestError(Exception):
     pass
-
-
-def _is_transient_transport(error):
-    reason = error.reason if isinstance(error, urllib.error.URLError) else error
-    if isinstance(reason, ssl.SSLCertVerificationError):
-        return False
-    if isinstance(reason, socket.gaierror):
-        return reason.errno == socket.EAI_AGAIN
-    if isinstance(reason, (ConnectionError, TimeoutError, ssl.SSLError)):
-        return True
-    if isinstance(reason, http.client.IncompleteRead):
-        return True
-    return isinstance(reason, OSError) and reason.errno in (
-        errno.ENETUNREACH,
-        errno.EHOSTUNREACH,
-        errno.ENETDOWN,
-        errno.ETIMEDOUT,
-    )
 
 
 def _error_detail(error):

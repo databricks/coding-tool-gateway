@@ -5,6 +5,7 @@ import os
 import runpy
 import select
 import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -1377,7 +1378,7 @@ def test_desktop_pat_revoke_retries_a_dropped_connection(monkeypatch, tmp_path):
     def workspace_api(path, payload, **kwargs):
         calls.append((path, payload))
         if len(calls) == 1:
-            raise pat_script["urllib"].error.URLError(pat_script["ssl"].SSLEOFError("EOF"))
+            raise pat_script["urllib"].error.URLError(ssl.SSLEOFError("EOF"))
         return {}
 
     # The Tokens API needs a live workspace; retry and state handling stay real.
@@ -1430,7 +1431,7 @@ def test_desktop_pat_revoke_retry_accepts_a_token_already_deleted(
     def workspace_api(path, payload, **kwargs):
         calls.append(path)
         if len(calls) == 1:
-            raise error.URLError(pat_script["ssl"].SSLEOFError("EOF"))
+            raise error.URLError(ssl.SSLEOFError("EOF"))
         raise error.HTTPError(path, code, "Not found", {}, io.BytesIO(body))
 
     monkeypatch.setitem(pat_script["revoke"].__globals__, "call", workspace_api)
@@ -1474,7 +1475,7 @@ def test_bearer_token_retries_a_dropped_connection(monkeypatch, capsys):
     def urlopen(request, timeout):
         urls.append(request.full_url)
         if len(urls) < 3:
-            raise bearer["urllib"].error.URLError(bearer["ssl"].SSLEOFError("EOF"))
+            raise bearer["urllib"].error.URLError(ssl.SSLEOFError("EOF"))
         return Response(b'{"access_token": "fresh-token"}')
 
     # The OIDC endpoint needs a live workspace; the retry loop stays real.
@@ -2022,3 +2023,23 @@ def test_desktop_pat_revoke_stuck_call_hits_deadline_without_removing_state(monk
         assert entered.is_set() and state.exists()
     finally:
         release.set()
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_bearer_non_retryable_http_status_fails_immediately(monkeypatch, capsys, status):
+    bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "service-principal-id")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "secret")
+    calls = []
+
+    def denied(request, timeout):
+        calls.append(request.full_url)
+        raise bearer["urllib"].error.HTTPError(request.full_url, status, "secret", {}, None)
+
+    monkeypatch.setattr(bearer["urllib"].request, "urlopen", denied)
+    assert bearer["main"]() == 1
+    output = capsys.readouterr()
+    assert len(calls) == 1 and output.out == ""
+    assert f"HTTP {status}" in output.err and "1 attempt(s)" in output.err
+    assert "secret" not in output.err

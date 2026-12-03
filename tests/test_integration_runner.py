@@ -1,7 +1,10 @@
 import base64
+import errno
 import io
 import json
 import os
+import socket
+import ssl
 import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
@@ -185,11 +188,12 @@ def test_m2m_token_reports_http_error_without_credentials(monkeypatch, body, exp
     monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
 
     with pytest.raises(RuntimeError, match="HTTP 403") as error:
-        runner.mint_m2m_token("https://workspace.example", "client", "secret")
+        runner.mint_m2m_token("https://workspace.example", "service-principal-id", "secret")
 
-    assert str(error.value) == (
-        "Service-principal OAuth token request failed after 1 attempt(s): HTTPError (HTTP 403)"
-    )
+    assert "https://workspace.example/oidc/v1/token" in str(error.value)
+    assert "after 1 attempt(s): HTTPError (HTTP 403)" in str(error.value)
+    if body.startswith("{"):
+        assert "OAuth invalid_client" in str(error.value)
     assert expected not in str(error.value)
     assert "secret" not in str(error.value)
     assert "Y2xpZW50OnNlY3JldA==" not in str(error.value)
@@ -675,21 +679,6 @@ def test_windows_policy_preflight_fails_closed_without_required_roots():
         runner.managed_policy_paths(["codex"], {}, platform_name="nt", system_platform="win32")
 
 
-def test_m2m_token_retries_503_then_succeeds(monkeypatch):
-    calls = []
-
-    def response(request, timeout):
-        calls.append(request.full_url)
-        if len(calls) == 1:
-            raise urllib.error.HTTPError(request.full_url, 503, "unavailable", {}, None)
-        return io.BytesIO(b'{"access_token":"token"}')
-
-    monkeypatch.setattr(runner.urllib.request, "urlopen", response)
-    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
-    assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
-    assert len(calls) == 2
-
-
 @pytest.mark.parametrize("status", [401, 403])
 def test_m2m_auth_rejection_is_not_retried(monkeypatch, status):
     calls = []
@@ -720,7 +709,7 @@ def test_m2m_transport_exhaustion_is_redacted(monkeypatch):
     assert "URLError" in str(error.value) and "secret-token" not in str(error.value)
 
 
-@pytest.mark.parametrize("status", [502, 504])
+@pytest.mark.parametrize("status", [502, 503, 504])
 def test_m2m_retries_transient_gateway_statuses(monkeypatch, status):
     calls = []
 
@@ -742,7 +731,7 @@ def test_m2m_certificate_verification_failure_is_not_retried(monkeypatch, wrappe
 
     def denied(request, timeout):
         calls.append(request.full_url)
-        error = runner.ssl.SSLCertVerificationError("secret")
+        error = ssl.SSLCertVerificationError("secret")
         raise urllib.error.URLError(error) if wrapped else error
 
     monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
@@ -781,19 +770,19 @@ def test_m2m_non_transport_url_error_is_not_retried(monkeypatch):
     assert "secret" not in str(error.value)
 
 
-@pytest.mark.parametrize("dns_error", [runner.socket.EAI_NONAME, runner.socket.EAI_AGAIN])
+@pytest.mark.parametrize("dns_error", [socket.EAI_NONAME, socket.EAI_AGAIN])
 def test_m2m_retries_only_temporary_dns_failures(monkeypatch, dns_error):
     calls = []
 
     def response(request, timeout):
         calls.append(request.full_url)
         if len(calls) == 1:
-            raise urllib.error.URLError(runner.socket.gaierror(dns_error, "DNS failure"))
+            raise urllib.error.URLError(socket.gaierror(dns_error, "DNS failure"))
         return io.BytesIO(b'{"access_token":"token"}')
 
     monkeypatch.setattr(runner.urllib.request, "urlopen", response)
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
-    if dns_error == runner.socket.EAI_AGAIN:
+    if dns_error == socket.EAI_AGAIN:
         assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
         assert len(calls) == 2
     else:
@@ -808,10 +797,75 @@ def test_m2m_retries_unreachable_network(monkeypatch):
     def response(request, timeout):
         calls.append(request.full_url)
         if len(calls) == 1:
-            raise OSError(runner.errno.ENETUNREACH, "network unreachable")
+            raise OSError(errno.ENETUNREACH, "network unreachable")
         return io.BytesIO(b'{"access_token":"token"}')
 
     monkeypatch.setattr(runner.urllib.request, "urlopen", response)
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
     assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
     assert len(calls) == 2
+
+
+def test_m2m_oauth_diagnostic_omits_untrusted_body_and_url_credentials(monkeypatch):
+    def denied(request, timeout):
+        body = json.dumps(
+            {
+                "error": "invalid_client",
+                "error_description": "arbitrary-access-token",
+                "access_token": "arbitrary-access-token",
+            }
+        ).encode()
+        raise urllib.error.HTTPError(request.full_url, 401, "secret", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
+    with pytest.raises(RuntimeError) as error:
+        runner.mint_m2m_token(
+            "https://url-user:url-password@workspace.example/?query-secret",
+            "service-principal-id",
+            "secret",
+        )
+    message = str(error.value)
+    assert "workspace.example" in message and "OAuth invalid_client" in message
+    assert "url-user" not in message and "url-password" not in message
+    assert "query-secret" not in message and "arbitrary-access-token" not in message
+
+
+def test_m2m_oauth_diagnostic_omits_unknown_error_name(monkeypatch):
+    def denied(request, timeout):
+        body = b'{"error":"arbitrary-access-token"}'
+        raise urllib.error.HTTPError(request.full_url, 401, "bad", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
+    with pytest.raises(RuntimeError) as error:
+        runner.mint_m2m_token("https://workspace.example", "client", "secret")
+    assert "HTTP 401" in str(error.value) and "arbitrary-access-token" not in str(error.value)
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_m2m_non_retryable_http_status_fails_immediately(monkeypatch, status):
+    calls = []
+
+    def denied(request, timeout):
+        calls.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, status, "secret", {}, None)
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
+    with pytest.raises(RuntimeError) as error:
+        runner.mint_m2m_token("https://workspace.example", "service-principal-id", "secret")
+    assert len(calls) == 1 and f"HTTP {status}" in str(error.value)
+    assert "1 attempt(s)" in str(error.value) and "secret" not in str(error.value)
+
+
+def test_m2m_oauth_error_body_read_failure_is_sanitized(monkeypatch):
+    class DroppedBody(io.BytesIO):
+        def read(self, size=-1):
+            raise runner.http.client.IncompleteRead(b"arbitrary-access-token")
+
+    def denied(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 401, "bad", {}, DroppedBody())
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
+    with pytest.raises(RuntimeError) as error:
+        runner.mint_m2m_token("https://workspace.example", "service-principal-id", "secret")
+    assert "HTTP 401" in str(error.value)
+    assert "arbitrary-access-token" not in str(error.value)
