@@ -440,6 +440,11 @@ the candidate list at session start. Prompt and compaction hooks require a cache
 verdict before enabling orchestration. Missing or rejected verdicts return disabled context
 without validation requests; startup authentication or cache-write failures allow later routing retries.
 Routing needs no downloaded skills or connectors. This control does not enable CLI routing or MDM.
+Enabled Cowork plugins include their own `smart-router` skill and native on/off commands.
+Session toggles write only hashed, workspace/config/session-scoped `.cowork.json` controls,
+not workspace preferences, and require no feedback. The managed recipe plugin consumes those
+controls and freezes attribution per main turn and per child, persisting child snapshots in
+its native store. Its environment-set observer initializes attribution when Cowork loads late.
 Downloaded skill additions and removals resync the plugin; project-local,
 user-authored, and other-workspace skills are excluded. The user-scope source lives at
 `~/.ucode/claude-cowork-marketplace`. Default configure and `--user` both write only

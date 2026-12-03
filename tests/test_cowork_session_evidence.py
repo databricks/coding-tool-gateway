@@ -18,6 +18,45 @@ inspect_sessions = session_evidence["inspect_sessions"]
 evaluate_routing = session_evidence["evaluate_routing"]
 
 
+@pytest.mark.parametrize("audit", [False, True])
+@pytest.mark.parametrize(
+    "invalid", [None, "command", "action", "model", "unbacked", "stderr", "malformed"]
+)
+def test_native_command_receipts_require_matching_local_execution(audit, invalid):
+    run = {"command": "ug:smart-router", "args": "off"}
+    output = "ug: Smart Router is off"
+    row = (
+        {
+            "type": "assistant",
+            "local_command_run": run,
+            "message": {"model": "<synthetic>", "content": [{"type": "text", "text": output}]},
+        }
+        if audit
+        else {
+            "type": "system",
+            "subtype": "local_command",
+            "commandRun": run,
+            "content": f"<local-command-stdout>{output}</local-command-stdout>",
+        }
+    )
+    if invalid in {"command", "action"}:
+        run["command" if invalid == "command" else "args"] = "other"
+    elif invalid == "model":
+        row.update(type="assistant", message={"model": "real-model", "content": output})
+    elif invalid == "unbacked":
+        row.pop("local_command_run" if audit else "commandRun")
+    elif invalid == "malformed":
+        row["local_command_run" if audit else "commandRun"] = ["invalid"]
+    elif invalid == "stderr":
+        row = {
+            "type": "system",
+            "subtype": "local_command",
+            "commandRun": run,
+            "content": f"<local-command-stderr>{output}</local-command-stderr>",
+        }
+    assert session_evidence["command_output"](row, "off") == (None if invalid else output)
+
+
 @pytest.fixture
 def routed_evidence():
     import hashlib
@@ -113,6 +152,53 @@ def routed_evidence():
 
 def test_native_routing_requires_correlated_models_and_real_child_read(routed_evidence):
     assert evaluate_routing(*routed_evidence)["status"] == "passed"
+
+
+def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp_path):
+    parent, children, decisions, task = copy.deepcopy(routed_evidence)
+    root = tmp_path / "sessions"
+    directory = root / "account/org/run/.claude/projects/session"
+    directory.mkdir(parents=True)
+    path = directory / "session-id.jsonl"
+    task.update(
+        capability="routing",
+        startedAfter="2020-01-01T00:00:00+00:00",
+        prompt="Read current invoice",
+        routingEnabled=False,
+        candidates=task["candidates"],
+        routerLogDirectory=str(tmp_path / "router"),
+        sessionId="session-id",
+        afterParentUuid="checkpoint",
+        routingHistoryOffset=1,
+    )
+    old = {
+        "uuid": "checkpoint",
+        "message": {
+            "role": "assistant",
+            "model": task["parentModel"],
+            "stop_reason": "end_turn",
+            "content": "old invoice",
+        },
+    }
+    parent.insert(0, {"message": {"role": "user", "content": task["prompt"]}})
+    parent[2]["toolUseResult"]["agentType"] = "general-purpose"
+    path.write_text("\n".join(map(json.dumps, [old, *parent])))
+    child_dir = directory / path.stem / "subagents"
+    child_dir.mkdir(parents=True)
+    (child_dir / "agent-child.jsonl").write_text(
+        "\n".join(json.dumps({**row, "agentId": "child"}) for row in children["child"])
+    )
+    logs = Path(task["routerLogDirectory"])
+    logs.mkdir()
+    history = logs / f"cowork-{path.stem}.jsonl"
+    history.write_text(json.dumps({"type": "decision", **decisions[0]}) + "\n")
+    assert inspect_sessions(root, task)["status"] == "passed"
+    history.write_text(
+        history.read_text() + json.dumps({"type": "decision", **decisions[0]}) + "\n"
+    )
+    result = inspect_sessions(root, task)
+    assert result["status"] == "failed"
+    assert result["error"] == "Disabled routing produced a classifier decision"
 
 
 def test_native_routing_waits_for_a_nonblank_answer(routed_evidence):
