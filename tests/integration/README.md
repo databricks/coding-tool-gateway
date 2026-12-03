@@ -1,5 +1,75 @@
 # Integration tests
 
+Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
+the saved Claude policy enables plugin generation and routing without an enable command;
+policy refresh and explicit workspace overrides are checked. Configure-switch regressions
+check A-off → B-managed-on and A-on → B-explicit-off, persistence and round trips, also
+for workspace IDs sharing one host. A live Desktop journey for this configure-time
+activation path has not been run.
+Its component configure journey generates the actual plugin and checks retained hooks after
+MCP/skill refresh failures. Runtime host/selector/profile mismatches must stop before auth.
+Startup failures keep orchestration disabled until validation succeeds, without caching a
+permanent failure. Native-host cases cover readable alias labels with unchanged spawn IDs.
+The macOS card assertion waits for asynchronous rendering while retaining per-child card counts;
+configure component fixtures do not depend on a globally installed `ug` executable.
+The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream
+component test; live Desktop traffic recording and downstream usage remain separate verification.
+
+Cowork native stream display has component coverage for independent child labels,
+parent-context fallback after a confirmed child launch, local display traces,
+permission-review guards, denied calls, failed selections and unchanged assignments.
+The server-review header expectation requires task and model only, with no routing reason.
+The macOS probe requires each selected model in a routed activity label, accepting
+the shortened model name without `system.ai.` and requiring no reason. This is additional to
+strict child-model, hidden-file and disabled-control assertions. Native display
+validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
+[run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
+Desktop 7.37095.0 / agent 2.1.331 on Intel verified routing and the disabled
+control in [run 46667318836](https://github.com/databricks/unity-gateway/actions/runs/46667318836),
+but failed the visible model/reason assertion. Windows and Apple Silicon validation
+of this native-module path remain pending.
+
+The Windows Cowork hosted-model lane runs one on-then-off journey using
+`test-task.ps1 -Capability routing` followed by `-RoutingDisabled`, with Sonnet 4.6
+selected through the native picker as the parent for both tasks. The picker scrolls
+offscreen model options into view before activation. Setup enables/disables routing through the installed
+`ug cowork-smart-routing` command, and tasks run through the real Desktop UI. A child
+must read a hidden file and return its exact value in a completed child turn; the parent
+must return the same exact value and must not use Read on the file itself. Enabled evidence correlates each recorded
+classifier decision's assignment digest and tool-use ID with native completion receipts
+and child transcript models; file-read and correct final-answer proof must come from a
+child matched to a routing decision, and the parent model stays unchanged. Explicitly failed or
+incomplete extra delegations cannot supply proof and do not invalidate a successful reader;
+every decision still requires a valid assignment and offered model, and completed children
+retain all model/result checks. Pending results retain child transcript paths and routing
+history for timeout artifacts. macOS activity capture tolerates partial transcript records.
+The disabled phase requires the same completed file task with no routing decision or UG routing role
+in either the call or native receipt. Artifacts retain parent/child transcripts,
+decision details, UI snapshots and configuration output. The macOS hosted-model file leg
+runs the same on-then-off journey through `macos/terminal.py --capability routing-on`
+followed by `routing-off`, selecting Sonnet 4.6 in the native picker. Both platforms restart
+Desktop between phases and retain separate evidence; live same-session toggling is not covered.
+Folder selection handles the recent-folder menu with the existing macOS pointer driver,
+selecting an exact matching path or opening the native dialog for another folder.
+Native on/off verification passed
+on macOS 15.7.9 Intel with Desktop 4.23118.0 and embedded agent 2.1.317:
+[run 46544975523](https://github.com/databricks/unity-gateway/actions/runs/46544975523).
+Both modes returned exact hidden file values; enabled children matched the classifier
+selection, the parent stayed on Sonnet 4.6, and disabled routing produced no decisions.
+The later 30-second deadline and safe fallback diagnostics have component coverage in
+`../test_cowork_routing.py`, including an actual HTTP response after 11 seconds; the
+native run above predates that follow-up. Apple Silicon retesting remains pending.
+CLI controls leave model eligibility validation to Desktop sessions. Component checks cover
+on/repeated-on/status/off in one journey without downloaded skills, connectors, routing
+authentication or validation, for single and multiple candidates. Agent/Task × Haiku/Sonnet
+component checks also preserve assignments and verify recorded selections. Desktop silently
+keeps normal delegation when no model is selected.
+Session checks require rejected lists and timeouts to suppress prompt/compaction orchestration
+using the cached verdict while another valid session stays active. These checks do not
+establish a new live Desktop run.
+Unlike the CLI's forwarding-recorder journeys, Cowork checks native transcripts, receipts
+and routing logs; it does not currently record HTTP response statuses or recipe metadata.
+
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,
 provider/static catalogs, subscription credentials, and proxy cleanup/fallback.
@@ -82,7 +152,8 @@ Comment-triggered `/integration-test` runs require authorization and a successfu
 Security Scan for the same pinned PR commit before CI secrets are supplied. The gate verifies
 that the scan came from main's `workflow_run` producer for the matching CI request. The gate, runner
 selection and failure-reporting component tests are documented in the [main test guide](../README.md).
-They do not exercise live GitHub comment delivery or credentialed integration runs.
+The guide also covers trusted PR authors' event-based polling bypass, which does not apply to comments.
+These checks do not exercise live GitHub comment delivery, event/API freshness or credentialed runs.
 
 Custom Codex service metadata is currently covered by the component tests listed in the
 [main test guide](../README.md): destination resolution, credential selection, unchanged request

@@ -277,6 +277,27 @@ def test_windows_otel_helper_rejects_unsafe_batch_arguments(argument):
         desktop_config.render_otel_helper(["python.exe", argument], windows=True)
 
 
+def test_render_profile_names_the_claude_model_behind_gateway_ids(tmp_path):
+    model_ids = ["system.ai.claude-opus-5-5", "custom-model", "system.ai.claude-opus-5-5"]
+    behaves_as = {model_ids[0]: "claude-opus-5-5", "not-listed": "claude-haiku-4-5"}
+
+    profile = desktop.render_profile(
+        model_ids=model_ids,
+        model_id_to_display_name={model_ids[0]: "Claude Opus 5.5"},
+        model_id_to_behaves_as=behaves_as,
+        base_url="https://workspace.example/ai-gateway/anthropic",
+        helper_command=tmp_path / "ug",
+        helper_args=("auth-helper",),
+    )
+
+    opus = {
+        "name": model_ids[0],
+        "labelOverride": "Claude Opus 5.5",
+        "behavesAs": "claude-opus-5-5",
+    }
+    assert profile["inferenceModels"] == [opus, {"name": "custom-model"}, opus]
+
+
 def test_render_profile_uses_catalog_labels_without_changing_routing_ids(tmp_path):
     model_ids = ["system.ai.claude-sonnet-5", "custom/claude-opus-5", "claude-haiku-4-5"]
     model_ids.append(model_ids[0])
