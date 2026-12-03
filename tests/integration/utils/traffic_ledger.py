@@ -50,25 +50,18 @@ def canonical_model(model, known_models):
         return None
     if model in known_models:
         return model
-    bare_model = model.removeprefix("system.ai.")
-    direct_matches = [
-        candidate
-        for candidate in known_models
-        if candidate.removeprefix("system.ai.") == bare_model
+    matches = [
+        candidate for candidate in known_models if candidate.removeprefix("system.ai.") == model
     ]
-    if direct_matches:
-        return direct_matches[0] if len(direct_matches) == 1 else None
-
-    def reported_names(candidate):
-        bare = candidate.removeprefix("system.ai.")
-        names = {bare}
-        # Codex reports a dotted minor version (gpt-6.1-sol), while UC model
-        # service names use a hyphen (system.ai.gpt-6-1-sol).
-        if match := re.fullmatch(r"(gpt-\d+)-(\d+)(-.+)?", bare):
-            names.add(f"{match[1]}.{match[2]}{match[3] or ''}")
-        return names
-
-    matches = [candidate for candidate in known_models if bare_model in reported_names(candidate)]
+    if not matches:
+        # Codex records its native catalog slug, which keeps the version's dots
+        # (`gpt-6.1-sol` for the `system.ai.gpt-6-1-sol` service).
+        slug = model.removeprefix("system.ai.").replace(".", "-")
+        matches = [
+            candidate
+            for candidate in known_models
+            if candidate.removeprefix("system.ai.").replace(".", "-") == slug
+        ]
     return matches[0] if len(matches) == 1 else None
 
 
