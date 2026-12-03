@@ -998,6 +998,9 @@ cover Desktop token-only stdout, explicit workspace/profile arguments, interacti
 browser recovery, bounded login/lock waits, cancellation, and lock contention.
 Recovery regressions check token recheck before browser login, lock release after
 success/failure, one shared deadline, and network/CLI failures at each recovery stage.
+Long DNS diagnostics, including leading metadata warnings, remain network errors in
+interactive and mid-session refresh contexts without starting browser login. Credential
+values containing network markers remain redacted and do not change auth classification.
 macOS CLI discovery regressions in `test_databricks.py::TestDatabricksCliResolution`
 cover Homebrew and user-local installs with a Dock-style PATH.
 They preserve existing PATH selection and keep fallback searches macOS-only.
