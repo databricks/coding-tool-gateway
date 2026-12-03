@@ -66,6 +66,11 @@ class TuiRequestRecorder(RequestRecorder):
             raise AssertionError("ug configure wrote no upstream workspace state")
         workspaces[self.url] = deepcopy(upstream_state)
         state["current_workspace"] = self.url
+        # The recorder is an alias for this same workspace. Keep the shared user-scope
+        # delivery marker aligned so launch does not treat this retarget as a switch.
+        delivery = state.get("user_mcp_delivery")
+        if isinstance(delivery, dict) and delivery.get("workspace") == upstream:
+            delivery["workspace"] = self.url
         state_path.write_text(json.dumps(state, indent=2) + "\n")
 
         refresh_path = home / ".ucode" / "refresh_ts.json"

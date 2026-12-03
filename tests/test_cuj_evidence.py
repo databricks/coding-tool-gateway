@@ -2,10 +2,12 @@
 
 import copy
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from tests.e2e_cuj.helpers import tui_request_recorder
 from tests.e2e_cuj.helpers.constants import CLAUDE, CODEX, INFERENCE_PATHS
 from tests.e2e_cuj.helpers.evidence import (
     BaseCujHelper,
@@ -27,6 +29,36 @@ from tests.e2e_cuj.test_cuj4_smart_routing import (
 )
 from tests.integration.utils.evidence import FileTask, read_jsonl
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
+
+
+@pytest.mark.parametrize(
+    "delivery_workspace", ["https://ws.example.com", "https://other.example.com"]
+)
+def test_recorder_retargets_only_current_workspace_mcp_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivery_workspace: str
+):
+    upstream = "https://ws.example.com"
+    state_path = tmp_path / ".ucode" / "state.json"
+    state_path.parent.mkdir(exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "current_workspace": upstream,
+                "workspaces": {upstream: {"managed_mcp_servers": []}},
+                "user_mcp_delivery": {"workspace": delivery_workspace, "servers": []},
+            }
+        )
+    )
+    monkeypatch.setattr(tui_request_recorder, "WORKSPACE_POLICY_PATH", tmp_path / "no-policy")
+
+    with tui_request_recorder.TuiRequestRecorder(upstream) as recorder:
+        recorder.retarget_session(tmp_path)
+        state = json.loads(state_path.read_text())
+        assert state["current_workspace"] == recorder.url
+        assert state["workspaces"][recorder.url] == state["workspaces"][upstream]
+        assert state["user_mcp_delivery"]["workspace"] == (
+            recorder.url if delivery_workspace == upstream else delivery_workspace
+        )
 
 
 @pytest.mark.parametrize("enabled, first_prompt", [(True, True), (True, False), (False, False)])
