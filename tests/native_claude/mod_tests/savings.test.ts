@@ -236,6 +236,28 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
 
 const costLineOptions = { ...options, savings_statusline_receipt: '/session/env.savings-rendered.json' };
 
+test('ordinary tool-loop steps save and price only at the turn boundary', { options }, async ($, on) => {
+  const { state, clock } = await savingsRow($, on);
+  for (const turnId of ['first', 'second']) {
+    const writes = state.writes;
+    const prices = state.prices;
+    await $.prompt.submit({ text: turnId });
+    for (let index = 0; index < 3; index += 1) {
+      await $.turn.step({ turnId, index, messageCount: index + 1, model: state.selectedModel }).next();
+      await clock.advance(1);
+      expect(state.writes).toBe(writes);
+      expect(state.prices).toBe(prices);
+    }
+    await $.turn.complete({ answer: 'done', isAborted: false });
+    await clock.advance(1);
+    expect(state.writes).toBe(writes + 1);
+    expect(state.prices).toBe(prices + 1);
+    const mainUsage = state.usage.entries.find((entry: any) => entry.agent === 'main').usage;
+    expect(mainUsage.input_tokens).toBe(turnId === 'first' ? 3 : 6);
+    expect(mainUsage.output_tokens).toBe(mainUsage.input_tokens);
+  }
+});
+
 function costLineReceipt(env: Record<string, unknown>, now: number): string {
   const { session_id, activation } = JSON.parse(String(env.UCODE_CLAUDE_SAVINGS));
   return JSON.stringify({ session_id, activation, rendered_at: now });

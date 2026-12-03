@@ -1343,7 +1343,8 @@ class TestV2Launch:
             controls = Path(captured["settings"]["env"][v2.SESSION_ENV_VAR])
             assert controls.parent == generated.parent
             assert controls.is_file()
-            assert captured["settings"]["env"]["UCODE_CLAUDE_SAVINGS"] == ""
+            assert "UCODE_CLAUDE_SAVINGS" not in captured["settings"]["env"]
+            assert "UCODE_CLAUDE_SAVINGS" not in os.environ
             mod_options = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME][
                 "options"
             ]
@@ -1596,6 +1597,7 @@ class TestV2Launch:
 
         class FakeProcess:
             def __init__(self, argv, **_kwargs):
+                assert "UCODE_CLAUDE_SAVINGS" not in os.environ
                 captured["argv"] = argv
                 settings_path = Path(argv[argv.index("--settings") + 1])
                 captured["settings_path"] = settings_path
@@ -1672,7 +1674,7 @@ class TestV2Launch:
             }
         }
         env = settings["env"]
-        assert env["UCODE_CLAUDE_SAVINGS"] == ""
+        assert "UCODE_CLAUDE_SAVINGS" not in env
         assert env[v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
         assert env["UCODE_AGENT_LABELS_DIR"] == str(v2.APP_DIR / "claude-agent-labels")
         for key in (v2.SESSION_ENV_VAR, v2.SESSION_PYTHON_ENV_VAR):

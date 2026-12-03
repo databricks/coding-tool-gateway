@@ -48,7 +48,7 @@ def _trusted_segment(segment: object, session_id: str, controls: Path, now: floa
         and type(segment.get("saved")) is bool
         and type(segment.get("pending", False)) is bool
         and segment.get("compact") is True
-        and type(expires) in (float, int)
+        and (type(expires) is float or type(expires) is int)
         and math.isfinite(expires)
         and now < expires <= now + PUBLICATION_TTL_MS
         and isinstance(amount, str)

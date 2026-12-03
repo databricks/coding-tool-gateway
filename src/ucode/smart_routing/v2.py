@@ -1169,8 +1169,13 @@ def launch_claude(
             rationale=decision.rationale,
         )
 
-    auto_env_before = {key: os.environ.get(key) for key in AUTO_CUSTOM_MODEL_ENV_KEYS}
+    launch_env_before = {
+        key: os.environ.get(key)
+        for key in (*AUTO_CUSTOM_MODEL_ENV_KEYS, claude_statusline.ESTIMATE_ENV_VAR)
+    }
     try:
+        # A settings env value would clear the mod's live estimate on each native /model save.
+        os.environ.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
         APP_DIR.mkdir(parents=True, exist_ok=True)
         with (
             TemporaryDirectory(prefix="claude-v2-", dir=APP_DIR) as directory,
@@ -1198,7 +1203,7 @@ def launch_claude(
                     provider=state.get("_claude_launch_provider"),
                 )
             env[SESSION_ENV_VAR] = str(session_path)
-            env[claude_statusline.ESTIMATE_ENV_VAR] = ""
+            env.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
             env["UCODE_AGENT_LABELS_DIR"] = str(APP_DIR / "claude-agent-labels")
             env[SESSION_PYTHON_ENV_VAR] = os.environ[SESSION_PYTHON_ENV_VAR]
             # Prices belong to this launch; native-session usage survives exit and resume.
@@ -1311,8 +1316,10 @@ def launch_claude(
                     proc.send_signal(signal.SIGINT)
                     returncode = proc.wait()
     finally:
-        model_setting.restore()
-        restore_smart_routing_env(auto_env_before)
+        try:
+            model_setting.restore()
+        finally:
+            restore_smart_routing_env(launch_env_before)
     sys.exit(returncode)
 
 
