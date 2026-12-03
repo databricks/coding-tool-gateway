@@ -2714,10 +2714,11 @@ _MODEL_SERVICE_REQUIRED_PREFIX = "system.ai."
 # (`schemas/{catalog}.{schema}`). Without it the endpoint walks the ENTIRE
 # metastore — hundreds of unrelated services across dozens of ~2s pages, then
 # discards all but `system.ai.*` client-side (a ~50s walk on a busy workspace).
-# Parent-scoped, the same set comes back in a single page (~1s). The endpoint
-# ignores the other filters (`catalog_name`/`schema_name`/`filter`), so `parent`
-# is the only server-side narrowing that works.
+# Parent-scoped, the same set comes back in a single page (~1s).
 _MODEL_SERVICE_PARENT_SCHEMA = "schemas/system.ai"
+# Without it the listing returns every service the caller can read, including ones they can't
+# invoke, and a default picked from those fails every request with 403.
+_INVOKE_MODEL_SERVICE_FILTER = 'can_perform("InvokeModelService")'
 
 # Supported OSS chat families, matched by name substring. Add an entry to
 # support a new family.
@@ -2836,6 +2837,12 @@ _MODEL_SERVICES_PAGE_RETRIES = 4
 _NOT_FOUND_REASON_MARKERS = ("http 404", "not_found")
 
 
+def _is_rejected_filter(reason: str | None) -> bool:
+    """True when a model-services request failed because the server rejected its `filter`."""
+    lowered = (reason or "").lower()
+    return lowered.startswith("http 400") and "invalid_parameter_value" in lowered
+
+
 @metrics.http_result
 def _get_model_services_page(
     url: str, token: str, *, retries: int = _MODEL_SERVICES_PAGE_RETRIES
@@ -2952,15 +2959,31 @@ def list_model_service_entries(
     page_token: str | None = None
     seen_tokens: set[str] = set()
     last_reason: str | None = None
+    service_filter: str | None = _INVOKE_MODEL_SERVICE_FILTER
     for _ in range(max_pages):
         params: dict[str, str] = {
             "parent": parent,
             "page_size": str(page_size),
         }
+        if service_filter:
+            params["filter"] = service_filter
         if page_token:
             params["page_token"] = page_token
         url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
         payload, reason = _get_model_services_page(url, token)
+        if (
+            payload is None
+            and service_filter
+            and page_token is None
+            and _is_rejected_filter(reason)
+        ):
+            # A deployment that predates the filter can still list every readable service; the
+            # gateway rechecks EXECUTE on each request.
+            _debug("model-services", f"invoke filter rejected; listing unfiltered: {reason}")
+            del params["filter"]
+            service_filter = None
+            url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
+            payload, reason = _get_model_services_page(url, token)
         if payload is None:
             # Surface the failure only if we have nothing yet; a mid-pagination
             # blip still returns whatever we collected.

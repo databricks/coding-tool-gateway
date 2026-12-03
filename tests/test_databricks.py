@@ -771,6 +771,67 @@ class TestDiscoverModelServices:
         assert db_mod.list_model_service_entries(WS, "token") == ([], "HTTP 503")
         assert db_mod.cached_model_service_entries(WS) is None
 
+    def test_lists_only_services_the_caller_can_invoke(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_page(url, token):
+            urls.append(url)
+            return {"model_services": [_model_service("system.ai.gpt-5")]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        db_mod.list_model_service_entries(WS, "token")
+        db_mod.list_model_service_entries(WS, "token", parent_schema="main.team")
+
+        assert urls
+        for url in urls:
+            assert parse_qs(url.split("?", 1)[1])["filter"] == ['can_perform("InvokeModelService")']
+
+    def test_default_skips_a_model_the_caller_cannot_invoke(self, monkeypatch):
+        # The server drops services the caller lacks EXECUTE on only when asked to.
+        readable = ["system.ai.claude-opus-5-5", "system.ai.claude-opus-4-8"]
+        invocable = ["system.ai.claude-opus-4-8"]
+
+        def fake_page(url, token):
+            ids = invocable if "filter" in parse_qs(url.split("?", 1)[1]) else readable
+            return {"model_services": [_model_service(m) for m in ids]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        claude, _, _, _, reason = db_mod.discover_model_services(WS, "token")
+
+        assert reason is None
+        assert claude == {"opus": "system.ai.claude-opus-4-8"}
+
+    def test_falls_back_to_unfiltered_listing_when_filter_is_rejected(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_page(url, token):
+            urls.append(url)
+            if "filter" in parse_qs(url.split("?", 1)[1]):
+                return None, 'HTTP 400 Bad Request: {"error_code":"INVALID_PARAMETER_VALUE"}'
+            return {"model_services": [_model_service("system.ai.gpt-5")]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        ids, reason = db_mod.list_model_services(WS, "token")
+
+        assert reason is None
+        assert ids == ["system.ai.gpt-5"]
+        assert "filter" not in parse_qs(urls[-1].split("?", 1)[1])
+
+    def test_does_not_drop_the_filter_on_a_transient_failure(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_page(url, token):
+            urls.append(url)
+            return None, "HTTP 503 Service Unavailable"
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        assert db_mod.list_model_services(WS, "token") == ([], "HTTP 503 Service Unavailable")
+        assert all("filter" in parse_qs(u.split("?", 1)[1]) for u in urls)
+
 
 class TestModelServiceExists:
     def test_true_when_listed_in_its_schema(self, monkeypatch):
