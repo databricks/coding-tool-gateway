@@ -724,7 +724,7 @@ def _is_permission_denied(reason: str) -> bool:
     return "http 403" in lowered or "permission_denied" in lowered
 
 
-def _is_unsupported_spec(reason: str) -> bool:
+def is_unsupported_spec_reason(reason: str) -> bool:
     """True when the read failed because the config's ``spec_version`` is newer than this build.
 
     Unlike a transient read failure, this is proof a policy exists, so it is surfaced even with no
@@ -812,6 +812,11 @@ def request_mdm_os(enabled: bool | None) -> None:
     else:
         _requested_mdm_os = _MDM_OS_NAMES.get(current_os(), MDM_OS_NONE) if enabled else MDM_OS_NONE
     _apply_mdm_os_env()
+
+
+def mdm_os_requested() -> bool:
+    """Whether this configure explicitly requested MDM provisioning."""
+    return _requested_mdm_os not in (None, MDM_OS_NONE)
 
 
 def saved_mdm_os() -> str | None:
@@ -1107,7 +1112,7 @@ def refresh_managed_config(
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
     if reason is not None:
-        if fail_on_incompatible_spec and _is_unsupported_spec(reason):
+        if fail_on_incompatible_spec and is_unsupported_spec_reason(reason):
             raise ManagedPolicySpecIncompatible(reason)
         if not _is_feature_disabled(reason):
             fallback = _persisted_fallback(workspace, reason, refused=_is_permission_denied(reason))
@@ -1216,7 +1221,7 @@ def _reject_incompatible_spec_on_cached_read(host: str, profile: str | None) -> 
     except RuntimeError:
         return  # An unavailable read keeps the existing cached-policy fallback.
     _, reason = get_managed_config(host, token)
-    if reason is not None and _is_unsupported_spec(reason):
+    if reason is not None and is_unsupported_spec_reason(reason):
         raise ManagedPolicySpecIncompatible(reason)
 
 
@@ -1229,21 +1234,20 @@ def _refresh_user_cache(
     ``ug configure`` always reads fresh, a failed read falls back to the last saved config for this
     workspace, and no-config or ``FEATURE_DISABLED`` replaces it.
     """
+    host = split_workspace_key(workspace)[0]
     if not force_refresh:
         cached = _saved_user_result(workspace)
         if cached is not None:
             if fail_on_incompatible_spec:
-                _reject_incompatible_spec_on_cached_read(
-                    split_workspace_key(workspace)[0], state.get("profile")
-                )
+                _reject_incompatible_spec_on_cached_read(host, state.get("profile"))
             return cached
     try:
-        token = get_databricks_token(split_workspace_key(workspace)[0], state.get("profile"))
+        token = get_databricks_token(host, state.get("profile"))
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
-    raw, reason = get_managed_config(split_workspace_key(workspace)[0], token)
+    raw, reason = get_managed_config(host, token)
     if reason is not None:
-        if fail_on_incompatible_spec and _is_unsupported_spec(reason):
+        if fail_on_incompatible_spec and is_unsupported_spec_reason(reason):
             raise ManagedPolicySpecIncompatible(reason)
         if _is_feature_disabled(reason):
             _save_user_cache(workspace, {}, outcome=_OUTCOME_FEATURE_DISABLED)
@@ -1324,7 +1328,7 @@ def _persisted_fallback(workspace: str, reason: str, *, refused: bool = False) -
     # policy to fall back to — treat it the same as having no file at all.
     persisted = load_managed_state(workspace)
     if not persisted:
-        if _is_unsupported_spec(reason):
+        if is_unsupported_spec_reason(reason):
             print_warning(reason)
         return None
     summary = _summarize_read_failure(reason)

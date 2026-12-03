@@ -8959,6 +8959,15 @@ class TestDeniedMachineWorkspaceSwitch:
     INSTALLED = "https://installed.example.com"
     SELECTED = "https://selected.example.com"
 
+    def test_mdm_guidance_replaces_unrecognized_spec_upgrade_hint(self):
+        reason = (
+            "Your managed configuration has an unrecognized spec_version ('v2'); "
+            "update Unity Gateway with `ug upgrade`."
+        )
+        guidance = cli_mod._mdm_spec_upgrade_guidance(reason)
+        assert "Update the provisioning script's `UG_REF`" in guidance
+        assert "`ug upgrade`" not in guidance
+
     def test_incompatible_spec_restores_installed_workspace(self, monkeypatch):
         import ucode.managed_config as mc_mod
         from ucode.managed_config import load_managed_configuration, save_managed_state
@@ -8981,7 +8990,8 @@ class TestDeniedMachineWorkspaceSwitch:
             "default_agent": "CODING_AGENT_CLAUDE_CODE"
         }
 
-    def test_global_configure_exits_nonzero_on_incompatible_spec(self, monkeypatch):
+    @pytest.mark.parametrize("mdm", [True, False])
+    def test_global_configure_exits_nonzero_on_incompatible_spec(self, monkeypatch, mdm):
         import ucode.managed_config as mc_mod
 
         state = {"workspace": self.SELECTED, "profile": None}
@@ -8995,19 +9005,60 @@ class TestDeniedMachineWorkspaceSwitch:
             "fetch_managed_coding_agent_configs",
             lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
         )
+
         configure = MagicMock()
         monkeypatch.setattr(cli_mod, "configure_single_tool", configure)
 
-        result = runner.invoke(
-            app,
-            ["configure", "--global", "--mdm", "--agent", "claude", "--workspace", self.SELECTED],
-        )
+        args = ["configure", "--global"]
+        if mdm:
+            args.append("--mdm")
+        result = runner.invoke(app, [*args, "--agent", "claude", "--workspace", self.SELECTED])
 
         assert result.exit_code != 0
         assert "needs a newer Unity Gateway" in _strip_ansi(result.output)
+        if mdm:
+            assert "Update the provisioning script's `UG_REF`" in _strip_ansi(result.output)
+            assert "Run `ug upgrade`" not in _strip_ansi(result.output)
+        else:
+            assert "Update the provisioning script's `UG_REF`" not in _strip_ansi(result.output)
+            assert "Run `ug upgrade`" in _strip_ansi(result.output)
+        configure.assert_not_called()
+
+    def test_mdm_other_agent_gets_installer_ref_guidance(self, monkeypatch):
+        import ucode.managed_config as mc_mod
+        from ucode import published_agent_config as pub_mod
+
+        state = {"workspace": self.SELECTED, "profile": None}
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *_a, **_kw: True)
+        monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
+        )
+        monkeypatch.setattr(pub_mod, "sign_in", lambda *_a: "tok")
+        monkeypatch.setattr(
+            pub_mod,
+            "fetch_published",
+            lambda *_a: (_ for _ in ()).throw(
+                pub_mod.ManagedRunError(
+                    pub_mod.EXIT_FETCH,
+                    "Your managed configuration needs a newer Unity Gateway (spec_version 3). "
+                    "Run `ug upgrade`.",
+                )
+            ),
+        )
+
+        result = runner.invoke(
+            app,
+            ["configure", "--global", "--mdm", "--agent", "opencode", "--workspace", self.SELECTED],
+        )
+
+        assert result.exit_code != 0
         assert "Update the provisioning script's `UG_REF`" in _strip_ansi(result.output)
         assert "Run `ug upgrade`" not in _strip_ansi(result.output)
-        configure.assert_not_called()
 
     def test_user_configure_other_agent_rejects_newer_spec(self, monkeypatch):
         import ucode.managed_config as mc_mod

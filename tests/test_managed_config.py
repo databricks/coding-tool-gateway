@@ -553,6 +553,27 @@ class TestUnsupportedSpecFallback:
         with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version 3"):
             refresh_managed_config(_state(), fail_on_incompatible_spec=True)
 
+    @pytest.mark.parametrize("failure", ["token", "http 403", "network"])
+    def test_warm_user_cache_survives_non_spec_read_failure(self, monkeypatch, failure):
+        mc_mod._save_user_cache(WORKSPACE, RAW_MANIFEST, outcome="published")
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "_installed_config", lambda _ws: None)
+        if failure == "token":
+
+            def unavailable(*_args):
+                raise RuntimeError("token unavailable")
+
+            monkeypatch.setattr(mc_mod, "get_databricks_token", unavailable)
+        else:
+            monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_args: "token")
+            reason = "HTTP 403 denied" if failure == "http 403" else "network unavailable"
+            monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_args: (None, reason))
+
+        result = refresh_managed_config(
+            _state(), force_refresh=True, fail_on_incompatible_spec=True
+        )
+        assert result.manifest == normalize_managed_config(RAW_MANIFEST)
+
     def test_explicit_configure_rejects_newer_spec_before_writing(self, monkeypatch):
         reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
         monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "token")

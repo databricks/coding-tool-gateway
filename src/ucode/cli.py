@@ -132,13 +132,14 @@ from ucode.managed_config import (
     ManagedConfigResult,
     ManagedPolicyInstallDenied,
     ManagedPolicySpecIncompatible,
-    _is_unsupported_spec,
     export_mdm_os,
     get_managed_config,
     get_model_recommendation,
+    is_unsupported_spec_reason,
     load_managed_state,
     managed_launch_workspace,
     managed_state_workspace,
+    mdm_os_requested,
     normalize_managed_config,
     refresh_managed_config,
     request_mdm_os,
@@ -1033,7 +1034,7 @@ def _save_headless_model_source(
 
 
 def _mdm_spec_upgrade_guidance(reason: str) -> str:
-    base = reason.removesuffix(" Run `ug upgrade`.").rstrip(".")
+    base = reason.removesuffix("`ug upgrade`.").rstrip(" ;.")
     return (
         f"{base}. Update the provisioning script's `UG_REF` (macOS/Linux) or `-UgRef` "
         "(Windows) to a release that supports this spec_version, then redeploy."
@@ -1050,7 +1051,7 @@ def _refresh_configured_policy(state: dict) -> ManagedConfigResult:
     try:
         return refresh_managed_config(state, force_refresh=True, fail_on_incompatible_spec=True)
     except ManagedPolicySpecIncompatible as exc:
-        reason = _mdm_spec_upgrade_guidance(str(exc)) if machine_wide_only() else str(exc)
+        reason = _mdm_spec_upgrade_guidance(str(exc)) if mdm_os_requested() else str(exc)
         if installed := _keep_installed_workspace_selected(state):
             raise ManagedPolicySpecIncompatible(
                 f"{reason} Your selection stays on {installed}."
@@ -6296,7 +6297,7 @@ def _configure_global_from_agent_config(
             try:
                 raw = published_agent_config.fetch_published(host, token)
             except published_agent_config.ManagedRunError as exc:
-                if _is_unsupported_spec(str(exc)):
+                if mdm_os_requested() and is_unsupported_spec_reason(str(exc)):
                     raise published_agent_config.ManagedRunError(
                         published_agent_config.EXIT_FETCH,
                         _mdm_spec_upgrade_guidance(str(exc)),
