@@ -3,30 +3,16 @@
 from collections.abc import Callable
 
 from ucode.agents.copilot import build_copilot_catalog
-from ucode.codex_config import catalog_slugs
 from ucode.databricks import (
-    CodexCatalogSource,
-    _fetch_codex_model_catalog,
     get_model_provider_service,
-    list_anthropic_model_catalog,
     list_anthropic_provider_models,
+    list_anthropic_schema_models,
     list_codex_provider_models,
+    list_codex_schema_models,
     list_model_service_entries,
     list_provider_service_models,
 )
-from ucode.ui import print_warning
-
-
-def _claude_schema_models(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
-    catalog = list_anthropic_model_catalog(workspace, token, parent_schema=schema)
-    return catalog.model_ids, catalog.error_msg
-
-
-def _codex_schema_models(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
-    catalog = _fetch_codex_model_catalog(
-        workspace, token, source=CodexCatalogSource.PARENT_SCHEMA, identifier=schema
-    )
-    return catalog_slugs(catalog), None
+from ucode.ui import print_note, print_warning
 
 
 def _copilot_schema_models(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
@@ -35,8 +21,8 @@ def _copilot_schema_models(workspace: str, token: str, schema: str) -> tuple[lis
 
 
 SCHEMA_MODEL_CATALOGS: dict[str, Callable[[str, str, str], tuple[list[str], str | None]]] = {
-    "claude": _claude_schema_models,
-    "codex": _codex_schema_models,
+    "claude": list_anthropic_schema_models,
+    "codex": list_codex_schema_models,
     "copilot": _copilot_schema_models,
 }
 
@@ -84,8 +70,10 @@ def resolve_model_sources(
     token: str,
     *,
     fallbacks: dict[str, list[str]] | None = None,
+    strict: bool = False,
 ) -> tuple[list[str], dict[str, list[str]]]:
     expanded: list[str] = []
+    errors: list[str] = []
     lookups: dict[str, list[str]] = {}
     live: dict[str, list[str]] = {}
     for source in sources:
@@ -106,10 +94,22 @@ def resolve_model_sources(
                 if fallback:
                     targets = fallback
                     print_warning(prefix + "using the list from the last configure.")
+                elif strict:
+                    # An error fails the run once every source is tried; an empty wildcard is
+                    # left out, with a note so the admin can tell it added nothing.
+                    if reason:
+                        errors.append(f"{source}: {reason}")
+                    else:
+                        print_note(f"{source} lists no {tool} models, so it adds none.")
                 else:
                     print_warning(
                         prefix + "check service access and compatible models, then retry."
                     )
             lookups[source] = targets
         expanded.extend(lookups[source])
+    if errors:
+        raise RuntimeError(
+            f"Could not expand managed model sources ({'; '.join(errors)}). "
+            "Check service access and compatible models, then retry."
+        )
     return list(dict.fromkeys(expanded)), live

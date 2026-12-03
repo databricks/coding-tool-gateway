@@ -2461,7 +2461,11 @@ Claude picker description checks cover static and discovered gateway aliases wit
 eight-digit hashes, clean fallback descriptions, preserved explicit descriptions, request IDs and
 context hints. Shared unwrapping checks leave malformed aliases unchanged. Native TUI rendering
 is not covered by these component checks.
-Launch fallback, workspace-cache isolation, and wildcard configure failures lack dedicated
+Machine-wide runs from a published configuration write the expanded models into Claude's
+`availableModels`, picker rows and family pins and into Codex's catalog. They leave out a
+wildcard with no models for an agent and fail closed when a wildcard can't be fetched or the
+sources expand to nothing (`test_published_agent_config.py`). Launch fallback,
+workspace-cache isolation, and per-user wildcard configure failures lack dedicated
 component coverage. CUJ9 collects 14 installed-agent cases for mixed sources and qualified MPS
 inference, with smart routing only for Claude Code. The workspace directly publishes
 its configuration as of 2026-11-16; tests validate it without a local configuration

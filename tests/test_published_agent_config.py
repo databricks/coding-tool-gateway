@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+import ucode.agents.model_sources as model_sources_mod
 import ucode.cli as cli_mod
 import ucode.config_io as config_io_mod
 import ucode.databricks as databricks_mod
@@ -565,6 +566,209 @@ class TestRun:
         marker = json.loads(written[managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH] or "{}")
         assert marker["workspace"] == WS
         assert set(marker["agents"]) == {"claude", "codex"}
+
+    @staticmethod
+    def _expansions(
+        monkeypatch, expansions: dict[str, list[str] | str | Exception], **by_tool
+    ) -> list[str]:
+        """Stub each agent's schema and provider catalogs and return the tokens they receive.
+
+        ``by_tool`` replaces ``expansions`` for one agent. A string is a listing's failure reason
+        and an exception is raised by the listing."""
+        tokens: list[str] = []
+
+        def catalog(tool):
+            known = by_tool.get(tool, expansions)
+
+            def lookup(_workspace, token, name):
+                tokens.append(token)
+                found = known.get(f"{name}.*", [])
+                if isinstance(found, Exception):
+                    raise found
+                return ([], found) if isinstance(found, str) else (found, None)
+
+            return lookup
+
+        monkeypatch.setattr(
+            model_sources_mod, "get_model_provider_service", lambda *_a, **_k: ({}, None)
+        )
+        for tool in ("claude", "codex"):
+            monkeypatch.setitem(model_sources_mod.SCHEMA_MODEL_CATALOGS, tool, catalog(tool))
+            monkeypatch.setitem(model_sources_mod.PROVIDER_MODEL_CATALOGS, tool, catalog(tool))
+        return tokens
+
+    def test_wildcard_sources_are_written_as_concrete_models(self, monkeypatch, writes):
+        written, saved = writes
+        self._expansions(
+            monkeypatch,
+            {
+                "system.ai.*": ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"],
+                "main.default.ks_ug_anthropic.*": ["main.default.ks_ug_anthropic.claude-x"],
+            },
+        )
+        sources = ["system.ai.*", "main.default.ks_ug_anthropic.*"]
+        raw = _raw_config(claude_config={"models": {"sources": sources}})
+        _run(raw, agents=["claude"])
+        doc = json.loads(written[claude.managed_settings_path()])
+        models = [
+            "system.ai.claude-opus-5-5",
+            "system.ai.claude-sonnet-5-5",
+            "main.default.ks_ug_anthropic.claude-x",
+        ]
+        assert doc["availableModels"] == models
+        assert [option["model"] for option in doc["modelPicker"]["options"]] == [
+            claude.maybe_add_gpt_1m_suffix(model) for model in models
+        ]
+        assert "*" not in json.dumps([doc["availableModels"], doc["modelPicker"]])
+        assert saved[0][0][1] == raw
+
+    def test_family_pins_name_listed_models(self, monkeypatch, writes):
+        written, _saved = writes
+        models = [
+            "system.ai.claude-opus-5-5",
+            "system.ai.claude-sonnet-5-5",
+            "system.ai.claude-haiku-5-5",
+        ]
+        self._expansions(monkeypatch, {"system.ai.*": models})
+        raw = _raw_config(claude_config={"models": {"sources": ["system.ai.*"]}})
+        _run(raw, agents=["claude"])
+        doc = json.loads(written[claude.managed_settings_path()])
+        pins = {
+            key: doc["env"][key]
+            for key in (
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            )
+        }
+        assert {key: pin.removesuffix("[1m]") for key, pin in pins.items()} == {
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-5-5",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": "system.ai.claude-sonnet-5-5",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "system.ai.claude-haiku-5-5",
+        }
+
+    def test_unexpanded_wildcard_sources_stop_the_run(self, monkeypatch, writes):
+        written, _saved = writes
+        self._expansions(monkeypatch, {})
+        raw = _raw_config(claude_config={"models": {"sources": ["system.ai.*"]}})
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw, agents=["claude"])
+        assert exc.value.code == machine.EXIT_FETCH
+        assert "system.ai.*" in str(exc.value)
+        assert written == {}
+
+    @pytest.mark.parametrize(
+        ("sources", "expected"),
+        [
+            (["system.ai.*", "main.default.gone.*"], ["system.ai.claude-a", "system.ai.claude-b"]),
+            (["system.ai.claude-x", "main.default.gone.*"], ["system.ai.claude-x"]),
+        ],
+        ids=["two-wildcards", "explicit-id"],
+    )
+    def test_claude_leaves_out_a_wildcard_with_no_models(
+        self, monkeypatch, writes, sources, expected
+    ):
+        written, _saved = writes
+        self._expansions(monkeypatch, {"system.ai.*": ["system.ai.claude-a", "system.ai.claude-b"]})
+        raw = _raw_config(claude_config={"models": {"sources": sources}})
+        _run(raw, agents=["claude"])
+        text = written[claude.managed_settings_path()]
+        doc = json.loads(text)
+        assert doc["availableModels"] == expected
+        assert "*" not in json.dumps([doc["availableModels"], doc["modelPicker"]])
+
+    @pytest.mark.parametrize("token", [None, "run-token"], ids=["from-file", "signed-in"])
+    def test_claude_and_codex_wildcards_are_expanded_with_one_sign_in(
+        self, monkeypatch, writes, token
+    ):
+        written, _saved = writes
+        fetched: list[str] = []
+        monkeypatch.setattr(
+            machine, "get_databricks_token", lambda host, profile: fetched.append(host) or "t"
+        )
+        claude_models = ["system.ai.claude-a", "main.default.ks_ug_anthropic.claude-x"]
+        codex_models = ["system.ai.gpt-a", "system.ai.gpt-b"]
+        tokens = self._expansions(
+            monkeypatch,
+            {"system.ai.*": claude_models[:1], "main.default.ks_ug_anthropic.*": claude_models[1:]},
+            codex={"system.ai.*": codex_models},
+        )
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda binary, names, **kwargs: {"models": [{"slug": name} for name in names]},
+        )
+        sources = ["system.ai.*", "main.default.ks_ug_anthropic.*"]
+        raw = _raw_config(
+            claude_config={"models": {"sources": sources}},
+            codex_config={"models": {"sources": sources}},
+        )
+        _run(raw, token=token)
+        doc = json.loads(written[claude.managed_settings_path()])
+        assert doc["availableModels"] == claude_models
+        catalog = written[machine.CODEX_MANAGED_CATALOG_PATH]
+        assert [model["slug"] for model in json.loads(catalog)["models"]] == codex_models
+        assert "*" not in json.dumps(doc["availableModels"]) + catalog
+        assert len(fetched) == (1 if token is None else 0)
+        assert set(tokens) == {token or "t"}
+
+    @pytest.mark.parametrize(
+        "failure",
+        ["HTTP 403 forbidden", RuntimeError("network error")],
+        ids=["reason", "exception"],
+    )
+    def test_a_wildcard_that_cannot_be_fetched_stops_the_run(self, monkeypatch, writes, failure):
+        written, _saved = writes
+        self._expansions(
+            monkeypatch, {"system.ai.*": ["system.ai.claude-a"], "main.default.down.*": failure}
+        )
+        raw = _raw_config(
+            claude_config={"models": {"sources": ["system.ai.*", "main.default.down.*"]}}
+        )
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw, agents=["claude"])
+        assert exc.value.code == machine.EXIT_FETCH
+        assert "main.default.down.*" in str(exc.value)
+        assert written == {}
+
+    def test_a_failed_codex_expansion_writes_nothing_for_claude_either(self, monkeypatch, writes):
+        written, saved = writes
+        self._expansions(
+            monkeypatch, {"system.ai.*": ["system.ai.claude-a"]}, codex={"system.ai.*": "HTTP 503"}
+        )
+        sources = ["system.ai.*"]
+        raw = _raw_config(
+            claude_config={"models": {"sources": sources}},
+            codex_config={"models": {"sources": sources}},
+        )
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw)
+        assert exc.value.code == machine.EXIT_FETCH
+        assert written == {}
+        assert saved == []
+
+    def test_codex_provider_with_no_codex_models_is_left_out(self, monkeypatch, writes):
+        written, _saved = writes
+        self._expansions(monkeypatch, {"system.ai.*": ["system.ai.gpt-a"]})
+        monkeypatch.setitem(
+            model_sources_mod.PROVIDER_MODEL_CATALOGS,
+            "codex",
+            databricks_mod.list_codex_provider_models,
+        )
+
+        def empty(*_a, **_k):
+            raise databricks_mod.CodexModelCatalogEmpty("no Codex models")
+
+        monkeypatch.setattr(databricks_mod, "_fetch_codex_model_catalog", empty)
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda binary, names, **kwargs: {"models": [{"slug": name} for name in names]},
+        )
+        sources = ["system.ai.*", "main.default.ks_ug_anthropic.*"]
+        _run(_raw_config(codex_config={"models": {"sources": sources}}), agents=["codex"])
+        catalog = written[machine.CODEX_MANAGED_CATALOG_PATH]
+        assert [model["slug"] for model in json.loads(catalog)["models"]] == ["system.ai.gpt-a"]
 
     def test_write_failure_is_exit_6(self, monkeypatch, writes):
         def fail(files, *, display):
