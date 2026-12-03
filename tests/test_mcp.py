@@ -274,6 +274,20 @@ def test_long_add_mcp_server_failure_output_is_bounded(monkeypatch):
     assert len(str(raised.value)) < 700
 
 
+def test_add_mcp_server_failure_prefers_the_agent_cli_stderr(monkeypatch):
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, args, output="Adding server exa", stderr="Error: invalid server name"
+        )
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="invalid server name") as raised:
+        claude.add_claude_mcp_server("exa", _proxy_argv())
+
+    assert "Adding server exa" not in str(raised.value)
+
+
 class TestAddGeminiMcpServer:
     def test_registers_stdio_proxy_command(self, monkeypatch):
         calls: list[dict] = []
