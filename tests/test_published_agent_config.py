@@ -56,6 +56,8 @@ def _machine(monkeypatch, tmp_path):
         (codex, "_explicit_configure"),
     ):
         monkeypatch.setattr(module, name, getattr(module, name))
+    for module in (managed_files_mod, managed_config_mod, cli_mod, claude, codex):
+        monkeypatch.setattr(module, "current_os", lambda: managed_files_mod.OS.LINUX)
     monkeypatch.setattr(databricks_mod, "ug_binary", lambda: UG)
     monkeypatch.setattr(claude, "agent_version", lambda *_a, **_k: "2.1.300")
     monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.166.0")
