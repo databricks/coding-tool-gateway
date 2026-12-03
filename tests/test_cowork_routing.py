@@ -564,6 +564,40 @@ def test_pat_profile_is_resolved_as_a_profile_not_used_as_bearer(configured, mon
     assert requests[0][0].get_header("Authorization") == "Bearer fixture-pat"
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_validation_eviction_preserves_explicit_session_controls(configured, monkeypatch, enabled):
+    monkeypatch.setattr(cowork_routing, "MAX_VALIDATION_SESSIONS", 2)
+    control = {"hook_event_name": "NativeControl", "session_id": "open-task"}
+    assert cowork_routing.hook_output(
+        {"hook_event_name": "SessionStart", "session_id": "open-task"}, configured
+    )
+    result = cowork_routing.hook_output(
+        {**control, "action": "on" if enabled else "off"}, configured
+    )
+    controls = Path(result["controls_path"])
+    verdict = cowork_routing._validation_path(configured, control)
+    older = controls.stat().st_mtime - 1
+    for path in (controls, verdict):
+        os.utime(path, (older, older))
+
+    for index in range(4):
+        assert cowork_routing.hook_output(
+            {"hook_event_name": "SessionStart", "session_id": f"new-task-{index}"}, configured
+        )
+
+    assert not verdict.exists()
+    assert controls.is_file()
+    assert cowork_routing.hook_output(control, configured)["enabled"] is enabled
+    assert json.loads(controls.read_text()) == {
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1" if enabled else "0"
+    }
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        result = cowork_routing.hook_output(spawn(session_id="open-task"), configured)
+    assert bool(requests) is enabled
+    assert result.get("model") == (SONNET if enabled else None)
+
+
 def test_validation_cache_is_bounded_and_workspace_cleanup_is_scoped(configured, monkeypatch):
     monkeypatch.setattr(cowork_routing, "MAX_VALIDATION_SESSIONS", 2)
     for index in range(4):

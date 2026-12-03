@@ -16,7 +16,9 @@ The existing HTTP recorder now pairs routing requests/responses in the delayed-u
 component test; live Desktop traffic recording and downstream usage remain separate verification.
 
 Cowork session controls have component coverage for on/off/on, session isolation and
-immutable attribution per main turn and child, including resume. The native process check
+immutable attribution per main turn and child, including resume. A small-capacity cache
+regression checks that verdict eviction preserves explicit task controls and subsequent
+child-routing behavior; it does not run live Desktop inference. The native process check
 asserts actual parent and fresh-child Messages bodies across on/off/on against controlled
 upstream responses, including the parent continuation after each child. It is not live
 gateway inference. The macOS routing-on task now adds same-task `/smart-router off` and

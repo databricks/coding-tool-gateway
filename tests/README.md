@@ -15,6 +15,8 @@ HTTP 200 response and decision identity; its upstream is controlled, not a live 
 
 Cowork session controls have on/off/on component journeys checking routing decisions,
 prompt/compaction context, workspace/session isolation and no authentication for off.
+Cache-eviction coverage uses a two-verdict limit and preserves explicit on/off controls
+after an open task's validation result is evicted, including subsequent child routing.
 Native extension tests exercise local commands, immutable main-turn/child attribution and
 resumed children. A real native process with controlled upstream responses checks actual
 Messages request bodies across on/off/on, including first-request attribution. These are

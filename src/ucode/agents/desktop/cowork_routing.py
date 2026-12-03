@@ -276,6 +276,8 @@ def _cache_directory(workspace: str, workspace_id: str | None) -> Path:
 def _prune_cache(directory: Path) -> None:
     files = []
     for path in directory.glob("*.json"):
+        if path.name.endswith(".cowork.json"):
+            continue
         try:
             files.append((path.stat().st_mtime, path))
         except FileNotFoundError:
