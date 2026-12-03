@@ -29,7 +29,8 @@ import pytest
 
 from tests.conftest import e2e_state_for
 from tests.integration.utils.harness import redact_text
-from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
+from ucode.agents.request_tags import request_tags_header_value
+from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
     build_shared_base_urls,
     build_tool_base_url,
@@ -673,7 +674,7 @@ class TestClaudeLaunch:
 
         base_url = build_tool_base_url("claude", e2e_workspace)
         case_id = secrets.token_hex(12)
-        inherited_tags = request_tags.parse(os.environ) or {}
+        inherited_tags = json.loads(request_tags_header_value(os.environ) or "{}")
         monkeypatch.setenv(
             AI_GATEWAY_REQUEST_TAGS_ENV_VAR, json.dumps({**inherited_tags, "ug_ci_case": case_id})
         )
