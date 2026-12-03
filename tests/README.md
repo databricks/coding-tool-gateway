@@ -1260,8 +1260,11 @@ or prove which model backs a service.
 explicit-model native file/skill tasks, including successful tasks that silently used Claude.
 It recognizes dated Claude response IDs and the provider's dotted numeric versions, such as
 `glm-5.3-flash`, while rejecting different versions and variants. Every real response must
-match, even when another response in the same task matches. Synthetic recovery records do not count as inference;
-missing or wrong real model identities still fail. MCP task results retain the same verified
+match, even when another response in the same task matches.
+The known `glm-5-3-flash-on-sp-v1` response spelling maps to GLM 5.3 Flash;
+other versions, variants, and unknown deployment spellings remain mismatches.
+Synthetic recovery records do not count as inference; missing or wrong real model identities
+still fail. MCP task results retain the same verified
 identity ledger. Native runner model lookups encode hosted names through the independent
 evidence helper and retain provider targets unchanged.
 All native CI jobs enable expected-model checks. Additional macOS file-task legs select

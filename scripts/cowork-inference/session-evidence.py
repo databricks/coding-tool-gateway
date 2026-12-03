@@ -136,7 +136,8 @@ def response_model_identity(model):
     model = model.removeprefix("system.ai.")
     if model.startswith("claude-"):
         model = re.sub(r"-\d{8}$", "", model)
-    return re.sub(r"(?<=\d)\.(?=\d)", "-", model)
+    model = re.sub(r"(?<=\d)\.(?=\d)", "-", model)
+    return {"glm-5-3-flash-on-sp-v1": "glm-5-3-flash"}.get(model, model)
 
 
 def evaluate(records, task):
