@@ -246,15 +246,13 @@ def api_error(row):
     message = row.get("message") if isinstance(row.get("message"), dict) else {}
     if message.get("role") != "assistant" and row.get("type") != "assistant":
         return None
-    text = content_text(message.get("content")).strip()
-    flagged = (
-        row.get("isApiErrorMessage") is True
-        or row.get("apiErrorStatus") is not None
-        or (message.get("model") == SYNTHETIC_MODEL and text.startswith("API Error"))
-    )
-    if not flagged:
-        return None
     status = row.get("apiErrorStatus")
+    flagged = row.get("isApiErrorMessage") is True or status is not None
+    if not flagged and message.get("model") != SYNTHETIC_MODEL:
+        return None
+    text = content_text(message.get("content")).strip()
+    if not flagged and not text.startswith("API Error"):
+        return None
     return f"HTTP {status}: {text}" if status is not None else text or "unknown API error"
 
 
@@ -264,15 +262,22 @@ def first_api_error(rows):
     )
 
 
-def completed_reply(messages):
-    """Return whether a transcript has a finished, non-empty reply from a real model."""
-    return any(
-        message.get("role") == "assistant"
-        and message.get("stop_reason") == "end_turn"
+def model_replies(messages):
+    """Return assistant messages produced by a real model, not Claude Code itself."""
+    return [
+        message
+        for message in messages
+        if message.get("role") == "assistant"
         and message.get("model")
         and message["model"] != SYNTHETIC_MODEL
-        and content_text(message.get("content")).strip()
-        for message in messages
+    ]
+
+
+def completed_reply(replies):
+    """Return whether model replies include a finished, non-empty turn."""
+    return any(
+        message.get("stop_reason") == "end_turn" and content_text(message.get("content")).strip()
+        for message in replies
     )
 
 
@@ -288,16 +293,11 @@ def evaluate_routing(records, children, decisions, task):
                 "error": f"Child {agent_id} inference call failed: {error}",
             }
     messages = [row["message"] for row in records if isinstance(row.get("message"), dict)]
-    if not completed_reply(messages):
+    replies = model_replies(messages)
+    if not completed_reply(replies):
         return {"status": "pending"}
     failure = {"status": "failed"}
-    models = {
-        message["model"]
-        for message in messages
-        if message.get("role") == "assistant"
-        and message.get("model")
-        and message["model"] != SYNTHETIC_MODEL
-    }
+    models = {message["model"] for message in replies}
     if models != {task["parentModel"]}:
         return {**failure, "error": "Parent model changed during subagent routing"}
     calls = {
@@ -380,13 +380,7 @@ def evaluate_routing(records, children, decisions, task):
             (d["selected_model"] for d in completed_decisions if d.get("tool_use_id") == tool_id),
             receipt.get("resolvedModel"),
         )
-        assistant = [
-            row["message"]
-            for row in rows
-            if row.get("message", {}).get("role") == "assistant"
-            and row["message"].get("model")
-            and row["message"]["model"] != SYNTHETIC_MODEL
-        ]
+        assistant = model_replies(row.get("message", {}) for row in rows)
         if not assistant or any(message.get("model") != expected_model for message in assistant):
             return {**failure, "error": "Child transcript differs from resolved model"}
         if not completed_reply(assistant):

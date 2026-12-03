@@ -150,7 +150,7 @@ def routed_evidence():
     return parent, children, decisions, task
 
 
-def test_native_routing_requires_correlated_models_and_real_child_read(routed_evidence):
+def test_native_routing_requires_correlated_models_and_a_completed_child(routed_evidence):
     assert evaluate_routing(*routed_evidence)["status"] == "passed"
 
 
