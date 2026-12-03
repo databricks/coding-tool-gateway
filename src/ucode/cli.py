@@ -6143,7 +6143,8 @@ def configure(
 
 def _global_workspace(workspace: str | None, profile: str | None) -> str | None:
     """The workspace a ``ug configure --global`` run targets without prompting, if one is known."""
-    workspace = workspace or os.environ.get("UG_WORKSPACE") or None
+    if workspace is None and profile is None:
+        workspace = os.environ.get("UG_WORKSPACE") or None
     if workspace is None and profile is not None:
         workspace = _parse_profile_option(profile)[0][0]
     if workspace is None and (marker := managed_files.published_agent_config_marker()) is not None:

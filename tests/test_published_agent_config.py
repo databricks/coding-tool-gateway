@@ -837,13 +837,17 @@ class TestGlobalCli:
         assert result.exit_code == 0, result.output
         assert catalogs == [(WS, ["main.team.opaque"], "selected-token")]
 
-    @pytest.mark.parametrize("profile", [None, "deployment"])
+    @pytest.mark.parametrize(
+        ("profile", "explicit_workspace"),
+        [(None, True), ("deployment", True), ("deployment", False)],
+    )
     def test_published_config_rebuilds_and_provisions_desktop(
-        self, monkeypatch, writes, global_cli, profile
+        self, monkeypatch, writes, global_cli, profile, explicit_workspace
     ):
         written, _ = writes
         raw = _raw_config(claude_config={}, codex_config={})
         credentials = []
+        monkeypatch.setenv("UG_WORKSPACE", "https://env.databricks.com")
         monkeypatch.setattr(
             cli_mod, "list_profile_entries", lambda **kw: [{"name": "deployment", "host": WS}]
         )
@@ -853,8 +857,16 @@ class TestGlobalCli:
             lambda host, name: credentials.append((host, name)) or "token",
         )
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
-        result = _configure(
-            "--agents", "claude,codex,gemini", *(["--profile", profile] if profile else [])
+        result = CliRunner().invoke(
+            cli_mod.app,
+            [
+                "configure",
+                "--global",
+                *(["--workspace", WS] if explicit_workspace else []),
+                "--agents",
+                "claude,codex,gemini",
+                *(["--profile", profile] if profile else []),
+            ],
         )
         assert result.exit_code == 0, result.output
         assert claude.managed_settings_path() in written
