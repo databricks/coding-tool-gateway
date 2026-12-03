@@ -1169,8 +1169,15 @@ def launch_claude(
             rationale=decision.rationale,
         )
 
-    auto_env_before = {key: os.environ.get(key) for key in AUTO_CUSTOM_MODEL_ENV_KEYS}
+    launch_env_before = {
+        key: os.environ.get(key)
+        for key in (*AUTO_CUSTOM_MODEL_ENV_KEYS, claude_statusline.ESTIMATE_ENV_VAR)
+    }
     try:
+        # A nested launch must not inherit its parent's estimate. Keep this out
+        # of settings: native /model saves reapply settings over the mod's value.
+        os.environ.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
+        env.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
         APP_DIR.mkdir(parents=True, exist_ok=True)
         with (
             TemporaryDirectory(prefix="claude-v2-", dir=APP_DIR) as directory,
@@ -1198,7 +1205,6 @@ def launch_claude(
                     provider=state.get("_claude_launch_provider"),
                 )
             env[SESSION_ENV_VAR] = str(session_path)
-            env[claude_statusline.ESTIMATE_ENV_VAR] = ""
             env["UCODE_AGENT_LABELS_DIR"] = str(APP_DIR / "claude-agent-labels")
             env[SESSION_PYTHON_ENV_VAR] = os.environ[SESSION_PYTHON_ENV_VAR]
             # Prices belong to this launch; native-session usage survives exit and resume.
@@ -1312,7 +1318,7 @@ def launch_claude(
                     returncode = proc.wait()
     finally:
         model_setting.restore()
-        restore_smart_routing_env(auto_env_before)
+        restore_smart_routing_env(launch_env_before)
     sys.exit(returncode)
 
 

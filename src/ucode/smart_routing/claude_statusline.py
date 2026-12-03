@@ -72,9 +72,7 @@ def render(payload: object, env: Mapping[str, str] | None = None) -> str:
             for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
         ):
             return ""
-        # Renew even while current totals are pending. Request duration must not
-        # look like reader loss and briefly restore the full banner at completion.
-        # Failed acknowledgement leaves that fallback visible; it does not hide the segment.
+        # Renew while pending so a long request isn't read as reader loss.
         try:
             atomic_write_json(
                 receipt_path(controls),

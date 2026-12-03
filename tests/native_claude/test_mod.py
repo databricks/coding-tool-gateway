@@ -25,7 +25,7 @@ from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.databricks import AnthropicModelCatalog
-from ucode.smart_routing import config, orchestrator, savings, session_env
+from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env
 from ucode.smart_routing.v2 import (
     CLAUDE_SAVINGS_OPTION_DEFAULTS,
     _claude_mod_launch_options,
@@ -172,6 +172,42 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
             writes = next(line for line in result.stdout.splitlines() if "env writes:" in line)
             assert "CLAUDE_CODE_EXTRA_BODY" in writes
             assert "ANTHROPIC_BASE_URL" not in writes
+
+
+def test_statusline_receipt_uses_the_native_clock(native_binary, tmp_path):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    receipt_path = claude_statusline.receipt_path(controls)
+    with Session(native_binary, tmp_path / "native", {}) as native:
+        observed = native.observe()
+        before = observed["clock"]
+        session_id = observed["sessionId"]
+        env = {
+            "UCODE_SESSION_ENV_FILE": str(controls),
+            "ENABLE_SMART_ROUTING_SAVINGS": "1",
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+            claude_statusline.ESTIMATE_ENV_VAR: json.dumps(
+                {
+                    "version": 1,
+                    "session_id": session_id,
+                    "activation": "native-clock-test",
+                    "receipt": str(receipt_path),
+                    "saved": True,
+                    "compact": True,
+                    "amount": "$0.05",
+                    "expires_at": before + claude_statusline.PUBLICATION_TTL_MS,
+                }
+            ),
+        }
+        # Use the reader's real wall clock and receipt writer, with no startup
+        # delay inside the short publication lease. CLI IO is covered separately.
+        assert "savings: $0.05" in claude_statusline.render({"session_id": session_id}, env)
+        receipt = json.loads(receipt_path.read_text())
+        after = native.observe()["clock"]
+        assert receipt["session_id"] == session_id
+        assert receipt["activation"] == "native-clock-test"
+        assert before <= receipt["rendered_at"] <= after
+        assert after - receipt["rendered_at"] < claude_statusline.PUBLICATION_TTL_MS
 
 
 def test_native_options_are_launch_local(native_binary, tmp_path):

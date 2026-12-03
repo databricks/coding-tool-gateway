@@ -504,6 +504,23 @@ test('saved off/on controls restore a mounted savings row only while its rates a
   expect(state.usage.entries.find((entry: any) => entry.agent === 'main').usage.input_tokens).toBe(2);
 });
 
+test('tool-loop steps save and price their totals at turn completion', { options }, async ($, on) => {
+  const { state, clock } = await savingsRow($, on);
+  const writes = state.writes;
+  const prices = state.prices;
+  for (let index = 0; index < 3; index += 1) {
+    await $.turn.step({ turnId: 'tool-loop', index, messageCount: index + 1, model: state.selectedModel }).next();
+    await clock.advance(1);
+    expect(state.writes).toBe(writes);
+    expect(state.prices).toBe(prices);
+  }
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.writes).toBe(writes + 1);
+  expect(state.prices).toBe(prices + 1);
+  expect(state.usage.entries.find((entry: any) => entry.agent === 'main').usage.input_tokens).toBe(3);
+});
+
 test('a delayed price result cannot display an estimate past its validity', { options }, async ($, on) => {
   const { state, clock, row } = await savingsRow($, on);
   state.validForMs = 1000;

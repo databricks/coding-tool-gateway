@@ -693,7 +693,7 @@ export function register(on: On, options: PluginOptions): void {
           pendingState.pendingSteps -= 1;
           pendingState.dirty = true;
           // A background step can finish after the parent's last turn.complete.
-          if (pendingState.pendingSteps === 0 || epoch !== sessionEpoch
+          if ((pendingState.pendingSteps === 0 && pendingState.flushAfterPending) || epoch !== sessionEpoch
             || pendingState !== sessionUsage || !savingsSessionActive) void flush($);
         }
       }
@@ -1317,6 +1317,8 @@ type SessionUsage = {
   // Later totals cannot recover an unmetered response's possibly billed usage.
   incompleteUsage: boolean;
   pendingSteps: number;
+  // Retry a turn's save once the requests it could not include have finished.
+  flushAfterPending?: boolean;
   seeding?: Promise<void>;
   // A failed load must never replace an existing snapshot with partial totals.
   canPersist: boolean;
@@ -1744,6 +1746,7 @@ function flush($: EngineInterface): Promise<void> {
       const states = new Map(endedUsage);
       if (sessionUsage) states.set(sessionUsage.sessionId, sessionUsage);
       for (const state of states.values()) {
+        state.flushAfterPending = state.pendingSteps > 0;
         if (!state.canPersist) {
           // No request is admitted until loading succeeds; the original file stays untouched.
           if (state.pendingSteps === 0 && endedUsage.get(state.sessionId) === state) endedUsage.delete(state.sessionId);

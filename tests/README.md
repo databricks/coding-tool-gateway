@@ -2519,8 +2519,10 @@ requests the compact amount is hidden while reader acknowledgements continue; th
 fallback banner retains the last completed estimate. A background response finishing
 after the parent turn refreshes the cost line without another prompt. OFF/ON restores
 the fallback immediately if the reader has stopped. Redraws reuse the cached reader
-state without filesystem reads. These are component checks with controlled responses.
-PR recordings provide separate evidence for the combined native cost-line UI.
+state without filesystem reads. Tool-loop requests defer saves and pricing until turn
+completion. The real reader's receipt is checked against native Claude's clock.
+These are component checks with controlled responses; the live native cost-line UI
+is not covered by this suite.
 
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
