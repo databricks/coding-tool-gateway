@@ -31,6 +31,7 @@ from tests.conftest import metric_observations
 from ucode import agents, tls
 from ucode.agents import copilot as copilot_agent
 from ucode.cli import app
+from ucode.codex_config import CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR
 from ucode.databricks import GatewayProbe
 from ucode.managed_config import ManagedConfigResult, normalize_managed_config
 from ucode.smart_routing import config as smart_routing_config
@@ -880,6 +881,35 @@ class TestSubcommandRouting:
 
         assert result.exit_code == 0, result.output
         assert observed == ["1" if routed else None]
+
+    @pytest.mark.parametrize("marked", [True, False])
+    def test_marked_codex_app_server_keeps_inherited_smart_routing(self, monkeypatch, marked):
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+        if marked:
+            monkeypatch.setenv(CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR, "1")
+        observed = []
+
+        with patch(
+            "ucode.cli._launch_tool",
+            side_effect=lambda *_args, **_kwargs: observed.append(
+                os.environ.get(cli_mod.smart_routing_v2.ENABLE_SMART_ROUTING_ENV_VAR)
+            ),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "codex",
+                    "--dangerously-bypass-hook-trust",
+                    "-c",
+                    'model="gpt-5-5"',
+                    "app-server",
+                    "--listen",
+                    "ws://127.0.0.1:1",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        assert observed == ["1" if marked else None]
 
     @pytest.mark.parametrize("tool, subcommand", [("codex", "app"), ("claude", "update")])
     def test_native_subcommand_suppresses_inherited_subagent_routing(
