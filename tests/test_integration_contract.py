@@ -1929,11 +1929,47 @@ def test_security_gate_waits_for_the_current_scan(monkeypatch, responses, accept
     assert calls == polls
 
 
+@pytest.mark.parametrize(
+    ("context", "trusted"),
+    [
+        *[
+            ({"AUTHOR_ASSOCIATION": association}, True)
+            for association in ("OWNER", "MEMBER", "COLLABORATOR")
+        ],
+        *[
+            ({"AUTHOR_ASSOCIATION": association}, False)
+            for association in ("CONTRIBUTOR", "NONE", "FIRST_TIME_CONTRIBUTOR", "")
+        ],
+        (
+            {
+                "PR_AUTHOR": "dependabot[bot]",
+                "PR_AUTHOR_TYPE": "Bot",
+                "PR_HEAD_REPO": "databricks/unity-gateway",
+            },
+            True,
+        ),
+        ({"PR_AUTHOR": "dependabot[bot]", "PR_AUTHOR_TYPE": "Bot"}, False),
+        ({"PR_AUTHOR": "dependabot[bot]", "PR_HEAD_REPO": "databricks/unity-gateway"}, False),
+        ({"PR_LABELS": json.dumps([f"skip-scan:{HEAD}"])}, False),
+        ({"EVENT_NAME": "issue_comment", "AUTHOR_ASSOCIATION": "MEMBER"}, False),
+    ],
+)
+def test_security_gate_skips_only_trusted_pr_authors(monkeypatch, capsys, context, trusted):
+    observed = {}
+    code, calls = _run_security_gate(monkeypatch, [[]], context=context, observed=observed)
+    assert (code == 0) == trusted
+    assert calls == (0 if trusted else 27)
+    if trusted:
+        assert not observed["fetches"] and not observed["sleeps"]
+        assert "trusted author (author_association=" in capsys.readouterr().out
+
+
 def _run_security_gate(
     monkeypatch,
     responses,
     *,
     authenticated=True,
+    context=None,
     updated="2026-11-13T00:00:00Z",
     pr="7",
     sha=HEAD,
@@ -1946,12 +1982,18 @@ def _run_security_gate(
     body = _workflow("security-gate.yml").split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
     script = textwrap.dedent(body).removeprefix("python3 - <<'PY'\n").removesuffix("PY")
     for key, value in {
+        "EVENT_NAME": "pull_request",
+        "AUTHOR_ASSOCIATION": "CONTRIBUTOR",
+        "PR_AUTHOR": "contributor",
+        "PR_AUTHOR_TYPE": "User",
+        "PR_HEAD_REPO": "external/fork",
         "REPO": "databricks/unity-gateway",
         "PR_NUMBER": pr,
         "HEAD_SHA": sha,
         "PR_UPDATED_AT": updated,
         "GH_TOKEN": "test-token" if authenticated else "",
         "GITHUB_API_URL": "https://api.github.com",
+        **(context or {}),
     }.items():
         monkeypatch.setenv(key, value)
     scan = {
@@ -2054,7 +2096,9 @@ def test_security_gate_comment_requires_existing_scan_of_authorized_commit(
 ):
     # Comments arrive after the scan: reuse it without a PR-event freshness cutoff.
     sha = HEAD if matches_commit else "a" * 40
-    code, calls = _run_security_gate(monkeypatch, [[{}]], updated="", sha=sha)
+    code, calls = _run_security_gate(
+        monkeypatch, [[{}]], updated="", sha=sha, context={"EVENT_NAME": "issue_comment"}
+    )
     assert (code == 0) == matches_commit
     assert calls == (1 if matches_commit else 27)
 
@@ -2356,6 +2400,14 @@ def test_security_gate_supports_required_workflow_events():
     assert "  workflow_call:\n" in trigger
     assert "  pull_request:\n  merge_group:\n" in trigger
     assert "secrets:" not in workflow and "cancel-in-progress:" not in workflow
+    for variable, expression in {
+        "EVENT_NAME": "github.event_name",
+        "AUTHOR_ASSOCIATION": "github.event.pull_request.author_association",
+        "PR_AUTHOR": "github.event.pull_request.user.login",
+        "PR_AUTHOR_TYPE": "github.event.pull_request.user.type",
+        "PR_HEAD_REPO": "github.event.pull_request.head.repo.full_name",
+    }.items():
+        assert f"          {variable}: ${{{{ {expression} }}}}" in workflow
 
 
 @pytest.mark.parametrize(

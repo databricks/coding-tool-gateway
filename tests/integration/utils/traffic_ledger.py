@@ -51,6 +51,13 @@ def canonical_model(model, known_models):
     if model in known_models:
         return model
     bare_model = model.removeprefix("system.ai.")
+    direct_matches = [
+        candidate
+        for candidate in known_models
+        if candidate.removeprefix("system.ai.") == bare_model
+    ]
+    if direct_matches:
+        return direct_matches[0] if len(direct_matches) == 1 else None
 
     def reported_names(candidate):
         bare = candidate.removeprefix("system.ai.")
@@ -302,19 +309,25 @@ def finish_lane(output, *, lane):
     responses = []
     unmapped = not files
     model_unmapped = not files
+    unmapped_cases = []
+    model_unmapped_cases = []
     for path in files:
         try:
             case = json.loads(path.read_text(encoding="utf-8"))
-            if case.get("coverage") != "partial":
-                unmapped = True
-            if case.get("model_coverage") != "partial":
-                model_unmapped = True
+            case_unmapped = case.get("coverage") != "partial"
+            case_model_unmapped = case.get("model_coverage") != "partial"
             if isinstance(case.get("responses"), list):
                 responses.extend(case["responses"])
             else:
-                unmapped = model_unmapped = True
+                case_unmapped = case_model_unmapped = True
         except (OSError, ValueError, AttributeError):
-            unmapped = model_unmapped = True
+            case_unmapped = case_model_unmapped = True
+        if case_unmapped:
+            unmapped = True
+            unmapped_cases.append(path.parent.name)
+        if case_model_unmapped:
+            model_unmapped = True
+            model_unmapped_cases.append(path.parent.name)
     result = {
         "lane": lane,
         "coverage": "unmapped" if unmapped else "partial",
@@ -327,7 +340,10 @@ def finish_lane(output, *, lane):
     if lane == "staging":
         return result
     if model_unmapped or (lane in ("smart", "desktop") and unmapped):
-        raise ValueError("Model ledger contains unmapped case evidence")
+        # Name the cases so a failed lane shows which artifact ledger to open.
+        cases = model_unmapped_cases if model_unmapped else unmapped_cases
+        detail = ", ".join(cases) if cases else "no case ledgers found"
+        raise ValueError(f"Model ledger contains unmapped case evidence: {detail}")
     fixtures = Path(__file__).resolve().parents[2] / "fixtures/managed_config"
     desktop_models, smart_models = model_sets(fixtures)
     check_model_separation(
