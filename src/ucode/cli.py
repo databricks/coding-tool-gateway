@@ -806,22 +806,6 @@ def configure_shared_state(
         profile = _find_profile_name(workspace, workspace_id)
         if profile:
             state["profile"] = profile
-    with spinner("Verifying Unity Gateway..."):
-        if not cli_custom_oauth:
-            token = get_databricks_token(workspace, profile)
-        # The listing is independent of the probe, so overlap the two round trips. The probe still
-        # gates the launch; its failure abandons the listing rather than waiting for it.
-        model_services_discovery = (
-            None
-            if skip_model_discovery
-            else _start_in_background(discover_model_services, workspace, token)
-        )
-        model_service_probe = probe_unity_gateway_capabilities(workspace, token)
-    if model_service_probe.resource_available:
-        print_success("Unity Gateway connected")
-    else:
-        print_warning(f"Model service: {model_service_probe.detail}")
-
     want_claude = (
         fetch_all
         or "claude" in tools
@@ -847,6 +831,24 @@ def configure_shared_state(
     want_oss = fetch_all or "opencode" in tools or "kilo" in tools or "codex" in tools
     want_copilot = fetch_all or "copilot" in tools
 
+    with spinner("Verifying Unity Gateway..."):
+        if not cli_custom_oauth:
+            token = get_databricks_token(workspace, profile)
+        # The listing is independent of the probe, so overlap the two round trips. The probe still
+        # gates the launch; its failure abandons the listing rather than waiting for it. A launch
+        # that skips discovery still needs the listing for Claude's web-search model, so overlap
+        # that fetch too instead of running it serially after the probe.
+        model_services_discovery = (
+            _start_in_background(discover_model_services, workspace, token)
+            if not skip_model_discovery or want_claude
+            else None
+        )
+        model_service_probe = probe_unity_gateway_capabilities(workspace, token)
+    if model_service_probe.resource_available:
+        print_success("Unity Gateway connected")
+    else:
+        print_warning(f"Model service: {model_service_probe.detail}")
+
     claude_reason: str | None = None
     gemini_reason: str | None = None
     codex_reason: str | None = None
@@ -864,7 +866,8 @@ def configure_shared_state(
         # so gateway-only models do not inherit legacy serving-endpoint names.
         if want_claude:
             with spinner("Fetching available models..."):
-                _, ws_models, _, _, _ = discover_model_services(workspace, token)
+                assert model_services_discovery is not None
+                _, ws_models, _, _, _ = model_services_discovery.result()
                 if not ws_models:
                     ws_models, _ = discover_codex_models(workspace, token)
             web_search_model = claude_agent.select_web_search_model(ws_models)

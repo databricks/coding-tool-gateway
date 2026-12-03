@@ -8407,28 +8407,54 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
             cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=["claude"])
         assert saved == []
 
-    def test_skip_model_discovery_keeps_web_search_lookup_synchronous(self, monkeypatch):
+    def test_skip_model_discovery_overlaps_web_search_listing_with_probe(self, monkeypatch):
         cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
-        started: list[object] = []
+        listing_started = threading.Event()
         listings: list[str] = []
-        monkeypatch.setattr(cli_mod, "_start_in_background", lambda fn, *args: started.append(fn))
-        monkeypatch.setattr(
-            cli_mod,
-            "discover_model_services",
-            lambda w, t: listings.append(w) or ({}, ["system.ai.gpt-5"], [], [], None),
-        )
-        monkeypatch.setattr(
-            cli_mod, "discover_codex_models", lambda w, t: (["system.ai.gpt-5"], None)
-        )
+
+        def discover(workspace, token):
+            assert (workspace, token) == (self.WS, "token")
+            listings.append(workspace)
+            listing_started.set()
+            return {}, ["system.ai.gpt-5"], [], [], None
+
+        def probe(workspace, token):
+            # Returns only once the listing has started, so a sequential implementation fails.
+            assert listing_started.wait(self.WAIT_SECONDS), "listing did not overlap the probe"
+            return MODEL_SERVICE_PROBE
+
+        monkeypatch.setattr(cli_mod, "discover_model_services", discover)
+        monkeypatch.setattr(cli_mod, "probe_unity_gateway_capabilities", probe)
 
         state = cli_mod.configure_shared_state(
             self.WS, profile="DEFAULT", tools=["claude"], skip_model_discovery=True
         )
 
-        assert started == []
+        # One listing, started before the probe returned: the web-search fetch joins the
+        # overlapped background call instead of making a second, serial one.
         assert listings == [self.WS]
-        # Provider mode keeps its separate single-call web-search lookup.
         assert state["web_search_model"] == "system.ai.gpt-5"
+        # Provider mode keeps the saved model lists untouched.
+        assert "claude_models" not in state
+
+    def test_skip_model_discovery_without_claude_never_lists_models(self, monkeypatch):
+        cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
+        listings: list[str] = []
+        starts: list[object] = []
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services",
+            lambda w, t: listings.append(w) or ({}, ["system.ai.gpt-5"], [], [], None),
+        )
+        monkeypatch.setattr(cli_mod, "_start_in_background", lambda fn, *args: starts.append(fn))
+
+        state = cli_mod.configure_shared_state(
+            self.WS, profile="DEFAULT", tools=["codex"], skip_model_discovery=True
+        )
+
+        assert listings == []
+        assert starts == []
+        assert "web_search_model" not in state
 
     def test_overlapped_listing_composes_with_process_caches(self, monkeypatch):
         cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
