@@ -131,12 +131,15 @@ from ucode.managed_config import (
     AGENT_ENUM_TO_TOOL,
     ManagedConfigResult,
     ManagedPolicyInstallDenied,
+    ManagedPolicySpecIncompatible,
     export_mdm_os,
     get_managed_config,
     get_model_recommendation,
+    is_unsupported_spec_reason,
     load_managed_state,
     managed_launch_workspace,
     managed_state_workspace,
+    mdm_os_requested,
     normalize_managed_config,
     refresh_managed_config,
     request_mdm_os,
@@ -1057,7 +1060,30 @@ def _save_headless_model_source(
     return state
 
 
-def _refresh_configured_policy(state: dict) -> ManagedConfigResult:
+def _mdm_spec_upgrade_guidance(reason: str) -> str:
+    base = reason.removesuffix("`ug upgrade`.").rstrip(" ;.")
+    return (
+        f"{base}. Update the provisioning script's `UG_REF` (macOS/Linux) or `-UgRef` "
+        "(Windows) to a release that supports this spec_version, then redeploy."
+    )
+
+
+def _restore_selection_after_incompatible_spec(
+    state: dict, previous_workspace: str | None
+) -> str | None:
+    """Return the selection to the installed policy, or the previous workspace if none exists."""
+    if installed := _keep_installed_workspace_selected(state):
+        return installed
+    selected = state_workspace_key(state) or state["workspace"]
+    if previous_workspace and previous_workspace != selected:
+        set_current_workspace(previous_workspace)
+        return previous_workspace
+    return None
+
+
+def _refresh_configured_policy(
+    state: dict, previous_workspace: str | None = None
+) -> ManagedConfigResult:
     """Read and install the workspace policy for an explicit configure.
 
     Configure saves the selected workspace before the policy step. When that step cannot switch the
@@ -1065,7 +1091,14 @@ def _refresh_configured_policy(state: dict) -> ManagedConfigResult:
     the saved selection back on it: launches keep working there, and the error explains the switch.
     """
     try:
-        return refresh_managed_config(state, force_refresh=True)
+        return refresh_managed_config(state, force_refresh=True, fail_on_incompatible_spec=True)
+    except ManagedPolicySpecIncompatible as exc:
+        reason = _mdm_spec_upgrade_guidance(str(exc)) if mdm_os_requested() else str(exc)
+        if installed := _restore_selection_after_incompatible_spec(state, previous_workspace):
+            raise ManagedPolicySpecIncompatible(
+                f"{reason} Your selection stays on {installed}."
+            ) from exc
+        raise ManagedPolicySpecIncompatible(reason) from exc
     except ManagedPolicyInstallDenied:
         _keep_installed_workspace_selected(state)
         raise
@@ -1084,7 +1117,9 @@ def _keep_installed_workspace_selected(state: dict) -> str | None:
     return installed
 
 
-def _read_policy_for_other_agent(state: dict) -> ManagedConfigResult:
+def _read_policy_for_other_agent(
+    state: dict, previous_workspace: str | None = None
+) -> ManagedConfigResult:
     """Read the policy for an agent other than Claude and Codex, which never installs it.
 
     Such a configure cannot switch the machine's workspace, so on a machine managed for another
@@ -1098,8 +1133,22 @@ def _read_policy_for_other_agent(state: dict) -> ManagedConfigResult:
             f"`ug configure --workspace {state['workspace']}` from a terminal where you can use sudo "
             "to switch the machine, or ask your IT team or an administrator."
         )
-    # --user must see a managed config for every agent, so it reads fresh; global keeps the cache.
-    return refresh_managed_config(state, force_refresh=config_scope() == "user")
+    # --user applies the latest policy. --global applies the installed cache after a live
+    # compatibility check, so agent settings stay aligned with the machine policy. Explicit
+    # configure must not report success with stale policy when the server's spec advances;
+    # launches can still fall back to the installed cache until ug is upgraded.
+    try:
+        return refresh_managed_config(
+            state,
+            force_refresh=config_scope() == "user",
+            fail_on_incompatible_spec=True,
+        )
+    except ManagedPolicySpecIncompatible as exc:
+        if restored := _restore_selection_after_incompatible_spec(state, previous_workspace):
+            raise ManagedPolicySpecIncompatible(
+                f"{exc} Your selection stays on {restored}."
+            ) from exc
+        raise
 
 
 def _launch_workspace_state(workspace: str | None) -> dict:
@@ -1221,10 +1270,10 @@ def _setup_single_agent(
     live_expansions: dict[str, list[str]] | None = None
     if apply_managed and tool in _FRESH_POLICY_AGENTS:
         # Explicit configure always reads the workspace policy fresh, so it can install it.
-        managed, _ = _refresh_configured_policy(state)
+        managed, _ = _refresh_configured_policy(state, previous_workspace)
     elif apply_managed:
         # Other agents only read the policy; they never install it.
-        managed, _ = _read_policy_for_other_agent(state)
+        managed, _ = _read_policy_for_other_agent(state, previous_workspace)
     if apply_managed:
         refuse_user_scope_over_managed_config(state.get("workspace"), managed)
     if apply_managed and tool in MODEL_LOCATION_TOOLS:
@@ -1539,7 +1588,7 @@ def _configure_workspace_command(
     # A published managed config means the admin dictates the setup: apply it to every enabled agent
     # now rather than prompting the developer to pick. Configure always reads fresh so it never
     # applies a config the admin has since changed.
-    managed, _ = _refresh_configured_policy(state)
+    managed, _ = _refresh_configured_policy(state, previous_workspace)
     refuse_user_scope_over_managed_config(state.get("workspace"), managed)
     managed_tools = managed_enabled_tools(managed) if managed is not None else []
     if managed is not None and managed_tools:
@@ -6307,6 +6356,11 @@ def _configure_global_from_agent_config(
             try:
                 raw = published_agent_config.fetch_published(host, token)
             except published_agent_config.ManagedRunError as exc:
+                if is_unsupported_spec_reason(str(exc)):
+                    raise published_agent_config.ManagedRunError(
+                        published_agent_config.EXIT_FETCH,
+                        _mdm_spec_upgrade_guidance(str(exc)) if mdm_os_requested() else str(exc),
+                    ) from exc
                 if published_agent_config_used():
                     raise
                 # Before the first managed run, keep the merge working through a failed read; the
