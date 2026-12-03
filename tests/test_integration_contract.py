@@ -3376,8 +3376,9 @@ def _audit_unit_shards(tmp_path):
     return result, output
 
 
-def test_unit_test_times_accepts_a_complete_shard_run(tmp_path):
-    """A both-OS shard set covering every test once passes and rebuilds class-qualified ids."""
+@pytest.mark.parametrize("retry", [False, True])
+def test_unit_test_times_accepts_a_complete_shard_run(tmp_path, retry):
+    """Each case counts once per shard, including retried class-qualified tests."""
     from tests import shard
 
     files = shard.test_files()
@@ -3390,6 +3391,8 @@ def test_unit_test_times_accepts_a_complete_shard_run(tmp_path):
         (f"tests.{first.stem}", "test_1", 0.1),
         (f"tests.{first.stem}.TestRebuild", "test_slow", slow),
     ]
+    if retry:
+        cases.append(cases[-1])
     for system in ("Linux", "Windows"):
         _write_unit_shard_artifact(
             tmp_path / "shards", system, first_file_cases=cases, first_file_collected=3
@@ -3400,7 +3403,9 @@ def test_unit_test_times_accepts_a_complete_shard_run(tmp_path):
     assert sorted(times) == ["Linux", "Windows"]
     for system in ("Linux", "Windows"):
         assert sorted(times[system]["files"]) == files
-        assert times[system]["slow"][f"{files[0]}::TestRebuild::test_slow"] == slow
+        assert times[system]["slow"][f"{files[0]}::TestRebuild::test_slow"] == slow * (
+            2 if retry else 1
+        )
 
 
 @pytest.mark.parametrize(
@@ -3408,10 +3413,9 @@ def test_unit_test_times_accepts_a_complete_shard_run(tmp_path):
     ["a test ran twice", "a test never ran", "an OS never reported"],
 )
 def test_unit_test_times_rejects_incomplete_shard_runs(defect, tmp_path):
-    """A re-run test, a lost test or a missing OS fails the exactly-once audit.
+    """A duplicated test hiding a lost test, or a missing OS fails the coverage audit.
 
-    A test that ran twice while another in the same file never ran keeps every per-file count
-    correct, so only the per-test check catches it.
+    A repeated test cannot hide a missing case even when the raw JUnit count matches collection.
     """
     from tests import shard
 
@@ -3441,7 +3445,7 @@ def test_unit_test_times_rejects_incomplete_shard_runs(defect, tmp_path):
     assert result.returncode != 0, result.stdout + result.stderr
     assert "::error::Unit shards did not cover the suite" in result.stderr
     if defect == "a test ran twice":
-        assert f"Linux: {files[0]}::test_0 ran 2 times" in result.stderr
+        assert f"Linux: {files[0]} ran 1 of 2 tests" in result.stderr
     elif defect == "a test never ran":
         assert f"Linux: {files[0]} ran 1 of 2 tests" in result.stderr
     else:
@@ -3925,7 +3929,7 @@ def _run_live_shard_times(*args):
     )
 
 
-def test_live_shard_times_rejects_duplicate_integration_case(tmp_path):
+def test_live_shard_times_counts_an_integration_retry_once(tmp_path):
     from tests import live_shard
 
     shards = tmp_path / "shards"
@@ -3935,6 +3939,13 @@ def test_live_shard_times_rejects_duplicate_integration_case(tmp_path):
     junit = shards / "full-claude-Windows-shard1" / "junit.xml"
     case = '<testcase classname="test_x" name="c1" time="3.0"/>'
     junit.write_text(JUNIT_CASE.format(count=2, cases=case * 2))
+    result = _run_live_shard_times(shards, tmp_path / "recorded.json")
+    assert result.returncode == 0, result.stdout + result.stderr
+    recorded = json.loads((tmp_path / "recorded.json").read_text())
+    assert recorded["full-claude"]["Windows"]["slow"]["test_x.py::c1"] == 6.0
+    # The same case in a different shard still fails coverage.
+    junit = shards / "full-claude-Windows-shard2" / "junit.xml"
+    junit.write_text(JUNIT_CASE.format(count=1, cases=case))
     result = _run_live_shard_times(shards, tmp_path / "recorded.json")
     assert result.returncode != 0
     assert "case test_x.py::c1 ran 2 times" in result.stdout + result.stderr
@@ -3987,7 +3998,10 @@ def test_live_shard_times_counts_a_rerun_once_but_not_a_case_in_two_shards(tmp_p
     result = _run_live_shard_times("--launch", tmp_path, recorded)
     assert result.returncode == 0, result.stdout + result.stderr
     slow = json.loads(recorded.read_text())[lane][system]["slow"]
-    assert slow == {f"tests/test_e2e.py::T::c{index}": 5.0 for index in range(1, total + 1)}
+    assert slow == {
+        f"tests/test_e2e.py::T::c{index}": 10.0 if index == 1 else 5.0
+        for index in range(1, total + 1)
+    }
     # The second shard running the first shard's case still fails the proof.
     junit = tmp_path / f"{lane}-shard2" / "junit.xml"
     junit.write_text(

@@ -21,6 +21,7 @@ from ucode.constants import (
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
 from ucode.databricks import AnthropicModelCatalog
+from ucode.mcp import McpRevertResult
 
 
 @pytest.fixture(params=["darwin", "win32", "linux"])
@@ -1353,7 +1354,7 @@ def test_revert_failure_retains_workspace_state_and_allows_retry(desktop, monkey
     # Other agents' cleanup must not touch host configuration.
     monkeypatch.setattr(cli.copilot_agent, "COPILOT_CONFIG_DIR", claude_desktop.APP_DIR / "copilot")
     monkeypatch.setattr(cli, "restore_file", lambda *args: False)
-    monkeypatch.setattr(cli, "revert_mcp_configs", lambda state: {})
+    monkeypatch.setattr(cli, "revert_mcp_configs", lambda state: McpRevertResult({}, False))
     monkeypatch.setattr(cli, "revert_legacy_shared_config", lambda: False)
     monkeypatch.setattr(cli.claude_agent, "revert_managed_settings", lambda: "unchanged")
     monkeypatch.setattr(cli.codex_agent, "revert_managed_config", lambda: "unchanged")

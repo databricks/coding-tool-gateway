@@ -128,7 +128,7 @@ from ucode.smart_routing.claude_hooks import (
     remove_smart_routing_hooks,
     sync_smart_routing_hooks,
 )
-from ucode.smart_routing.config import auto_mode_enabled
+from ucode.smart_routing.config import auto_mode_enabled, version_chosen, with_default_version
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import (
     CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY,
@@ -144,6 +144,7 @@ from ucode.ui import print_note, print_success, print_warning
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
+    mcp_entry_matches_workspace,
     workspace_headers,
     workspace_id_args,
 )
@@ -509,9 +510,18 @@ def revert_managed_settings() -> str:
     return status
 
 
-def auto_configuration_enabled() -> bool:
-    return auto_mode_enabled() and smart_routing_v2.smart_routing_enabled(
-        None, default=False, agent=AGENT_CLAUDE
+def auto_configuration_enabled(managed_manifest: dict | None = None) -> bool:
+    """Whether configure should write Claude Auto settings.
+
+    A workspace that enables smart routing for Claude launches with ``DEFAULT_ENABLED_VERSION``
+    unless a known version was chosen, so configure resolves the same version.
+    """
+    managed = (((managed_manifest or {}).get("enabled_agents") or {}).get(AGENT_CLAUDE) or {}).get(
+        "smart_routing_enabled"
+    ) is True
+    env = with_default_version() if managed and not version_chosen() else None
+    return auto_mode_enabled(env) and smart_routing_v2.smart_routing_enabled(
+        env, default=False, agent=AGENT_CLAUDE
     )
 
 
@@ -1276,8 +1286,7 @@ def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
                 f"Claude Code config at {path} is invalid. Fix it or install the CLI."
             )
         for name in remove:
-            # Clean every scope (not short-circuited), recording the name if any scope had it.
-            if [scope for scope in MCP_CLEANUP_SCOPES if remove_claude_mcp_server(name, scope)]:
+            if remove_claude_mcp_server(name, MCP_USER_SCOPE):
                 removed.add(name)
         for name, entry in add.items():
             if entry.get("type") == "http":
@@ -1400,7 +1409,7 @@ def reconcile_managed_mcp(
     return True
 
 
-def read_managed_mcp_urls() -> dict[str, str]:
+def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
     """``{name: url}`` for ug's managed MCP servers in Claude's OS-managed file (empty if none).
 
     Read-only, for ``ug mcp list`` to tag managed servers now that the managed file is their source
@@ -1419,7 +1428,9 @@ def read_managed_mcp_urls() -> dict[str, str]:
     return {
         name: entry["url"]
         for name, entry in servers.items()
-        if isinstance(entry, dict) and isinstance(entry.get("url"), str)
+        if isinstance(entry, dict)
+        and isinstance(entry.get("url"), str)
+        and (workspace is None or mcp_entry_matches_workspace(entry, workspace))
     }
 
 
@@ -2043,7 +2054,7 @@ def write_tool_config(
                 elif not ug_picker:
                     _warn_unrecorded_allow_list(merged, managed_settings_snapshots)
         sync_smart_routing_hooks(merged, state, enabled=False)
-        if _explicit_configure and not auto_configuration_enabled():
+        if _explicit_configure and not auto_configuration_enabled(managed_manifest):
             from ucode.agents.claude_auto import remove_auto_configuration
 
             try:
@@ -2137,14 +2148,15 @@ def write_tool_config(
             *(["WebSearch"] if withdraws_web_search else []),
         ],
         passthrough_leaves=passthrough.record(),
-        auto_picker=not (provider or parent_schema or relayed) and auto_configuration_enabled(),
+        auto_picker=not (provider or parent_schema or relayed)
+        and auto_configuration_enabled(managed_manifest),
         # Managed smart routing whose configure-time environment resolves to the
         # Auto config version serves Auto from the static catalog itself. The
-        # managed config carries no version of its own; this is the version the
-        # admin selected for configure (SMART_ROUTER_CONFIG_VERSION).
+        # managed config carries no version of its own: it is the version selected for
+        # configure (SMART_ROUTER_CONFIG_VERSION), else DEFAULT_ENABLED_VERSION.
         managed_auto_catalog=(
             not (provider or parent_schema or relayed)
-            and auto_configuration_enabled()
+            and auto_configuration_enabled(managed_manifest)
             and (managed_manifest or {})
             .get("enabled_agents", {})
             .get(AGENT_CLAUDE, {})

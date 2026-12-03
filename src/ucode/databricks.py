@@ -3649,6 +3649,7 @@ def _provider_type_tag(provider_type: str | None) -> str:
 # this was honored, making services on later pages look nonexistent.
 _PROVIDER_SERVICES_PAGE_SIZE = 100
 _PROVIDER_SERVICES_MAX_PAGES = 50
+_PROVIDER_SERVICES_MAX_RETRIES = 2
 
 
 def list_model_provider_services(
@@ -3702,7 +3703,9 @@ def list_model_provider_services(
         if page_token:
             params["page_token"] = page_token
         url = f"{origin}/api/2.1/unity-catalog/model-provider-services?{urlencode(params)}"
-        payload, reason = _http_get_json(url, token, timeout=30)
+        payload, reason = _http_get_json(
+            url, token, timeout=30, max_retries=_PROVIDER_SERVICES_MAX_RETRIES
+        )
         if payload is None:
             # Surface the failure only if we have nothing yet; a mid-pagination blip still
             # returns whatever was collected.

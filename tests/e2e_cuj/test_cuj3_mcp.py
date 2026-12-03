@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -270,6 +271,23 @@ class TestMcpRegistration(BaseCujTest):
         """
         session, workspace, _recorder = cuj
         session.configure(["configure", "--workspace", workspace.url, "--skip-upgrade"])
+        user_config = Path(session.env["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+        expected = {registered_name(service) for service in SERVICES}
+
+        def registered_names():
+            config = json.loads(user_config.read_text())
+            return set(config.get("mcpServers") or {})
+
+        saved_state = json.loads((session.home / ".ucode/state.json").read_text())
+        delivery = saved_state.get("user_mcp_delivery") or {}
+        assert expected <= registered_names(), {
+            "user_servers": sorted(registered_names()),
+            "delivery": [
+                (server.get("name"), server.get("clients"))
+                for server in delivery.get("servers", [])
+            ],
+            "delivery_workspace": delivery.get("workspace"),
+        }
         task = McpFixtureTask()
         allowed_tools = ",".join(
             f"mcp__{registered_name(service)}__{tool}" for service, tool in SERVICES.items()
@@ -280,6 +298,7 @@ class TestMcpRegistration(BaseCujTest):
             [CLAUDE, "--", "--allowedTools", allowed_tools],
         ) as tui:
             tui.boot()
+            assert expected <= registered_names(), registered_names()
             inventory = open_claude_mcp_inventory(tui, SERVICES)
             assert "ug_e2e-other_tools" not in inventory, inventory
             assert "decoy_status" not in inventory, inventory
