@@ -8970,7 +8970,10 @@ class TestDeniedMachineWorkspaceSwitch:
         reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, reason))
 
-        with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version 3"):
+        with pytest.raises(
+            mc_mod.ManagedPolicySpecIncompatible,
+            match=f"spec_version 3.*Your selection stays on {self.INSTALLED}",
+        ):
             cli_mod._refresh_configured_policy({"workspace": self.SELECTED, "profile": None})
 
         assert load_state().get("workspace") == self.INSTALLED
@@ -9225,7 +9228,8 @@ class TestConfigureOtherAgentReadsPolicyOnly:
             cli_mod,
             "refresh_managed_config",
             lambda state, force_refresh=False, **kwargs: (
-                calls.append(force_refresh) or (None, False)
+                calls.append((force_refresh, kwargs.get("fail_on_incompatible_spec")))
+                or (None, False)
             ),
         )
         monkeypatch.setattr(cli_mod, "configure_single_tool", lambda tool, state, **k: state)
@@ -9239,7 +9243,7 @@ class TestConfigureOtherAgentReadsPolicyOnly:
             [("https://example.databricks.com", None)], tool, apply_managed=True
         )
 
-        assert calls == [forced]
+        assert calls == [(forced, True)]
 
 
 class TestConfigureOtherAgentOnAnotherWorkspacesMachine:
