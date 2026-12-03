@@ -148,8 +148,10 @@ fail rather than silently dropping cross-platform coverage.
 `test_integration_contract.py::test_claude_launch_smoke_does_not_inherit_repo_instructions`
 checks the smoke probe's working-directory isolation with a real child process.
 `test_claude_launch_diagnostics.py` checks that the Claude smoke probe adds a fresh case tag,
-retains valid inherited tags, and ignores malformed values. These component checks do not
-exercise Claude or gateway inference.
+retains valid inherited tags, and ignores malformed values. `test_gemini_auth_diagnostics.py`
+checks that Gemini auth-recovery attempts send fresh case tags on the direct gateway probe
+and include the same tag in timeout and HTTP-failure reports. These component checks do not
+exercise live agent or gateway inference.
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
