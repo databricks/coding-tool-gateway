@@ -86,6 +86,11 @@ Gemini models under the names Antigravity knows them by (`system.ai.gemini-3-8-f
 sessions. A local proxy refreshes the Databricks token
 for the whole session and maps each name back to its Databricks model. `--model` accepts
 either name, or one of Antigravity's thinking tiers such as `gemini-3.8-flash-high`.
+Antigravity drops a request and retries it when no response headers arrive within 60 seconds,
+which long-thinking turns can exceed. If the gateway has not answered after 30 seconds, the
+proxy replies `200 text/event-stream` itself, sends an SSE keepalive comment every 15 seconds,
+and reports a later gateway error as an in-stream `error` event. Set
+`UG_ANTIGRAVITY_EARLY_HEADERS_AFTER_S` to change the 30 seconds, or to `0` to turn this off.
 `--provider` routes through a Gemini Enterprise Model Provider Service, as with
 `ug gemini`; choosing External Models in `ug configure` saves one. When the service declares
 several models, configure starts on the newest; when it serves any model without declaring

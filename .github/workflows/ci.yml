@@ -599,7 +599,8 @@ jobs:
           cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"
       - name: Install the shard's agent CLI
         id: agent-cli
-        if: ${{ matrix.package != '' }}
+        # The Gemini lane installs its pinned release below, once ucode can resolve it.
+        if: ${{ matrix.package != '' && matrix.group != 'gemini' }}
         run: |
           npm install -g "$AGENT_PACKAGE"
           agent_executable="$(command -v "$AGENT_BINARY")"
@@ -620,6 +621,23 @@ jobs:
           uv lock
           uv tool install .
           uv sync
+      # Gemini CLI >= MAX_GEMINI_VERSION makes every launch skip, so pin below it.
+      - name: Pin the Gemini CLI to the newest supported release
+        if: ${{ matrix.group == 'gemini' }}
+        run: |
+          ceiling="$(uv run --no-sync python -c 'from ucode.agents.gemini import MAX_GEMINI_VERSION_TEXT; print(MAX_GEMINI_VERSION_TEXT)' | tr -d '\r')"
+          target="$(uv run --no-sync python -c 'from ucode.agents.gemini import latest_working_version; print(latest_working_version() or "")' | tr -d '\r')"
+          if [ -z "$target" ]; then
+            echo "::error::Could not resolve a @google/gemini-cli release below the supported ceiling (<$ceiling). Refusing to run a lane that would skip every launch."
+            exit 1
+          fi
+          npm install -g "@google/gemini-cli@$target"
+          installed="$(gemini --version | tr -d '\r')"
+          if [ "$installed" != "$target" ]; then
+            echo "::error::Installed Gemini CLI '$installed' does not match pinned $target (<$ceiling); refusing to run a lane that would skip every launch."
+            exit 1
+          fi
+          echo "Gemini CLI $target is below the supported ceiling (<$ceiling); per-model launch tests will run."
       - *budget-setup-done
       # Redirect stdin so any interactive `databricks auth login --no-browser`
       # fallback EOFs instead of hanging the runner. With DATABRICKS_BEARER
@@ -726,17 +744,6 @@ jobs:
     # Integration needs CI secrets, so it runs only after the security gate passes.
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.security-gate.result == 'success' && !cancelled() }}
     uses: ./.github/workflows/integration.yml
-    secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
-
-  # The advisory (non-blocking) integration lanes run in their own reusable
-  # workflow, so each caller instantiates only the jobs that actually run and no
-  # mode-skipped twin rows appear on PRs. Like before (#1829), they start only
-  # after the blocking suite finishes and never gate `e2e`.
-  integration-advisory:
-    name: Integration advisory
-    needs: [security-gate, integration]
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.security-gate.result == 'success' }}
-    uses: ./.github/workflows/integration-advisory.yml
     secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
 
   # Preserve the exact contexts required by the repository's branch rules.

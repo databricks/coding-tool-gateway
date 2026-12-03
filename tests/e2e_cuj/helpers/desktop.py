@@ -52,7 +52,7 @@ def assert_claude_desktop_profile(
     config_library: Path,
     workspace: str,
     *,
-    models: list[dict[str, str]],
+    models: list[dict[str, str | bool]],
     custom_headers: dict[str, str],
     otel_enabled: bool = False,
     mcp_services: tuple[str, ...] = (),
