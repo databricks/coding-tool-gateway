@@ -2648,7 +2648,9 @@ filesystem boundary replaced. Live validation on a clean Linux host is separate.
 Desktop custom-service aliases have component coverage for static and schema sources,
 neutral/GPT/Claude-like names, literal brackets and Unicode, reconfigure, allowlist order
 and duplicates, raw fallback when alias support is absent, and macOS/Windows MDM output.
-Shared CLI alias behavior remains covered separately. New native custom-service GUI coverage
+CUJ3 checks numeric custom-service IDs in the complete generated Desktop profile while
+retaining legacy CLI catalog/picker expectations. Shared CLI alias behavior remains covered
+separately. New native custom-service GUI coverage
 has not been executed; installed-CLI ordinary/streamed inference is a separate journey.
 
 Custom Desktop alias ordering coverage includes a static list with a duplicate Claude-named

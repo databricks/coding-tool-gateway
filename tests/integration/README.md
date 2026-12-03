@@ -1452,7 +1452,8 @@ CUJ1 requires the complete static Desktop inventory, including its configured GP
 with non-Claude models encoded as dotted numeric IDs and Claude names preserved. Desktop
 labels must match the live catalog, independently of Claude Code's static picker labels.
 CUJ2 verifies provider target handling and CUJ3 verifies
-custom entity labels alongside the existing metadata/reader MCP registrations. The custom-service lifecycle
+numeric custom-service IDs and full entity labels alongside the existing metadata/reader MCP
+registrations, while the CLI catalog/picker keeps its legacy IDs. The custom-service lifecycle
 exercises interactive location selection and reconfiguration.
 
 Model-source tests locally encode only non-Claude `system.ai.*` canonical and legacy IDs for
