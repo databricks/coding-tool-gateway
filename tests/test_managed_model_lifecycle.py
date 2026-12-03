@@ -165,6 +165,7 @@ def harness(tmp_path, monkeypatch):
     h = _Harness(tmp_path)
     # No live managed config: fail the token fetch like an unauthenticated Databricks CLI.
     monkeypatch.setattr(managed_config, "get_databricks_token", _unauthenticated)
+    monkeypatch.setattr(managed_config, "fetch_databricks_token_untimed", _unauthenticated)
 
     # --- Claude: real tmp private file; simulate the sudo-backed OS-managed write on tmp. ---
     monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", h.claude_settings)
