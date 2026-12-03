@@ -2524,8 +2524,9 @@ full banner until a fresh reader acknowledgement permits collapse. Redraws reuse
 state without filesystem reads. Ordinary tool-loop steps save and price once at the turn
 boundary; background completions can trigger later saves until the next main turn.
 The publisher uses the reader's expiry limit passed through native plugin options.
-A native subprocess check brackets the real Python reader's receipt timestamp with
-Claude's own clock, covering timestamp units and clock compatibility. These are component
+A native subprocess check verifies the returned amount and brackets the real Python
+reader's receipt timestamp with Claude's own clock, covering timestamp units and clock
+compatibility. Color assertions remain in `test_claude_statusline.py`. These are component
 checks with controlled responses; the live native cost-line UI is unverified here.
 
 Config tests preserve model blinding and legacy defaults,

@@ -4,6 +4,7 @@
 - PR: #2014
 
 Saving after the last tracked response added a legitimate write attempt before
-`turn.complete`. Replace the exact write count with assertions that a write was
-attempted and the previously persisted snapshot survived. Keep the assertions that
+`turn.complete`, so the fixture saw three attempts instead of exactly two. Replace
+the exact count with an attempted write, unchanged saved snapshot bytes, and the
+completed request's persisted output tokens after recovery. Keep the assertions that
 failed saves suppress pricing and display, and a later successful save restores them.

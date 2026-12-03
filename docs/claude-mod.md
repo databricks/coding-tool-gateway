@@ -371,11 +371,12 @@ before the explanation can collapse again.
 
 The first savings row above the prompt shows the estimated amount and percentage saved,
 or the extra cost, using cached endpoint rates. It replaces the ordinary routing status band.
-With a compatible status-line command, the next prompt collapses that explanation into
-the cost line: a green `savings: $0.05` segment with black text, or a yellow
+When a status-line command appends the savings helper's output, the next prompt
+collapses that explanation into the cost line: a green `savings: $0.05` segment
+with black text, or a yellow
 `extra cost: $0.05` segment. The compact segment omits the percentage. The full row
 remains available when the status-line command does not support savings or stops
-refreshing. Custom commands must opt in to show the compact segment.
+refreshing. Commands that do not invoke the helper keep the full row.
 A toggle confirmation or validation warning takes priority until the next turn ends;
 the prompt hint still shows routing state. An active orchestrator also shows its
 skill version. Rate refresh runs in the background; failure to start its optional
@@ -384,10 +385,14 @@ controls and workspace-scoped prices in its temporary directory, removed on norm
 Late refresh and validation results cannot recreate that directory.
 
 Status-line commands can append the output of
-`"$UCODE_SMART_ROUTER_PYTHON" -P -m ucode.smart_routing.claude_statusline`, passing
-Claude's native JSON input on stdin. The helper emits only the colored segment or an
-empty string. Set Claude's native `statusLine.refreshInterval` to two seconds so
-the cost line stays current.
+`"$UCODE_SMART_ROUTER_PYTHON" -P -m ucode.smart_routing.claude_statusline`
+(PowerShell: `& "$env:UCODE_SMART_ROUTER_PYTHON" -P -m ucode.smart_routing.claude_statusline`),
+passing Claude's native JSON input on stdin. The helper emits only the colored segment
+or an empty string. Set Claude's native `statusLine.refreshInterval` to two seconds so
+the cost line stays current. UG refreshes its publication every second; the helper
+rejects publications older than three seconds. If a reader acknowledgement is more
+than five seconds old, the full row returns. Longer status-line refresh intervals
+can therefore make the display alternate between the compact segment and full row.
 Until the next prompt, the helper returns nothing so only the introduction appears.
 The helper reuses the existing estimate without authentication or network requests.
 Missing or stale data, disabled routing, incomplete usage and failed saves suppress

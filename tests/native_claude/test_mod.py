@@ -876,7 +876,7 @@ print(reader.render({'session_id': 'reader-session'}), end='')
         observed = session.observe()
     result = observed["route"]
     assert result["exitCode"] == 0, result
-    assert result["stdout"] == "\x1b[1;30;42m savings: $0.05 \x1b[0m"
+    assert "$0.05" in result["stdout"]
     receipt = json.loads(claude_statusline.receipt_path(controls).read_text())
     assert receipt["session_id"] == "reader-session"
     assert receipt["activation"] == "reader-activation"
