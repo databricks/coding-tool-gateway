@@ -26,10 +26,9 @@ async function hook($: any, payload: Record<string, any>, timeoutMs = 60000) {
 }
 async function logs($: any, decision?: string) {
   const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
-  const result = await $.process.run([...config.logsCommand, '--session', await $.session.id(), '--format', 'table',
+  const result = await $.process.run([...config.logsCommand, '--session', await $.session.id(), '--format', 'markdown',
     ...(decision ? ['--decision', decision] : [])], {timeoutMs: 10000});
-  const output = result.stdout.trimEnd().replaceAll('$smart-router', '/smart-router');
-  return {text: `\`\`\`text\n${output}\n\`\`\``};
+  return {text: result.stdout.trimEnd()};
 }
 async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
   const result = await hook($, {hook_event_name: 'NativeControl', action});

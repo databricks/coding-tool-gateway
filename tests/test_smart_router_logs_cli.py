@@ -359,6 +359,67 @@ def test_json_decision_still_requires_exact_id(log_dir):
     assert json.loads(result.output) == {"v": 1, "error": "decision not found"}
 
 
+def test_markdown_list_and_detail_preserve_recorded_text_as_literal_content(log_dir):
+    log_dir.mkdir()
+    record = valid_record(
+        "abcd1234",
+        prompt={"preview": r"Read [plan](https://example.test) | <note> `x` and \path"},
+        original={"subagent_type": "general-purpose"},
+        selected_model="system.ai.m|_special_",
+        rationale="Compare | <cost> & reliability.\nKeep [literal] text.",
+        candidates=[{"model": "system.ai.m|_special_"}, {"model": "other"}],
+    )
+    (log_dir / "cowork-s1.jsonl").write_text(json.dumps(record) + "\n")
+    args = ["smart-router-logs", "--harness", "cowork", "--session", "s1", "--format", "markdown"]
+    listed = runner.invoke(cli.app, args)
+    assert listed.exit_code == 0, listed.output
+    assert "| ID | WHEN | TASK | MODEL | ROUTING |" in listed.output
+    preview = r"Read \[plan\]\(https://example.test\) \| &lt;note&gt; \`x\` and \\path"
+    assert preview in listed.output
+    assert r"m\|\_special\_" in listed.output
+    assert "Show one: `/smart-router logs --id <ID>`" in listed.output
+
+    detail = runner.invoke(cli.app, [*args, "--decision", "abcd"])
+    assert detail.exit_code == 0, detail.output
+    assert "### Routing decision abcd1234" in detail.output
+    assert f"| Prompt preview | {preview} |" in detail.output
+    assert "| Agent type | general-purpose |" in detail.output
+    assert r"| Selected | m\|\_special\_ |" in detail.output
+    assert r"Compare \| &lt;cost&gt; &amp; reliability. Keep \[literal\] text." in detail.output
+    assert r"- m\|\_special\_  (selected)" in detail.output
+    assert "- other" in detail.output
+    missing = runner.invoke(cli.app, [*args, "--decision", "ffff"])
+    assert missing.exit_code == 1
+    assert "decision not found" in missing.output
+
+
+def test_markdown_validation_keeps_model_reasons_and_omits_internal_diagnostics(log_dir):
+    check = {
+        "routing_disabled": True,
+        "routing_unsupported_reason": "insufficient_eligible_options",
+        "eligible_route_options": [{"model": "system.ai.allowed"}],
+        "ineligible_route_options": [{"model": "m|blocked", "reason": "excluded_by_policy"}],
+        "available_route_options": [{"model": "system.ai.available"}],
+        "validation_ms": 120,
+        "validation_diagnostics": "internal-request-details",
+    }
+    session_log.append_route_validation("cowork", "s1", check)
+    [stored] = session_log.read_history("cowork", "s1")
+    args = ["smart-router-logs", "--harness", "cowork", "--session", "s1", "--format", "markdown"]
+    listed = runner.invoke(cli.app, args)
+    assert listed.exit_code == 0, listed.output
+    assert "Failed to enable smart routing." in listed.output
+    assert stored["validation_id"][:8] in listed.output
+    detail = runner.invoke(cli.app, [*args, "--decision", stored["validation_id"][:8]])
+    assert detail.exit_code == 0, detail.output
+    assert "| Reason | At least two supported models are required." in detail.output
+    assert "| Validation Time | 0.1s |" in detail.output
+    assert "- allowed (eligible)" in detail.output
+    assert r"- m\|blocked (ineligible): Excluded by routing policy" in detail.output
+    assert "**Supported models**\n\n- available" in detail.output
+    assert "internal-request-details" not in listed.output + detail.output
+
+
 def test_table_lists_the_same_rows_as_the_claude_pane(log_dir):
     log_dir.mkdir()
     records = [

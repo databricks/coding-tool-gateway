@@ -39,14 +39,14 @@ test('logs use the local Cowork reader and native command output without inferen
   on('fs.read', () => ({value: '{"logsCommand":["/runtime/python","-m","ucode.cli","smart-router-logs","--harness","cowork"]}'}));
   on('process.run', ($, e) => {
     runs.push(e.argv);
-    return {value: {exitCode: 0, stderr: '', stdout: 'routing table\nShow one: $smart-router logs --id <ID>\n'}};
+    return {value: {exitCode: 0, stderr: '', stdout: '| ID | Model |\n| --- | --- |\n| abcd1234 | sonnet |\n'}};
   });
   const list = await $.command.run({command: 'smart-router', args: 'logs'});
-  expect(list.text).toBe('```text\nrouting table\nShow one: /smart-router logs --id <ID>\n```');
+  expect(list.text).toBe('| ID | Model |\n| --- | --- |\n| abcd1234 | sonnet |');
   await $.command.run({command: 'smart-router', args: 'logs --id abcd1234'});
   expect(runs).toEqual([
-    ['/runtime/python', '-m', 'ucode.cli', 'smart-router-logs', '--harness', 'cowork', '--session', 'session-one', '--format', 'table'],
-    ['/runtime/python', '-m', 'ucode.cli', 'smart-router-logs', '--harness', 'cowork', '--session', 'session-one', '--format', 'table', '--decision', 'abcd1234'],
+    ['/runtime/python', '-m', 'ucode.cli', 'smart-router-logs', '--harness', 'cowork', '--session', 'session-one', '--format', 'markdown'],
+    ['/runtime/python', '-m', 'ucode.cli', 'smart-router-logs', '--harness', 'cowork', '--session', 'session-one', '--format', 'markdown', '--decision', 'abcd1234'],
   ]);
   expect((await $.command.run({command: 'smart-router', args: 'logs --id invalid; command'})).text).toContain('Usage:');
   expect(runs.length).toBe(2);

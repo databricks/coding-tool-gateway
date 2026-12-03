@@ -17,4 +17,4 @@ CLI controls or change workspace settings from this skill.
 Use `/smart-router logs` to view this task's routing decisions and failed model-list checks.
 Use `/smart-router logs --id <ID>` for one entry's model, assignment preview, timing and rationale.
 History remains available after `/smart-router off`. This reads local history without inference
-or authentication, using the same table and detail formatting as Codex CLI.
+or authentication. Results use Markdown tables and detail fields in the conversation.

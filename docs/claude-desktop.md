@@ -441,10 +441,16 @@ Off is recorded as `DISABLED`; on records the configured recipe. Gateway usage s
 the resolved name in `session_metadata.smart_router_name`, so `stable` can appear as
 a versioned recipe. Other request fields and the parent model are preserved.
 
-`/smart-router logs` displays this task's local routing history in the conversation.
+`/smart-router logs` displays this task's local routing history as a Markdown table
+in the conversation, using Desktop's normal message formatting.
 Use `/smart-router logs --id <ID>` to inspect a decision's model, assignment preview,
 timing and rationale. History remains available while routing is off. These native
 commands make no model request and require no authentication.
+
+Anthropic also documents [interactive connectors (MCP Apps)](https://support.claude.com/en/articles/13454812-use-interactive-connectors-in-claude)
+for Cowork, including side-panel and fullscreen views. This plugin's local commands
+do not open an MCP App. A connector-backed log viewer would need a separate integration
+and verification that it can read the current task's local history.
 
 Routing failures preserve normal delegation. Classifier requests use the shared
 30-second router deadline; the native hook allows 60 seconds for authentication,
