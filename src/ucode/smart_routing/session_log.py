@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import math
 import os
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ucode.config_io import APP_DIR
+from ucode.constants import COWORK_HARNESS
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.smart_routing.routing import ROUTING_BOX_WIDTH, RoutingDecision, draw_box
 
@@ -108,8 +110,6 @@ def append_decision(
             "session_id": payload["session_id"],
             "tool_use_id": payload.get("tool_use_id"),
             **({"display_model": display_model[:240]} if display_model is not None else {}),
-            # Only a bounded first-line preview is stored; the full prompt text
-            # stays out of ~/.ucode (the decisions file already holds it).
             "prompt": {
                 "preview": preview,
                 "sha256": hashlib.sha256(
@@ -183,7 +183,7 @@ def append_route_validation(harness: str, session_id: str, result: dict[str, Any
 
 
 def append_cowork_display(payload: dict[str, Any]) -> None:
-    path = session_log_path("cowork", payload.get("session_id"))
+    path = session_log_path(COWORK_HARNESS, payload.get("session_id"))
     tool = payload.get("tool_use_id")
     display = payload.get("display")
     if path is None or not isinstance(tool, str) or not 0 < len(tool) <= 128:
@@ -194,7 +194,7 @@ def append_cowork_display(payload: dict[str, Any]) -> None:
         "v": SCHEMA_VERSION,
         "type": "cowork_display",
         "at": time.time(),
-        "harness": "cowork",
+        "harness": COWORK_HARNESS,
         "session_id": payload["session_id"],
         "tool_use_id": tool,
     }
@@ -402,20 +402,43 @@ def _fit_columns(rows: Sequence[tuple[str, ...]], headers: tuple[str, ...]) -> l
     return widths
 
 
-def render_table(records: list[dict[str, Any]], *, now: float | None = None) -> str:
-    """Render the most recent decisions and route validations as a boxed table for chat."""
+def _markdown_text(text: str) -> str:
+    plain = html.escape(" ".join(_clean(text).split()), quote=False)
+    return re.sub(r"[\\`*_\[\]{}()!|~$]", lambda match: f"&#{ord(match[0])};", plain)
+
+
+def _markdown_table(headers: tuple[str, ...], rows: Sequence[tuple[str, ...]]) -> str:
+    return "\n".join(
+        "| " + " | ".join(_markdown_text(cell) for cell in row) + " |"
+        for row in (headers, tuple("---" for _ in headers), *rows)
+    )
+
+
+def render_table(
+    records: list[dict[str, Any]], *, now: float | None = None, markdown: bool = False
+) -> str:
+    """Render recent decisions and validations for terminal or Markdown chat output."""
     records = [
         record
         for record in records
         if (_is_validation_listed(record) if _is_validation(record) else _is_listed(record))
     ]
     if not records:
-        return draw_box(["No routed subagents recorded this session yet."])
+        message = "No routed subagents recorded this session yet."
+        return message if markdown else draw_box([message])
     now = time.time() if now is None else now
     shown = records[-TABLE_MAX_ROWS:]
     rows = [_table_row(record, now) for record in shown]
     decisions = sum(1 for record in records if not _is_validation(record))
     headers = ("ID", "WHEN", "TASK", "MODEL", "ROUTING")
+    if markdown:
+        return "\n\n".join(
+            [
+                f"{decisions} routed subagents this session (showing last {len(shown)})",
+                _markdown_table(headers, rows),
+                "Show one: `/smart-router logs --id <ID>`",
+            ]
+        )
     widths = _fit_columns(rows, headers)
     table = [
         (TABLE_COLUMN_GAP * " ").join(
@@ -489,7 +512,9 @@ def _labeled(label: str, value: str) -> list[str]:
     ) or [label]
 
 
-def render_detail(record: dict[str, Any], *, now: float | None = None) -> str:
+def render_detail(
+    record: dict[str, Any], *, now: float | None = None, markdown: bool = False
+) -> str:
     """Render one decision like the Claude logs detail view."""
     if not _is_detail_record(record):
         raise ValueError("Could not load this routing decision.")
@@ -502,26 +527,39 @@ def render_detail(record: dict[str, Any], *, now: float | None = None) -> str:
         subagent = None  # names a model, not a task type, so it would contradict the selection
     selected = record["selected_model"]
     rationale = (record["rationale"] or "").strip() or "No rationale returned."
-    lines = [
-        f"Routing decision {_short_id(record.get('decision_id'))} · {_age(record.get('at'), now)}",
-        "",
-        *_labeled(
+    title = (
+        f"Routing decision {_short_id(record.get('decision_id'))} · {_age(record.get('at'), now)}"
+    )
+    fields = [
+        (
             "Prompt preview:",
             _clean(" ".join(preview.split())) if isinstance(preview, str) else PROMPT_PLACEHOLDER,
         ),
     ]
     if isinstance(subagent, str):
-        lines += _labeled("Agent type:", _clean(subagent))
-    lines += _labeled("Selected:", _short_model(selected))
-    lines += _labeled("Routing time:", f"{record['routing_ms'] / 1000:.1f}s")
-    lines += _labeled("Rationale:", _clean(" ".join(rationale.split())))
+        fields.append(("Agent type:", _clean(subagent)))
+    fields += [
+        ("Selected:", _short_model(selected)),
+        ("Routing time:", f"{record['routing_ms'] / 1000:.1f}s"),
+        ("Rationale:", _clean(" ".join(rationale.split()))),
+    ]
+    if markdown:
+        rows = [(label.removesuffix(":"), value) for label, value in fields]
+        lines = [f"### {_markdown_text(title)}", "", _markdown_table(("Field", "Value"), rows)]
+    else:
+        lines = [title, "", *(line for label, value in fields for line in _labeled(label, value))]
     if record["candidates"]:
-        lines += ["", "Candidates"]
+        lines += ["", "**Candidates**", ""] if markdown else ["", "Candidates"]
         for candidate in record["candidates"]:
             is_selected = candidate["model"] == selected
             suffix = "  (selected)" if is_selected else ""
+            if markdown:
+                lines.append(f"- {_markdown_text(_short_model(candidate['model']))}{suffix}")
+                continue
             line = f"  {'●' if is_selected else '○'} {_short_model(candidate['model'])}{suffix}"
             lines.append(_truncate(line, ROUTING_BOX_WIDTH))
+    if markdown:
+        return "\n".join([*lines, "", "Back to the list: `/smart-router logs`"])
     return "\n".join([draw_box(lines), "Back to the list: $smart-router logs"])
 
 
@@ -556,7 +594,7 @@ def _is_option_list(value: object, *, with_reason: bool = False) -> bool:
     )
 
 
-def render_validation_detail(record: dict[str, Any]) -> str:
+def render_validation_detail(record: dict[str, Any], *, markdown: bool = False) -> str:
     """Render one route validation like the Claude logs detail view."""
     if not (
         _is_number(record.get("validation_ms"))
@@ -565,24 +603,44 @@ def render_validation_detail(record: dict[str, Any]) -> str:
         and _is_option_list(record.get("available_route_options"))
     ):
         raise ValueError("Could not load this route validation.")
-    lines = [
-        *_labeled("Reason:", _clean(" ".join(_validation_reason(record).split()))),
-        *_labeled("Validation Time:", f"{record['validation_ms'] / 1000:.1f}s"),
+    fields = [
+        ("Reason:", _clean(" ".join(_validation_reason(record).split()))),
+        ("Validation Time:", f"{record['validation_ms'] / 1000:.1f}s"),
     ]
+    if markdown:
+        rows = [(label.removesuffix(":"), value) for label, value in fields]
+        lines = [_markdown_table(("Field", "Value"), rows)]
+    else:
+        lines = [line for label, value in fields for line in _labeled(label, value)]
     eligible = record["eligible_route_options"]
     ineligible = record["ineligible_route_options"]
     if eligible or ineligible:
-        lines += ["", "Models"]
-        lines += [f"✓ {_short_model(option['model'])}" for option in eligible]
+        lines += ["", "**Models**", ""] if markdown else ["", "Models"]
+        lines += [
+            f"- {_markdown_text(_short_model(option['model']))} (eligible)"
+            if markdown
+            else f"✓ {_short_model(option['model'])}"
+            for option in eligible
+        ]
         for option in ineligible:
             reason = _model_reason(option.get("reason"))
             suffix = f"  {reason}" if reason else ""
-            lines.append(f"✗ {_short_model(option['model'])}{suffix}")
+            markdown_suffix = f": {_markdown_text(reason)}" if reason else ""
+            lines.append(
+                f"- {_markdown_text(_short_model(option['model']))} (ineligible){markdown_suffix}"
+                if markdown
+                else f"✗ {_short_model(option['model'])}{suffix}"
+            )
     if record["available_route_options"]:
-        lines += ["", "Supported models"]
+        lines += ["", "**Supported models**", ""] if markdown else ["", "Supported models"]
         lines += [
-            f"  {_short_model(option['model'])}" for option in record["available_route_options"]
+            f"- {_markdown_text(_short_model(option['model']))}"
+            if markdown
+            else f"  {_short_model(option['model'])}"
+            for option in record["available_route_options"]
         ]
+    if markdown:
+        return "\n".join([*lines, "", "Back to the list: `/smart-router logs`"])
     lines = [_truncate(_clean(line), ROUTING_BOX_WIDTH) for line in lines]
     return "\n".join([draw_box(lines), "Back to the list: $smart-router logs"])
 

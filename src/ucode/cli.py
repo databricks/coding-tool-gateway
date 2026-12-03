@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import logging
 import os
@@ -62,11 +61,6 @@ from ucode.agents import (
 )
 from ucode.agents.args import has_explicit_model_arg
 from ucode.agents.codex import revert_legacy_shared_config
-from ucode.agents.model_sources import (
-    SCHEMA_MODEL_CATALOGS,
-    is_model_source_wildcard,
-    resolve_model_sources,
-)
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
 from ucode.codex_config import is_codex_app_server_launch, is_codex_interactive_launch
 from ucode.config_io import is_dry_run, restore_file, set_dry_run
@@ -75,6 +69,7 @@ from ucode.constants import (
     AGENT_CODEX,
     AGENT_COPILOT,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
+    COWORK_HARNESS,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
     MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
@@ -166,6 +161,7 @@ from ucode.managed_files import (
 )
 from ucode.managed_resolve import (
     OTEL_TRACING_TOOLS,
+    expand_managed_model_sources,
     managed_claude_family_models,
     managed_default_model,
     managed_enabled_tools,
@@ -178,7 +174,6 @@ from ucode.managed_resolve import (
     managed_unservable_models,
     recommended_agent,
     resolve_state,
-    set_static_model_list,
 )
 from ucode.mcp import (
     CONFIG_WRITABLE_MCP_CLIENTS,
@@ -1205,24 +1200,13 @@ def _expand_managed_model_sources(
     *,
     fallbacks: dict[str, list[str]] | None = None,
 ) -> tuple[dict, dict[str, list[str]]]:
-    sources = managed_static_models(managed, tool) or []
-    wildcards = [source for source in sources if is_model_source_wildcard(source)]
-    if tool not in SCHEMA_MODEL_CATALOGS or not wildcards:
-        return managed, {}
-    token = get_databricks_token(state["workspace"], _get_catalog_profile(state))
-    expanded, live_expansions = resolve_model_sources(
-        sources, tool, state["workspace"], token, fallbacks=fallbacks
+    return expand_managed_model_sources(
+        managed,
+        tool,
+        state["workspace"],
+        lambda: get_databricks_token(state["workspace"], _get_catalog_profile(state)),
+        fallbacks=fallbacks,
     )
-    if not expanded:
-        # Every wildcard failed to expand. An empty static list reads as unset, which would
-        # silently replace the admin's allow-list with workspace discovery; fail closed instead.
-        raise RuntimeError(
-            f"Could not expand managed model sources ({', '.join(wildcards)}); refusing to fall "
-            "back to workspace discovery. Check service access and compatible models, then retry."
-        )
-    managed = copy.deepcopy(managed)
-    set_static_model_list(managed["enabled_agents"][tool]["model_config"], expanded)
-    return managed, live_expansions
 
 
 # The agents whose `ug configure --agent` reads and installs the policy and applies its MCP and skills.
@@ -3682,6 +3666,7 @@ def codex_router_hook_cmd(
     if event != "route-subagent":
         return
     from ucode.smart_routing.codex_metadata import stamp_spawn
+    from ucode.smart_routing.codex_savings import record_spawn
 
     if not is_spawn_agent_tool(payload.get("tool_name")):
         return
@@ -3700,6 +3685,7 @@ def codex_router_hook_cmd(
                 show_notice=show_subagent_model,
                 **({"provider": provider} if provider else {}),
             )
+    record_spawn(payload, output, environment)
     output = stamp_spawn(payload, enabled=enabled, output=output)
     if output is not None:
         sys.stdout.write(json.dumps(output))
@@ -3725,22 +3711,25 @@ def smart_router_logs_cmd(
         Path | None, typer.Option("--record-route-validation")
     ] = None,
 ) -> None:
-    """Print a session's recorded smart-routing decisions as JSON, or a table with --format table."""
+    """Print recorded routing decisions as JSON, a terminal table, or Markdown."""
     from ucode.smart_routing import session_log
 
-    as_table = output_format == "table"
+    as_markdown = output_format == "markdown"
+    as_text = output_format in ("table", "markdown")
 
     def fail(message: str) -> typer.Exit:
-        if as_table:
+        if as_text:
             sys.stdout.write(f"error: {message}\n")
         else:
             sys.stdout.write(json.dumps({"v": 1, "error": message}) + "\n")
         return typer.Exit(1)
 
-    if harness not in (AGENT_CLAUDE, AGENT_CODEX):
-        raise fail(f"unknown harness {harness!r}; expected {AGENT_CLAUDE} or {AGENT_CODEX}")
-    if output_format not in ("json", "table"):
-        raise fail(f"unknown format {output_format!r}; expected json or table")
+    if harness not in (AGENT_CLAUDE, AGENT_CODEX, COWORK_HARNESS):
+        raise fail(
+            f"unknown harness {harness!r}; expected {AGENT_CLAUDE}, {AGENT_CODEX}, or {COWORK_HARNESS}"
+        )
+    if output_format not in ("json", "table", "markdown"):
+        raise fail(f"unknown format {output_format!r}; expected json, table, or markdown")
     if record_route_validation is not None:
         try:
             if str(record_route_validation) == "-":
@@ -3762,7 +3751,7 @@ def smart_router_logs_cmd(
             f"cannot read session log at "
             f"{session_log.session_log_path(harness, session)}: {exc.strerror or exc}"
         ) from exc
-    if as_table and decision is not None:
+    if as_text and decision is not None:
         try:
             record = session_log.find_decision(records, decision)
             render = (
@@ -3770,13 +3759,13 @@ def smart_router_logs_cmd(
                 if record.get("type") == session_log.ROUTE_VALIDATION_TYPE
                 else session_log.render_detail
             )
-            output = render(record)
+            output = render(record, markdown=as_markdown)
         except (LookupError, ValueError) as exc:
             raise fail(str(exc)) from exc
         sys.stdout.write(output + "\n")
         return
-    if as_table:
-        sys.stdout.write(session_log.render_table(records) + "\n")
+    if as_text:
+        sys.stdout.write(session_log.render_table(records, markdown=as_markdown) + "\n")
         return
     if decision is None:
         sys.stdout.write(

@@ -804,16 +804,16 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("launch_env", "expected_version"),
         [
-            ({}, smart_routing_config.SUBAGENT_ORCH_V0),
-            ({"ENABLE_SMART_ROUTING_V2": "1"}, smart_routing_config.SUBAGENT_ORCH_V0),
-            ({"ENABLE_SMART_ROUTING_V2": "0"}, smart_routing_config.SUBAGENT_ORCH_V0),
+            ({}, smart_routing_config.SUBAGENT_AUTO_V0),
+            ({"ENABLE_SMART_ROUTING_V2": "1"}, smart_routing_config.SUBAGENT_AUTO_V0),
+            ({"ENABLE_SMART_ROUTING_V2": "0"}, smart_routing_config.SUBAGENT_AUTO_V0),
             (
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0,
+                smart_routing_config.SUBAGENT_AUTO_V0,
             ),
             (
                 {"SMART_ROUTER_CONFIG_VERSION": "unknown_version"},
-                smart_routing_config.SUBAGENT_ORCH_V0,
+                smart_routing_config.SUBAGENT_AUTO_V0,
             ),
             *(
                 ({"SMART_ROUTER_CONFIG_VERSION": version}, version)
@@ -821,6 +821,7 @@ class TestSubcommandRouting:
                     smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
                     smart_routing_config.SUBAGENT_ONLY_V0,
                     smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY,
+                    smart_routing_config.SUBAGENT_ORCH_V0,
                 )
             ),
         ],
@@ -833,6 +834,7 @@ class TestSubcommandRouting:
             "first-prompt-version",
             "subagent-only-version",
             "claude-only-version",
+            "orch-v0-version",
         ],
     )
     def test_enable_smart_routing_keeps_a_known_version_or_selects_shared_preset(
@@ -1133,29 +1135,29 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("launch_args", "launch_env", "expected_version", "routed_tools"),
         [
-            ([], {}, smart_routing_config.SUBAGENT_ORCH_V0, {"claude", "codex"}),
+            ([], {}, smart_routing_config.SUBAGENT_AUTO_V0, {"claude", "codex"}),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0,
+                smart_routing_config.SUBAGENT_AUTO_V0,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_ORCH_V0,
+                smart_routing_config.SUBAGENT_AUTO_V0,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
-                smart_routing_config.SUBAGENT_ORCH_V0,
+                smart_routing_config.SUBAGENT_AUTO_V0,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0,
+                smart_routing_config.SUBAGENT_AUTO_V0,
                 {"claude", "codex"},
             ),
             (
@@ -1183,7 +1185,7 @@ class TestSubcommandRouting:
             (
                 ["--enable-smart-routing"],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0,
+                smart_routing_config.SUBAGENT_AUTO_V0,
                 {"claude", "codex"},
             ),
             (["--disable-smart-routing"], {}, None, set()),
@@ -1232,9 +1234,10 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("version", "legacy_flag", "enabled", "disabled"),
         [
-            (None, "1", False, False),
-            ("", "1", False, False),
-            ("unknown_v99", "1", False, False),
+            # No known version: managed routing applies the default, subagent_auto_v0 (Auto).
+            (None, "1", True, False),
+            ("", "1", True, False),
+            ("unknown_v99", "1", True, False),
             (smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY, "1", False, False),
             (smart_routing_config.SUBAGENT_AUTO_V0_CLAUDE_ONLY, "0", True, False),
             (smart_routing_config.SUBAGENT_AUTO_V0_CLAUDE_ONLY, "1", False, True),
@@ -1269,7 +1272,9 @@ class TestSubcommandRouting:
             monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
             result = runner.invoke(app, [] if bare else ["claude"])
             assert result.exit_code == 0, result.output
-            assert observed == [enabled, False]
+            # The second launch resolves its own default; nothing carries over from the first.
+            assert observed == [enabled, True]
+            assert smart_routing_config.selected_version() == ""
 
     @pytest.mark.parametrize(
         "installed_version", ["0.156.0", "0.164.0", "0.170.0", "0.171.0-alpha.12"]

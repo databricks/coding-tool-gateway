@@ -24,6 +24,14 @@ async function hook($: any, payload: Record<string, any>, timeoutMs = 60000) {
     stdin: JSON.stringify({...payload, session_id: await $.session.id()}), timeoutMs,
   });
 }
+async function logs($: any, decision?: string) {
+  const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
+  const result = await $.process.run([...config.logsCommand, '--session', await $.session.id(), '--format', 'markdown',
+    ...(decision ? ['--decision', decision] : [])], {timeoutMs: 10000});
+  const text = result.stdout.trimEnd();
+  if (result.isStdoutTruncated || (result.exitCode !== 0 && !text)) throw new Error('Logs unavailable');
+  return {text};
+}
 async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
   const result = await hook($, {hook_event_name: 'NativeControl', action});
   const response = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
@@ -71,7 +79,7 @@ export function register(on: On): void {
 
   on('session.start', async ($, event, next) => {
     try {
-      await $.command.register({name: 'smart-router', description: 'Turn Smart Router on or off for this task', immediate: true});
+      await $.command.register({name: 'smart-router', description: 'Control Smart Router or inspect this task’s routing log', immediate: true});
     } catch {}
     try { await controls($, state, applied); } catch {}
     return next(event);
@@ -79,7 +87,12 @@ export function register(on: On): void {
 
   on('command.run', {command: ['smart-router', 'ug:smart-router']}, async ($, event) => {
     const action = event.args.trim();
-    if (action !== 'on' && action !== 'off') return {text: 'Usage: /smart-router on|off'};
+    const query = action.match(/^logs(?:\s+--id\s+([0-9a-f]{4,32}))?$/);
+    if (query) {
+      try { return await logs($, query[1]); }
+      catch { return {text: 'Could not read this task’s routing log. Retry the command.'}; }
+    }
+    if (action !== 'on' && action !== 'off') return {text: 'Usage: /smart-router on|off|logs [--id <ID>]'};
     try { return {text: (await controls($, state, applied, action)).text}; }
     catch { return {text: 'Could not update Smart Router. Retry the command.'}; }
   });

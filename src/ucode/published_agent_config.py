@@ -16,6 +16,7 @@ the machine-wide files alone.
 
 from __future__ import annotations
 
+import functools
 import json
 import subprocess
 import sys
@@ -51,6 +52,7 @@ from ucode.managed_files import (
 from ucode.managed_resolve import (
     claude_legacy_settings_ignored,
     claude_native_settings,
+    expand_managed_model_sources,
     managed_claude_family_models,
     managed_default_model,
     managed_otel_tracing_enabled,
@@ -230,7 +232,7 @@ def build_claude(
         ug_values=ug_values,
         features=agent_features(manifest, "claude"),
     )
-    if not claude_agent.auto_configuration_enabled():
+    if not claude_agent.auto_configuration_enabled(manifest):
         from ucode.agents.claude_auto import remove_auto_configuration
 
         try:
@@ -1124,6 +1126,18 @@ def run(
             )
         except RuntimeError as exc:
             raise ManagedRunError(EXIT_FETCH, f"Could not resolve the MCP servers: {exc}") from exc
+
+    # The files hold concrete model ids: Claude Code and Codex take no wildcard in a model list.
+    # The saved policy copy below keeps the raw sources, so per-user runs expand them as before.
+    get_token = functools.cache(lambda: token if token is not None else sign_in(host, profile))
+    for agent in agents:
+        if agent in enabled:
+            try:
+                manifest, _live = expand_managed_model_sources(
+                    manifest, agent, host, get_token, strict=True
+                )
+            except RuntimeError as exc:
+                raise ManagedRunError(EXIT_FETCH, str(exc)) from exc
 
     try:
         plans = plan_agents(
