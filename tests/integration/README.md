@@ -24,6 +24,8 @@ including visible logs while off and after re-enabling routing.
 That run used boxed text. Current Markdown tables and detail fields have reader/native-host
 coverage, including escaping recorded text and omitting internal validation diagnostics;
 fresh Desktop UI verification of the new presentation is pending.
+Component coverage retains the full assignment for new Cowork detail entries while
+leaving list previews shortened; older records still fall back to their saved preview.
 
 Cowork session controls have component coverage for on/off/on, session isolation and
 immutable attribution per main turn and child, including resume. A small-capacity cache

@@ -443,9 +443,11 @@ a versioned recipe. Other request fields and the parent model are preserved.
 
 `/smart-router logs` displays this task's local routing history as a Markdown table
 in the conversation, using Desktop's normal message formatting.
-Use `/smart-router logs --id <ID>` to inspect a decision's model, assignment preview,
+Use `/smart-router logs --id <ID>` to inspect a decision's model, full assignment,
 timing and rationale. History remains available while routing is off. These native
 commands make no model request and require no authentication.
+New Cowork entries retain the full assignment locally for the detailed view; the
+list keeps its short preview. Older entries show the preview saved at routing time.
 
 Anthropic also documents [interactive connectors (MCP Apps)](https://support.claude.com/en/articles/13454812-use-interactive-connectors-in-claude)
 for Cowork, including side-panel and fullscreen views. This plugin's local commands

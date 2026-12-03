@@ -450,9 +450,16 @@ def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch)
 
 
 def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch):
+    assignment = (
+        "Read report.txt and return its value. "
+        + "Preserve all arithmetic context. " * 12
+        + "\nFinally, explain why multiplication precedes addition."
+    )
+    payload = spawn()
+    payload["tool_input"]["prompt"] = assignment
     opener, _ = transport()
     with patch.object(routing.urllib.request, "urlopen", opener):
-        cowork_routing.hook_output(spawn(), configured)
+        cowork_routing.hook_output(payload, configured)
     control = {"hook_event_name": "NativeControl", "session_id": "session", "action": "off"}
     cowork_routing.hook_output(control, configured)
     monkeypatch.setattr(
@@ -472,11 +479,15 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     assert listing.exit_code == 0, listing.output
     assert "claude-sonnet-4-6" in listing.output
     assert "Read report.txt" in listing.output
+    assert assignment[:160] + "…" in listing.output
+    assert "Finally, explain" not in listing.output
     assert "| ID | WHEN | TASK | MODEL | ROUTING |" in listing.output
     row = session_log.read_decisions("cowork", "session")[0]
     detail = runner.invoke(cli.app, [*args, "--decision", row["decision_id"][:8]])
     assert detail.exit_code == 0, detail.output
     assert "claude-sonnet-4-6" in detail.output
+    assert "| Prompt |" in detail.output
+    assert " ".join(assignment.split()) in detail.output
     assert "| Rationale |" in detail.output
     empty = runner.invoke(
         cli.app, [*args[:3], "--session", "other-session", "--format", "markdown"]

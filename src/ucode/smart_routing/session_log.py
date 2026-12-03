@@ -109,10 +109,9 @@ def append_decision(
             "session_id": payload["session_id"],
             "tool_use_id": payload.get("tool_use_id"),
             **({"display_model": display_model[:240]} if display_model is not None else {}),
-            # Only a bounded first-line preview is stored; the full prompt text
-            # stays out of ~/.ucode (the decisions file already holds it).
             "prompt": {
                 "preview": preview,
+                **({"text": task_text} if harness == "cowork" else {}),
                 "sha256": hashlib.sha256(
                     task_text.encode("utf-8", errors="surrogatepass")
                 ).hexdigest(),
@@ -523,6 +522,8 @@ def render_detail(
     prompt = record.get("prompt") or {}
     original = record.get("original") or {}
     preview = prompt.get("preview")
+    full_prompt = prompt.get("text")
+    displayed_prompt = full_prompt if isinstance(full_prompt, str) else preview
     subagent = original.get("subagent_type")
     if isinstance(subagent, str) and re.search(r"(^|:)ucode-route-", subagent):
         subagent = None  # names a model, not a task type, so it would contradict the selection
@@ -533,8 +534,10 @@ def render_detail(
     )
     fields = [
         (
-            "Prompt preview:",
-            _clean(" ".join(preview.split())) if isinstance(preview, str) else PROMPT_PLACEHOLDER,
+            "Prompt:" if isinstance(full_prompt, str) else "Prompt preview:",
+            _clean(" ".join(displayed_prompt.split()))
+            if isinstance(displayed_prompt, str)
+            else PROMPT_PLACEHOLDER,
         ),
     ]
     if isinstance(subagent, str):

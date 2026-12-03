@@ -24,6 +24,9 @@ re-enabling it on Intel macOS / Desktop 7.37095.0 in
 with no inference for either logs command.
 That live run used the earlier boxed-text presentation; current Markdown rendering
 has component/native-host coverage and awaits a fresh Desktop UI run.
+The after-off reader journey also checks that a long multiline assignment stays
+shortened in the list and appears in full in details. Legacy records retain their
+saved preview; Claude/Codex history storage keeps its existing preview-only behavior.
 
 Cowork session controls have on/off/on component journeys checking routing decisions,
 prompt/compaction context, workspace/session isolation and no authentication for off.
