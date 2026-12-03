@@ -4,6 +4,31 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 `ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
+Headless launches can opt into inactivity-based background waiting with
+`UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS=300000` on Claude Code 2.1.325 or newer.
+This is a pilot setting; five minutes is a starting point, not a measured default.
+It applies to the existing launch-scoped mod, including after routing is turned off.
+Interactive sessions and launches with an explicit
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` keep their existing behavior, including zero.
+
+The mod tracks child output and tool activity locally. A quiet Bash call with an
+explicit timeout can finish within that timeout plus ten seconds for delivery.
+Other quiet operations use the inactivity window. A child waiting on descendants
+is covered by their activity. On inactivity, the mod queues at most one inspection
+in the same parent conversation per invocation. It permits two model requests and
+60 seconds for that inspection, within the caller's existing permissions and budget.
+Completion notifications continue normally. A completion racing with an already
+queued inspection may cause one redundant check; no periodic model checks are added.
+
+The native wait ceiling stays finite, never below its ten-minute default, and
+extends to the latest justified child deadline plus 60 seconds. A stalled branch cannot make the native
+watchdog kill a healthy sibling. If observation fails, the last finite limit stays
+in place. An aborted inspection also falls back to that finite native limit.
+Clear, resume and exit cancel the timer and restore the original setting
+unless another writer changed it. This pilot does not change native result/exit-code
+semantics or establish whether an arbitrary quiet remote job is healthy; callers
+should still set their normal cost and execution limits.
+
 Auto requires `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0` at launch. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.
 The launcher derives its internal Auto flag and supplies the picker only for that version.

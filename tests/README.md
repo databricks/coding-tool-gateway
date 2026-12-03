@@ -1,5 +1,11 @@
 # Test suites and user journeys
 
+`native_claude/mod_tests/background-wait.test.ts` covers opt-in headless inactivity
+waiting: explicit native settings, interactive/off behavior, quiet tool deadlines,
+per-child progress, nested waiting, completion before a check, bounded inspection with native prompt provenance,
+host failures and clear-time cleanup. These use native mod events with a controlled
+clock and provider boundary; they do not measure live model quality or latency.
+
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable
 command. The component journey in `test_cowork_routing.py` checks real plugin generation,
 child routing, status, policy refresh, agent/workspace isolation and explicit on/off

@@ -1,4 +1,5 @@
 import type { EngineInterface, On, PluginOptions, PromptOrigin } from 'claude-code';
+import { WaitState, registerBackgroundWait, startBackgroundWait, endBackgroundWait, completeBackgroundWait, trackBackgroundStep } from './background-wait.ts';
 import {
   endStatusBandTurn,
   holdStatusBand,
@@ -491,6 +492,8 @@ async function runInternalModel($: EngineInterface, internalModels: string[], mo
 }
 
 export function register(on: On, options: PluginOptions): void {
+  const backgroundWait = new WaitState();
+  registerBackgroundWait(on, backgroundWait);
   const auto: AutoPicker | undefined = options.ENABLE_SMART_ROUTER_AUTO_MODE === '1' && options.autoPicker ? JSON.parse(options.autoPicker as string) : undefined;
   registerSavings(on, options, auto);
   const routingSync: RoutingSyncState = {verdict: options.startupValidation === '1' ? 'pending' : 'supported'};
@@ -530,6 +533,7 @@ export function register(on: On, options: PluginOptions): void {
   }
 
   on('session.start', async ($, e, next) => {
+    await startBackgroundWait($, backgroundWait, e.isInteractive).catch(() => {});
     routedDisplays.records.clear();
     try {
       const session_id = await $.session.id();
@@ -577,6 +581,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
+    await endBackgroundWait($, backgroundWait).catch(() => {});
     sessionActive = false;
     if (sessionUsage) endedUsage.set(sessionUsage.sessionId, sessionUsage);
     // Native keeps the process on clear/resume without another session.start.
@@ -660,7 +665,7 @@ export function register(on: On, options: PluginOptions): void {
       }
       let completed = false;
       try {
-        const result = yield* forward(request);
+        const result = yield* trackBackgroundStep($, backgroundWait, request.agentId, forward(request));
         completed = true;
         try {
           const usage = (result as any)?.usage;
@@ -1225,6 +1230,7 @@ export function register(on: On, options: PluginOptions): void {
   registerSubagentRouting(on, options, auto?.models.map(row => row.autoModel));
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
+    await completeBackgroundWait($, backgroundWait, e.agentId, e.isAborted).catch(() => {});
     endSubagentRoutingTurn(e.isAborted);
     if (endStatusBandTurn()) $.ui.invalidate('ui.render');
     const result = await next(e);

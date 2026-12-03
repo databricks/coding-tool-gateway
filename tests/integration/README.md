@@ -1,5 +1,9 @@
 # Integration tests
 
+Headless inactivity-policy coverage is in
+`../native_claude/mod_tests/background-wait.test.ts`. Those native component tests
+control the clock and model boundary; no live waiting-policy CI journey is claimed.
+
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;
 policy refresh and explicit workspace overrides are checked. Configure-switch regressions
