@@ -34,6 +34,7 @@ from ucode.cli import app
 from ucode.codex_config import CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR
 from ucode.databricks import GatewayProbe
 from ucode.managed_config import ManagedConfigResult, normalize_managed_config
+from ucode.mcp import McpRevertResult
 from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import session_log
 from ucode.smart_routing.claude_hooks import ROUTE_VALIDATION_MOD_EVENT
@@ -4844,7 +4845,7 @@ class TestRevert:
         with (
             patch("ucode.cli.load_state", return_value=dict(MINIMAL_STATE)),
             patch("ucode.cli.restore_file", return_value=False),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch.object(
                 cli_mod.copilot_agent,
                 "sweep_session_registries",
@@ -4877,7 +4878,7 @@ class TestRevert:
 
         with (
             patch("ucode.cli.load_state", return_value=dict(MINIMAL_STATE)),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.cli.clear_state"),
         ):
             result = runner.invoke(app, ["revert"])
@@ -4895,7 +4896,7 @@ class TestRevert:
 
         with (
             patch("ucode.cli.load_state", return_value=dict(MINIMAL_STATE)),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.cli.clear_state"),
         ):
             result = runner.invoke(app, ["revert"])
@@ -4917,7 +4918,7 @@ class TestRevert:
             patch(
                 "ucode.cli.revert_mcp_configs",
                 side_effect=lambda loaded_state: (
-                    reverted_mcp.append(loaded_state) or {"claude": True}
+                    reverted_mcp.append(loaded_state) or McpRevertResult({"claude": True}, False)
                 ),
             ),
             patch("ucode.cli.clear_state", side_effect=lambda: cleared.append(True)),
@@ -4933,7 +4934,7 @@ class TestRevert:
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="failed"),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.cli.claude_agent.revert_managed_settings", return_value="unchanged"),
             patch("ucode.cli.codex_agent.revert_managed_config", return_value="unchanged"),
             patch("ucode.cli.restore_file", return_value=False),
@@ -4951,7 +4952,7 @@ class TestRevert:
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="skipped"),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.cli.claude_agent.revert_managed_settings", return_value="unchanged"),
             patch("ucode.cli.codex_agent.revert_managed_config", return_value="unchanged"),
             patch("ucode.cli.restore_file", return_value=False),
@@ -4968,7 +4969,7 @@ class TestRevert:
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.cli.claude_agent.revert_managed_settings", return_value="unchanged"),
             patch("ucode.cli.codex_agent.revert_managed_config", return_value="unchanged"),
             patch("ucode.cli.revert_machine_policy", return_value="unchanged"),
@@ -4991,7 +4992,7 @@ class TestRevert:
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.cli.claude_agent.revert_managed_settings", return_value="unchanged"),
             patch("ucode.cli.codex_agent.revert_managed_config", return_value="unchanged"),
             patch("ucode.cli.revert_machine_policy", return_value="unchanged"),
@@ -11465,7 +11466,7 @@ class TestAutoCleanupLifecycle:
                     restore_file(path, back, managed) if path == private else False
                 ),
             ),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
             patch("ucode.cli.clear_state") as clear,
         ):
@@ -11485,7 +11486,7 @@ class TestAutoCleanupLifecycle:
         with (
             patch("ucode.cli.load_state", return_value=dict(MINIMAL_STATE)),
             patch("ucode.cli.restore_file", return_value=False),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
             patch(
                 "ucode.cli.claude_agent.cleanup_auto_configuration",
@@ -11550,7 +11551,7 @@ class TestAutoCleanupLifecycle:
                     restore_file(path, back, managed) if path == private else False
                 ),
             ),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
         ):
             first = runner.invoke(app, ["revert"])

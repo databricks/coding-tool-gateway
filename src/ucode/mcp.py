@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 import questionary
@@ -68,6 +68,7 @@ from ucode.state import (
     load_full_state,
     load_state,
     load_user_mcp_delivery,
+    pending_user_mcp_delivery_target,
     save_pending_user_mcp_delivery,
     save_state,
     save_user_mcp_delivery,
@@ -549,8 +550,14 @@ def remove_client_mcp_server(client: str, name: str) -> list[str]:
     raise RuntimeError(f"Unsupported MCP client '{client}'.")
 
 
-def revert_mcp_configs(state: dict) -> dict[str, bool]:
+class McpRevertResult(NamedTuple):
+    removed: dict[str, bool]
+    cleanup_failed: bool
+
+
+def revert_mcp_configs(state: dict) -> McpRevertResult:
     results: dict[str, bool] = {}
+    cleanup_failed = False
     delivery = load_user_mcp_delivery()
     if user_mcp_delivery_pending() or (
         delivery.workspace is not None and delivery.workspace != state_workspace_key(state)
@@ -563,11 +570,17 @@ def revert_mcp_configs(state: dict) -> dict[str, bool]:
                 for client in _mcp_server_clients(server):
                     if client in _MCP_CLIENT_MODULES:
                         stale.setdefault(client, set()).add(name)
+        removed_by_client: dict[str, set[str]] = {}
         try:
-            _batch_remove_stale_servers(stale, fail_closed=True)
+            _batch_remove_stale_servers(
+                stale, fail_closed=True, removed_by_client=removed_by_client
+            )
         except RuntimeError as exc:
             print_warning(f"Could not remove prior MCP entries: {exc}")
-            results["_pending_failed"] = True
+            cleanup_failed = True
+        for client, removed_names in removed_by_client.items():
+            if removed_names:
+                results[client] = True
     # Both the developer's own servers and any registered from the workspace's managed config, so a
     # revert leaves no ucode-added MCP server behind in an agent's config.
     all_servers = list(state.get("mcp_servers") or []) + list(
@@ -594,7 +607,7 @@ def revert_mcp_configs(state: dict) -> dict[str, bool]:
                 continue
             results[client] = bool(removed_scopes) or results.get(client, False)
 
-    return results
+    return McpRevertResult(results, cleanup_failed)
 
 
 def discover_mcp_service_names(
@@ -1646,7 +1659,7 @@ def reconcile_managed_mcp_servers(
             if client not in clients_for_name:
                 clients_for_name.append(client)
     save_pending_user_mcp_delivery(
-        delivery_workspace or delivery_key, list(pending_by_name.values())
+        delivery_workspace or delivery_key, list(pending_by_name.values()), target=delivery_key
     )
     _batch_remove_stale_servers(user_removals, fail_closed=True)
     # A managed-file agent stays a fallback target only while it still has an undelivered server here
@@ -2109,7 +2122,9 @@ def clear_previous_workspace_user_mcp_servers(state: dict) -> None:
     """
     workspace = state_workspace_key(state)
     previous_workspace, previous = load_user_mcp_delivery()
-    if workspace is None or previous_workspace is None or previous_workspace == workspace:
+    if workspace is None or previous_workspace is None:
+        return
+    if previous_workspace == workspace and pending_user_mcp_delivery_target() in (None, workspace):
         return
     clients = {
         client
@@ -2206,7 +2221,10 @@ def _run_client_work(work: dict[str, list[Callable[[], object]]]) -> None:
 
 
 def _batch_remove_stale_servers(
-    batch_remove: dict[str, set[str]], *, fail_closed: bool = False
+    batch_remove: dict[str, set[str]],
+    *,
+    fail_closed: bool = False,
+    removed_by_client: dict[str, set[str]] | None = None,
 ) -> set[str]:
     """Remove ``{client: {names}}`` from each agent's user-scope config in ONE read-modify-write per
     client (the ``write_user_mcp_servers`` batched path), instead of a ``claude mcp remove`` /
@@ -2237,6 +2255,8 @@ def _batch_remove_stale_servers(
             return
         with lock:
             removed.update(client_removed or set())
+            if removed_by_client is not None and client_removed:
+                removed_by_client[client] = set(client_removed)
 
     work: dict[str, list[Callable[[], object]]] = {}
     for client, names in batch_remove.items():
@@ -2617,8 +2637,11 @@ def _configure_v2_mcp_selectors(
         if entry_name in managed_names:
             skipped_managed.add(entry_name)
             continue
+        selected_clients = list(clients)
+        if append and (original := original_by_name.get(entry_name)) is not None:
+            selected_clients = list(dict.fromkeys([*_mcp_server_clients(original), *clients]))
         working_mcp_servers.append(
-            {"name": entry_name, "url": url, "auth": "proxy", "clients": clients}
+            {"name": entry_name, "url": url, "auth": "proxy", "clients": selected_clients}
         )
         working_names.add(entry_name)
     if skipped_managed:

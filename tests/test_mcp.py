@@ -3350,7 +3350,8 @@ class TestRevertMcpConfigs:
 
         result = mcp.revert_mcp_configs({"workspace": "https://other.example.com"})
 
-        assert not result.get("_pending_failed")
+        assert not result.cleanup_failed
+        assert result.removed.get("claude")
         assert json.loads(path.read_text())["mcpServers"] == {}
 
     def test_revert_keeps_prior_workspace_delivery_if_cleanup_fails(self, monkeypatch):
@@ -3366,7 +3367,7 @@ class TestRevertMcpConfigs:
 
         result = mcp.revert_mcp_configs({"workspace": "https://other.example.com"})
 
-        assert result["_pending_failed"]
+        assert result.cleanup_failed
         assert state_mod.load_user_mcp_delivery() == (WS, [server])
 
     def test_revert_removes_entries_from_pending_partial_delivery(self, tmp_path, monkeypatch):
@@ -3380,7 +3381,8 @@ class TestRevertMcpConfigs:
 
         result = mcp.revert_mcp_configs({"workspace": WS})
 
-        assert not result.get("_pending_failed")
+        assert not result.cleanup_failed
+        assert result.removed.get("claude")
         assert json.loads(path.read_text())["mcpServers"] == {}
 
     def test_revert_retains_pending_record_when_cleanup_fails(self, monkeypatch):
@@ -3396,7 +3398,7 @@ class TestRevertMcpConfigs:
 
         result = mcp.revert_mcp_configs({"workspace": WS})
 
-        assert result["_pending_failed"]
+        assert result.cleanup_failed
         assert state_mod.load_user_mcp_delivery() == (WS, [server])
 
     def test_removes_cli_registered_servers_from_every_client(self, monkeypatch):
@@ -3426,7 +3428,7 @@ class TestRevertMcpConfigs:
             ("opencode", "github-mcp"),
             ("copilot", "github-mcp"),
         ]
-        assert result == {
+        assert result.removed == {
             "claude": True,
             "codex": True,
             "gemini": True,
@@ -3450,7 +3452,7 @@ class TestRevertMcpConfigs:
         )
 
         assert removed == [("claude", "svc"), ("codex", "svc")]
-        assert result == {"claude": True, "codex": True}
+        assert result.removed == {"claude": True, "codex": True}
         assert (
             "Could not remove MCP server `svc` from GitHub Copilot (CLI, VS Code and app)"
             in _unwrap(capsys.readouterr().out)
@@ -3469,7 +3471,7 @@ class TestRevertMcpConfigs:
             {"mcp_servers": [{"name": "github-mcp", "clients": ["copilot"]}]}
         )
 
-        assert result == {"copilot": True}
+        assert result.removed == {"copilot": True}
         assert json.loads(user_config.read_text())["mcpServers"] == {"mine": {"x": 1}}
         assert not legacy.exists()
 
@@ -3496,7 +3498,7 @@ class TestRevertMcpConfigs:
         )
 
         assert removed == [("claude", "svc")]
-        assert result == {"claude": True}
+        assert result.removed == {"claude": True}
         assert user_config.read_text(encoding="utf-8") == jsonc
         assert "Remove the comments" in _unwrap(capsys.readouterr().out)
 
@@ -4218,6 +4220,29 @@ class TestReconcileManagedMcpServers:
         mcp.clear_previous_workspace_user_mcp_servers({"workspace": new})
         assert json.loads(path.read_text())["mcpServers"] == {}
         assert state_mod.load_user_mcp_delivery() == (new, [])
+
+    def test_pending_switch_cleanup_when_returning_to_source(self, tmp_path, monkeypatch):
+        from ucode import state as state_mod
+
+        old, new = "https://old.example.com", "https://new.example.com"
+        servers = [
+            {"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude"]},
+            {"name": "new-tool", "url": f"{new}/mcp", "clients": ["claude"]},
+        ]
+        state_mod.save_pending_user_mcp_delivery(old, servers, target=new)
+        path = tmp_path / "claude.json"
+        path.write_text(
+            json.dumps(
+                {"mcpServers": {name: {"command": "ug"} for name in ("old-tool", "new-tool")}}
+            )
+        )
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+
+        mcp.clear_previous_workspace_user_mcp_servers({"workspace": old})
+
+        assert json.loads(path.read_text())["mcpServers"] == {}
+        assert state_mod.load_user_mcp_delivery() == (old, [])
+        assert not state_mod.user_mcp_delivery_pending()
 
     def test_pending_same_workspace_reapplies_after_partial_write(self, monkeypatch):
         from ucode import state as state_mod
@@ -5221,6 +5246,30 @@ class TestV2McpSelectors:
                 "clients": ["claude"],
             }
         ]
+
+    def test_additive_v2_selector_preserves_other_registered_agents(self, monkeypatch):
+        url = f"{WS}/api/2.0/mcp/genie/x"
+        original = {"name": "genie-x", "url": url, "auth": "proxy", "clients": ["claude"]}
+        state = {"workspace": WS, "mcp_servers": [original]}
+        removed: list[tuple[str, str]] = []
+        saved: list[dict] = []
+        monkeypatch.setattr(mcp, "load_state", lambda: state)
+        monkeypatch.setattr(mcp, "setup_mcp_clients", lambda *a, **kw: (WS, None, ["codex"]))
+        monkeypatch.setattr(mcp, "managed_mcp_server_names", lambda *a: set())
+        monkeypatch.setattr(mcp, "_resolve_mcp_selection", lambda *a, **kw: ("genie-x", url))
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *a, **kw: None)
+        monkeypatch.setattr(mcp, "save_state", lambda value: saved.append(value.copy()))
+        monkeypatch.setattr(
+            mcp, "remove_client_mcp_server", lambda client, name: removed.append((client, name))
+        )
+        monkeypatch.setattr(mcp, "configure_client_mcp_server", lambda *a, **kw: [])
+
+        assert (
+            mcp._configure_v2_mcp_selectors(["genie-space:x"], append=True, agents={"codex"}) == 0
+        )
+
+        assert removed == []
+        assert saved[-1]["mcp_servers"][0]["clients"] == ["claude", "codex"]
 
     def test_app_add_permission_failure_is_actionable(self, monkeypatch):
         self._base_mocks(monkeypatch)

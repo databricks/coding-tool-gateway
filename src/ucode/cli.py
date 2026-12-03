@@ -2275,12 +2275,12 @@ def revert() -> int:
     for client, spec in MCP_CLIENTS.items():
         print_kv(
             f"{spec['display']} MCP config",
-            "restored" if mcp_results.get(client) else "unchanged",
+            "restored" if mcp_results.removed.get(client) else "unchanged",
         )
     if desktop_result == "failed":
         print_warning("ug state retained. Fix the Claude Desktop error and run ug revert again.")
         return 1
-    if mcp_results.get("_pending_failed"):
+    if mcp_results.cleanup_failed:
         print_warning("ug state retained. Fix the MCP config error and run `ug revert` again.")
         return 1
     clear_state()

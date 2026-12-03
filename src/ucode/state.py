@@ -162,12 +162,27 @@ def user_mcp_delivery_pending() -> bool:
     return isinstance(record, dict) and record.get("pending") is True
 
 
-def save_pending_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
+def pending_user_mcp_delivery_target() -> str | None:
+    record = load_full_state().get(USER_MCP_DELIVERY_KEY)
+    if not isinstance(record, dict) or record.get("pending") is not True:
+        return None
+    target = record.get("target")
+    return target if isinstance(target, str) else None
+
+
+def save_pending_user_mcp_delivery(
+    workspace: str, servers: list[dict], *, target: str | None = None
+) -> None:
     """Retain every entry that may need cleanup before changing any user agent config."""
     if is_dry_run():
         return
     full = load_full_state()
-    full[USER_MCP_DELIVERY_KEY] = {"workspace": workspace, "servers": servers, "pending": True}
+    full[USER_MCP_DELIVERY_KEY] = {
+        "workspace": workspace,
+        "servers": servers,
+        "pending": True,
+        "target": target or workspace,
+    }
     try:
         atomic_write_json(STATE_PATH, full)
     except OSError as exc:

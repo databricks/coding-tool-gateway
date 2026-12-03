@@ -133,6 +133,14 @@ def test_pending_user_mcp_delivery_is_replaced_only_after_success():
     assert not user_mcp_delivery_pending()
 
 
+def test_pending_user_mcp_delivery_tracks_target_workspace():
+    target = "https://other.databricks.com"
+    save_pending_user_mcp_delivery(FAKE_WS, [], target=target)
+    assert state_mod.pending_user_mcp_delivery_target() == target
+    save_user_mcp_delivery(FAKE_WS, [])
+    assert state_mod.pending_user_mcp_delivery_target() is None
+
+
 def test_seed_user_mcp_delivery_only_for_a_pre_marker_state():
     first = {"name": "first", "url": f"{FAKE_WS}/mcp", "clients": ["claude"]}
     seed_user_mcp_delivery(FAKE_WS, [first])
