@@ -13,9 +13,16 @@ const ROUTED = {
 };
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
-function setup(on: On, { launched = true } = {}) {
+function setup(on: On, { launched = true, failStoreRead = false } = {}) {
   on('session.id', () => ({ value: 'session-1' }));
   on('fs.exists', () => ({ value: false }));
+  const store: Record<string, unknown> = {};
+  on('store.get', (_, e) => {
+    if (failStoreRead) return {deny: 'store unavailable'};
+    return {value: store[e.key]};
+  });
+  on('store.set', (_, e) => { store[e.key] = e.value; return {value: undefined}; });
+  on('store.delete', (_, e) => { delete store[e.key]; return {value: undefined}; });
 
   // A routed launch puts its flags in the environment; session.start reads them back
   // so a reload keeps the toggle the session last applied.
@@ -77,6 +84,19 @@ test('an Auto flag without a launch picker leaves model and effort commands nati
   expect((await $.command.run({ command: 'effort', args: 'high' })).text).toBe('native effort high');
   expect(commands).toEqual([{ command: 'model', args: 'sonnet' }, { command: 'effort', args: 'high' }]);
   expect(registered).not.toContain('auto');
+});
+
+test('an unavailable saved choice preserves startup normalization and warns', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on, {failStoreRead: true});
+  env.ENABLE_SMART_ROUTING_V2 = '1';
+  const logs: string[] = [];
+  on('ui.log', (_, e) => { logs.push(e.text); return {value: undefined}; });
+  on('session.start', () => ({cwd: '/resolved-work'}));
+
+  expect(await $.session.start(start)).toEqual({cwd: '/resolved-work'});
+  expect(env.ENABLE_SMART_ROUTING_V2).toBe('0');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(logs.some(text => text.includes('saved Smart Router choice'))).toBe(true);
 });
 
 test('a toggle moves the flags and never the protected body', { options: ROUTED }, async ($, on) => {
@@ -426,6 +446,7 @@ test('--feedback-collected is accepted only after off', { options: ROUTED }, asy
 
 test('an omni off without the flag asks for the reason and logs the off', { options: WITH_ISAAC }, async ($, on) => {
   const { env, runs, logs, panes } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' });
+  on('session.start', () => ({cwd: '/work'}));
 
   expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBeUndefined();
   expect(panes).toEqual(['smart-router-feedback']);
@@ -438,10 +459,15 @@ test('an omni off without the flag asks for the reason and logs the off', { opti
   // The form's off has no command reply, so the log line is its record.
   expect(logs.at(-1)).toBe('Smart Router is off');
   await form.unmount();
+
+  Object.assign(env, ROUTED);
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
 });
 
 test('cancelling an omni off form keeps routing on without a reply', { options: WITH_ISAAC }, async ($, on) => {
   const { env, runs, logs } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' });
+  on('session.start', () => ({cwd: '/work'}));
 
   expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBeUndefined();
   const form = await $.ui.mount(FEEDBACK_PANE);
@@ -450,10 +476,14 @@ test('cancelling an omni off form keeps routing on without a reply', { options: 
   expect(logs).toEqual([]);
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   await form.unmount();
+
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
 });
 
 test('a failed off from the form logs no off reply', { options: WITH_ISAAC }, async ($, on) => {
   const { env, logs } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' }, 1);
+  on('session.start', () => ({cwd: '/work'}));
 
   await $.command.run({ command: 'smart-router', args: 'off' });
   const form = await $.ui.mount(FEEDBACK_PANE);
@@ -462,4 +492,7 @@ test('a failed off from the form logs no off reply', { options: WITH_ISAAC }, as
   expect(logs).not.toContain('Smart Router is off');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   await form.unmount();
+
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
 });
