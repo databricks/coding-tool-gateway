@@ -1516,14 +1516,18 @@ def reconcile_managed_mcp_servers(
             if agent not in configured:
                 continue
             in_managed_file = module.read_managed_mcp_urls(delivery_key)
-            delivered.update(
-                (name, agent)
-                for server in working
-                if (name := _server_name(server)) in in_managed_file
-                and in_managed_file[name] == server.get("url")
-                and agent in _mcp_server_clients(server)
-                and (published or previous_user_urls.get((name, agent)) != server.get("url"))
-            )
+            for server in working:
+                name = _server_name(server)
+                if name is None:
+                    continue
+                owned_by_managed_file = (
+                    name in in_managed_file
+                    and in_managed_file[name] == server.get("url")
+                    and agent in _mcp_server_clients(server)
+                    and (published or previous_user_urls.get((name, agent)) != server.get("url"))
+                )
+                if owned_by_managed_file:
+                    delivered.add((name, agent))
 
     if machine_wide_only():
         # `ug configure --global` leaves per-user MCP registrations alone, so neither the fallback
@@ -2031,10 +2035,20 @@ def clear_previous_workspace_user_mcp_servers(state: dict) -> None:
         workspace,
         batch_agents=frozenset(clients),
     )
+    # A prior failed configure can leave the delivery marker on A even after B restored a
+    # same-named developer server. Put B's entry back before letting the agent launch.
+    old_names = {name for server in previous if (name := _server_name(server))}
+    current_names = {
+        name for server in (state.get("mcp_servers") or []) if (name := _server_name(server))
+    }
+    if collisions := old_names & current_names:
+        restore_workspace_mcp_servers(state, clients, only_names=collisions)
     save_user_mcp_delivery(workspace, [])
 
 
-def restore_workspace_mcp_servers(state: dict, agents: set[str]) -> None:
+def restore_workspace_mcp_servers(
+    state: dict, agents: set[str], *, only_names: set[str] | None = None
+) -> None:
     """Reapply this workspace's saved user MCP entries after an explicit workspace switch."""
     workspace = state.get("workspace")
     if not workspace:
@@ -2048,6 +2062,7 @@ def restore_workspace_mcp_servers(state: dict, agents: set[str]) -> None:
             for server in servers
             if client in _mcp_server_clients(server)
             and (name := _server_name(server))
+            and (only_names is None or name in only_names)
             and name not in managed_names
         ]
         if selected:

@@ -278,7 +278,16 @@ class TestMcpRegistration(BaseCujTest):
             config = json.loads(user_config.read_text())
             return set(config.get("mcpServers") or {})
 
-        assert expected <= registered_names(), registered_names()
+        saved_state = json.loads((session.home / ".ucode/state.json").read_text())
+        delivery = saved_state.get("user_mcp_delivery") or {}
+        assert expected <= registered_names(), {
+            "user_servers": sorted(registered_names()),
+            "delivery": [
+                (server.get("name"), server.get("clients"))
+                for server in delivery.get("servers", [])
+            ],
+            "delivery_workspace": delivery.get("workspace"),
+        }
         task = McpFixtureTask()
         allowed_tools = ",".join(
             f"mcp__{registered_name(service)}__{tool}" for service, tool in SERVICES.items()

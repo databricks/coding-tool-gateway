@@ -184,10 +184,12 @@ class TestSaveLoadRoundTrip:
 class TestClearState:
     def test_clears_current_workspace(self):
         save_state({"workspace": FAKE_WS, "claude_models": {}})
+        save_user_mcp_delivery(FAKE_WS, [{"name": "managed", "clients": ["claude"]}])
         clear_state()
         full = load_full_state()
         assert full["current_workspace"] is None
         assert FAKE_WS not in full.get("workspaces", {})
+        assert load_user_mcp_delivery() == (None, [])
 
     def test_resets_config_scope(self):
         save_config_scope("user")

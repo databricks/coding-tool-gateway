@@ -4525,8 +4525,9 @@ def _launch_tool(
                 clear_previous_workspace_user_mcp_servers(existing)
             except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 raise RuntimeError(
-                    "Could not remove MCP servers from the previous workspace; "
-                    "refusing to launch with another workspace's tools."
+                    f"Could not remove MCP servers from the previous workspace ({exc}); "
+                    "refusing to launch with another workspace's tools. Fix the error and retry, "
+                    "or run `ug configure`."
                 ) from exc
         # Workspaces configured with --use-pat export the profile's PAT as
         # DATABRICKS_BEARER up front so every auth check below (and the

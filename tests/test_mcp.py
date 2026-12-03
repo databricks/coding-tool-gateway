@@ -4035,6 +4035,31 @@ class TestReconcileManagedMcpServers:
         with pytest.raises(OSError, match="write denied"):
             mcp.clear_previous_workspace_user_mcp_servers({"workspace": new})
 
+    def test_cross_workspace_cleanup_restores_destination_user_name(self, monkeypatch):
+        old, new = "https://old.example.com", "https://new.example.com"
+        previous = [{"name": "shared", "url": f"{old}/mcp", "clients": ["claude"]}]
+        selected = {"name": "shared", "url": f"{new}/mcp", "clients": ["claude"]}
+        writes = []
+        delivery = []
+        monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: (old, previous))
+        monkeypatch.setattr(
+            mcp,
+            "apply_mcp_server_changes",
+            lambda before, after, *a, **kw: writes.append((before, after)),
+        )
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude"])
+        monkeypatch.setattr(mcp, "managed_mcp_server_names", lambda *a: set())
+        monkeypatch.setattr(
+            mcp,
+            "save_user_mcp_delivery",
+            lambda workspace, servers: delivery.append((workspace, servers)),
+        )
+
+        mcp.clear_previous_workspace_user_mcp_servers({"workspace": new, "mcp_servers": [selected]})
+
+        assert writes == [(previous, []), ([], [selected])]
+        assert delivery == [(new, [])]
+
     def test_user_scope_tracks_shared_delivery_across_workspace_switches(
         self, tmp_path, monkeypatch
     ):
@@ -4517,7 +4542,10 @@ class TestReconcileManagedMcpServers:
             setup_calls=setup_calls,
         )
         self._wire_managed_file(
-            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured,
+            monkeypatch,
+            claude_eligible=True,
+            codex_eligible=True,
+            captured=captured,
             published=True,
         )
         lookups = []
@@ -4593,7 +4621,10 @@ class TestReconcileManagedMcpServers:
             setup_calls=setup_calls,
         )
         self._wire_managed_file(
-            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured,
+            monkeypatch,
+            claude_eligible=True,
+            codex_eligible=True,
+            captured=captured,
             published=True,
         )
         mcp.reconcile_managed_mcp_servers(
@@ -4691,7 +4722,10 @@ class TestReconcileManagedMcpServers:
             setup_calls=setup_calls,
         )
         self._wire_managed_file(
-            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured,
+            monkeypatch,
+            claude_eligible=True,
+            codex_eligible=True,
+            captured=captured,
             published=True,
         )
         for client in ("claude", "codex"):
@@ -4736,7 +4770,10 @@ class TestReconcileManagedMcpServers:
             setup_calls=setup_calls,
         )
         self._wire_managed_file(
-            monkeypatch, claude_eligible=True, codex_eligible=False, captured=captured,
+            monkeypatch,
+            claude_eligible=True,
+            codex_eligible=False,
+            captured=captured,
             published=True,
         )
         monkeypatch.setattr(

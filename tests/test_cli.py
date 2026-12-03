@@ -5405,6 +5405,8 @@ class TestAutoConfigureOnFirstRun:
         assert "refusing to launch with another workspace's tools" in result.output.replace(
             "\n", ""
         )
+        assert str(error) in result.output.replace("\n", "")
+        assert "run `ug configure`" in result.output.replace("\n", "")
         calls["launch"].assert_not_called()
 
     def test_newly_installed_managed_agent_gets_mcp_on_next_launch(self):

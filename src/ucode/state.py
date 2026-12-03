@@ -436,11 +436,12 @@ def build_agent_state(state: dict) -> dict[str, dict]:
 
 
 def clear_state() -> None:
-    """Remove the current workspace entry, the config scope, and the TLS trust store from state."""
+    """Remove the current workspace and its shared delivery record after revert."""
     full = load_full_state()
     full.pop(CONFIG_SCOPE_KEY, None)
     full.pop(TRUST_STORE_STATE_KEY, None)
     full.pop(CLAUDE_AUTO_REVERT_TARGETS_KEY, None)
+    full.pop(USER_MCP_DELIVERY_KEY, None)
     key = current_workspace_key(full)
     if key:
         workspaces = full.get("workspaces", {})
