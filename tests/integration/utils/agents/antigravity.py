@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 
 STATE_DIRECTORY = ".gemini/antigravity-cli"
 # Structured, bounded `agy -p` output; it asks before tools it isn't allowed and answers no.
-HEADLESS_ARGS = ("--output-format", "stream-json", "--print-timeout", "240s")
+HEADLESS_ARGS = ("--output-format", "stream-json", "--print-timeout", "240s", "--effort", "low")
 # `steps.step_type` of an agent response in Antigravity's conversation store (observed on 1.4.9;
 # 14 is the user's input and tool calls have their own types, so a tool result never counts).
 AGENT_RESPONSE_STEP = 15
@@ -21,24 +21,6 @@ _MAX_LOG_CHARACTERS = 64_000
 RESOURCE_EXHAUSTED_MAX_ATTEMPTS = 3
 _RESOURCE_EXHAUSTED_BACKOFF_BASE_SECONDS = 5.0
 _RESOURCE_EXHAUSTED_BACKOFF_MAX_SECONDS = 20.0
-
-
-def low_thinking_args(session, model=None, *ug_options):
-    """Use an advertised native low tier while keeping ug's selected model and provider."""
-    if model is None:
-        model = next(
-            name
-            for name in session.workspace_state()["gemini_models"]
-            if "gemini-" in name and "-image" not in name
-        )
-    base = model if model.startswith(("gemini-", "databricks-")) else model.split(".", 2)[-1]
-    base = base.removeprefix("databricks-")
-    base = re.sub(r"(?<=\d)-(?=\d)", ".", base).removesuffix("-preview")
-    listing = session.run("antigravity", *ug_options, "--", "models", timeout=60).stdout
-    ids = {line.split("\t", 1)[0].strip() for line in listing.splitlines()}
-    selected = next((tier for tier in (f"{base}-low", f"{base}-low-thinking") if tier in ids), None)
-    session.record("antigravity-thinking-tier.json", {"model": model, "tier": selected})
-    return ["--model", selected] if selected else []
 
 
 def stream_events(stdout: str) -> list[dict]:

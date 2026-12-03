@@ -816,46 +816,6 @@ def test_antigravity_resource_exhausted_rejects_non_retryable_results(result):
     assert not antigravity.resource_exhausted(stdout)
 
 
-@pytest.mark.parametrize(
-    ("model", "listing", "expected"),
-    [
-        (
-            "system.ai.gemini-4-argon",
-            "gemini-4-argon-high\tHigh\ngemini-4-argon-low\tLow",
-            ["--model", "gemini-4-argon-low"],
-        ),
-        (None, "gemini-4-argon-low\tLow", ["--model", "gemini-4-argon-low"]),
-        ("gemini-3.8-flash", "gemini-3.8-flash-low\tLow", ["--model", "gemini-3.8-flash-low"]),
-        (
-            "system.ai.gemini-3-1-pro",
-            "gemini-3.1-pro-low-thinking\tLow",
-            ["--model", "gemini-3.1-pro-low-thinking"],
-        ),
-        ("gemini-4-argon", "gemini-4-argon-high\tHigh", []),
-    ],
-)
-def test_antigravity_low_thinking_args(model, listing, expected):
-    from types import SimpleNamespace
-
-    class Session:
-        def workspace_state(self):
-            return {"gemini_models": ["system.ai.gemini-4-argon"]}
-
-        def run(self, *args, **kwargs):
-            assert args == ("antigravity", "--provider", "cat.schema.svc", "--", "models")
-            return SimpleNamespace(stdout=listing)
-
-        def record(self, name, data):
-            assert data == {
-                "model": model or "system.ai.gemini-4-argon",
-                "tier": expected[-1] if expected else None,
-            }
-
-    assert (
-        antigravity.low_thinking_args(Session(), model, "--provider", "cat.schema.svc") == expected
-    )
-
-
 def _antigravity_web_search_events():
     return [
         {

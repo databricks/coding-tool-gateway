@@ -27,14 +27,11 @@ def _configure(session, workspace):
 
 
 def _ask(session, prompt, *ug_options, command="antigravity", timeout=300):
-    model = ug_options[ug_options.index("--model") + 1] if "--model" in ug_options else None
-    thinking_args = antigravity.low_thinking_args(session, model, *ug_options)
     try:
         return session.run(
             command,
             *ug_options,
             "--",
-            *thinking_args,
             "-p",
             prompt,
             *antigravity.HEADLESS_ARGS,
