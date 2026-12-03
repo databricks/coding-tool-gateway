@@ -2525,7 +2525,9 @@ PR recordings provide separate evidence for the combined native cost-line UI.
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
 Launch tests check the reused token/model list, workspace-scoped per-launch prices,
-exit cleanup and durable per-session totals. Late price/validation results cannot
+exit cleanup and durable per-session totals. First-prompt and subagent-only launches
+clear inherited estimates without changing the parent's environment; disabled savings
+gets no status-line receipt path. Late price/validation results cannot
 recreate removed launch files. Snapshot tests cover 30-day inactivity retention,
 workspace isolation and write/cleanup failures. Windows read-denial cases preserve
 the validation result reader's three-second deadline and persistent-failure signal.

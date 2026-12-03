@@ -2815,6 +2815,8 @@ and failed saves or clear. They also check that pending requests suppress the co
 amount without losing the reader, and that the full fallback retains completed totals.
 Late background responses refresh savings after the parent turn ends; OFF/ON restores
 the fallback immediately when the reader has stopped.
+Launch components also check that inherited estimates cannot reach a new session
+and that disabled savings gets no status-line receipt path.
 These checks do not establish live behavior; PR recordings document their own observed
 journeys separately.
 
