@@ -384,12 +384,32 @@ worker preserves the launch and cached prices. Each launch has separate
 controls and workspace-scoped prices in its temporary directory, removed on normal exit.
 Late refresh and validation results cannot recreate that directory.
 
-Status-line commands can append the output of
-`"$UCODE_SMART_ROUTER_PYTHON" -P -m ucode.smart_routing.claude_statusline`
-(PowerShell: `& "$env:UCODE_SMART_ROUTER_PYTHON" -P -m ucode.smart_routing.claude_statusline`),
-passing Claude's native JSON input on stdin. The helper emits only the colored segment
-or an empty string. Set Claude's native `statusLine.refreshInterval` to two seconds so
-the cost line stays current. UG refreshes its publication every second; the helper
+Status-line commands can append the helper's output, passing Claude's native JSON input
+on stdin. Guard the invocation so the command also works in a plain `claude` launch:
+
+```sh
+if [ -n "${UCODE_SMART_ROUTER_PYTHON:-}" ]; then
+  "$UCODE_SMART_ROUTER_PYTHON" -P -m ucode.smart_routing.claude_statusline
+fi
+```
+
+In PowerShell:
+
+```powershell
+if ($env:UCODE_SMART_ROUTER_PYTHON) {
+  & $env:UCODE_SMART_ROUTER_PYTHON -P -m ucode.smart_routing.claude_statusline
+}
+```
+
+The helper emits only the colored segment or an empty string. Merge this timing
+fragment into the existing `statusLine` settings, preserving its `command` and `type`.
+`refreshInterval` is in seconds; `2` keeps the cost line current:
+
+```json
+{"statusLine": {"refreshInterval": 2}}
+```
+
+UG refreshes its publication every second; the helper
 rejects publications older than three seconds. If a reader acknowledgement is more
 than five seconds old, the full row returns. Longer status-line refresh intervals
 can therefore make the display alternate between the compact segment and full row.
