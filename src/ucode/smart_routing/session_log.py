@@ -404,7 +404,7 @@ def _fit_columns(rows: Sequence[tuple[str, ...]], headers: tuple[str, ...]) -> l
 
 def _markdown_text(text: str) -> str:
     plain = html.escape(" ".join(_clean(text).split()), quote=False)
-    return re.sub(r"([\\`*_\[\]{}()!|~])", r"\\\1", plain)
+    return re.sub(r"[\\`*_\[\]{}()!|~$]", lambda match: f"&#{ord(match[0])};", plain)
 
 
 def _markdown_table(headers: tuple[str, ...], rows: Sequence[tuple[str, ...]]) -> str:

@@ -1,6 +1,7 @@
 """Tests for the `ug smart-router-logs` JSON reader."""
 
 import hashlib
+import html
 import json
 import uuid
 
@@ -374,23 +375,44 @@ def test_markdown_list_and_detail_preserve_recorded_text_as_literal_content(log_
     listed = runner.invoke(cli.app, args)
     assert listed.exit_code == 0, listed.output
     assert "| ID | WHEN | TASK | MODEL | ROUTING |" in listed.output
-    preview = r"Read \[plan\]\(https://example.test\) \| &lt;note&gt; \`x\` and \\path"
-    assert preview in listed.output
-    assert r"m\|\_special\_" in listed.output
+    preview = r"Read [plan](https://example.test) | <note> `x` and \path"
+    assert preview in html.unescape(listed.output)
+    assert "m|_special_" in html.unescape(listed.output)
     assert "Show one: `/smart-router logs --id <ID>`" in listed.output
 
     detail = runner.invoke(cli.app, [*args, "--decision", "abcd"])
     assert detail.exit_code == 0, detail.output
     assert "### Routing decision abcd1234" in detail.output
-    assert f"| Prompt preview | {preview} |" in detail.output
+    assert f"| Prompt preview | {preview} |" in html.unescape(detail.output)
     assert "| Agent type | general-purpose |" in detail.output
-    assert r"| Selected | m\|\_special\_ |" in detail.output
-    assert r"Compare \| &lt;cost&gt; &amp; reliability. Keep \[literal\] text." in detail.output
-    assert r"- m\|\_special\_  (selected)" in detail.output
+    assert "| Selected | m|_special_ |" in html.unescape(detail.output)
+    assert "Compare | <cost> & reliability. Keep [literal] text." in html.unescape(detail.output)
+    assert "- m|_special_  (selected)" in html.unescape(detail.output)
     assert "- other" in detail.output
     missing = runner.invoke(cli.app, [*args, "--decision", "ffff"])
     assert missing.exit_code == 1
     assert "decision not found" in missing.output
+
+
+def test_markdown_logs_do_not_create_latex_delimiters_in_recorded_text(log_dir):
+    log_dir.mkdir()
+    prompt = (
+        r"Respect precedence (multiplication before addition). Read [a, b], keep $5 and \(x + 1\)."
+    )
+    record = valid_record(
+        "abcd1234",
+        prompt={"preview": prompt, "text": prompt},
+        rationale=r"Selected baseline (same model), not $x_1$ or \[x + y\].",
+    )
+    (log_dir / "cowork-s1.jsonl").write_text(json.dumps(record) + "\n")
+    args = ["smart-router-logs", "--harness", "cowork", "--session", "s1", "--format", "markdown"]
+    for extra in ([], ["--decision", "abcd"]):
+        result = runner.invoke(cli.app, [*args, *extra])
+        assert result.exit_code == 0, result.output
+        assert not any(token in result.output for token in (r"\(", r"\)", r"\[", r"\]", "$"))
+        assert prompt in html.unescape(result.output)
+        if extra:
+            assert record["rationale"] in html.unescape(result.output)
 
 
 def test_markdown_validation_keeps_model_reasons_and_omits_internal_diagnostics(log_dir):
@@ -415,7 +437,7 @@ def test_markdown_validation_keeps_model_reasons_and_omits_internal_diagnostics(
     assert "| Reason | At least two supported models are required." in detail.output
     assert "| Validation Time | 0.1s |" in detail.output
     assert "- allowed (eligible)" in detail.output
-    assert r"- m\|blocked (ineligible): Excluded by routing policy" in detail.output
+    assert "- m|blocked (ineligible): Excluded by routing policy" in html.unescape(detail.output)
     assert "**Supported models**\n\n- available" in detail.output
     assert "internal-request-details" not in listed.output + detail.output
 

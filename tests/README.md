@@ -16,7 +16,7 @@ HTTP 200 response and decision identity; its upstream is controlled, not a live 
 Cowork logs reuse the local history reader with Markdown tables and detail fields
 returned through native command output. CLI terminal tables keep their existing format.
 Component checks cover history after off, session isolation, decision prefixes, and
-invalid arguments, plus literal Markdown/HTML characters in recorded text and validation
+invalid arguments, plus literal Markdown/HTML/math characters in recorded text and validation
 details without internal diagnostics. A native-process check verifies logs require no inference between
 toggle phases. Live list/detail rendering passed while routing was off and after
 re-enabling it on Intel macOS / Desktop 7.37095.0 in
