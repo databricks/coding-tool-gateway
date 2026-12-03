@@ -389,7 +389,9 @@ services other than `system.ai.web_search`, and file writes remain uncovered.
 `test_macos_cowork_harness.py` checks sanitized evidence, private raw logs, multiline prompt
 fields, exact enabled controls, bounded Accessibility retries, unambiguous model labels,
 provider-service and relay-helper profile checks, model-picker switching from Desktop's
-default, relay-only token forwarding, and rejection of wrong/partial/unfinished responses. Navigation coverage includes the
+default, relay-only token forwarding, explicit expected-model forwarding through Terminal,
+and rejection of wrong/partial/unfinished responses. Forwarding checks cover present and absent
+model expectations and exclude unrelated secrets. Navigation coverage includes the
 Cowork tab, the task screen under Claude, sidebar auto-opening, and refusal to proceed
 without Scheduled, the prompt field, and Start task together. Failure-path component tests cover
 launch, cleanup, and evidence-write errors, signal-handler restoration, temporary credential

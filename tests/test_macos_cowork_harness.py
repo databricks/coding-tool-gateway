@@ -636,13 +636,18 @@ def test_probe_failures_preserve_evidence_and_restore_signals(harness, monkeypat
 
 
 @pytest.mark.parametrize("relay", [True, False])
-def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, relay):
+@pytest.mark.parametrize("expected_model", [None, "system.ai.gpt-6-luna"])
+def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, relay, expected_model):
     monkeypatch.setenv("UNRELATED_SECRET", "unrelated")
     source = {
         "UG_COWORK_PROVIDER": "main.relay" if relay else "main.mps",
         "UG_COWORK_MODEL": "claude-haiku-4-5-20251001",
         "UG_COWORK_RELAY": "true" if relay else "false",
     }
+    if expected_model is not None:
+        source["UG_COWORK_VERIFY_MODEL"] = expected_model
+    else:
+        monkeypatch.delenv("UG_COWORK_VERIFY_MODEL", raising=False)
     if relay:
         source["CLAUDE_CODE_OAUTH_TOKEN"] = "oauth-secret"
     else:
