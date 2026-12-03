@@ -1850,7 +1850,12 @@ and duplicate raw IDs still fail. Cases 8/10 require ug's discovered `system.ai`
 models while leaving Codex's model and reasoning preferences unset, and expose
 Codex's native catalog without a scoped file.
 Cases 11–14 retain the exact provider/parent catalog assertions for supported launch
-overrides. Cases 11/13 also require explicit Claude provider/model-location launches to replace
+overrides. Configured/fresh provider launches (case 11) and managed discovery launches (case 01)
+retain cache state and the last 16,000 redacted characters of Claude's native startup debug log
+when boot or picker assertions fail. Missing/unreadable debug logs are recorded without replacing
+the original assertion. Offline component checks cover capture, truncation and credential
+redaction; they do not establish a live reproduction of a startup-fetch failure.
+Cases 11/13 also require explicit Claude provider/model-location launches to replace
 built-in picker rows when no managed config exists. They also check that the remaining
 Default row names the model in the scoped fixture catalog, selected through the launch-only
 `ANTHROPIC_DEFAULT_MODEL` environment variable. Unit tests cover the existing Opus, Sonnet,
@@ -2866,3 +2871,9 @@ CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable t
 request before following a successful retry. Session-title traffic repeating the
 marker cannot satisfy model/provider checks. The shared matcher has component
 coverage in `test_cuj_evidence.py`; a live CUJ run is still required.
+
+`ug configure` with agent native settings pass-through (`agent_native_config`) currently has
+component coverage described in `../README.md`. The live check uses an installed CLI and a real
+published configuration on a clean Linux host, without `--global`: inspect the generated Claude
+managed settings and both Codex native files, reconfigure after a published edit, and complete real
+Claude and Codex turns. This check is not an automated integration-suite case.

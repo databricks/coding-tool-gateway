@@ -5,7 +5,7 @@ param(
   [string]$Workspace = $env:DATABRICKS_HOST,
   [string]$ClientId = $env:DATABRICKS_CLIENT_ID,
   [string]$ClientSecret = $env:DATABRICKS_CLIENT_SECRET,
-  [string]$UgRef = '511d8321e768709b2fee99b06c3a5fdfc96e743b',
+  [string]$UgRef = '4504ca99115801f033149dc92d936ed80a2246f9',
   [switch]$Uninstall
 )
 
