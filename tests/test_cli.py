@@ -5474,6 +5474,42 @@ class TestAutoConfigureOnFirstRun:
                 cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
             assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["partial_conflict"] is True
             assert reconcile.call_count == 3
+            state[cli_mod.MANAGED_MCP_RECONCILE_KEY] = state[cli_mod.MANAGED_MCP_RETRY_KEY]["key"]
+            reconcile.side_effect = RuntimeError("discovery still unavailable")
+            with (
+                patch(
+                    "ucode.cli.load_user_mcp_delivery",
+                    return_value=("https://ws.example.com", []),
+                ),
+                patch("ucode.cli.user_mcp_delivery_pending", return_value=False),
+                pytest.raises(ManagedMcpNativeConflict, match="still unavailable"),
+            ):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert reconcile.call_count == 4
+
+    @pytest.mark.parametrize(
+        "managed",
+        [None, {"enabled_agents": {"codex": {}}, "mcp_servers": {}}],
+    )
+    def test_known_codex_conflict_blocks_without_managed_policy(self, managed):
+        from ucode.mcp import ManagedMcpNativeConflict
+
+        state = {
+            "workspace": "https://ws.example.com",
+            cli_mod.MANAGED_MCP_RETRY_KEY: {
+                "key": "previous policy",
+                "partial_conflict": True,
+                "after": 9999999999,
+            },
+        }
+        with (
+            patch("ucode.cli.load_user_mcp_delivery", return_value=(None, [])),
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+        ):
+            with pytest.raises(ManagedMcpNativeConflict, match="without a managed MCP policy"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+        reconcile.assert_not_called()
 
     def test_partial_machine_conflict_backs_off_other_agents_but_rechecks_codex(self):
         from ucode.mcp import ManagedMcpNativeConflict

@@ -8,4 +8,5 @@ retry record's conflict flag. A later Codex launch could back off and start with
 conflicting machine entry. A direct Codex conflict also lacked a saved flag. Preserve
 the flag through discovery failures and policy changes, and block Codex launch until
 reconciliation verifies the conflict has been removed. Other agents may continue to
-back off.
+back off. A missing policy copy or empty selector also used to return before checking
+the saved conflict; Codex now blocks on those paths, while Claude can continue.

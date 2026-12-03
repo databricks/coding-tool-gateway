@@ -4015,6 +4015,8 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
     """
     if tool not in MCP_CLIENTS:
         return
+    retry = state.get(MANAGED_MCP_RETRY_KEY)
+    known_conflict = isinstance(retry, dict) and bool(retry.get("partial_conflict"))
     workspace_key = state_workspace_key(state) or state["workspace"]
     delivery_workspace, shared_previous = load_user_mcp_delivery()
     previous = (
@@ -4022,6 +4024,15 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         if delivery_workspace is not None
         else state.get("managed_mcp_servers") or []
     )
+    if (
+        tool == AGENT_CODEX
+        and known_conflict
+        and (managed is None or (not (managed.get("mcp_servers")) and not previous))
+    ):
+        raise ManagedMcpNativeConflict(
+            "Cannot verify that Codex's machine MCP conflict is resolved without "
+            "a managed MCP policy. Retry after the policy is available."
+        )
     if managed is None and not previous:
         return
     if managed is None and not managed_config_absence_confirmed(workspace_key):
@@ -4047,9 +4058,9 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         and delivery_workspace == workspace_key
         and state.get(MANAGED_MCP_RECONCILE_KEY) == reconcile_key
         and shared_previous == (state.get("managed_mcp_servers") or [])
+        and not (tool == AGENT_CODEX and known_conflict)
     ):
         return
-    retry = state.get(MANAGED_MCP_RETRY_KEY)
     if isinstance(retry, dict) and retry.get("key") == reconcile_key:
         retry_after = retry.get("after")
         if (
@@ -4082,7 +4093,6 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         ValueError,
         subprocess.TimeoutExpired,
     ) as exc:
-        known_conflict = isinstance(retry, dict) and bool(retry.get("partial_conflict"))
         block_codex = tool == AGENT_CODEX and known_conflict
         metrics.failure(
             metrics.MANAGED_MCP_RECONCILE_OPERATION,
