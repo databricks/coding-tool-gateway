@@ -241,6 +241,24 @@ def resolve_gateway_profile(
     }
     queried_schemas: set[str] = set()
     workspace_catalog_checked = not parent_schema
+    if static_models:
+        for model_id in model_ids:
+            candidate = claude_discovery_model_id(model_id)
+            if (
+                candidate == model_id
+                or candidate in advertised_ids
+                or model_id.startswith(SYSTEM_AI_PREFIX)
+                or not is_valid_catalog_schema_name(model_id)
+            ):
+                continue
+            schema = model_id.rsplit(".", 1)[0]
+            if schema in queried_schemas:
+                continue
+            queried_schemas.add(schema)
+            scoped_catalog = list_anthropic_model_catalog(workspace, token, parent_schema=schema)
+            advertised_ids.update(scoped_catalog.model_ids)
+            aliases_supported |= _advertises_gateway_aliases(scoped_catalog.model_ids)
+            catalog_display_names.update(scoped_catalog.model_id_to_display_name)
     desktop_ids = []
     desktop_names = {}
     for model_id in model_ids:
@@ -259,19 +277,8 @@ def resolve_gateway_profile(
             catalog_display_names[desktop_id] = label
             continue
         candidate = claude_discovery_model_id(model_id) if static_models else model_id
-        if candidate != model_id:
-            if candidate not in advertised_ids and is_valid_catalog_schema_name(model_id):
-                schema = model_id.rsplit(".", 1)[0]
-                if schema not in queried_schemas:
-                    queried_schemas.add(schema)
-                    scoped_catalog = list_anthropic_model_catalog(
-                        workspace, token, parent_schema=schema
-                    )
-                    advertised_ids.update(scoped_catalog.model_ids)
-                    aliases_supported |= _advertises_gateway_aliases(scoped_catalog.model_ids)
-                    catalog_display_names.update(scoped_catalog.model_id_to_display_name)
-            if candidate not in advertised_ids:
-                candidate = model_id
+        if candidate != model_id and candidate not in advertised_ids:
+            candidate = model_id
         if (
             not provider
             and is_valid_catalog_schema_name(entity_name)

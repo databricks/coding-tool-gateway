@@ -2876,3 +2876,7 @@ Claude and Codex turns. This check is not an automated integration-suite case.
 Desktop custom-service component checks cover neutral and vendor-containing names in static,
 schema and MDM profiles, preserving raw IDs without advertised support. This does not establish
 native macOS/Windows picker or inference coverage for custom-service numeric IDs.
+
+Custom Desktop alias ordering coverage includes a static list with a duplicate Claude-named
+custom service before and after a different schema first advertises support. Every duplicate
+must use the same numeric ID without changing selected models or their order.

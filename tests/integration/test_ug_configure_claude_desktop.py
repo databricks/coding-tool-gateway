@@ -313,9 +313,15 @@ def test_ug_configure_claude_desktop_custom_model(
     ]
     assert len(matching_models) == 1, catalog
     advertised = matching_models[0]
+    aliases_supported = any(entry.startswith("anthropic-aigw-") for entry in catalog.model_ids)
+    if not aliases_supported:
+        workspace_catalog = fetch_anthropic_parent_catalog(workspace, token, "system.ai")
+        aliases_supported = any(
+            entry.startswith("anthropic-aigw-") for entry in workspace_catalog.model_ids
+        )
     model = (
         claude_desktop_model_id(claude_parent_model, custom_services=True)
-        if advertised != claude_parent_model
+        if aliases_supported or advertised != claude_parent_model
         else claude_parent_model
     )
     assert {"name": model, "labelOverride": claude_parent_model} in profile["inferenceModels"]

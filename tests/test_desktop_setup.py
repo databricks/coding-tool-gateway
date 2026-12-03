@@ -625,7 +625,7 @@ def test_reconfigure_repairs_otel_helper_execute_permission(desktop):
     assert helper.stat().st_mode & stat.S_IWUSR
 
 
-@pytest.mark.parametrize("source", ["discovery", "static"])
+@pytest.mark.parametrize("source", ["discovery", "static", "static_late_alias"])
 def test_configure_preserves_claude_names_and_model_order_and_duplicates(
     desktop, monkeypatch, source
 ):
@@ -641,9 +641,18 @@ def test_configure_preserves_claude_names_and_model_order_and_duplicates(
         "main.models.claudecode",
         "main.models.claude_haiku",
     ]
+    if source == "static_late_alias":
+        model_ids = ["main.a.claude_gpt", "main.b.custom", "main.a.claude_gpt"]
+
+        def catalog(*args, parent_schema=None, **kwargs):
+            if parent_schema == "main.b":
+                return AnthropicModelCatalog(["anthropic-aigw-fa8084dc-main.b.custom"], {})
+            return AnthropicModelCatalog([], {})
+
+        monkeypatch.setattr(desktop_setup, "list_anthropic_model_catalog", catalog)
     original_ids = list(model_ids)
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
-    if source == "static":
+    if source.startswith("static"):
         state["claude_static_models"] = model_ids
     else:
         monkeypatch.setattr(

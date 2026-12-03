@@ -2650,3 +2650,7 @@ neutral/GPT/Claude-like names, literal brackets and Unicode, reconfigure, allowl
 and duplicates, raw fallback when alias support is absent, and macOS/Windows MDM output.
 Shared CLI alias behavior remains covered separately. New native custom-service GUI coverage
 has not been executed; installed-CLI ordinary/streamed inference is a separate journey.
+
+Custom Desktop alias ordering coverage includes a static list with a duplicate Claude-named
+custom service before and after a different schema first advertises support. Every duplicate
+must use the same numeric ID without changing selected models or their order.
