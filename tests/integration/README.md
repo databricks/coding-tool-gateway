@@ -2813,6 +2813,8 @@ native recording with a compatible status-line command to establish live UI beha
 Controlled component checks cover reader loss, acknowledgement expiry, resume isolation,
 and failed saves or clear. They also check that pending requests suppress the compact
 amount without losing the reader, and that the full fallback retains completed totals.
+Late background responses refresh savings after the parent turn ends; OFF/ON restores
+the fallback immediately when the reader has stopped.
 These checks do not establish live behavior; PR recordings document their own observed
 journeys separately.
 

@@ -2516,7 +2516,9 @@ stdin/stdout command. Native mod fixtures cover the one-time introduction, reade
 acknowledgement renewal, fallback after reader loss, fresh receipts after same-session
 or cross-session resume, and suppression after failed saves or clear. During pending
 requests the compact amount is hidden while reader acknowledgements continue; the
-fallback banner retains the last completed estimate. Redraws reuse the cached reader
+fallback banner retains the last completed estimate. A background response finishing
+after the parent turn refreshes the cost line without another prompt. OFF/ON restores
+the fallback immediately if the reader has stopped. Redraws reuse the cached reader
 state without filesystem reads. These are component checks with controlled responses.
 PR recordings provide separate evidence for the combined native cost-line UI.
 
