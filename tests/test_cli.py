@@ -9820,7 +9820,7 @@ class TestExplicitConfigureGatewayVerification:
             ["configure", "--agents", "claude", "--workspace", gateway.url, "--profile", "DEFAULT"],
         )
 
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 0, "".join(traceback.format_exception(*result.exc_info))
         assert len(gateway.probes()) == 1
 
 
