@@ -12,7 +12,7 @@ from ucode.databricks import (
     list_model_service_entries,
     list_provider_service_models,
 )
-from ucode.ui import print_warning
+from ucode.ui import print_note, print_warning
 
 
 def _copilot_schema_models(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
@@ -95,9 +95,12 @@ def resolve_model_sources(
                     targets = fallback
                     print_warning(prefix + "using the list from the last configure.")
                 elif strict:
-                    # Empty is left out; an error fails the run once every source is tried.
+                    # An error fails the run once every source is tried; an empty wildcard is
+                    # left out, with a note so the admin can tell it added nothing.
                     if reason:
                         errors.append(f"{source}: {reason}")
+                    else:
+                        print_note(f"{source} lists no {tool} models, so it adds none.")
                 else:
                     print_warning(
                         prefix + "check service access and compatible models, then retry."

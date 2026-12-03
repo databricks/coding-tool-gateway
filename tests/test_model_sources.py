@@ -118,10 +118,16 @@ class TestSchemaWildcardOutcomes:
             )
         assert warnings == []
 
-    def test_strict_leaves_out_an_empty_wildcard_without_a_warning(self, listing, warnings):
+    def test_strict_leaves_out_an_empty_wildcard_with_a_note_not_a_warning(
+        self, listing, warnings, monkeypatch
+    ):
+        notes: list[str] = []
+        monkeypatch.setattr(model_sources, "print_note", notes.append)
         sources = ["system.ai.claude-x", "main.default.*"]
         assert model_sources.resolve_model_sources(sources, "codex", WS, "token", strict=True) == (
             ["system.ai.claude-x"],
             {},
         )
         assert warnings == []
+        assert len(notes) == 1
+        assert "main.default.*" in notes[0]
