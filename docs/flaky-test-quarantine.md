@@ -6,13 +6,16 @@ automation owns the list: it quarantines a test that fails in at least 2 of the 
 
 ## How it works
 
-- The list lives in `rohit.default.unity_gateway_quarantined_tests`
-  (workspace `eng-ml-inference-team-us-east-1`). CI reads rows with `repo = <this repo>` and
-  `active = true`.
+- The list lives in the Lakebase Postgres table `quarantined_tests` in project `ug-ci`
+  (workspace `eng-ml-inference-team-us-east-1`, branch `production`, database `databricks_postgres`).
+  CI reads rows with `repo = <this repo>` and `active = true`.
 - The `quarantine-list` job in `.github/workflows/ci.yml` runs `scripts/quarantine_fetch.py` once per
   run and uploads the `quarantine-list` artifact. It is a job of its own so the unit shards, which run
-  PR code, never hold credentials. It reuses the `UCODE_TEST_WORKSPACE` and `DATABRICKS_BEARER`
-  secrets that the integration tests use. With no secrets (fork PRs) or on any error it writes an
+  PR code, never hold credentials. The script mints a one-hour Lakebase credential with the CI
+  Databricks identity (M2M OAuth from the `E2E_ADMIN_SP_CLIENT_ID`/`E2E_ADMIN_SP_CLIENT_SECRET`
+  secrets when available, else the static `DATABRICKS_BEARER` the integration tests use), asks
+  `SCIM /Me` who it is, prints that identity (it is the Postgres username), and runs one read-only
+  `psql` query. With no secrets (fork PRs) or on any error it writes an
   empty list and CI runs every test (fail open).
 - Every CI job that runs pytest downloads the artifact (`Download the quarantine list`, `continue-on-error`)
   to `$RUNNER_TEMP/quarantine/quarantine.json`; the plugin `tests/quarantine.py` reads
@@ -49,19 +52,54 @@ to decide when to un-quarantine. Push, pull_request and merge_group runs apply t
 
 ## Manual edits
 
-```sql
--- Quarantine
-INSERT INTO rohit.default.unity_gateway_quarantined_tests
-  (repo, branch, test_id, active, quarantined_at, reason, last_evaluated_at, updated_by)
-VALUES ('databricks/unity-gateway', 'main', 'tests/test_x.py::TestY::test_z', true,
-        current_timestamp(), 'manual: <why>', current_timestamp(), '<your-name>');
+Connect with the CLI-minted credential as the Postgres password (SSL is required, and the
+username is your Databricks email; tokens live one hour):
 
--- Un-quarantine
-UPDATE rohit.default.unity_gateway_quarantined_tests
-SET active = false, unquarantined_at = current_timestamp(), updated_by = '<your-name>'
-WHERE repo = 'databricks/unity-gateway' AND test_id = 'tests/test_x.py::TestY::test_z';
+```bash
+databricks postgres generate-database-credential \
+  projects/ug-ci/branches/production/endpoints/primary --profile eng-ml-inference --output json \
+  | jq -r .token > /tmp/pg-token   # or paste it into PGPASSWORD yourself
+PGPASSWORD=$(cat /tmp/pg-token) psql "host=ep-jolly-lab-d2fu17n9-pooler.database.us-east-1.cloud.databricks.com \
+  port=5432 dbname=databricks_postgres user=<you>@databricks.com sslmode=require"
 ```
 
-The identity behind `DATABRICKS_BEARER` needs `USE CATALOG` on `rohit`, `USE SCHEMA` on `rohit.default`
-and `SELECT` on the table; the automation also needs `MODIFY`. The table name is set once, in the
-`QUARANTINE_TABLE` env of the `quarantine-list` job in `.github/workflows/ci.yml`.
+The table's primary key is `(repo, branch, test_id)`, so quarantine is an upsert:
+
+```sql
+-- Quarantine
+INSERT INTO quarantined_tests
+  (repo, branch, test_id, active, quarantined_at, reason, last_evaluated_at, updated_by)
+VALUES ('databricks/unity-gateway', 'main', 'tests/test_x.py::TestY::test_z', true,
+        current_timestamp, 'manual: <why>', current_timestamp, '<your-name>')
+ON CONFLICT (repo, branch, test_id) DO UPDATE SET
+  active = true, reason = EXCLUDED.reason, last_evaluated_at = EXCLUDED.last_evaluated_at,
+  updated_by = EXCLUDED.updated_by;
+
+-- Un-quarantine
+UPDATE quarantined_tests
+SET active = false, unquarantined_at = current_timestamp, updated_by = '<your-name>'
+WHERE repo = 'databricks/unity-gateway' AND branch = 'main' AND test_id = 'tests/test_x.py::TestY::test_z';
+```
+
+## Roles and grants
+
+The Postgres role for a Databricks identity is its email (users) or application ID (service
+principals). The project owner's role exists already; other identities need one via the
+`databricks_auth` extension (run once per identity, connected as the owner):
+
+```sql
+CREATE EXTENSION IF NOT EXISTS databricks_auth;
+SELECT databricks_create_role('<email-or-application-id>', 'SERVICE_PRINCIPAL');  -- or 'USER'
+
+-- read-only, what the CI fetcher needs
+GRANT CONNECT ON DATABASE databricks_postgres TO "<email-or-application-id>";
+GRANT USAGE ON SCHEMA public TO "<email-or-application-id>";
+GRANT SELECT ON quarantined_tests TO "<email-or-application-id>";
+
+-- the automation additionally writes (no DELETE)
+GRANT SELECT, INSERT, UPDATE ON quarantined_tests TO "<automation-application-id>";
+```
+
+The first `Quarantine list` CI run logs `CI identity <name> on <host>`; grant that name. The
+Lakebase location (workspace host, endpoint, pooler host, database, table) is set once, in the
+plain env of the `quarantine-list` job in `.github/workflows/ci.yml`.

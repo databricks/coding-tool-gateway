@@ -209,18 +209,26 @@ jobs:
       - *budget-setup-done
       - name: Fetch the quarantine list
         shell: bash
-        # Step-level env: the budget steps must not inherit these secrets.
+        # Step-level env: the budget steps must not inherit these secrets. The Lakebase location
+        # is plain config in one place (no secrets); the credentials are either the M2M service
+        # principal (preferred, same secrets as the managed lanes) or the static bearer.
         env:
-          QUARANTINE_HOST: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          QUARANTINE_TOKEN: ${{ secrets.DATABRICKS_BEARER }}
-          QUARANTINE_WAREHOUSE_ID: 9d3acfa2b34c7aa8
-          QUARANTINE_TABLE: rohit.default.unity_gateway_quarantined_tests
+          LAKEBASE_WORKSPACE_HOST: eng-ml-inference-team-us-east-1.cloud.databricks.com
+          LAKEBASE_ENDPOINT: projects/ug-ci/branches/production/endpoints/primary
+          LAKEBASE_PG_HOST: ep-jolly-lab-d2fu17n9-pooler.database.us-east-1.cloud.databricks.com
+          LAKEBASE_PG_DATABASE: databricks_postgres
+          QUARANTINE_TABLE: quarantined_tests
           QUARANTINE_REPO: ${{ github.repository }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
+          # psql ships with the runner image; keep a cheap fallback in case a future image drops it.
+          command -v psql >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client; }
           mkdir -p "$RUNNER_TEMP/quarantine"
           disabled=()
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then disabled=(--disabled); fi

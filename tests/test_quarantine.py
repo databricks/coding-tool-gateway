@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 import sys
@@ -13,37 +14,174 @@ from scripts import quarantine_fetch
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def _response(rows, state="SUCCEEDED"):
-    return {"status": {"state": state}, "result": {"data_array": rows}}
+class _Reply:
+    """A minimal stand-in for the object urllib.request.urlopen returns."""
+
+    def __init__(self, body):
+        self._body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self):
+        return json.dumps(self._body).encode()
 
 
-def test_parse_response_returns_id_and_reason():
-    rows = [["tests/test_a.py::T::case[x]", "3/10 failed"], ["tests/test_b.py::t", None]]
-    assert quarantine_fetch.parse_response(_response(rows)) == [
-        {"test_id": "tests/test_a.py::T::case[x]", "reason": "3/10 failed"},
+def _capture_urlopen(monkeypatch, body):
+    """Patch urlopen to record the request it was called with and return `body`."""
+    calls = []
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request)
+        return _Reply(body)
+
+    monkeypatch.setattr(quarantine_fetch.urllib.request, "urlopen", fake_urlopen)
+    return calls
+
+
+def test_mint_workspace_token_uses_m2m_oauth(monkeypatch):
+    calls = _capture_urlopen(monkeypatch, {"access_token": "ws-tok"})
+    token = quarantine_fetch.mint_workspace_token(
+        {
+            "LAKEBASE_WORKSPACE_HOST": "ws.example.com/?o=1",
+            "DATABRICKS_CLIENT_ID": "sp-id",
+            "DATABRICKS_CLIENT_SECRET": "sp-secret",
+        }
+    )
+    assert token == "ws-tok"
+    request = calls[0]
+    assert request.full_url == "https://ws.example.com/oidc/v1/token"
+    assert request.data == b"grant_type=client_credentials&scope=all-apis"
+    expected = base64.b64encode(b"sp-id:sp-secret").decode()
+    assert request.headers["Authorization"] == f"Basic {expected}"
+
+
+def test_mint_workspace_token_falls_back_to_static_bearer():
+    assert (
+        quarantine_fetch.mint_workspace_token(
+            {
+                "DATABRICKS_BEARER": "static",
+                "DATABRICKS_CLIENT_ID": "",
+                "DATABRICKS_CLIENT_SECRET": "",
+            }
+        )
+        == "static"
+    )
+
+
+def test_mint_workspace_token_without_credentials_raises():
+    with pytest.raises(ValueError, match="no Databricks credentials"):
+        quarantine_fetch.mint_workspace_token({"DATABRICKS_BEARER": "", "DATABRICKS_CLIENT_ID": ""})
+
+
+def test_identity_name_reads_scim_username(monkeypatch):
+    calls = _capture_urlopen(monkeypatch, {"userName": "app-uuid-or-email"})
+    assert quarantine_fetch.identity_name("https://ws.example.com", "tok") == "app-uuid-or-email"
+    request = calls[0]
+    assert request.full_url == "https://ws.example.com/api/2.0/preview/scim/v2/Me"
+    assert request.headers["Authorization"] == "Bearer tok"
+
+
+def test_mint_pg_password_posts_the_endpoint_name(monkeypatch):
+    calls = _capture_urlopen(monkeypatch, {"token": "pg-tok", "expire_time": "soon"})
+    token = quarantine_fetch.mint_pg_password(
+        "https://ws.example.com", "ws-tok", "projects/p/branches/b/endpoints/e"
+    )
+    assert token == "pg-tok"
+    request = calls[0]
+    assert request.full_url == "https://ws.example.com/api/2.0/postgres/credentials"
+    assert json.loads(request.data) == {"endpoint": "projects/p/branches/b/endpoints/e"}
+    assert request.headers["Authorization"] == "Bearer ws-tok"
+
+
+def test_parse_rows_reads_psql_csv():
+    text = (
+        'test_id,reason\ntests/test_a.py::T::case[x],"said ""2 of 10"" runs"\ntests/test_b.py::t,\n'
+    )
+    assert quarantine_fetch.parse_rows(text) == [
+        {"test_id": "tests/test_a.py::T::case[x]", "reason": 'said "2 of 10" runs'},
         {"test_id": "tests/test_b.py::t", "reason": "no reason recorded"},
     ]
 
 
-def test_parse_response_empty_result_is_empty_list():
-    assert quarantine_fetch.parse_response({"status": {"state": "SUCCEEDED"}}) == []
+def test_parse_rows_empty_and_bare_output():
+    assert quarantine_fetch.parse_rows("") == []
+    assert quarantine_fetch.parse_rows("test_id,reason\n") == []
 
 
-def test_parse_response_rejects_unfinished_statement():
-    with pytest.raises(ValueError):
-        quarantine_fetch.parse_response(_response([], state="FAILED"))
+def _fake_psql(monkeypatch, stdout="", returncode=0):
+    calls = {}
+
+    def fake_run(command, input, capture_output, text, timeout, env, check):  # noqa: A002
+        calls.update(command=command, input=input, env=env, timeout=timeout)
+        return subprocess.CompletedProcess(command, returncode, stdout, "boom")
+
+    monkeypatch.setattr(quarantine_fetch.subprocess, "run", fake_run)
+    return calls
 
 
-def test_build_request_is_parameterized():
-    request = quarantine_fetch.build_request("ws.example.com/?o=1", "tok", "wh", "c.s.t", "o/r")
-    body = json.loads(request.data)
-    assert request.full_url == "https://ws.example.com/api/2.0/sql/statements"
-    assert body["parameters"] == [{"name": "repo", "value": "o/r", "type": "STRING"}]
-    assert ":repo" in body["statement"] and "o/r" not in body["statement"]
+def test_run_query_passes_repo_as_a_psql_variable(monkeypatch):
+    calls = _fake_psql(monkeypatch, stdout="test_id,reason\ntests/t.py::a,3/10 failed\n")
+    env = {
+        "LAKEBASE_PG_HOST": "pg.example.com",
+        "LAKEBASE_PG_DATABASE": "databricks_postgres",
+        "QUARANTINE_TABLE": "quarantined_tests",
+        "QUARANTINE_REPO": "databricks/unity-gateway",
+    }
+    rows = quarantine_fetch.run_query(env, "app-uuid", "pg-tok")
+    assert rows == [{"test_id": "tests/t.py::a", "reason": "3/10 failed"}]
+    command = calls["command"]
+    assert command[0] == "psql" and "--csv" in command
+    assert command[command.index("--host") + 1] == "pg.example.com"
+    assert command[command.index("--dbname") + 1] == "databricks_postgres"
+    assert command[command.index("--username") + 1] == "app-uuid"
+    assert "--command" not in command  # :'var' only expands in stdin input, not -c
+    assert ":'repo'" in calls["input"] and "databricks/unity-gateway" not in calls["input"]
+    assert calls["env"]["PGPASSWORD"] == "pg-tok"
+
+
+def test_run_query_raises_on_psql_failure(monkeypatch):
+    _fake_psql(monkeypatch, stdout="", returncode=2)
+    with pytest.raises(ValueError, match="psql exited 2: boom"):
+        quarantine_fetch.run_query(
+            {
+                "LAKEBASE_PG_HOST": "pg.example.com",
+                "LAKEBASE_PG_DATABASE": "db",
+                "QUARANTINE_TABLE": "t",
+                "QUARANTINE_REPO": "o/r",
+            },
+            "u",
+            "p",
+        )
+
+
+def test_fetch_prints_the_identity_and_passes_it_to_psql(monkeypatch, capsys):
+    _capture_urlopen(
+        monkeypatch,
+        {"userName": "app-uuid"},  # the Me call; the credential POST is patched below
+    )
+    monkeypatch.setattr(quarantine_fetch, "mint_workspace_token", lambda _env: "ws-tok")
+    monkeypatch.setattr(quarantine_fetch, "mint_pg_password", lambda _b, _t, _e: "pg-tok")
+    calls = _fake_psql(monkeypatch, stdout="test_id,reason\n")
+    env = {
+        "LAKEBASE_WORKSPACE_HOST": "ws.example.com",
+        "LAKEBASE_ENDPOINT": "projects/p/endpoints/e",
+        "LAKEBASE_PG_HOST": "pg.example.com",
+        "LAKEBASE_PG_DATABASE": "db",
+        "QUARANTINE_TABLE": "t",
+        "QUARANTINE_REPO": "o/r",
+    }
+    assert quarantine_fetch.fetch(env) == []
+    out = capsys.readouterr().out
+    assert "CI identity app-uuid on ws.example.com" in out
+    assert calls["command"][calls["command"].index("--username") + 1] == "app-uuid"
 
 
 def test_fetch_without_credentials_raises_so_main_fails_open(tmp_path, monkeypatch, capsys):
-    for name in ("QUARANTINE_HOST", "QUARANTINE_TOKEN"):
+    for name in ("DATABRICKS_BEARER", "DATABRICKS_CLIENT_ID", "DATABRICKS_CLIENT_SECRET"):
         monkeypatch.delenv(name, raising=False)
     output = tmp_path / "q.json"
     assert quarantine_fetch.main([str(output)]) == 0
@@ -52,11 +190,16 @@ def test_fetch_without_credentials_raises_so_main_fails_open(tmp_path, monkeypat
 
 
 def test_main_fails_open_on_network_error(tmp_path, monkeypatch):
-    monkeypatch.setenv("QUARANTINE_HOST", "https://ws.invalid")
-    monkeypatch.setenv("QUARANTINE_TOKEN", "tok")
-    monkeypatch.setenv("QUARANTINE_WAREHOUSE_ID", "wh")
-    monkeypatch.setenv("QUARANTINE_TABLE", "c.s.t")
-    monkeypatch.setenv("QUARANTINE_REPO", "o/r")
+    for name in (
+        "LAKEBASE_WORKSPACE_HOST",
+        "LAKEBASE_ENDPOINT",
+        "LAKEBASE_PG_HOST",
+        "LAKEBASE_PG_DATABASE",
+        "QUARANTINE_TABLE",
+        "QUARANTINE_REPO",
+    ):
+        monkeypatch.setenv(name, name)
+    monkeypatch.setenv("DATABRICKS_BEARER", "tok")
 
     def boom(*_args, **_kwargs):
         raise OSError("unreachable")
