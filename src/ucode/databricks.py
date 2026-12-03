@@ -2864,6 +2864,8 @@ def _get_model_services_page(
         if payload is not None:
             return payload, None
         _debug("model-services page", f"attempt {attempt + 1}/{retries} failed: {reason}")
+        if _is_rejected_filter(reason):
+            break
     return payload, reason
 
 
@@ -2977,9 +2979,15 @@ def list_model_service_entries(
             and page_token is None
             and _is_rejected_filter(reason)
         ):
-            # A deployment that predates the filter can still list every readable service; the
-            # gateway rechecks EXECUTE on each request.
+            # Deployments from before the `InvokeModelService` operation name reject this filter.
+            # Listing unfiltered keeps setup working (the gateway still checks EXECUTE on each
+            # request) but brings back defaults the caller may not invoke, so it is reported.
             _debug("model-services", f"invoke filter rejected; listing unfiltered: {reason}")
+            metrics.failure(
+                metrics.MODEL_SERVICE_DISCOVERY_OPERATION,
+                "model_services_invoke_filter_rejected",
+                continued_with_fallback=True,
+            )
             del params["filter"]
             service_filter = None
             url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"

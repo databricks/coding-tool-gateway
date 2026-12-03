@@ -803,22 +803,54 @@ class TestDiscoverModelServices:
         assert reason is None
         assert claude == {"opus": "system.ai.claude-opus-4-8"}
 
-    def test_falls_back_to_unfiltered_listing_when_filter_is_rejected(self, monkeypatch):
+    def test_every_page_carries_the_invoke_filter(self, monkeypatch):
         urls: list[str] = []
 
         def fake_page(url, token):
             urls.append(url)
-            if "filter" in parse_qs(url.split("?", 1)[1]):
-                return None, 'HTTP 400 Bad Request: {"error_code":"INVALID_PARAMETER_VALUE"}'
-            return {"model_services": [_model_service("system.ai.gpt-5")]}, None
+            query = parse_qs(url.split("?", 1)[1])
+            if "page_token" not in query:
+                return {
+                    "model_services": [_model_service("system.ai.gpt-5")],
+                    "next_page_token": "page-2",
+                }, None
+            return {"model_services": [_model_service("system.ai.glm-5-2")]}, None
 
         monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
 
         ids, reason = db_mod.list_model_services(WS, "token")
 
         assert reason is None
+        assert ids == ["system.ai.glm-5-2", "system.ai.gpt-5"]
+        assert len(urls) == 2
+        assert all("filter" in parse_qs(u.split("?", 1)[1]) for u in urls)
+
+    def test_falls_back_to_unfiltered_listing_when_filter_is_rejected(
+        self, monkeypatch, metrics_recorder
+    ):
+        urls: list[str] = []
+
+        def fake_get(url, token, timeout=10):
+            urls.append(url)
+            if "filter" in parse_qs(url.split("?", 1)[1]):
+                return None, 'HTTP 400 Bad Request: {"error_code":"INVALID_PARAMETER_VALUE"}'
+            return {"model_services": [_model_service("system.ai.gpt-5")]}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        ids, reason = db_mod.list_model_services(WS, "token")
+
+        assert reason is None
         assert ids == ["system.ai.gpt-5"]
-        assert "filter" not in parse_qs(urls[-1].split("?", 1)[1])
+        # The rejection is deterministic, so it is not retried before falling back.
+        assert ["filter" in parse_qs(u.split("?", 1)[1]) for u in urls] == [True, False]
+        [(count, error_labels)] = [
+            observation
+            for observation in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+            if observation[1]["operation"] == metrics.MODEL_SERVICE_DISCOVERY_OPERATION
+        ]
+        assert count == 1
+        assert error_labels["continued_with_fallback"] is True
 
     def test_does_not_drop_the_filter_on_a_transient_failure(self, monkeypatch):
         urls: list[str] = []
