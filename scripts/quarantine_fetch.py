@@ -133,13 +133,15 @@ def run_query(env: dict[str, str], user: str, password: str) -> list[dict[str, s
         f"repo={env['QUARANTINE_REPO']}",
     ]
     # Runs in the ubuntu-only quarantine-list job with stdlib only, before UG is installed.
+    # libpq defaults to sslmode=prefer, which an active MITM could downgrade to plaintext and
+    # capture the minted token; require TLS for this connection.
     result = subprocess.run(  # noqa: TID251
         command,
         input=QUERY.format(table=env["QUARANTINE_TABLE"]),
         capture_output=True,
         text=True,
         timeout=TIMEOUT_SECONDS,
-        env={**os.environ, "PGPASSWORD": password},
+        env={**os.environ, "PGPASSWORD": password, "PGSSLMODE": "require"},
         check=False,
     )
     if result.returncode != 0:

@@ -7,8 +7,11 @@ automation owns the list: it quarantines a test that fails in at least 2 of the 
 ## How it works
 
 - The list lives in the Lakebase Postgres table `quarantined_tests` in project `ug-ci`
-  (workspace `eng-ml-inference-team-us-east-1`, branch `production`, database `databricks_postgres`).
-  CI reads rows with `repo = <this repo>` and `active = true`.
+  (workspace [eng-ml-inference-team-us-east-1](https://eng-ml-inference-team-us-east-1.cloud.databricks.com),
+  branch `production`, database `databricks_postgres`). CI reads rows with
+  `repo = <this repo>` and `active = true`. Open it directly with
+  `databricks psql --project ug-ci` (see the
+  [Lakebase docs](https://docs.databricks.com/aws/en/oltp/projects/authentication)).
 - The `quarantine-list` job in `.github/workflows/ci.yml` runs `scripts/quarantine_fetch.py` once per
   run and uploads the `quarantine-list` artifact. It is a job of its own so the unit shards, which run
   PR code, never hold credentials. The script mints a one-hour Lakebase credential with the CI

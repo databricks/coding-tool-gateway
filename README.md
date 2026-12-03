@@ -1047,6 +1047,17 @@ tests remain available separately:
 UCODE_TEST_WORKSPACE=<db_workspace_url> uv run pytest tests/test_e2e.py -v
 ```
 
+Known-flaky tests are quarantined from CI via a Lakebase table (skipped with a
+`quarantined (flaky)` reason; the hourly schedule still runs them). To see or edit
+the list by hand, query it directly and see
+[docs/flaky-test-quarantine.md](docs/flaky-test-quarantine.md) for the quarantine
+and un-quarantine upserts:
+
+```bash
+databricks psql --project ug-ci -- -c \
+  "SELECT test_id, reason FROM quarantined_tests WHERE repo = 'databricks/unity-gateway' AND active;"
+```
+
 To add a new CLI agent, implement `src/ucode/agents/<name>.py`, register it in
 `src/ucode/agents/__init__.py`, and add focused tests.
 Desktop-app adapters live separately in `src/ucode/agents/desktop/`.

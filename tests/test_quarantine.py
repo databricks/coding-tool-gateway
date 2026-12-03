@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from scripts import quarantine_fetch
+from tests import quarantine as quarantine_plugin
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -161,6 +162,7 @@ def test_run_query_passes_repo_as_a_psql_variable(monkeypatch):
     assert "--command" not in command  # :'var' only expands in stdin input, not -c
     assert ":'repo'" in calls["input"] and "databricks/unity-gateway" not in calls["input"]
     assert calls["env"]["PGPASSWORD"] == "pg-tok"
+    assert calls["env"]["PGSSLMODE"] == "require"  # libpq defaults to sslmode=prefer
 
 
 def test_run_query_raises_on_psql_failure(monkeypatch):
@@ -349,6 +351,27 @@ def test_integration_runner_tolerates_only_quarantine_skips(tmp_path):
         require_only_quarantine_skips(_junit(tmp_path, [quarantined, "needs a binary"]), 2)
     with pytest.raises(RuntimeError, match="skipped"):
         require_only_quarantine_skips(_junit(tmp_path, ["quarantined by hand"]), 1)
+
+
+def test_integration_runner_skips_count_as_tests_for_the_executed_guard():
+    # JUnit counts skips in `tests`, so a lane whose every case is quarantined would pass
+    # having run nothing if the guard compared only against zero.
+    from scripts.run_integration import require_tests_executed
+
+    with pytest.raises(RuntimeError, match="No integration tests executed"):
+        require_tests_executed({"tests": 3}, 3, exitcode=0)
+    with pytest.raises(RuntimeError, match="No integration tests executed"):
+        require_tests_executed({"tests": 0}, 0, exitcode=0)
+    require_tests_executed({"tests": 3}, 2, exitcode=0)  # one test really ran
+    require_tests_executed({"tests": 3}, 3, exitcode=1)  # pytest already failed
+
+
+def test_integration_runner_skip_prefix_is_pinned_to_the_plugin():
+    # run_integration cannot import tests.quarantine (it runs from scripts/), so pin the wording:
+    # if the plugin's message drifts, every quarantined skip would fail the integration lane.
+    from scripts.run_integration import QUARANTINE_SKIP_PREFIX
+
+    assert QUARANTINE_SKIP_PREFIX == f"{quarantine_plugin.REASON_PREFIX}:"
 
 
 def test_integration_runner_forwards_the_list(monkeypatch, tmp_path):

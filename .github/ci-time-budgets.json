@@ -107,8 +107,8 @@
     },
     "quarantine-list": {
       "Quarantine list": {
-        "setup": 165,
-        "run": 15,
+        "setup": 45,
+        "run": 120,
         "total": 165
       }
     },

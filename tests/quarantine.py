@@ -10,6 +10,7 @@ See docs/flaky-test-quarantine.md.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 from pathlib import Path
@@ -19,12 +20,19 @@ import pytest
 REASON_PREFIX = "quarantined (flaky)"
 
 
-def repo_root(path: Path) -> Path | None:
-    """The checkout root: the nearest ancestor holding both pyproject.toml and tests/."""
-    for parent in path.resolve().parents:
+@functools.cache
+def _root_for(directory: str) -> Path | None:
+    """The checkout root for one directory: the nearest ancestor with pyproject.toml and tests/."""
+    for parent in Path(directory).parents:
         if (parent / "pyproject.toml").is_file() and (parent / "tests").is_dir():
             return parent
     return None
+
+
+def repo_root(path: Path) -> Path | None:
+    """Cached per parent directory so collecting a full shard stats the ancestors once per
+    directory, not once per collected test."""
+    return _root_for(str(path.resolve().parent))
 
 
 def canonical_test_id(item: pytest.Item) -> str:
