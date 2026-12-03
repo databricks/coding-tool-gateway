@@ -93,8 +93,7 @@ def resolve_model_sources(
                 fallback = (fallbacks or {}).get(source)
                 if fallback:
                     targets = fallback
-                    if not strict:
-                        print_warning(prefix + "using the list from the last configure.")
+                    print_warning(prefix + "using the list from the last configure.")
                 elif strict:
                     # Empty is left out; an error fails the run once every source is tried.
                     if reason:

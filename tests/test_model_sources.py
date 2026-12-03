@@ -93,7 +93,13 @@ class TestSchemaWildcardOutcomes:
         with pytest.raises(RuntimeError, match=r"main\.default\.\*"):
             model_sources.resolve_model_sources(sources, "codex", WS, "token", strict=True)
 
-    def test_strict_uses_a_fallback_for_an_error(self, failing):
+    @pytest.fixture
+    def warnings(self, monkeypatch) -> list[str]:
+        warnings: list[str] = []
+        monkeypatch.setattr(model_sources, "print_warning", warnings.append)
+        return warnings
+
+    def test_strict_uses_a_fallback_for_an_error_with_a_warning(self, failing, warnings):
         models, _live = model_sources.resolve_model_sources(
             ["main.default.*"],
             "codex",
@@ -103,18 +109,19 @@ class TestSchemaWildcardOutcomes:
             strict=True,
         )
         assert models == ["main.default.gpt-a"]
+        assert len(warnings) == 1
 
-    def test_strict_prints_no_warning(self, failing, monkeypatch):
-        warnings: list[str] = []
-        monkeypatch.setattr(model_sources, "print_warning", warnings.append)
+    def test_strict_raises_an_error_without_a_warning(self, failing, warnings):
         with pytest.raises(RuntimeError):
             model_sources.resolve_model_sources(
                 ["main.default.*"], "codex", WS, "token", strict=True
             )
-        monkeypatch.setattr(db_mod, "_fetch_codex_model_catalog", self._empty)
-        model_sources.resolve_model_sources(["main.default.*"], "codex", WS, "token", strict=True)
         assert warnings == []
 
-    @staticmethod
-    def _empty(*_a, **_k):
-        raise db_mod.CodexModelCatalogEmpty("no Codex models")
+    def test_strict_leaves_out_an_empty_wildcard_without_a_warning(self, listing, warnings):
+        sources = ["system.ai.claude-x", "main.default.*"]
+        assert model_sources.resolve_model_sources(sources, "codex", WS, "token", strict=True) == (
+            ["system.ai.claude-x"],
+            {},
+        )
+        assert warnings == []
