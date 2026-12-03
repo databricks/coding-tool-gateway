@@ -18,6 +18,7 @@ import ucode.managed_files as managed_files_mod
 import ucode.published_agent_config as machine
 from ucode import ownership
 from ucode.agents import claude, codex
+from ucode.mcp import McpRevertResult
 
 WS = "https://example.cloud.databricks.com"
 UG = "/usr/local/bin/ug"
@@ -1413,7 +1414,7 @@ class TestAfterPublishedAgentConfig:
         monkeypatch.setattr(codex, "revert_managed_config", restore("codex"))
         monkeypatch.setattr(cli_mod, "revert_machine_policy", restore("policy"))
         monkeypatch.setattr(desktop_setup, "revert_desktop", lambda: "unchanged")
-        monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: {})
+        monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: McpRevertResult({}, False))
         monkeypatch.setattr(cli_mod, "restore_file", lambda *args: False)
         monkeypatch.setattr(cli_mod, "revert_legacy_shared_config", lambda: False)
         monkeypatch.setattr(cli_mod.copilot_agent, "scrub_stored_credentials", lambda: None)

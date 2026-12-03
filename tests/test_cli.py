@@ -9846,6 +9846,18 @@ class TestPickerOnSharedHosts:
 
 
 class TestLaunchWorkspaceStateOnSharedHosts:
+    def test_explicit_same_workspace_does_not_seed_delivery_for_legacy_key(self):
+        saved = {"workspace": "https://old.databricks.com/", "managed_mcp_servers": []}
+        with (
+            patch("ucode.cli.load_state", return_value=saved),
+            patch("ucode.cli.resolve_workspace", return_value="https://old.databricks.com"),
+            patch("ucode.cli.managed_state_workspace", return_value=None),
+            patch("ucode.cli.seed_user_mcp_delivery") as seed,
+            patch("ucode.cli.set_current_workspace"),
+        ):
+            cli_mod._launch_workspace_state("https://old.databricks.com")
+        seed.assert_not_called()
+
     def test_launch_switch_seeds_delivery_for_existing_user(self, monkeypatch):
         import ucode.state as state_mod
 

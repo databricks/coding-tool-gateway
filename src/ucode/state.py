@@ -174,27 +174,24 @@ def save_pending_user_mcp_delivery(
     workspace: str, servers: list[dict], *, target: str | None = None
 ) -> None:
     """Retain every entry that may need cleanup before changing any user agent config."""
-    if is_dry_run():
-        return
-    full = load_full_state()
-    full[USER_MCP_DELIVERY_KEY] = {
-        "workspace": workspace,
-        "servers": servers,
-        "pending": True,
-        "target": target or workspace,
-    }
-    try:
-        atomic_write_json(STATE_PATH, full)
-    except OSError as exc:
-        raise RuntimeError(f"Failed to write state file: {STATE_PATH}") from exc
+    _write_user_mcp_delivery(workspace, servers, pending=True, target=target or workspace)
 
 
 def save_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
     """Record shared user-scope delivery after all agent config writes succeed."""
+    _write_user_mcp_delivery(workspace, servers, pending=False)
+
+
+def _write_user_mcp_delivery(
+    workspace: str, servers: list[dict], *, pending: bool, target: str | None = None
+) -> None:
     if is_dry_run():
         return
     full = load_full_state()
-    full[USER_MCP_DELIVERY_KEY] = {"workspace": workspace, "servers": servers}
+    record: dict = {"workspace": workspace, "servers": servers}
+    if pending:
+        record.update({"pending": True, "target": target})
+    full[USER_MCP_DELIVERY_KEY] = record
     try:
         atomic_write_json(STATE_PATH, full)
     except OSError as exc:

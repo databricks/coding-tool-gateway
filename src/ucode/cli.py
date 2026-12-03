@@ -1191,7 +1191,7 @@ def _launch_workspace_state(workspace: str | None) -> dict:
     target = managed_launch_workspace(requested or saved)
     # An explicit --workspace always saves the selection, as on main.
     if target and (requested or not saved or normalize_workspace_url(saved) != target):
-        if prior_key and prior_key != target:
+        if prior_key and normalize_workspace_url(prior_key) != target:
             seed_user_mcp_delivery(prior_key, state.get("managed_mcp_servers") or [])
         set_current_workspace(target)
         state = load_state()
@@ -3974,6 +3974,24 @@ MANAGED_MCP_RETRY_SECONDS = 60
 MANAGED_MCP_MAX_RETRY_SECONDS = 3600
 
 
+def _next_mcp_retry(retry: object, key: str, *, partial_conflict: bool = False) -> dict:
+    previous_failures = (
+        retry.get("failures", 0)
+        if isinstance(retry, dict)
+        and retry.get("key") == key
+        and (not partial_conflict or retry.get("partial_conflict"))
+        else 0
+    )
+    if type(previous_failures) is not int or previous_failures < 0:
+        previous_failures = 0
+    failures = min(previous_failures + 1, 7)
+    delay = min(MANAGED_MCP_RETRY_SECONDS * 2 ** (failures - 1), MANAGED_MCP_MAX_RETRY_SECONDS)
+    result = {"key": key, "after": time.time() + delay, "failures": failures}
+    if partial_conflict:
+        result["partial_conflict"] = True
+    return result
+
+
 def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: str) -> None:
     """Keep user MCP entries current without touching machine files or blocking launch.
 
@@ -4022,7 +4040,7 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         if (
             isinstance(retry_after, (int, float))
             and time.time() < retry_after
-            and not (tool == "codex" and retry.get("partial_conflict"))
+            and not (tool == AGENT_CODEX and retry.get("partial_conflict"))
         ):
             return
     try:
@@ -4054,16 +4072,7 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
             workspace=workspace_key,
             continued_with_fallback=True,
         )
-        previous_failures = (
-            retry.get("failures", 0)
-            if isinstance(retry, dict) and retry.get("key") == reconcile_key
-            else 0
-        )
-        if type(previous_failures) is not int or previous_failures < 0:
-            previous_failures = 0
-        failures = min(previous_failures + 1, 7)
-        delay = min(MANAGED_MCP_RETRY_SECONDS * 2 ** (failures - 1), MANAGED_MCP_MAX_RETRY_SECONDS)
-        retry = {"key": reconcile_key, "after": time.time() + delay, "failures": failures}
+        retry = _next_mcp_retry(retry, reconcile_key)
         state[MANAGED_MCP_RETRY_KEY] = retry
         try:
             persisted = load_state()
@@ -4081,25 +4090,9 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         # repeating discovery on every launch, but always recheck before launching Codex.
         pending_conflict = user_mcp_delivery_pending()
         if pending_conflict:
-            previous_failures = (
-                retry.get("failures", 0)
-                if isinstance(retry, dict)
-                and retry.get("key") == reconcile_key
-                and retry.get("partial_conflict")
-                else 0
+            persisted[MANAGED_MCP_RETRY_KEY] = _next_mcp_retry(
+                retry, reconcile_key, partial_conflict=True
             )
-            if type(previous_failures) is not int or previous_failures < 0:
-                previous_failures = 0
-            failures = min(previous_failures + 1, 7)
-            delay = min(
-                MANAGED_MCP_RETRY_SECONDS * 2 ** (failures - 1), MANAGED_MCP_MAX_RETRY_SECONDS
-            )
-            persisted[MANAGED_MCP_RETRY_KEY] = {
-                "key": reconcile_key,
-                "after": time.time() + delay,
-                "failures": failures,
-                "partial_conflict": True,
-            }
         else:
             persisted.pop(MANAGED_MCP_RETRY_KEY, None)
         save_state(persisted)
