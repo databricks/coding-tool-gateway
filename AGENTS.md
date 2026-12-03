@@ -394,15 +394,25 @@ in `~/.ucode/claude-desktop.json`; profile contents are not restored on revert.
 Old random-ID and workspace-derived profiles are left untouched.
 Desktop setup is configure-only and best-effort. Writes retain atomic replacement,
 failure rollback, and the Desktop-only five-second lock timeout.
-Desktop omits non-Claude Databricks-hosted models in `system.ai`, including gateway aliases
-for those models, to avoid Desktop's rejected-model configuration warnings. Other gateway
-discovery IDs pass through unchanged. Static IDs use
-Claude Code's `anthropic-aigw-<hash>-<id>` format when scoped gateway discovery advertises
-that alias; otherwise the original ID is retained. Custom service names are left to
-Desktop's own acceptance rules.
-Shared discovery and Claude Code lists are unchanged.
-Custom UC services outside `system.ai` display their full entity names in `labelOverride`,
-with any gateway alias removed. Routing IDs in `name` remain unchanged.
+Desktop preserves recognizable Claude model names so the native harness can select model
+metadata and context limits. Only non-Claude `system.ai.*` model IDs outside provider catalogs
+are encoded locally as `anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`.
+Encode each UTF-8 byte as three decimal digits, keeping dots between components. This numeric
+payload pattern is reserved for aliases; no version or checksum field is added. Canonical,
+legacy and numeric hosted-model inputs produce the same numeric IDs. Keep existing custom-service
+behavior: static models use a legacy alias only when advertised by workspace or schema discovery,
+otherwise retain the supplied ID. Discovered custom IDs and all provider targets stay as supplied.
+Reuse Claude Code's GPT `[1m]` helper only for the hosted models before encoding, excluding
+GPT-OSS. Keep context hints outside the numeric payload so the harness can read them. Hosted
+GPT entries carrying this hint also set `prefer1m: true` in profiles and MDM policy to show
+only the 1M option in Desktop. Existing Claude and provider metadata stay unchanged.
+Static allowlists preserve their model selection, order, and duplicates; configuration does
+not add catalog models to an allowlist. Deploy the backend's dual-format decoder before
+upgrading the client; no alias-version header or advertisement flag is used. Shared discovery
+and Claude Code lists keep their existing IDs. `modelDiscoveryEnabled` remains false;
+live model discovery is separate follow-up work.
+Custom UC services outside `system.ai` display their full decoded entity names in
+`labelOverride`; provider and system models retain readable catalog or fallback labels.
 Databricks-hosted `system.ai` Claude IDs and External Models targets that name a Claude
 model also write `behavesAs` with that Claude model ID, taken from the ID rather than the
 label, so Desktop resolves effort levels; custom model services and targets that don't
