@@ -225,6 +225,17 @@ and rejects both flags.
 By default, `ug configure` writes both the per-user settings and the machine-wide Claude Code and
 Codex managed settings with sudo, with or without a terminal: run headless as root (or with
 passwordless sudo), since a write that can't be authorized fails the command.
+`ug configure` (without `--global`) also applies published agent native settings pass-through
+(`agent_native_config`). When Claude Code sets `agent_native_config.claude_code.managed_settings`,
+it takes over completely and ignores legacy `agent_native_settings`. On Linux and macOS, Codex
+writes native defaults to `/etc/codex/config.toml` and native requirements to
+`/etc/codex/requirements.toml` using the same ownership rules as `--global` (omitting the provider
+lock for relayed and tracing setups). On Windows, Codex writes native requirements to
+`C:\ProgramData\OpenAI\Codex\requirements.toml` and merges native defaults into
+`~/.codex/config.toml` without overwriting keys the user already configured. Reconfigure refreshes
+these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
+removes them. Machines already provisioned with `--global` continue to use their installed policy;
+an administrator updates those machines with `--global`.
 `--global` writes only the machine-wide managed settings and leaves every per-user setting alone:
 `~/.claude/ucode-settings.json`, `~/.codex/ucode.config.toml` and `~/.codex/config.toml`, user MCP
 servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code and Codex
@@ -1053,6 +1064,17 @@ tests remain available separately:
 
 ```bash
 UCODE_TEST_WORKSPACE=<db_workspace_url> uv run pytest tests/test_e2e.py -v
+```
+
+Known-flaky tests are quarantined from CI via a Lakebase table (skipped with a
+`quarantined (flaky)` reason; the hourly schedule still runs them). To see or edit
+the list by hand, query it directly and see
+[docs/flaky-test-quarantine.md](docs/flaky-test-quarantine.md) for the quarantine
+and un-quarantine upserts:
+
+```bash
+databricks psql --project ug-ci -- -c \
+  "SELECT test_id, reason FROM quarantined_tests WHERE repo = 'databricks/unity-gateway' AND active;"
 ```
 
 To add a new CLI agent, implement `src/ucode/agents/<name>.py`, register it in
