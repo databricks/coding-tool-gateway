@@ -56,7 +56,7 @@ async function* trackBackgroundStep<T extends { kind: string }, R>(
   const id = request.agentId;
   state.progress(id);
   try {
-    if (!id && state.inspection && ++state.inspection.steps > MAX_INSPECTION_STEPS) {
+    if (!id && state.inspection && (state.stoppingInspection || ++state.inspection.steps > MAX_INSPECTION_STEPS)) {
       try { await stopInspection($, state); }
       catch { state.reset(); }
       // An absent result makes native skip this hook and forward the request.
@@ -117,13 +117,13 @@ async function tick($: EngineInterface, state: WaitState, epoch: number): Promis
   state.activity.clear();
   if (state.inspection && now - state.inspection.started >= GRACE_MS) {
     await stopInspection($, state);
-    state.inspection = undefined;
   }
   if (state.idleSince === undefined) return;
   // A waiting parent is healthy while its own child is still working. Other
-  // branches retain their independent inactivity deadlines.
+  // branches and running ancestors retain their independent inactivity deadlines.
   const delegated = new Set(agents.filter(a => running.has(a.id)).map(a => a.parentId));
-  const deadlines = [...state.children].filter(([id]) => !delegated.has(id)).map(([id, child]) => ({
+  const waiting = new Set(agents.filter(a => a.status === 'waiting').map(a => a.id));
+  const deadlines = [...state.children].filter(([id]) => !waiting.has(id) || !delegated.has(id)).map(([id, child]) => ({
     id, at: Math.max(child.progress + state.idleMs, ...child.tools.values()),
   }));
   if (!deadlines.length) {
@@ -165,9 +165,11 @@ async function completeBackgroundWait($: EngineInterface, state: WaitState, agen
 }
 
 async function stopInspection($: EngineInterface, state: WaitState): Promise<void> {
-  if (!state.inspection) return;
+  if (!state.inspection || state.stoppingInspection) return;
   // Our inspection budget must not end protection for healthy children. A
   // cancellation from the caller still stops supervision in turn.complete.
+  // Claim the abort before awaiting it, and retain ownership until turn.complete:
+  // the step and clock limits may overlap while native completion is pending.
   state.stoppingInspection = true;
   try { await $.turn.abort({ turnId: state.inspection.turnId }); }
   catch (error) { state.stoppingInspection = false; throw error; }

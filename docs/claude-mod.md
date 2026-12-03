@@ -14,7 +14,8 @@ Interactive sessions and launches with an explicit
 The mod tracks child output and tool activity locally. A quiet Bash call with an
 explicit timeout can finish within that timeout plus ten seconds for delivery.
 Other quiet operations use the inactivity window. A child waiting on descendants
-is covered by their activity. On inactivity, the mod queues at most one inspection
+is covered by their activity. A running ancestor retains its own output and tool
+deadline even when a descendant stalls. On inactivity, the mod queues at most one inspection
 in the same parent conversation per invocation. It permits two parent model steps and
 60 seconds for that inspection, within the caller's existing permissions and budget.
 Completion notifications continue normally. A completion racing with an already
@@ -24,7 +25,8 @@ The native wait ceiling stays finite, never below its ten-minute default, and
 extends to the latest justified child deadline plus 60 seconds. A stalled branch cannot make the native
 watchdog kill a healthy sibling. If observation fails, the last finite limit stays
 in place. Reaching an inspection's limit keeps tracking healthy children without
-another inspection. A caller cancellation stops supervision and retains the last
+another inspection. Overlapping step and clock limits request one abort and block
+further inspection steps until completion. A caller cancellation stops supervision and retains the last
 finite native limit.
 Clear, resume and exit cancel the timer and restore the original setting
 unless another writer changed it. This pilot does not change native result/exit-code

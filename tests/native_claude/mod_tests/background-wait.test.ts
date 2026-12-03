@@ -9,7 +9,11 @@ const child = (id: string, extra: Partial<AgentInfo> = {}): AgentInfo => ({
 
 function setup(on: On, settings: Record<string, string | undefined> = {}, version = '2.1.325') {
   const env = { [IDLE]: '3000', ...settings };
-  const state = { agents: [child('slow')], prompts: [] as string[], aborted: [] as string[], modelSteps: 0, failList: false, failAbort: false };
+  const state = {
+    agents: [child('slow')], prompts: [] as string[], aborted: [] as string[],
+    modelSteps: 0, failList: false, failAbort: false,
+    abort: undefined as (() => Promise<void>) | undefined,
+  };
   const clock = mock.clock(on);
   on('env.get', (_, e) => ({ value: env[e.name] }));
   on('env.set', (_, e) => { env[e.name] = e.value; return { value: undefined }; });
@@ -26,9 +30,10 @@ function setup(on: On, settings: Record<string, string | undefined> = {}, versio
   });
   on('turn.start', (_, e) => ({ turnId: e.turnId }));
   on('turn.complete', (_, e) => ({ text: e.answer }));
-  on('turn.abort', (_, e) => {
+  on('turn.abort', async (_, e) => {
     state.aborted.push(e.turnId);
     if (state.failAbort) throw new Error('host abort unavailable');
+    await state.abort?.();
     return { value: undefined };
   });
   on('prompt.submit', (_, e) => { state.prompts.push(e.text); return { text: e.text }; });
@@ -110,15 +115,19 @@ for (const [version, supported] of [
   });
 }
 
-test('a quiet Bash operation keeps its deadline without waking the parent', async ($, on) => {
+test('a quiet Bash operation keeps its deadline and delivery allowance before inspection', async ($, on) => {
   const { env, state, clock } = setup(on);
   let finish!: () => void;
   on('tool.call', async () => { await new Promise<void>(resolve => { finish = resolve; }); return { result: 'done' }; });
   await start($);
-  const tool = $.tool.call({ tool: 'Bash', command: 'sleep 90', timeout: 120_000, tool_use_id: 'sleep', agentId: 'slow' });
-  await clock.advance(90_000);
+  const tool = $.tool.call({ tool: 'Bash', command: 'sleep 120', timeout: 120_000, tool_use_id: 'sleep', agentId: 'slow' });
+  await clock.advance(120_000);
   expect(state.prompts).toEqual([]);
-  expect(Number(env[CEILING])).toBeGreaterThan(120_000);
+  await clock.advance(9000);
+  expect(state.prompts).toEqual([]);
+  await clock.advance(1000);
+  expect(state.prompts.length).toBe(1);
+  expect(state.prompts[0]).toContain('slow');
   finish();
   await tool;
   state.agents = [];
@@ -155,15 +164,30 @@ test('observed progress extends the watchdog beyond the native floor', async ($,
   expect(Number(env[CEILING])).toBeGreaterThan(first);
 });
 
-test('a waiting child is covered by its own active descendant', async ($, on) => {
-  const { state, clock } = setup(on);
+test('a waiting child follows its descendant while running ancestors retain their deadlines', async ($, on) => {
+  const { env, state, clock } = setup(on);
+  let finish!: () => void;
+  on('tool.call', async () => { await new Promise<void>(resolve => { finish = resolve; }); return { result: 'done' }; });
   state.agents = [child('waiting', { status: 'waiting' }), child('worker', { parentId: 'waiting' })];
   await start($);
   for (let i = 0; i < 8; i++) { await step($, 'worker'); await clock.advance(1000); }
   expect(state.prompts).toEqual([]);
+  state.agents.push(child('productive'), child('stalled', { parentId: 'productive' }));
+  const tool = $.tool.call({ tool: 'Bash', command: 'sleep 690', timeout: 700_000, tool_use_id: 'ancestor-work', agentId: 'productive' });
+  for (let i = 0; i < 8; i++) { await step($, 'worker'); await clock.advance(1000); }
+  expect(state.prompts.length).toBe(1);
+  expect(state.prompts[0]).toContain('stalled');
+  expect(state.prompts[0]).not.toContain('productive');
+  expect(state.prompts[0]).not.toContain('waiting');
+  expect(state.prompts[0]).not.toContain('worker');
+  // The ancestor's tool deadline must extend the ceiling beyond its native floor.
+  expect(Number(env[CEILING])).toBeGreaterThan(770_000);
+  finish();
+  await tool;
   state.agents = [];
   await clock.advance(10_000);
-  expect(state.prompts).toEqual([]);
+  expect(state.prompts.length).toBe(1);
+  expect(env[CEILING]).toBeUndefined();
 });
 
 test('no check is sent during parent work or after the child completes', async ($, on) => {
@@ -229,24 +253,52 @@ test('a stalled inspection has a finite wall-clock bound', async ($, on) => {
   await clock.advance(5000);
   await inspection($, state.prompts[0]);
   await clock.advance(60_000);
+  expect(await step($)).toEqual([]);
   expect(state.aborted).toEqual(['inspection']);
+  expect(state.modelSteps).toBe(0);
 });
 
-test('an automatic inspection cutoff keeps healthy children waiting beyond ten minutes', async ($, on) => {
-  const { env, state, clock } = setup(on, { [IDLE]: '90000' });
-  await start($);
-  await clock.advance(91_000);
-  await inspection($, state.prompts[0]);
-  await clock.advance(60_000);
-  expect(state.aborted).toEqual(['inspection']);
-  await $.turn.complete({ answer: '', isAborted: true });
-  for (let i = 0; i < 12; i++) {
-    await step($, 'slow');
-    await clock.advance(60_000);
-  }
-  expect(Number(env[CEILING])).toBeGreaterThan(720_000);
-  expect(state.prompts.length).toBe(1);
-});
+for (const firstCutoff of ['step budget', 'wall clock'] as const) {
+  test(`colliding inspection cutoffs keep healthy children waiting beyond ten minutes (${firstCutoff} first)`, async ($, on) => {
+    const { env, state, clock } = setup(on, { [IDLE]: '90000' });
+    let noteAbort!: () => void;
+    let releaseAbort!: () => void;
+    const abortStarted = new Promise<void>(resolve => { noteAbort = resolve; });
+    const abortReleased = new Promise<void>(resolve => { releaseAbort = resolve; });
+    state.abort = async () => {
+      if (state.aborted.length > 1) throw new Error('turn already aborted');
+      noteAbort();
+      await abortReleased;
+    };
+    await start($);
+    await clock.advance(91_000);
+    await inspection($, state.prompts[0]);
+    await step($);
+    await step($);
+    const cutoff = firstCutoff === 'step budget' ? step($) : clock.advance(60_000);
+    try {
+      await abortStarted;
+      if (firstCutoff === 'step budget') await clock.advance(60_000);
+      else expect(await step($)).toEqual([]);
+      expect(state.aborted).toEqual(['inspection']);
+    } finally {
+      releaseAbort();
+      await cutoff;
+    }
+    // Even after abort returns, completion can be delayed: no step may escape.
+    expect(await step($)).toEqual([]);
+    await clock.advance(1000);
+    expect(state.aborted).toEqual(['inspection']);
+    expect(state.modelSteps).toBe(2);
+    await $.turn.complete({ answer: '', isAborted: true });
+    for (let i = 0; i < 12; i++) {
+      await step($, 'slow');
+      await clock.advance(60_000);
+    }
+    expect(Number(env[CEILING])).toBeGreaterThan(720_000);
+    expect(state.prompts.length).toBe(1);
+  });
+}
 
 test('a caller cancellation still stops supervision', async ($, on) => {
   const { env, state, clock } = setup(on);

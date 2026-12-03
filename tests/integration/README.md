@@ -5,6 +5,10 @@ Headless inactivity-policy coverage is in
 control the clock and model boundary, including continued child supervision after
 an automatic inspection cutoff, the two-step forwarding limit, abort failures,
 missing prompt provenance and the 2.1.325 version gate (including suffixed versions).
+They also retain a running ancestor's tool deadline beside a stalled descendant,
+check the Bash delivery boundary, and collide the step and clock cutoffs in both
+orders with delayed abort/completion. No additional model step or repeated abort is
+allowed, and healthy child progress must continue extending the finite ceiling.
 No live waiting-policy CI journey is claimed.
 
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:

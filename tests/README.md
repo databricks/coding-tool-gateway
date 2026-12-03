@@ -7,6 +7,10 @@ healthy children after an automatic inspection cutoff and preserved caller cance
 host failures and clear-time cleanup. Version cases preserve the native ceiling below
 2.1.325 and admit supported suffixed versions. Inspection cases count forwarded model
 steps, contain abort failures, and reject missing provenance even after a plugin append.
+Running ancestors retain their Bash deadlines while stalled descendants are inspected;
+waiting ancestors still follow their own active descendants. Quiet Bash coverage crosses
+the timeout and ten-second delivery boundary. Both cutoff orderings require one abort,
+suppress further model steps until delayed completion, and preserve healthy child progress.
 These use native mod events with a controlled
 clock and provider boundary; they do not measure live model quality or latency.
 
