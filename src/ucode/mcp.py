@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import questionary
+from rich.markup import escape
 from rich.table import Table
 
 from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, kilo, opencode
@@ -185,7 +186,7 @@ def add_codex_mcp_server(name: str, argv: list[str]) -> None:
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Failed to add MCP server '{name}' via codex CLI: "
-            f"{subprocess_cross_os.failure_detail(exc)}"
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
         ) from exc
 
 
@@ -256,7 +257,7 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Failed to add MCP server '{name}' via gemini CLI: "
-            f"{subprocess_cross_os.failure_detail(exc)}"
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
         ) from exc
 
 

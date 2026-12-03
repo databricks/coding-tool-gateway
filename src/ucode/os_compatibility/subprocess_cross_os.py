@@ -110,7 +110,7 @@ def run(args: list[str] | str, **kwargs: Any) -> subprocess.CompletedProcess[Any
 
 
 _TERMINAL_ESCAPE = re.compile(
-    r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]"
+    r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]"
 )
 _MAX_FAILURE_DETAIL_CHARS = 500
 

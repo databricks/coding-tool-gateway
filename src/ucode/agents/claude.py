@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from rich.markup import escape
+
 from ucode import managed_resolve, metrics
 from ucode.config_io import (
     APP_DIR,
@@ -1074,7 +1076,7 @@ def add_claude_mcp_server(
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Failed to add MCP server '{name}' via claude CLI: "
-            f"{subprocess_cross_os.failure_detail(exc)}"
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
         ) from exc
 
 
@@ -1120,7 +1122,7 @@ def add_claude_http_mcp_server(
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Failed to add HTTP MCP server '{name}' via claude CLI: "
-            f"{subprocess_cross_os.failure_detail(exc)}"
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
         ) from exc
 
 
