@@ -1481,8 +1481,11 @@ a warm launch within 7 days by the same ug version makes no workspace call when 
 skipped (keeping the saved web-search model and not refreshing the record), makes only the listing
 call when discovery still runs, and that an explicit configure, an expired or future-dated record,
 a changed ug version, profile or auth mode, a workspace switch, and a missing saved web-search
-model still probe. Only a probe with an available model service records the verification; empty,
-inconclusive and unreachable ones do not (an unreachable probe aborts the configure). These
+model still probe. Only a probe with an available model service records the verification; empty
+and inconclusive probes drop an existing record, and an unreachable probe aborts the configure
+leaving the saved record untouched. Launch and configure wiring is covered too: a launch of an
+already-configured tool passes `allow_cached_gateway_verification`, a first-time launch does
+not, and `ug configure` calls `configure_shared_state` without it. These
 component checks do not establish live launch-time savings.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled

@@ -858,19 +858,18 @@ def configure_shared_state(
         model_service_probe = (
             None if gateway_verified else probe_unity_gateway_capabilities(workspace, token)
         )
-    if model_service_probe is None:
-        pass
-    elif model_service_probe.resource_available:
-        print_success("Unity Gateway connected")
-        state[GATEWAY_VERIFICATION_STATE_KEY] = {
-            "at": time.time(),
-            "profile": profile,
-            "auth": auth_mode,
-            "version": ug_version(),
-        }
-    else:
-        print_warning(f"Model service: {model_service_probe.detail}")
-        state.pop(GATEWAY_VERIFICATION_STATE_KEY, None)
+    if model_service_probe is not None:
+        if model_service_probe.resource_available:
+            print_success("Unity Gateway connected")
+            state[GATEWAY_VERIFICATION_STATE_KEY] = {
+                "at": time.time(),
+                "profile": profile,
+                "auth": auth_mode,
+                "version": ug_version(),
+            }
+        else:
+            print_warning(f"Model service: {model_service_probe.detail}")
+            state.pop(GATEWAY_VERIFICATION_STATE_KEY, None)
 
     want_gemini = (
         fetch_all

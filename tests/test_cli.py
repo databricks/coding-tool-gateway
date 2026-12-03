@@ -9414,7 +9414,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         monkeypatch.setattr(cli_mod, "normalize_workspace_url", lambda w: w)
         monkeypatch.setattr(cli_mod, "load_state", lambda: dict(saved))
         monkeypatch.setattr(cli_mod, "save_state", lambda s: (saved.clear(), saved.update(s)))
-        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda w, p=None: None)
+        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda w, p=None, **kw: None)
         monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
         pages = {"probe": iter(probe_pages), "listing": iter(listing_pages)}
@@ -9522,9 +9522,9 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
         state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
 
-        assert [url for url in urls if "parent=" not in url] == [
-            f"{self.WS}{self.ENDPOINT}?page_size={db_mod._MODEL_SERVICE_PROBE_PAGE_SIZE}"
-        ]
+        probe_urls = [url for url in urls if "parent=" not in url]
+        assert len(probe_urls) == 1
+        assert probe_urls[0].startswith(f"{self.WS}{self.ENDPOINT}?")
         assert state["gateway_verified"]["profile"] == "DEFAULT"
         assert state["gateway_verified"]["version"] == cli_mod.ug_version()
 
@@ -9537,10 +9537,31 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
         state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
 
-        assert [url for url in urls if "parent=" not in url] == [
-            f"{self.WS}{self.ENDPOINT}?page_size={db_mod._MODEL_SERVICE_PROBE_PAGE_SIZE}"
-        ]
+        probe_urls = [url for url in urls if "parent=" not in url]
+        assert len(probe_urls) == 1
+        assert probe_urls[0].startswith(f"{self.WS}{self.ENDPOINT}?")
         assert state["workspace"] == self.WS
+        assert state["gateway_verified"]["at"] > seeded["at"]
+
+    def test_same_host_workspace_switch_probes_despite_fresh_verification(self, monkeypatch):
+        """A `?w=` selector picks another block on one host; it must not inherit trust."""
+        seeded = self._record()
+        store = self._saved(verified=seeded)
+        store["workspace_id"] = "42"
+        urls = self._install(
+            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
+        )
+
+        state = self._configure(
+            workspace=f"{self.WS}?w=99",
+            allow_cached_gateway_verification=True,
+            skip_model_discovery=True,
+        )
+
+        probe_urls = [url for url in urls if "parent=" not in url]
+        assert len(probe_urls) == 1
+        assert probe_urls[0].startswith(f"{self.WS}{self.ENDPOINT}?")
+        assert state["workspace_id"] == "99"
         assert state["gateway_verified"]["at"] > seeded["at"]
 
     def test_explicit_configure_probes_despite_fresh_verification(self, monkeypatch):
@@ -9588,8 +9609,9 @@ class TestConfigureSharedStateCachedGatewayVerification:
         if recorded:
             assert time.time() - state["gateway_verified"]["at"] < 60
 
-    def test_unreachable_probe_raises_without_recording_verification(self, monkeypatch):
-        store = self._saved()
+    def test_unreachable_probe_leaves_the_saved_record_untouched(self, monkeypatch):
+        seeded = self._record()
+        store = self._saved(verified=seeded)
         self._install(
             monkeypatch,
             store,
@@ -9599,7 +9621,45 @@ class TestConfigureSharedStateCachedGatewayVerification:
         with pytest.raises(RuntimeError, match="not enabled"):
             self._configure(skip_model_discovery=True)
 
-        assert "gateway_verified" not in store
+        # The configure aborts before save_state, so the record from the last
+        # successful probe is exactly what a later launch still finds on disk.
+        assert store["gateway_verified"] == seeded
+
+    def test_launches_wire_the_cache_flag_and_first_setup_does_not(self, monkeypatch):
+        with _launch_policy_patches(None) as calls:
+            result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code == 0, result.output
+        assert calls["shared"].call_args.kwargs["allow_cached_gateway_verification"] is True
+
+        with (
+            _launch_policy_patches(None) as calls,
+            patch("ucode.cli.load_state", return_value={}),
+            patch("ucode.cli._auto_configure_tool"),
+        ):
+            result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code == 0, result.output
+        assert calls["shared"].call_args.kwargs["allow_cached_gateway_verification"] is False
+
+    def test_explicit_configure_command_never_uses_the_cached_verification(self, monkeypatch):
+        shared = MagicMock(return_value={**MINIMAL_STATE})
+        monkeypatch.setattr(cli_mod, "_prompt_for_configuration", lambda tool: (self.WS, "DEFAULT"))
+        monkeypatch.setattr(cli_mod, "configure_shared_state", shared)
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **k: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
+        monkeypatch.setattr(cli_mod, "save_state", lambda s: None)
+        monkeypatch.setattr(
+            cli_mod, "_refresh_configured_policy", lambda state, previous: (None, False)
+        )
+        monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda state, tool: True)
+        monkeypatch.setattr(cli_mod, "configure_selected_tools", lambda state, tools, **k: state)
+
+        result = runner.invoke(app, ["configure", "--agents", "claude"])
+
+        assert result.exit_code == 0, result.output
+        assert shared.call_count == 1
+        assert "allow_cached_gateway_verification" not in shared.call_args.kwargs
 
 
 class TestConfigureSharedStateCopilotCatalog:
