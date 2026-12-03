@@ -80,6 +80,7 @@ from ucode.managed_files import (
     ManagedFileWriteUnavailable,
     SettingsPassthrough,
     apply_settings_passthrough,
+    codex_system_config_path,
     current_os,
     explicit_managed_writes,
     machine_wide_only,
@@ -709,7 +710,7 @@ def write_tool_config(
             )
         elif not relayed and not managed_settings_skipped():
             _warn_stale_requirements_provider(overlay)
-    if _explicit_configure or published_agent_config_used():
+    if _explicit_configure:
         from ucode.published_agent_config import reconcile_codex_windows_user_config
 
         reconcile_codex_windows_user_config(state)
@@ -1631,52 +1632,60 @@ def _transport_conflicts(user: dict, servers: dict[str, dict]) -> set[str]:
     }
 
 
+def _codex_mcp_machine_paths() -> list[Path]:
+    """Machine-wide Codex files that can hold ``[mcp_servers]`` definitions, lowest precedence first."""
+    paths: list[Path] = []
+    for path in (codex_system_config_path(), codex_managed_config_path()):
+        if path is not None and path.name != CODEX_REQUIREMENTS_FILE and path not in paths:
+            paths.append(path)
+    return paths
+
+
 def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
-    """``{name: url}`` for ug's managed MCP servers in Codex's OS-managed file (empty if none).
+    """``{name: url}`` for ug's managed MCP servers in Codex's machine-wide files (empty if none).
 
     Read-only, for ``ug mcp list`` and first-launch reconciliation. Native HTTP entries carry a
     ``url`` field; proxy entries carry the gateway URL in their ``--url`` argument."""
-    path = codex_managed_config_path()
-    if path is None or path.name == CODEX_REQUIREMENTS_FILE:
-        return {}
-    try:
-        text = read_managed_file(path)
-        doc = _parse_managed_config(text) if text else {}
-    except RuntimeError:
-        return {}
-    servers = doc.get(MANAGED_MCP_CONFIG_KEY)
-    if not isinstance(servers, dict):
-        return {}
     urls: dict[str, str] = {}
-    for name, entry in servers.items():
-        if workspace is not None and (
-            not isinstance(entry, dict) or not mcp_entry_matches_workspace(entry, workspace)
-        ):
+    for path in _codex_mcp_machine_paths():
+        try:
+            text = read_managed_file(path)
+            doc = _parse_managed_config(text) if text else {}
+        except RuntimeError:
             continue
-        if isinstance(entry, dict) and isinstance(entry.get("url"), str):
-            urls[name] = entry["url"]
+        servers = doc.get(MANAGED_MCP_CONFIG_KEY)
+        if not isinstance(servers, dict):
             continue
-        args = entry.get("args") if isinstance(entry, dict) else None
-        if isinstance(args, list) and "--url" in args:
-            index = args.index("--url")
-            if index + 1 < len(args):
-                urls[name] = str(args[index + 1])
+        for name, entry in servers.items():
+            if workspace is not None and (
+                not isinstance(entry, dict) or not mcp_entry_matches_workspace(entry, workspace)
+            ):
+                continue
+            if isinstance(entry, dict) and isinstance(entry.get("url"), str):
+                urls[name] = entry["url"]
+                continue
+            args = entry.get("args") if isinstance(entry, dict) else None
+            if isinstance(args, list) and "--url" in args:
+                index = args.index("--url")
+                if index + 1 < len(args):
+                    urls[name] = str(args[index + 1])
     return urls
 
 
 def managed_mcp_entries_present() -> bool:
     """Check machine MCP entries strictly before clearing a known launch conflict."""
-    path = codex_managed_config_path()
-    if path is None or path.name == CODEX_REQUIREMENTS_FILE:
-        return False
-    text = read_managed_file(path)
-    doc = _parse_managed_config(text) if text else {}
-    servers = doc.get(MANAGED_MCP_CONFIG_KEY)
-    if servers is None:
-        return False
-    if not isinstance(servers, dict):
-        raise RuntimeError(f"Invalid Codex managed MCP settings at {path}")
-    return bool(servers)
+    present = False
+    for path in _codex_mcp_machine_paths():
+        text = read_managed_file(path)
+        doc = _parse_managed_config(text) if text else {}
+        servers = doc.get(MANAGED_MCP_CONFIG_KEY)
+        if servers is None:
+            continue
+        if not isinstance(servers, dict):
+            raise RuntimeError(f"Invalid Codex managed MCP settings at {path}")
+        if servers:
+            present = True
+    return present
 
 
 WEB_SEARCH_MCP_SERVICE = "system.ai.web_search"

@@ -450,9 +450,24 @@ CODEX_REQUIREMENTS_FILE = "requirements.toml"
 
 
 def windows_codex_managed_settings_path() -> Path:
-    """Codex's machine-wide settings on Windows: ``requirements.toml``, its admin-enforced file that
-    outranks the user's config and ``-c``. Codex has no admin-only config layer there."""
+    """Codex's admin-enforced settings on Windows: ``requirements.toml``, which outranks the
+    user's config and ``-c``."""
     return system_cross_os.windows_program_data_dir() / "OpenAI" / "Codex" / CODEX_REQUIREMENTS_FILE
+
+
+def windows_codex_system_config_path() -> Path:
+    """Codex's machine-wide defaults on Windows: ``%ProgramData%\\OpenAI\\Codex\\config.toml``."""
+    return system_cross_os.windows_program_data_dir() / "OpenAI" / "Codex" / "config.toml"
+
+
+def codex_system_config_path() -> Path | None:
+    """Codex's machine-wide ``config.toml`` path on the current OS, if supported."""
+    os_kind = current_os()
+    if os_kind in (OS.LINUX, OS.MACOS):
+        return CODEX_SYSTEM_CONFIG_PATH
+    if os_kind is OS.WINDOWS:
+        return windows_codex_system_config_path()
+    return None
 
 
 def read_managed_file(path: Path) -> str | None:
@@ -1930,6 +1945,7 @@ def _windows_managed_targets() -> tuple[Path, ...]:
     return (
         windows_claude_managed_settings_path(),
         windows_codex_managed_settings_path(),
+        windows_codex_system_config_path(),
         UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
         PUBLISHED_AGENT_CONFIG_MARKER_PATH,
     )
@@ -1947,7 +1963,7 @@ def _validate_windows_target(path: Path) -> None:
         windows_machine_paths.validate(path)
     if path.is_symlink():
         raise RuntimeError(f"Refusing to replace symlinked managed settings: {path}")
-    if path == windows_codex_managed_settings_path():
+    if path in (windows_codex_managed_settings_path(), windows_codex_system_config_path()):
         # Standard users can create folders under ProgramData; a linked one would redirect us.
         for folder in (path.parent, path.parent.parent):
             if folder.is_symlink() or folder.is_junction():
@@ -2012,7 +2028,7 @@ def _windows_replace(path: Path, desired_text: str) -> None:
     if not system_cross_os.is_admin():
         raise PermissionError("administrator rights are required")
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path == windows_codex_managed_settings_path():
+    if path in (windows_codex_managed_settings_path(), windows_codex_system_config_path()):
         _secure_windows_codex_folders(path)
     elif path in (UNITY_GATEWAY_MANAGED_SETTINGS_PATH, PUBLISHED_AGENT_CONFIG_MARKER_PATH):
         _secure_windows_leaf_folder(path.parent)
