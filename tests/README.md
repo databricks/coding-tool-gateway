@@ -2519,10 +2519,15 @@ requests the compact amount is hidden while reader acknowledgements continue; th
 fallback banner retains the last completed estimate. Redraws reuse the cached reader
 state without filesystem reads. These are component checks with controlled responses.
 PR recordings provide separate evidence for the combined native cost-line UI.
+Background-child completion refreshes saved totals and the compact amount without
+another turn completion. Recovery from OFF or a missing estimate shows the full
+banner until a fresh reader acknowledgement permits collapse.
 
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
-Launch tests check the reused token/model list, workspace-scoped per-launch prices,
+Launch tests check inherited savings publication is cleared without altering the parent,
+and only savings-enabled launches provide a status-line receipt path. They also check
+the reused token/model list, workspace-scoped per-launch prices,
 exit cleanup and durable per-session totals. Late price/validation results cannot
 recreate removed launch files. Snapshot tests cover 30-day inactivity retention,
 workspace isolation and write/cleanup failures. Windows read-denial cases preserve

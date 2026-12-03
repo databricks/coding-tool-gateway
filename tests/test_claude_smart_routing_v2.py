@@ -27,6 +27,7 @@ from ucode.constants import (
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import (
     claude_hooks,
+    claude_statusline,
     config,
     orchestrator,
     pricing,
@@ -1293,6 +1294,7 @@ class TestV2Launch:
         user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1" if savings_enabled else "0")
+        monkeypatch.setenv(claude_statusline.ESTIMATE_ENV_VAR, "parent-session-estimate")
         # Launch wiring is local; fetching workspace prices is a separate transport boundary.
         refresh_prices = Mock()
         monkeypatch.setattr(v2, "_start_savings_price_refresh", refresh_prices)
@@ -1341,10 +1343,14 @@ class TestV2Launch:
             controls = Path(captured["settings"]["env"][v2.SESSION_ENV_VAR])
             assert controls.parent == generated.parent
             assert controls.is_file()
+            assert captured["settings"]["env"][claude_statusline.ESTIMATE_ENV_VAR] == ""
+            mod_options = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME][
+                "options"
+            ]
+            assert mod_options["savings_statusline_receipt"] == (
+                str(claude_statusline.receipt_path(controls)) if savings_enabled else ""
+            )
             if savings_enabled:
-                mod_options = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME][
-                    "options"
-                ]
                 cache = pricing.price_cache_path(generated.parent, "https://example.com?w=111")
                 assert cache != pricing.price_cache_path(
                     generated.parent, "https://example.com?w=222"
@@ -1397,6 +1403,7 @@ class TestV2Launch:
             )
 
         assert exc.value.code == 0
+        assert os.environ[claude_statusline.ESTIMATE_ENV_VAR] == "parent-session-estimate"
         assert not captured["launch_dir"].exists()
         if savings_enabled:
             assert json.loads(captured["usage"].read_text()) == {"version": 2, "entries": []}

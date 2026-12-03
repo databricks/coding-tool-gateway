@@ -389,8 +389,8 @@ the cost line stays current.
 Until the next prompt, the helper returns nothing so only the introduction appears.
 The helper reuses the existing estimate without authentication or network requests.
 Missing or stale data, disabled routing, incomplete usage and failed saves suppress
-savings in both displays. While a request or accounting update is pending, the helper
-renews its reader receipt but omits the compact amount. The full banner, when in use,
+savings in both displays. While a request or accounting update is pending, the compact
+amount is hidden. The full banner, when in use,
 keeps the last completed estimate until fresh accounting replaces it or its rates expire.
 The launcher never changes the user's configured status-line command.
 
