@@ -5,6 +5,7 @@ import tomlkit
 
 from ucode.agents import codex
 from ucode.codex_config import (
+    CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR,
     codex_config_args,
     is_codex_app_server_launch,
     is_codex_interactive_launch,
@@ -158,6 +159,19 @@ class TestIsCodexAppServerLaunch:
         ],
     )
     def test_matches_only_the_app_server_itself(self, tool_args, expected):
+        assert is_codex_app_server_launch(tool_args) is expected
+
+    @pytest.mark.parametrize(
+        ("tool_args", "expected"),
+        [
+            (["--dangerously-bypass-hook-trust", "-c", "a=1", "app-server"], True),
+            (["--new-option", "value", "app-server", "--listen", "ws://127.0.0.1:1"], True),
+            (["exec", "fix the tests"], False),
+        ],
+    )
+    def test_a_marked_launch_needs_only_app_server(self, monkeypatch, tool_args, expected):
+        monkeypatch.setenv(CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR, "1")
+
         assert is_codex_app_server_launch(tool_args) is expected
 
 

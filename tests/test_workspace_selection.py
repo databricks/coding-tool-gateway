@@ -231,6 +231,13 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
+    def test_cowork_router_hook(self, selected):
+        from ucode.agents.desktop.cowork_routing import hook_argv
+
+        argv = hook_argv(SHARED)
+        assert argv[argv.index("--host") + 1] == SHARED
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+
     def test_model_service_metadata_lookup(self, selected):
         url = f"{SHARED}/api/2.1/unity-catalog/model-services/main.team.opaque"
         with patch.object(
