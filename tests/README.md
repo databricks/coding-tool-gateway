@@ -1458,11 +1458,13 @@ These checks do not establish live login or launch-time savings.
 server and the real pooled client for three paths: a skip-discovery Claude launch overlaps
 its web-search listing with the probe and returns the selected model; ordinary discovery
 overlaps the calls and reuses both process caches on a second configure; and a skip-discovery
-Codex-only launch sends only the probe. The overlap check also asserts the bearer token,
-JSON Accept header, and a single listing GET on the wire. A fake of `_http_get_json` holds the
-listing open while a failed probe abandons a skip-discovery launch. A separate exception
-injection checks that a listing error propagates without saving state. The shared pooled-client
-fixtures remain covered by the transport tests in `test_databricks.py`.
+Codex-only launch sends only the probe.
+`test_skip_model_discovery_overlaps_web_search_listing_with_probe` also asserts the bearer
+token, JSON Accept header, and a single listing GET on the wire. A fake of `_http_get_json`
+holds the listing open while a failed probe abandons a skip-discovery launch. A separate
+exception injection checks that a listing error propagates without saving state.
+The pooled-client helpers and fixture live in `conftest.py` and are shared by `test_cli.py`
+and `test_databricks.py`.
 The empty-UC-listing fallback to legacy Codex endpoints remains covered by
 `TestConfigureSharedStateSkipDiscovery::test_fetches_web_search_model_without_replacing_agent_models`.
 The skip-preflight tests also reject starting a background worker. These are component
