@@ -15,6 +15,21 @@ configure component fixtures do not depend on a globally installed `ug` executab
 The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream
 component test; live Desktop traffic recording and downstream usage remain separate verification.
 
+Cowork logs have local reader and native command coverage for overview/detail, session
+isolation, history after off and rejected arguments. Native process checks correlate
+populated list/detail output with recorded child decisions and require zero model
+turns for logs. Host checks cover reader errors, timeouts and truncated output;
+component checks exercise the generated reader argv. The macOS session journey also
+requires visible list/detail output after each toggle,
+with zero model turns. This journey passed on Intel macOS / Desktop 7.37095.0 in
+[run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577),
+including visible logs while off and after re-enabling routing.
+That run used boxed text. Current Markdown tables and detail fields have reader/native-host
+coverage, including rendering recorded Markdown/math punctuation literally and omitting internal validation diagnostics;
+fresh Desktop UI verification of the new presentation is pending.
+Component coverage verifies bounded prompt previews in Cowork list and detail views,
+with the same preview-only history and JSON details as Claude Code and Codex.
+
 Cowork session controls have component coverage for on/off/on, session isolation and
 immutable attribution per main turn and child, including resume. A small-capacity cache
 regression checks that verdict eviction preserves explicit task controls and subsequent

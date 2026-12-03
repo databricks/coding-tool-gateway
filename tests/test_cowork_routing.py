@@ -449,6 +449,59 @@ def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch)
     )
 
 
+def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch, tmp_path):
+    assignment = (
+        "Read report.txt and return its value. "
+        + "Preserve all arithmetic context. " * 12
+        + "\nFinally, explain why multiplication precedes addition."
+    )
+    payload = spawn()
+    payload["tool_input"]["prompt"] = assignment
+    opener, _ = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        cowork_routing.hook_output(payload, configured)
+    control = {"hook_event_name": "NativeControl", "session_id": "session", "action": "off"}
+    cowork_routing.hook_output(control, configured)
+    plugin = tmp_path / "plugin"
+    cowork_routing.write_plugin(plugin, configured, None)
+    command = json.loads((plugin / "hooks/cowork-display.json").read_text())["logsCommand"]
+    for module in (db, cli, cowork_routing):
+        monkeypatch.setattr(
+            module, "get_databricks_token", lambda *a: pytest.fail("logs must not authenticate")
+        )
+    runner = CliRunner()
+    args = [
+        *command[command.index("smart-router-logs") :],
+        "--session",
+        "session",
+        "--format",
+        "markdown",
+    ]
+    listing = runner.invoke(cli.app, args)
+    assert listing.exit_code == 0, listing.output
+    assert "claude-sonnet-4-6" in listing.output
+    assert "Read report.txt" in listing.output
+    assert "…" in listing.output
+    assert "Finally, explain" not in listing.output
+    assert any(
+        line.startswith("|") and "Read report.txt" in line and "claude-sonnet-4-6" in line
+        for line in listing.output.splitlines()
+    )
+    row = session_log.read_decisions("cowork", "session")[0]
+    detail = runner.invoke(cli.app, [*args, "--decision", row["decision_id"][:8]])
+    assert detail.exit_code == 0, detail.output
+    assert "claude-sonnet-4-6" in detail.output
+    assert "| Prompt preview |" in detail.output
+    assert row["prompt"]["preview"] in detail.output
+    assert "Finally, explain" not in detail.output
+    assert "| Rationale |" in detail.output
+    empty = runner.invoke(
+        cli.app, [*args[:3], "--session", "other-session", "--format", "markdown"]
+    )
+    assert empty.exit_code == 0, empty.output
+    assert "No routed subagents" in empty.output
+
+
 @pytest.mark.parametrize(
     "contents",
     [
@@ -738,6 +791,14 @@ def test_plugin_keeps_connector_hooks(configured, tmp_path):
     assert generated["modules"] == ["./cowork-display.ts"]
     native = json.loads((root / "hooks/cowork-display.json").read_text())
     assert native["routeCommand"] == cowork_routing.hook_argv(WORKSPACE)
+    assert native["logsCommand"] == [
+        sys.executable,
+        "-m",
+        "ucode.cli",
+        "smart-router-logs",
+        "--harness",
+        "cowork",
+    ]
     assert json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())["models"] == [
         HAIKU,
         SONNET,

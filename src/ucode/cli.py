@@ -69,6 +69,7 @@ from ucode.constants import (
     AGENT_CODEX,
     AGENT_COPILOT,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
+    COWORK_HARNESS,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
     MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
@@ -3708,22 +3709,25 @@ def smart_router_logs_cmd(
         Path | None, typer.Option("--record-route-validation")
     ] = None,
 ) -> None:
-    """Print a session's recorded smart-routing decisions as JSON, or a table with --format table."""
+    """Print recorded routing decisions as JSON, a terminal table, or Markdown."""
     from ucode.smart_routing import session_log
 
-    as_table = output_format == "table"
+    as_markdown = output_format == "markdown"
+    as_text = output_format in ("table", "markdown")
 
     def fail(message: str) -> typer.Exit:
-        if as_table:
+        if as_text:
             sys.stdout.write(f"error: {message}\n")
         else:
             sys.stdout.write(json.dumps({"v": 1, "error": message}) + "\n")
         return typer.Exit(1)
 
-    if harness not in (AGENT_CLAUDE, AGENT_CODEX):
-        raise fail(f"unknown harness {harness!r}; expected {AGENT_CLAUDE} or {AGENT_CODEX}")
-    if output_format not in ("json", "table"):
-        raise fail(f"unknown format {output_format!r}; expected json or table")
+    if harness not in (AGENT_CLAUDE, AGENT_CODEX, COWORK_HARNESS):
+        raise fail(
+            f"unknown harness {harness!r}; expected {AGENT_CLAUDE}, {AGENT_CODEX}, or {COWORK_HARNESS}"
+        )
+    if output_format not in ("json", "table", "markdown"):
+        raise fail(f"unknown format {output_format!r}; expected json, table, or markdown")
     if record_route_validation is not None:
         try:
             if str(record_route_validation) == "-":
@@ -3745,7 +3749,7 @@ def smart_router_logs_cmd(
             f"cannot read session log at "
             f"{session_log.session_log_path(harness, session)}: {exc.strerror or exc}"
         ) from exc
-    if as_table and decision is not None:
+    if as_text and decision is not None:
         try:
             record = session_log.find_decision(records, decision)
             render = (
@@ -3753,13 +3757,13 @@ def smart_router_logs_cmd(
                 if record.get("type") == session_log.ROUTE_VALIDATION_TYPE
                 else session_log.render_detail
             )
-            output = render(record)
+            output = render(record, markdown=as_markdown)
         except (LookupError, ValueError) as exc:
             raise fail(str(exc)) from exc
         sys.stdout.write(output + "\n")
         return
-    if as_table:
-        sys.stdout.write(session_log.render_table(records) + "\n")
+    if as_text:
+        sys.stdout.write(session_log.render_table(records, markdown=as_markdown) + "\n")
         return
     if decision is None:
         sys.stdout.write(
