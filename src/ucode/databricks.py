@@ -2396,15 +2396,18 @@ def fetch_databricks_token_untimed(
     )
 
 
+@metrics.timed(
+    metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS,
+    token_source="cli",
+    in_process_cache_hit=False,
+    continued_with_fallback=True,
+)
 def fetch_databricks_token_without_reauth(
     workspace: str,
     profile: str | None = None,
 ) -> str:
-    """The best-effort token fetch for a caller that measures it itself: like
-    :func:`fetch_databricks_token_untimed` it never re-auths or opens a browser (a credential
-    failure raises :class:`DatabricksLoginRequiredError`), but it reports through the caller's
-    measurement the way :func:`get_databricks_token` does, so a fetch is timed exactly once
-    even when a later timed caller reuses the memoized token."""
+    """The best-effort token fetch: it never re-auths or opens a browser, and a credential
+    failure raises :class:`DatabricksLoginRequiredError` as a recovered error."""
     return _fetch_databricks_token(
         workspace,
         profile,

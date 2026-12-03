@@ -5285,7 +5285,9 @@ def _launch_managed_default(
         managed = load_managed_state(state_workspace_key(state))
     else:
         with spinner("Loading..."):
-            managed, coding_agent_config_feature_disabled = refresh_managed_config(state)
+            managed, coding_agent_config_feature_disabled = refresh_managed_config(
+                state, allow_reauth=True
+            )
     if coding_agent_config_feature_disabled:
         print_note(
             "Run `ug configure` to set up your coding agents, then launch one with "

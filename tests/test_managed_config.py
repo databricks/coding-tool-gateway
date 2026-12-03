@@ -1313,6 +1313,25 @@ class TestPolicyReadAuthentication:
         stored = json.loads(mc_mod.USER_MANAGED_CONFIG_PATH.read_text(encoding="utf-8"))
         assert stored["outcome"] == "published"
 
+    @pytest.mark.parametrize("allow_reauth", [True, False])
+    def test_unsaved_policy_read_reauths_only_when_allowed(
+        self, tmp_path, monkeypatch, allow_reauth
+    ):
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        _, signed_in = self._reauth_recovery_cli(tmp_path, monkeypatch)
+        http_calls = self._http_get(monkeypatch)
+
+        result = refresh_managed_config(self._custom_oauth_state(), allow_reauth=allow_reauth)
+
+        assert signed_in.exists() is allow_reauth
+        expected = (
+            (normalize_managed_config(RAW_MANIFEST), False) if allow_reauth else (None, False)
+        )
+        assert result == expected
+        assert [token for _, token in http_calls] == (
+            ["reauthorized-token"] if allow_reauth else []
+        )
+
     def test_launch_without_custom_oauth_keeps_the_workspace_profile(self, tmp_path, monkeypatch):
         log = self._fake_databricks(
             tmp_path,
