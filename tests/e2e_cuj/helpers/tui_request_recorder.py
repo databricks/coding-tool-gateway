@@ -17,7 +17,7 @@ from tests.integration.utils.request_recorder import (
 )
 from ucode.managed_files import managed_file_fingerprint
 
-from .constants import WORKSPACE_POLICY_PATH
+from .constants import MANAGED_PATHS, WORKSPACE_POLICY_PATH
 from .session import UserSession
 
 
@@ -91,5 +91,17 @@ class TuiRequestRecorder(RequestRecorder):
                 staged.flush()
                 # Copying over the existing file keeps its root ownership and 0644 mode.
                 subprocess.run(["sudo", "cp", staged.name, str(WORKSPACE_POLICY_PATH)], check=True)
+        # The recorder aliases the same workspace. Keep machine MCP URLs aligned with the
+        # retargeted user state, or launch correctly rejects them as another workspace's tools.
+        for path in MANAGED_PATHS:
+            if not path.is_file():
+                continue
+            original = path.read_text(encoding="utf-8")
+            if upstream not in original:
+                continue
+            with tempfile.NamedTemporaryFile("w", suffix=path.suffix, dir=home) as staged:
+                staged.write(original.replace(upstream, self.url))
+                staged.flush()
+                subprocess.run(["sudo", "cp", staged.name, str(path)], check=True)
         self._session_home = home
         self.prepare_launch()

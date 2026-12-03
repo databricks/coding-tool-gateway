@@ -61,6 +61,27 @@ def test_recorder_retargets_only_current_workspace_mcp_delivery(
         )
 
 
+def test_recorder_retargets_machine_mcp_urls_with_session(tmp_path, monkeypatch):
+    upstream = "https://ws.example.com"
+    state_path = tmp_path / ".ucode" / "state.json"
+    state_path.parent.mkdir(exist_ok=True)
+    state_path.write_text(json.dumps({"current_workspace": upstream, "workspaces": {upstream: {}}}))
+    managed = tmp_path / "managed_config.toml"
+    managed.write_text(f'[mcp_servers.fixture]\nurl = "{upstream}/mcp"\n')
+    monkeypatch.setattr(tui_request_recorder, "WORKSPACE_POLICY_PATH", tmp_path / "no-policy")
+    monkeypatch.setattr(tui_request_recorder, "MANAGED_PATHS", (managed,))
+
+    def copy_managed(argv, *, check):
+        assert argv[:2] == ["sudo", "cp"] and check
+        Path(argv[3]).write_text(Path(argv[2]).read_text())
+
+    monkeypatch.setattr(tui_request_recorder.subprocess, "run", copy_managed)
+    with tui_request_recorder.TuiRequestRecorder(upstream) as recorder:
+        recorder.retarget_session(tmp_path)
+        assert f'url = "{recorder.url}/mcp"' in managed.read_text()
+        assert upstream not in managed.read_text()
+
+
 @pytest.mark.parametrize("enabled, first_prompt", [(True, True), (True, False), (False, False)])
 def test_cuj4_status_band_requires_current_state_and_scope(enabled, first_prompt):
     state = "ON" if enabled else "OFF"
