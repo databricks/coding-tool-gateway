@@ -110,7 +110,10 @@ def _run_calculation(
     expected: str,
     *,
     routed: bool,
+    subagent_display: bool = True,
 ):
+    """Run a tagged child calculation; ``subagent_display`` is False for versions that hide the
+    subagent's model box in the main TUI (e.g. ``subagent_auto_v0``)."""
     task = SubagentCalculation(expression, expected)
     before = _routing_decisions(session, agent)
     prompt = task.prompt
@@ -119,7 +122,7 @@ def _run_calculation(
         prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
     tui.submit(prompt)
 
-    if routed:
+    if routed and subagent_display:
         tui.wait_for(
             lambda screen: _routing_display_for_task(
                 screen,
@@ -950,7 +953,10 @@ def test_smart_router_managed_default_matches_codex_version_at_launch(
         assert ("smart-router-orchestrator" in installed_skills) is routing_supported, (
             installed_skills
         )
-        _run_calculation(tui, session, "codex", "1+1", "2", routed=routing_supported)
+        # The managed default is subagent_auto_v0, which hides the subagent model box.
+        _run_calculation(
+            tui, session, "codex", "1+1", "2", routed=routing_supported, subagent_display=False
+        )
         tui.exit_normally()
         transcript = "".join(tui.output)
     assert SMART_ROUTING_BANNER not in transcript, transcript
@@ -998,7 +1004,8 @@ def test_smart_router_managed_default_routes_supported_codex_at_launch(
         installed_skills = _installed_skills(session, "codex")
         assert "smart-router" in installed_skills, installed_skills
         assert "smart-router-orchestrator" in installed_skills, installed_skills
-        _run_calculation(tui, session, "codex", "1+1", "2", routed=True)
+        # The managed default is subagent_auto_v0, which hides the subagent model box.
+        _run_calculation(tui, session, "codex", "1+1", "2", routed=True, subagent_display=False)
         tui.exit_normally()
         transcript = "".join(tui.output)
     assert SMART_ROUTING_BANNER not in transcript, transcript
