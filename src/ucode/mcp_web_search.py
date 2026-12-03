@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import sys
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 from urllib import error as urllib_error
@@ -33,6 +35,24 @@ MANAGED_ENTRY_FLAG = "--managed-by-ucode"
 EXTERNAL_PROVIDER_OVERRIDE_FLAG = "--external-provider-override"
 AUTOMATIC_PROVIDER = "external-if-safe"
 _MAX_CONCURRENT_SEARCHES = 4
+# The staging workspace ingress intermittently drops new TLS handshakes (SSL UNEXPECTED_EOF; see
+# tests/failure_log/2026-12-03-staging-tls-handshake-eof-provider-listing.md). A dropped
+# handshake or a refused connection fails before any request bytes are sent, so retrying the
+# POST can never replay a request the gateway has seen. Anything after the send — read
+# timeouts, mid-stream resets, HTTP rejections — still fails on the first attempt.
+_CONNECT_ATTEMPTS = 3
+_CONNECT_RETRY_BACKOFF_S = 0.5
+
+
+def _is_connect_failure(error: BaseException) -> bool:
+    """Whether the request failed while connecting, before any bytes were sent.
+
+    Only unambiguously pre-send failures count. A plain ConnectionResetError is deliberately
+    excluded: urllib wraps it whether it happened during the TLS handshake or after part of
+    the POST body was sent, and the two can't be told apart here.
+    """
+    reason = error.reason if isinstance(error, urllib_error.URLError) else error
+    return isinstance(reason, (ssl.SSLEOFError, ConnectionRefusedError))
 
 
 def external_provider_selected() -> bool:
@@ -157,18 +177,30 @@ def _call_responses_api(query: str) -> dict[str, Any]:
             "Accept": "application/json",
         },
     )
-    try:
-        with urllib_request.urlopen(request, timeout=180) as response:
-            raw = response.read().decode("utf-8")
-    except urllib_error.HTTPError as exc:
-        detail = ""
+    raw: str | None = None
+    for attempt in range(1, _CONNECT_ATTEMPTS + 1):
         try:
-            detail = exc.read().decode("utf-8")[:500]
-        except Exception:
-            pass
-        raise RuntimeError(f"Responses API returned HTTP {exc.code}: {detail}") from exc
-    except urllib_error.URLError as exc:
-        raise RuntimeError(f"Responses API request failed: {exc.reason}") from exc
+            with urllib_request.urlopen(request, timeout=180) as response:
+                raw = response.read().decode("utf-8")
+            break
+        except urllib_error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8")[:500]
+            except Exception:
+                pass
+            raise RuntimeError(f"Responses API returned HTTP {exc.code}: {detail}") from exc
+        except urllib_error.URLError as exc:
+            if attempt == _CONNECT_ATTEMPTS or not _is_connect_failure(exc):
+                raise RuntimeError(f"Responses API request failed: {exc.reason}") from exc
+            print(
+                f"Responses API connect failed ({exc.reason}); retrying "
+                f"{attempt + 1}/{_CONNECT_ATTEMPTS}.",
+                file=sys.stderr,
+            )
+            time.sleep(_CONNECT_RETRY_BACKOFF_S * attempt)
+
+    assert raw is not None  # unreachable: the loop only exits via break or raise
 
     try:
         return json.loads(raw)

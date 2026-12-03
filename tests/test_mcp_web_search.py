@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import ssl
 import subprocess
+import urllib.error
 from typing import Any
 from unittest.mock import Mock
 
@@ -354,3 +356,115 @@ class TestConfiguredSearchAuthentication:
         monkeypatch.setenv("DATABRICKS_BEARER", "explicit-bearer")
         assert self.search() == {"content": [{"type": "text", "text": "Search result"}]}
         assert self.auth_headers == ["Bearer explicit-bearer"]
+
+
+class TestCallResponsesApiConnectRetry:
+    """A dropped TLS handshake or refused connection fails before any request bytes are
+    sent, so the POST can be replayed safely (see tests/failure_log/
+    2026-12-03-staging-tls-handshake-eof-provider-listing.md). Anything after the send is
+    never retried."""
+
+    def _configure(self, monkeypatch):
+        monkeypatch.setenv("DATABRICKS_HOST", WS)
+        monkeypatch.setenv("UCODE_WEB_SEARCH_MODEL", "databricks-gpt-5")
+        monkeypatch.setattr(mcp_web_search, "get_databricks_token", lambda ws, profile=None: "tok")
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps({"output": []}).encode("utf-8")
+
+    def test_dropped_handshake_is_retried_then_succeeds(self, monkeypatch):
+        self._configure(monkeypatch)
+        sleeps: list[float] = []
+        monkeypatch.setattr(mcp_web_search.time, "sleep", sleeps.append)
+        calls = []
+
+        def fake_urlopen(req, timeout):
+            calls.append((req, timeout))
+            if len(calls) == 1:
+                raise urllib.error.URLError(ssl.SSLEOFError("UNEXPECTED_EOF_WHILE_READING"))
+            return self.FakeResponse()
+
+        monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", fake_urlopen)
+        payload = mcp_web_search._call_responses_api("hello")
+        assert payload == {"output": []}
+        assert len(calls) == 2
+        assert sleeps == [0.5]
+
+    def test_refused_connection_is_retried_then_succeeds(self, monkeypatch):
+        self._configure(monkeypatch)
+        sleeps: list[float] = []
+        monkeypatch.setattr(mcp_web_search.time, "sleep", sleeps.append)
+        calls = []
+
+        def fake_urlopen(req, timeout):
+            calls.append(req)
+            if len(calls) == 1:
+                raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+            return self.FakeResponse()
+
+        monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", fake_urlopen)
+        assert mcp_web_search._call_responses_api("hello") == {"output": []}
+        assert len(calls) == 2
+        assert sleeps == [0.5]
+
+    def test_connect_failures_are_capped_at_three_attempts(self, monkeypatch):
+        self._configure(monkeypatch)
+        sleeps: list[float] = []
+        monkeypatch.setattr(mcp_web_search.time, "sleep", sleeps.append)
+        calls = []
+
+        def fake_urlopen(req, timeout):
+            calls.append(req)
+            raise urllib.error.URLError(ssl.SSLEOFError("UNEXPECTED_EOF_WHILE_READING"))
+
+        monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", fake_urlopen)
+        with pytest.raises(RuntimeError, match="request failed"):
+            mcp_web_search._call_responses_api("hello")
+        assert len(calls) == 3
+        assert sleeps == [0.5, 1.0]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer")),
+            urllib.error.URLError(TimeoutError("timed out")),
+        ],
+    )
+    def test_post_send_failures_are_not_retried(self, monkeypatch, error):
+        self._configure(monkeypatch)
+        sleeps: list[float] = []
+        monkeypatch.setattr(mcp_web_search.time, "sleep", sleeps.append)
+        calls = []
+
+        def fake_urlopen(req, timeout):
+            calls.append(req)
+            raise error
+
+        monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", fake_urlopen)
+        with pytest.raises(RuntimeError, match="request failed"):
+            mcp_web_search._call_responses_api("hello")
+        assert len(calls) == 1
+        assert sleeps == []
+
+    def test_http_error_is_not_retried(self, monkeypatch):
+        self._configure(monkeypatch)
+        sleeps: list[float] = []
+        monkeypatch.setattr(mcp_web_search.time, "sleep", sleeps.append)
+        calls = []
+
+        def fake_urlopen(req, timeout):
+            calls.append(req)
+            raise urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, io.BytesIO(b"no"))
+
+        monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", fake_urlopen)
+        with pytest.raises(RuntimeError, match="HTTP 502"):
+            mcp_web_search._call_responses_api("hello")
+        assert len(calls) == 1
+        assert sleeps == []

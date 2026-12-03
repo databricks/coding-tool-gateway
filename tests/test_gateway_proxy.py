@@ -1070,7 +1070,9 @@ class TestProxyMetrics:
             attempts.append(request)
             if retry and len(attempts) == 1:
                 return httpx.Response(401, content=b"rejected")
-            raise httpx.ConnectError("upstream unavailable", request=request)
+            # A read failure happens after the request was sent, so it is never retried
+            # (connect failures get the bounded retry covered by TestUpstreamConnectRetry).
+            raise httpx.ReadError("upstream unavailable", request=request)
 
         output = _Collect()
         with httpx.Client(
@@ -1286,3 +1288,76 @@ class TestEarlyStreamHeaders:
             upstream.close()
         assert headers_after >= 0.7
         assert b": keepalive" not in raw
+
+
+class TestUpstreamConnectRetry:
+    """A dropped TLS handshake to the workspace must not fail the relayed turn.
+
+    httpx raises ConnectError/ConnectTimeout only while establishing the connection, before
+    any request bytes are sent, so retrying there can never replay a request the gateway has
+    seen. Failures after the send are never retried (see tests/failure_log/
+    2026-12-03-staging-tls-handshake-eof-provider-listing.md)."""
+
+    class _ConnectErrorStream:
+        """Stream context manager whose __enter__ fails to establish the connection."""
+
+        def __init__(self, error):
+            self._error = error
+
+        def __enter__(self):
+            raise self._error
+
+        def __exit__(self, *_a):
+            return False
+
+    class _FlakyClient:
+        def __init__(self, errors, response):
+            self._errors = list(errors)
+            self._response = response
+            self.stream_calls = 0
+            self.sent_headers = []
+
+        def stream(self, _method, _url, headers, content, extensions=None):
+            self.stream_calls += 1
+            self.sent_headers.append(headers)
+            if self._errors:
+                return TestUpstreamConnectRetry._ConnectErrorStream(self._errors.pop(0))
+            return self._response
+
+    def _run(self, client, monkeypatch):
+        sleeps: list[float] = []
+        monkeypatch.setattr(gateway_proxy.time, "sleep", sleeps.append)
+        output = _Collect()
+        _handle_handler(client, _FakeCache(), output)._handle()
+        return output, sleeps
+
+    def test_dropped_handshake_is_retried_then_relayed(self, monkeypatch):
+        client = self._FlakyClient(
+            [httpx.ConnectError("SSL UNEXPECTED_EOF_WHILE_READING")], _FakeResp(200, b"answer")
+        )
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 2
+        assert sleeps == [0.5]
+        assert b"200 OK" in output.data
+        assert output.data.endswith(b"answer")
+
+    def test_connect_failures_are_capped_at_three_attempts(self, monkeypatch):
+        error = httpx.ConnectError("SSL UNEXPECTED_EOF_WHILE_READING")
+        client = self._FlakyClient([error, error, error], _FakeResp(200, b"answer"))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 3
+        assert sleeps == [0.5, 1.0]
+        assert bytes(output.data).startswith(b"HTTP/1.0 502 ")
+        assert b"gateway proxy upstream error" in output.data
+
+    def test_post_send_failure_is_not_retried(self, monkeypatch):
+        class InterruptedResponse(_FakeResp):
+            def iter_raw(self, _n=None):
+                yield b"partial"
+                raise httpx.ReadError("stream interrupted")
+
+        client = self._FlakyClient([], InterruptedResponse(200))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 1
+        assert sleeps == []
+        assert output.data.endswith(b"partial")
