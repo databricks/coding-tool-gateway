@@ -3038,4 +3038,5 @@ external policy and incomplete ownership records preserve existing authenticatio
 live privileged migration and gateway fallback remain separate checks.
 
 Desktop model services now use the same existing subscription relay as direct providers;
-no native credential-export support is required. Lifecycle checks are component-level only.
+no native credential-export support is required. Lifecycle and native-settings/provider-lock
+checks are component-level only; schema relay configuration retains unrelated requirements.

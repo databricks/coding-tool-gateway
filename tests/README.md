@@ -2873,5 +2873,7 @@ These checks do not establish live staging recovery or native MCP proxy retry co
 
 Codex Desktop model-service component coverage exercises the existing subscription relay,
 static/schema catalogs, preservation of managed authentication, tracing and reconfigure/revert.
+Native-settings coverage also checks that a Desktop schema relay keeps configured requirements
+without adding a provider lock that would override subscription authentication.
 Reconfigure replaces the earlier credential-export setting; the separate exporter and its
 capability probe have been removed. No live Desktop inference is claimed by these checks.
