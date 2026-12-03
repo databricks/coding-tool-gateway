@@ -399,6 +399,25 @@ def test_default_interactive_launch_ignores_previous_session(setup, monkeypatch,
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_ssh_discovery_failure_preserves_previous_shortcut(setup, monkeypatch, agent):
+    """An SSH setup failure must not replace a working shortcut with an unstarted session."""
+    _, execute = setup
+    target = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    saved = {"sandbox": "previous", "session": "12345678-1234-1234-1234-123456789abc"}
+    cloud.atomic_write_json(cloud.session_path(target, agent), saved)
+    monkeypatch.setattr(cloud.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(
+        cloud, "connected_ssh", Mock(side_effect=RuntimeError("SSH discovery failed"))
+    )
+
+    with pytest.raises(cloud.typer.Exit):
+        cloud.launch(SimpleNamespace(obj=(None, "test", None, "/tmp/project"), args=[]), agent)
+
+    assert cloud.read_json_safe(cloud.session_path(target, agent)) == saved
+    execute.assert_not_called()
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_explicit_cloud_resume_reuses_previous_session_without_creation(setup, monkeypatch, agent):
     """--resume directly reopens the scoped session instead of offering a picker."""
     run, execute = setup

@@ -623,6 +623,7 @@ def launch(ctx: typer.Context, agent: str) -> None:
         # CLI reads the selected workspace from env for register/create/ssh alike.
         apply_environment(t)
         remote = remote_command(agent, args, t, tty=not headless)
+        command = connected_ssh(t, sid, remote, tty=not headless)
         if not headless:
             instructions = resume_instructions(t, sid, agent, session)
             try:
@@ -637,8 +638,7 @@ def launch(ctx: typer.Context, agent: str) -> None:
             except (RuntimeError, OSError) as exc:
                 typer.echo(f"Could not save the resume shortcut: {exc}", err=True)
                 instructions = resume_instructions(t, sid, agent, session, shortcut=False)
-            remote = with_exit_instructions(remote, instructions)
-        command = connected_ssh(t, sid, remote, tty=not headless)
+            command[-1] = with_exit_instructions(remote, instructions)
         if headless:
             # Stay alive to clean up after the child exits; interactive launches still exec.
             exit_code = run(command, env=t.env()).returncode

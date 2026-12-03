@@ -2203,8 +2203,9 @@ do not establish live Gateway or classifier compatibility.
 `tests/test_cloud.py` covers transport, quoting, auth repair, quota errors, cleanup, new-Sandbox default launches, and explicit `--resume` using component fixtures. Resume coverage includes scoped metadata, missing/deleted environments, incomplete onboarding, and conflicting/headless flags; it replaces the removed automatic picker contract. Live validation results and limits are summarized in [PR #1689](https://github.com/databricks/unity-gateway/pull/1689).
 
 Cloud startup component tests also cover compact status output, warning deduplication,
-visible errors/prompts, and scoped resume hints printed only on exit. Live terminal
-coverage must separately verify the remote image adapter and native agent output.
+visible errors/prompts, scoped resume hints printed only on exit, and preservation of the previous
+shortcut when SSH discovery fails. Live terminal coverage must separately verify the remote image
+adapter and native agent output.
 
 Codex cloud component coverage checks global options before `exec`, `e`, `review`,
 `resume` and `fork`, preserves the original arguments, and verifies non-PTY transport
