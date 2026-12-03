@@ -206,45 +206,72 @@ def evaluate(records, task):
     }
 
 
-def reads_input_file(block):
-    return (
-        block.get("type") == "tool_use"
-        and block.get("name") == "Read"
-        and str((block.get("input") or {}).get("file_path", ""))
-        .replace("\\", "/")
-        .rsplit("/", 1)[-1]
-        == "input.txt"
+SYNTHETIC_MODEL = "<synthetic>"
+
+
+def api_error(row):
+    """Describe a failed inference call that Claude Code recorded in a transcript row.
+
+    Claude Code stores a failed request as a synthetic assistant message flagged
+    `isApiErrorMessage`, with text starting "API Error" and, when known, `apiErrorStatus`.
+    """
+    message = row.get("message") if isinstance(row.get("message"), dict) else {}
+    if message.get("role") != "assistant" and row.get("type") != "assistant":
+        return None
+    text = content_text(message.get("content")).strip()
+    flagged = (
+        row.get("isApiErrorMessage") is True
+        or row.get("apiErrorStatus") is not None
+        or (message.get("model") == SYNTHETIC_MODEL and text.startswith("API Error"))
+    )
+    if not flagged:
+        return None
+    status = row.get("apiErrorStatus")
+    return f"HTTP {status}: {text}" if status is not None else text or "unknown API error"
+
+
+def first_api_error(rows):
+    return next(
+        (error for row in rows if isinstance(row, dict) and (error := api_error(row))), None
+    )
+
+
+def completed_reply(messages):
+    """Return whether a transcript has a finished, non-empty reply from a real model."""
+    return any(
+        message.get("role") == "assistant"
+        and message.get("stop_reason") == "end_turn"
+        and message.get("model")
+        and message["model"] != SYNTHETIC_MODEL
+        and content_text(message.get("content")).strip()
+        for message in messages
     )
 
 
 def evaluate_routing(records, children, decisions, task):
+    # Only inference success and routing structure are asserted; reply wording, and whether the
+    # parent or child chose to Read the file, are model behavior and are deliberately unchecked.
+    if error := first_api_error(records):
+        return {"status": "failed", "error": f"Parent inference call failed: {error}"}
+    for agent_id, rows in children.items():
+        if error := first_api_error(rows):
+            return {
+                "status": "failed",
+                "error": f"Child {agent_id} inference call failed: {error}",
+            }
     messages = [row["message"] for row in records if isinstance(row.get("message"), dict)]
-    final = [
-        content_text(message.get("content"))
-        for message in messages
-        if message.get("role") == "assistant" and message.get("stop_reason") == "end_turn"
-    ]
-    final = [answer for answer in final if answer.strip()]
-    if not final:
+    if not completed_reply(messages):
         return {"status": "pending"}
-    failure = {"status": "failed", "answer": final[-1].strip()}
-    if final[-1].strip() != task["expected"]:
-        return {**failure, "error": "Parent did not return the hidden file value"}
+    failure = {"status": "failed"}
     models = {
         message["model"]
         for message in messages
         if message.get("role") == "assistant"
         and message.get("model")
-        and message["model"] != "<synthetic>"
+        and message["model"] != SYNTHETIC_MODEL
     }
     if models != {task["parentModel"]}:
         return {**failure, "error": "Parent model changed during subagent routing"}
-    if any(
-        reads_input_file(block)
-        for message in messages
-        for block in content_blocks(message.get("content"))
-    ):
-        return {**failure, "error": "Parent used Read on the delegated file"}
     calls = {
         block["id"]: block
         for message in messages
@@ -313,8 +340,9 @@ def evaluate_routing(records, children, decisions, task):
         if receipt.get("resolvedModel") != decision["selected_model"]:
             return {**failure, "error": "Native child silently used a different model"}
         completed_decisions.append(decision)
-    read_proof = False
     routed_tools = {decision["tool_use_id"] for decision in completed_decisions}
+    if task["routingEnabled"] and not routed_tools:
+        return {**failure, "error": "No routed delegation completed"}
     child_models = []
     for tool_id, receipt in completed.items():
         rows = children.get(receipt.get("agentId"), [])
@@ -329,47 +357,19 @@ def evaluate_routing(records, children, decisions, task):
             for row in rows
             if row.get("message", {}).get("role") == "assistant"
             and row["message"].get("model")
-            and row["message"]["model"] != "<synthetic>"
+            and row["message"]["model"] != SYNTHETIC_MODEL
         ]
         if not assistant or any(message.get("model") != expected_model for message in assistant):
             return {**failure, "error": "Child transcript differs from resolved model"}
-        child_answers = [
-            content_text(message.get("content")).strip()
-            for message in assistant
-            if message.get("stop_reason") == "end_turn"
-        ]
-        if not child_answers:
-            return {**failure, "error": "Child has no completed assistant turn"}
+        if not completed_reply(assistant):
+            return {**failure, "error": "Child has no completed non-empty assistant reply"}
         child_models.append(expected_model)
-        blocks = [
-            block for row in rows for block in content_blocks(row.get("message", {}).get("content"))
-        ]
-        results = {
-            block["tool_use_id"]: block
-            for block in blocks
-            if block.get("type") == "tool_result" and not block.get("is_error")
-        }
-        child_read = any(
-            reads_input_file(block)
-            and task["expected"] in content_text(results.get(block.get("id"), {}).get("content"))
-            for block in blocks
-        )
-        read_proof |= (
-            child_read
-            and child_answers[-1] == task["expected"]
-            and (not task["routingEnabled"] or tool_id in routed_tools)
-        )
-    if not read_proof:
-        return {**failure, "error": "No eligible child read and returned the hidden file value"}
     return {
         "status": "passed",
-        "answer": final[-1].strip(),
         "parentModels": sorted(models),
         "childModels": child_models,
         "routingDecisions": completed_decisions,
         "incompleteDelegations": sorted(incomplete),
-        "childReadVerified": True,
-        "childAnswerVerified": True,
     }
 
 

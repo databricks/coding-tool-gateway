@@ -115,6 +115,67 @@ def test_native_routing_requires_correlated_models_and_real_child_read(routed_ev
     assert evaluate_routing(*routed_evidence)["status"] == "passed"
 
 
+@pytest.mark.parametrize(
+    "answer", ["hidden-value", "The subagent says: hidden-value", "something else entirely"]
+)
+def test_native_routing_accepts_any_completed_reply_text(routed_evidence, answer):
+    parent, children, decisions, task = routed_evidence
+    parent[-1]["message"]["content"] = answer
+    children["child"][-1]["message"]["content"] = answer
+    # Whether the child chose to Read the file is model behavior, not routing evidence.
+    children["child"][0]["message"]["content"] = []
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "passed"
+
+
+def api_error_row(status):
+    # The shape Claude Code persists for a failed request: a synthetic assistant message.
+    row = {
+        "type": "assistant",
+        "isApiErrorMessage": True,
+        "message": {
+            "role": "assistant",
+            "model": "<synthetic>",
+            "stop_reason": "stop_sequence",
+            "content": [{"type": "text", "text": f"API Error: {status} request failed"}],
+        },
+    }
+    if status is not None:
+        row["apiErrorStatus"] = status
+    return row
+
+
+@pytest.mark.parametrize("status", [400, 429, 500, None])
+@pytest.mark.parametrize("where", ["parent", "child"])
+def test_native_routing_fails_on_a_recorded_inference_error(routed_evidence, status, where):
+    parent, children, decisions, task = routed_evidence
+    rows = parent if where == "parent" else children["child"]
+    rows.insert(1, api_error_row(status))
+    result = evaluate_routing(parent, children, decisions, task)
+    assert result["status"] == "failed"
+    prefix = "Parent" if where == "parent" else "Child child"
+    assert result["error"].startswith(f"{prefix} inference call failed: ")
+    assert f"API Error: {status} request failed" in result["error"]
+    if status is not None:
+        assert f"HTTP {status}" in result["error"]
+
+
+def test_native_routing_fails_on_synthetic_api_error_text_without_the_flag(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    row = api_error_row(None)
+    del row["isApiErrorMessage"]
+    parent.insert(1, row)
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
+
+
+def test_native_routing_fails_when_the_parent_reply_is_an_api_error(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    parent[-1] = api_error_row(503)
+    assert evaluate_routing(parent, children, decisions, task) == {
+        "status": "failed",
+        "error": "Parent inference call failed: HTTP 503: API Error: 503 request failed",
+    }
+
+
 def test_native_routing_waits_for_a_nonblank_answer(routed_evidence):
     parent, children, decisions, task = routed_evidence
     parent[-1]["message"]["content"] = []
@@ -256,15 +317,8 @@ def test_native_routing_ignores_synthetic_models_but_requires_real_model_evidenc
     [
         "fallback",
         "parent",
-        "parent_read",
-        "no_read",
-        "read_error",
-        "wrong_read",
-        "wrong_file",
-        "child_answer",
         "blank_child_answer",
         "incomplete_child",
-        "parent_answer",
         "no_child",
         "no_decision",
         "assignment",
@@ -277,26 +331,10 @@ def test_native_routing_rejects_false_success(routed_evidence, defect):
         parent[1]["toolUseResult"]["resolvedModel"] = task["parentModel"]
     elif defect == "parent":
         parent[-1]["message"]["model"] = decisions[0]["selected_model"]
-    elif defect == "parent_read":
-        parent[0]["message"]["content"].append(
-            copy.deepcopy(children["child"][0]["message"]["content"][0])
-        )
-    elif defect == "no_read":
-        children["child"][0]["message"]["content"] = []
-    elif defect == "read_error":
-        children["child"][1]["message"]["content"][0]["is_error"] = True
-    elif defect == "wrong_read":
-        children["child"][1]["message"]["content"][0]["content"] = "different-value"
-    elif defect == "wrong_file":
-        children["child"][0]["message"]["content"][0]["input"]["file_path"] = "/mnt/other.txt"
-    elif defect == "child_answer":
-        children["child"][-1]["message"]["content"] = "I could not read the file."
     elif defect == "blank_child_answer":
         children["child"][-1]["message"]["content"] = ""
     elif defect == "incomplete_child":
         children["child"][-1]["message"].pop("stop_reason")
-    elif defect == "parent_answer":
-        parent[-1]["message"]["content"] = "different-value"
     elif defect == "no_child":
         children.clear()
     elif defect == "no_decision":
@@ -306,27 +344,6 @@ def test_native_routing_rejects_false_success(routed_evidence, defect):
     else:
         task["candidates"] = [task["parentModel"]]
     assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
-
-
-@pytest.mark.parametrize("reader_is_routed", [False, True])
-def test_native_routing_requires_the_file_reader_to_match_a_decision(
-    routed_evidence, reader_is_routed
-):
-    parent, children, decisions, task = routed_evidence
-    children["reader"] = copy.deepcopy(children["child"])
-    children["child"][0]["message"]["content"] = []
-    children["child"][-1]["message"]["content"] = "Planning complete."
-    call = copy.deepcopy(parent[0]["message"]["content"][0])
-    call["id"] = "file-reader"
-    parent[0]["message"]["content"].append(call)
-    receipt = copy.deepcopy(parent[1])
-    receipt["message"]["content"][0]["tool_use_id"] = "file-reader"
-    receipt["toolUseResult"]["agentId"] = "reader"
-    parent.insert(2, receipt)
-    if reader_is_routed:
-        decisions.append({**decisions[0], "tool_use_id": "file-reader"})
-    result = evaluate_routing(parent, children, decisions, task)
-    assert result["status"] == ("passed" if reader_is_routed else "failed")
 
 
 @pytest.mark.parametrize("agent_type", ["ug:ucode-route-sonnet", "ug:explorer", "ug:researcher"])
