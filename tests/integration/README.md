@@ -1870,7 +1870,9 @@ See the named coverage and gaps matrix in
 
 The native v2 assignment journey requires Codex 0.171.0 or newer. It uses a bundled
 v2 catalog and a user-owned observer hook, without test-supplied native feature flags.
-It checks the exact multiline assignment at PreToolUse and the actual native recipient,
+It selects the routing-only `subagent_only_v1` preset so the exact-assignment scenario
+is not affected by orchestration instructions. It checks the exact multiline assignment
+at PreToolUse and the actual native recipient,
 and matches the router decision's SHA-256 digest and character count to that assignment.
 The observer retains the caller's task name; the child path includes `__sr_on` for attribution.
 The launch/off/on journeys match audit digests against native assignment text;

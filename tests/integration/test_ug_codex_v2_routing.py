@@ -94,15 +94,15 @@ def test_ug_codex_native_v2_plain_assignment_routing(
 ):
     """Scenario: configure ug with a user-owned native v2 catalog that disables tools
     in code mode and an observer hook, then delegate one multiline file task with
-    subagent-only routing. The managed variant configures UG's static catalog through
-    the normal managed-fixture input. UG must expose the plaintext tool path. Launch with
-    the saved model, split `--model VALUE`, or managed equals-form `--model=VALUE` syntax.
+    subagent-only routing without orchestration. The managed variant configures UG's static
+    catalog through the normal managed-fixture input. UG must expose the plaintext tool path.
+    Launch with the saved model, split `--model VALUE`, or managed equals-form `--model=VALUE`.
 
     Expected: every routing request has a paired HTTP 200 response and matching decision.
     The request for the complete assignment selects the model used by completed native
     child work. The parent stays on its selected model, overriding the saved model when
     explicitly supplied. Requests use the configured Databricks provider through the recorder and
-    preserve the user's config, without user-supplied feature flags. The observer sees
+    preserve the user's config, without user-supplied native feature flags. The observer sees
     the original task name; routed children carry the enabled attribution suffix.
     """
     session = live_session
@@ -118,8 +118,7 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     catalog, original_config, original_catalog = _seed_user_owned_native_codex_settings(session)
     if managed_catalog:
         use_managed_config_fixture(session, "codex_lifecycle_a")
-    session.env["ENABLE_SMART_ROUTING_V2"] = "1"
-    session.env["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] = "1"
+    session.env["SMART_ROUTER_CONFIG_VERSION"] = "subagent_only_v1"
     with TuiRequestRecorder(workspace) as recorder:
         session.run(
             "configure",
