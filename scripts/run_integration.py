@@ -769,6 +769,11 @@ def arguments(
     marker = selected.m or "live"
     if args.installation_only:
         marker = f"installation and ({selected.m})" if selected.m else "installation"
+    # Integration CI deselects soft_fail cases in this one place instead of per-lane
+    # selector clauses; the env is set only by .github/workflows/integration.yml, so
+    # local pytest runs and the advisory lanes keep the marker's documented meaning.
+    if environment.get("UG_EXCLUDE_SOFT_FAIL") and "not soft_fail" not in marker:
+        marker = f"{marker} and not soft_fail"
     args.pytest_args = []
     for flag, value in (("-k", selected.k), ("-m", marker), ("--maxfail", selected.maxfail)):
         if value is not None:

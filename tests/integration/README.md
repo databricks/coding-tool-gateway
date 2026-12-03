@@ -1617,8 +1617,8 @@ on GLM; the off and back-on journeys keep their six cases.
 Claude's toggle variants run in the scheduled **advisory** workflow (`advisory.yml`, every
 six hours on `main`), not in required CI: their first-attempt pass rates on main were 88%
 (Linux) and 86% (Windows) between 2026-11-30 and 2026-12-03, below the required lanes'
-standard. Required Smoke, Full, and Managed config selectors deselect `soft_fail`.
-Their assertions and local selection are unchanged.
+standard. The Integration workflow deselects `soft_fail` centrally through its
+`UG_EXCLUDE_SOFT_FAIL` env. Their assertions and local selection are unchanged.
 Explicit-model selection, command forwarding, app-server initialization, and catalog fallback
 retain their original legacy flags and on/off coverage; preset-specific behavior there is not
 covered.
@@ -2128,13 +2128,17 @@ journeys for each agent (six cases, two agent jobs per OS). Full excludes the sm
 which run separately on the same OS. Codex 0.156.0 remains the default for installation, smoke, general
 full/managed journeys, and dedicated CUJs. Routing cases run in separate required
 matrix rows with Codex 0.171.0; dedicated CUJ4 and CUJ7 runners use that newer pin too.
-The full selections are disjoint within each agent and OS:
+The full selections are disjoint within each agent and OS. Every lane of the
+Integration workflow deselects `soft_fail` cases in one place: its
+`UG_EXCLUDE_SOFT_FAIL` env makes `scripts/run_integration.py` append
+`and not soft_fail` to the `-m` expression, so the per-lane markers below never
+repeat the clause (the scheduled advisory workflow selects those cases instead):
 
 | Agent lane | Marker |
 | --- | --- |
-| Claude | `live and claude and not soft_fail and not smoke and not codex_smart_routing` |
-| Codex 0.156.0 | `live and codex and not soft_fail and not smoke and not codex_smart_routing` |
-| Codex 0.171.0 | `live and codex and not soft_fail and not smoke and codex_smart_routing` |
+| Claude | `live and claude and not smoke and not codex_smart_routing` |
+| Codex 0.156.0 | `live and codex and not smoke and not codex_smart_routing` |
+| Codex 0.171.0 | `live and codex and not smoke and codex_smart_routing` |
 
 Managed Codex uses the same marker split on its managed workspace, retaining both-agent
 installation in each row. The catalog-fallback routing-off parameter, direct router-hook
@@ -2201,9 +2205,9 @@ no PR event triggers it, and a failure is a red scheduled run that no PR sees.
 ### Soft-fail tests
 
 Use `@pytest.mark.soft_fail` to keep a flaky integration test's assertions while moving
-its cases out of required CI. Required Smoke, Full, and Managed config selectors
-exclude `soft_fail`; the scheduled advisory workflow selects `live and <agent> and
-soft_fail`. The marker is generic, not Smart Router-specific, and does not change local
+its cases out of required CI. The Integration workflow deselects the marker centrally
+(`UG_EXCLUDE_SOFT_FAIL`, applied by `scripts/run_integration.py`); the scheduled
+advisory workflow selects `live and <agent> and soft_fail`. The marker is generic, not Smart Router-specific, and does not change local
 pytest outcomes: failures still fail.
 
 Only the three Claude Smart Router toggle tests (`test_smart_router_routes_claude_subagent_at_launch`,
@@ -2229,8 +2233,8 @@ first-attempt pass rate on main was 88% on Linux and 86% on Windows.
 Restore required coverage after route-selection outcome/error diagnostics identify the
 failure, the underlying routing/fallback issue is addressed, and repeated first-attempt
 advisory runs pass on both platforms: remove `soft_fail` from the recovered cases (they
-rejoin the Full journeys Claude shards and the Managed config · Claude lane, whose
-selectors stop excluding them), and add room back to those lanes' time budgets. Keep the
+rejoin the Full journeys Claude shards and the Managed config · Claude lane), and add
+room back to those lanes' time budgets. Keep the
 marker, selectors, and the advisory workflow while other tests still use them.
 
 ### Opting into harness-latest

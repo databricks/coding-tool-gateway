@@ -1668,8 +1668,8 @@ managed fixture (`claude_smart_routing_glm.json`) offers only GLM, so its parent
 run on GLM; the shared Claude routing fixtures leave GLM out.
 Claude's toggle variants run in the scheduled **advisory** workflow (`advisory.yml`,
 every six hours on `main`): their first-attempt pass rates on main were 88% (Linux)
-and 86% (Windows) between 2026-11-30 and 2026-12-03. Required Smoke, Full, and Managed
-config selectors deselect `soft_fail`. Direct routing hooks, CUJ4, and routing component
+and 86% (Windows) between 2026-11-30 and 2026-12-03. The Integration workflow
+deselects `soft_fail` centrally through its `UG_EXCLUDE_SOFT_FAIL` env. Direct routing hooks, CUJ4, and routing component
 tests remain required. See [the soft-fail marker, evidence, and restoration
 criteria](integration/README.md#soft-fail-tests).
 The managed-fixture banner journeys separately cover the selector unset (managed default) and

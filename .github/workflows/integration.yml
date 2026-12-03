@@ -68,7 +68,8 @@ env:
   ANTIGRAVITY_BUILD: ${{ inputs.antigravity_build || '1.5.4-5037094733742080' }}
   # dedicated-cuj installs the pinned Copilot CLI.
   COPILOT_VERSION: ${{ inputs.copilot_version || '1.0.91' }}
-  # The vscode and managed-opencode lanes install these pinned CLIs.
+  # The opencode and managed-opencode lanes install the pinned OpenCode CLI;
+  # the vscode lane the pinned VS Code.
   OPENCODE_VERSION: ${{ inputs.opencode_version || '1.18.31' }}
   VSCODE_VERSION: ${{ inputs.vscode_version || '1.147.0' }}
   PACKAGE_INDEX: ${{ inputs.default_index || 'https://pypi.org/simple' }}
@@ -77,6 +78,10 @@ env:
   CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/Claude-8175c354eda704cea00fdeddfa69cea329dd321a.zip
   CLAUDE_DESKTOP_MACOS_SHA256: 5b8feee3da048e26bbb29a5d601e97034f674ac3b76f7d0237751c46d6034b23
   NPM_REGISTRY: https://registry.npmjs.org
+  # Every lane here deselects soft_fail cases through this one flag, which
+  # scripts/run_integration.py composes into the -m expression; the scheduled
+  # advisory workflow selects those cases and must not set it.
+  UG_EXCLUDE_SOFT_FAIL: '1'
 
 jobs:
   installation:
@@ -1034,7 +1039,7 @@ jobs:
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: ${{ matrix.agent }}
-      TEST_MARKER: live and smoke and ${{ matrix.agent }} and not soft_fail
+      TEST_MARKER: live and smoke and ${{ matrix.agent }}
       ARTIFACT_NAME: integration-smoke-${{ matrix.agent }}-${{ matrix.os }}
     steps:
       - *budget-start
@@ -1309,7 +1314,7 @@ jobs:
       AGENT: ${{ matrix.agent }}
       CODEX_VERSION: ${{ matrix.smart_routing && '0.171.0' || inputs.codex_version || '0.156.0' }}
       # Smoke cases run separately on this OS; don't repeat them here.
-      TEST_MARKER: live and ${{ matrix.agent }} and not soft_fail and not smoke and not anthropic_mps and not codex_relay and ${{ matrix.smart_routing && 'codex_smart_routing' || 'not codex_smart_routing' }}
+      TEST_MARKER: live and ${{ matrix.agent }} and not smoke and not anthropic_mps and not codex_relay and ${{ matrix.smart_routing && 'codex_smart_routing' || 'not codex_smart_routing' }}
       ARTIFACT_NAME: integration-full-${{ matrix.agent }}-${{ matrix.os }}${{ matrix.smart_routing && '-smart-routing' || '' }}${{ matrix.shard && '-shard' || '' }}${{ matrix.shard_index || '' }}
       LIVE_SHARD: ${{ matrix.shard || '' }}
       LIVE_SHARD_LANE: full-${{ matrix.agent }}
@@ -1359,7 +1364,7 @@ jobs:
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: ${{ matrix.agent }}
       CODEX_VERSION: ${{ inputs.codex_version || '0.156.0' }}
-      TEST_MARKER: live and ${{ matrix.agent }} and not soft_fail and not smoke and not anthropic_mps and not codex_relay and not codex_smart_routing
+      TEST_MARKER: live and ${{ matrix.agent }} and not smoke and not anthropic_mps and not codex_relay and not codex_smart_routing
       ARTIFACT_NAME: integration-full-${{ matrix.agent }}-${{ matrix.os }}${{ matrix.shard && '-shard' || '' }}${{ matrix.shard_index || '' }}
       LIVE_SHARD: ${{ matrix.shard || '' }}
       LIVE_SHARD_LANE: full-codex
@@ -1501,28 +1506,24 @@ jobs:
           ref: ${{ inputs.ref }}
       - *budget-check
 
-  # On Linux the tests drive the VS Code window on a private Xvfb display.
+  # On Linux the tests drive the VS Code window on a private Xvfb display. The
+  # Windows leg is the advisory.yml vscode-windows job: its pass rate on main
+  # sits well below the required lanes' standard.
   vscode:
-    name: Full journeys · VS Code Copilot Chat · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
+    name: Full journeys · VS Code Copilot Chat · Linux
     if: ${{ !cancelled() && needs.workspace.result == 'success' }}
     needs: workspace
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # The Windows leg is the advisory.yml vscode-windows job: its pass rate
-        # on main sits well below the required lanes' standard.
-        os: [ubuntu-22.04]
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
       BUDGET_WORKFLOW: integration
-      BUDGET_JOB_NAME: Full journeys · VS Code Copilot Chat · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
+      BUDGET_JOB_NAME: Full journeys · VS Code Copilot Chat · Linux
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: vscode
       TEST_MARKER: live and vscode
-      ARTIFACT_NAME: integration-full-vscode-${{ matrix.os }}
+      ARTIFACT_NAME: integration-full-vscode-ubuntu-22.04
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -1553,7 +1554,7 @@ jobs:
       CODEX_VERSION: ${{ inputs.codex_version || '0.156.0' }}
       ARTIFACT_NAME: integration-managed-${{ matrix.agent }}
       UG_MODEL_LEDGER: basic-${{ matrix.agent }}
-      TEST_MARKER: (managed_fixture or workspace_switch) and ${{ matrix.agent }} and not soft_fail and not anthropic_mps and not codex_smart_routing and not claude_relay
+      TEST_MARKER: (managed_fixture or workspace_switch) and ${{ matrix.agent }} and not anthropic_mps and not codex_smart_routing and not claude_relay
     steps: &managed-steps
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -1664,7 +1665,7 @@ jobs:
       CODEX_VERSION: '0.171.0'
       ARTIFACT_NAME: integration-managed-codex-smart-routing${{ matrix.shard && '-shard' || '' }}${{ matrix.shard_index || '' }}
       UG_MODEL_LEDGER: smart
-      TEST_MARKER: (managed_fixture or workspace_switch) and codex and not soft_fail and not anthropic_mps and codex_smart_routing
+      TEST_MARKER: (managed_fixture or workspace_switch) and codex and not anthropic_mps and codex_smart_routing
       LIVE_SHARD: ${{ matrix.shard || '' }}
       LIVE_SHARD_LANE: managed-smart
     steps: *managed-steps

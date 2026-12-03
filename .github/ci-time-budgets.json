@@ -877,30 +877,11 @@
         "total": 240
       }
     },
-    "soft-fail": {
-      "Soft-fail journeys · claude · Linux (non-blocking)": {
-        "setup": 30,
-        "run": 1330,
-        "total": 1350
-      },
-      "Soft-fail journeys · claude · Windows (non-blocking)": {
-        "setup": 70,
-        "run": 2620,
-        "total": 2690
-      }
-    },
     "vscode": {
       "Full journeys · VS Code Copilot Chat · Linux": {
         "setup": 60,
         "run": 400,
         "total": 450
-      }
-    },
-    "vscode-windows": {
-      "Full journeys · VS Code Copilot Chat · Windows (non-blocking)": {
-        "setup": 65,
-        "run": 430,
-        "total": 490
       }
     },
     "workspace": {
@@ -3104,60 +3085,6 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/soft-fail/Soft-fail journeys · claude · Linux (non-blocking)": {
-        "samples": 64,
-        "distinct_runs": 64,
-        "source_set": "C42",
-        "p50": {
-          "setup": 11.0,
-          "run": 594.0,
-          "total": 604.0
-        },
-        "p95": {
-          "setup": 14.0,
-          "run": 663.0,
-          "total": 675.0
-        },
-        "p99": {
-          "setup": 18.0,
-          "run": 816.0,
-          "total": 828.0
-        },
-        "observed_max": {
-          "setup": 18.0,
-          "run": 816.0,
-          "total": 828.0
-        },
-        "limited_sample": false,
-        "total_only": 0
-      },
-      "integration/soft-fail/Soft-fail journeys · claude · Windows (non-blocking)": {
-        "samples": 55,
-        "distinct_runs": 55,
-        "source_set": "C43",
-        "p50": {
-          "setup": 25.0,
-          "run": 1207.0,
-          "total": 1233.0
-        },
-        "p95": {
-          "setup": 33.0,
-          "run": 1309.0,
-          "total": 1344.0
-        },
-        "p99": {
-          "setup": 37.0,
-          "run": 1328.0,
-          "total": 1353.0
-        },
-        "observed_max": {
-          "setup": 37.0,
-          "run": 1328.0,
-          "total": 1353.0
-        },
-        "limited_sample": false,
-        "total_only": 0
-      },
       "integration/vscode/Full journeys · VS Code Copilot Chat · Linux": {
         "samples": 93,
         "distinct_runs": 91,
@@ -3181,33 +3108,6 @@
           "setup": 33.0,
           "run": 205.0,
           "total": 231.0
-        },
-        "limited_sample": false,
-        "total_only": 0
-      },
-      "integration/vscode-windows/Full journeys · VS Code Copilot Chat · Windows (non-blocking)": {
-        "samples": 94,
-        "distinct_runs": 91,
-        "source_set": "C44",
-        "p50": {
-          "setup": 26.0,
-          "run": 196.0,
-          "total": 221.0
-        },
-        "p95": {
-          "setup": 32.0,
-          "run": 215.0,
-          "total": 244.0
-        },
-        "p99": {
-          "setup": 40.0,
-          "run": 226.0,
-          "total": 251.0
-        },
-        "observed_max": {
-          "setup": 40.0,
-          "run": 226.0,
-          "total": 251.0
         },
         "limited_sample": false,
         "total_only": 0
