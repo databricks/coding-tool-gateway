@@ -2236,21 +2236,24 @@ def use_model_service_relay(
     workspace_auth = LaunchAuth(relayed=False, login_checked=False, routing_unavailable=None)
     if not candidates or machine_wide_only():
         return workspace_auth
-    # A selected or configured default seat can start native browser login.
+    # Only an explicit selection may start browser login; shared defaults apply to every user.
     selected_relay = False
     login_checked = False
-    if not configuring and selection is not None and selection in candidates:
-        selected_relay = bool(relay_model_services(state, [selection], configuring=False))
-        candidates = [name for name in candidates if name != selection]
+    if not configuring and selected_model is not None and selected_model in candidates:
+        selected_relay = bool(relay_model_services(state, [selected_model], configuring=False))
+        candidates = [name for name in candidates if name != selected_model]
     if not selected_relay:
-        if not candidates:
+        if not candidates or not relay_model_services(state, candidates, configuring=configuring):
             return workspace_auth
         login_checked = bool(
             os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"])
         )
-        if not login_checked and (configuring or selected_model is not None):
-            return workspace_auth
-        if not relay_model_services(state, candidates, configuring=configuring):
+        if not login_checked:
+            print_warning(
+                "Run `codex login`, then restart `ug codex` to use models that require your "
+                "ChatGPT subscription. Other models remain available through Databricks "
+                "authentication."
+            )
             return workspace_auth
     path = codex_managed_config_path()
     if path:

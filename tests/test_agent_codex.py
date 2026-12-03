@@ -1863,9 +1863,9 @@ class TestCodexLaunch:
 
     @pytest.mark.parametrize("signed_in", [True, False])
     @pytest.mark.parametrize("selection", [None, "system.ai.gpt"])
-    @pytest.mark.parametrize("default_model", [None, "system.ai.gpt"])
+    @pytest.mark.parametrize("default_model", [None, "system.ai.gpt", "cat.s.seat"])
     def test_static_relay_uses_developers_chatgpt_login(
-        self, tmp_path, monkeypatch, signed_in, selection, default_model
+        self, tmp_path, monkeypatch, capsys, signed_in, selection, default_model
     ):
         self._patch(tmp_path, monkeypatch)
         monkeypatch.delenv("CODEX_ACCESS_TOKEN", raising=False)
@@ -1879,21 +1879,16 @@ class TestCodexLaunch:
         auth = codex.use_model_service_relay(
             state, selection, configuring=False, selected_only=False
         )
-        assert auth.relayed is (signed_in or selection is None)
+        assert auth.relayed is signed_in
         assert auth.login_checked is signed_in
+        output = capsys.readouterr().out
+        assert ("codex login" in output) is (not signed_in)
+        assert "cat.s.seat" not in output
         cached = codex.use_model_service_relay(
             state, selection, configuring=False, selected_only=False
         )
         assert cached == auth
-        if auth.relayed:
-            detect.assert_called_once_with(
-                WS,
-                "tok",
-                "cat.s.seat",
-                use_cache=True,
-            )
-        else:
-            detect.assert_not_called()
+        detect.assert_called_once_with(WS, "tok", "cat.s.seat", use_cache=True)
 
     def test_invalid_saved_entries_and_token_failure_are_retried(
         self, tmp_path, monkeypatch, capsys
@@ -1926,8 +1921,8 @@ class TestCodexLaunch:
 
     @pytest.mark.parametrize("configuring", [False, True])
     @pytest.mark.parametrize("source", ["explicit", "default", "list"])
-    def test_signed_out_relay_selects_browser_login_at_launch(
-        self, tmp_path, monkeypatch, configuring, source
+    def test_signed_out_relay_only_selects_browser_login_for_explicit_model(
+        self, tmp_path, monkeypatch, capsys, configuring, source
     ):
         self._patch(tmp_path, monkeypatch)
         monkeypatch.delenv("CODEX_ACCESS_TOKEN", raising=False)
@@ -1948,8 +1943,11 @@ class TestCodexLaunch:
             configuring=configuring,
             selected_only=False,
         )
-        assert auth.relayed is (not configuring)
+        assert auth.relayed is (source == "explicit" and not configuring)
         assert not auth.login_checked
+        output = capsys.readouterr().out
+        assert ("codex login" in output) is (not auth.relayed)
+        assert "cat.s.seat" not in output
 
     @pytest.mark.parametrize("selected", [None, "explicit", "default"])
     def test_model_service_relay_when_managed_config_cannot_be_read(
@@ -1968,7 +1966,7 @@ class TestCodexLaunch:
         state = {"workspace": WS, "codex_static_models": ["cat.s.seat"]}
         if selected == "default":
             state["codex_default_model"] = "cat.s.seat"
-        if selected:
+        if selected == "explicit":
             with pytest.raises(RuntimeError, match="cannot read policy"):
                 codex.use_model_service_relay(
                     state,
@@ -2001,7 +1999,7 @@ class TestCodexLaunch:
         state = {"workspace": WS, "codex_static_models": ["cat.s.seat"]}
         if selected == "default":
             state["codex_default_model"] = "cat.s.seat"
-        if selected:
+        if selected == "explicit":
             with pytest.raises(
                 RuntimeError,
                 match=r"Model service cat\.s\.seat.*model_provider.*" + re.escape(str(tmp_path)),

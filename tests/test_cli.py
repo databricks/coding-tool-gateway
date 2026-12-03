@@ -5586,9 +5586,9 @@ class TestAutoConfigureOnFirstRun:
             (["--model", "main.team.seat"], False, True, None),
             (["--", "exec", "-m", "main.team.seat"], True, True, None),
             (["--model", "main.team.stored"], False, False, None),
-            ([], False, True, {"model_services": ["main.team.stored", "main.team.seat"]}),
-            ([], True, True, {"model_services": ["main.team.seat"]}),
-            ([], False, True, {"default_model": "main.team.seat"}),
+            ([], False, False, {"model_services": ["main.team.stored", "main.team.seat"]}),
+            ([], True, True, {"model_services": ["main.team.stored", "main.team.seat"]}),
+            ([], False, False, {"default_model": "main.team.seat"}),
             ([], False, False, {"model_services": ["main.team.stored"]}),
             (
                 ["--model", "main.team.stored"],
@@ -5599,7 +5599,7 @@ class TestAutoConfigureOnFirstRun:
             (
                 [],
                 False,
-                True,
+                False,
                 {
                     "model_services": ["main.team.stored", "main.team.seat"],
                     "default_model": "main.team.stored",
@@ -5608,7 +5608,29 @@ class TestAutoConfigureOnFirstRun:
             (
                 [],
                 False,
-                True,
+                False,
+                {
+                    "model_services": ["system.ai.gpt-5-5", "main.team.seat"],
+                    "default_model": "system.ai.gpt-5-5",
+                },
+            ),
+            *[
+                (
+                    args,
+                    False,
+                    False,
+                    {
+                        "model_services": ["system.ai.gpt-5-5", "main.team.seat"],
+                        "default_model": default,
+                    },
+                )
+                for args in ([], ["--", "exec", "hello"])
+                for default in (None, "main.team.seat")
+            ],
+            (
+                ["--", "exec", "hello"],
+                False,
+                False,
                 {
                     "model_services": ["system.ai.gpt-5-5", "main.team.seat"],
                     "default_model": "system.ai.gpt-5-5",
@@ -5665,7 +5687,11 @@ class TestAutoConfigureOnFirstRun:
         assert result.exit_code == 0, result.output
         run_codex.assert_called_once()
         assert "Configuration Complete" in result.output
-        assert ("ChatGPT subscription" in result.output) is relay
+        assert calls["configure"].call_args.kwargs["relayed"] is relay
+        listed = (model_config or {}).get("model_services", [])
+        default_model = (model_config or {}).get("default_model")
+        needs_login = not signed_in and not relay and "main.team.seat" in [*listed, default_model]
+        assert ("Run `codex login`" in _strip_ansi(result.output)) is needs_login
         assert proxy.called is relay
         assert native_login.called is (relay and not signed_in)
         if native_login.called:
@@ -5676,13 +5702,18 @@ class TestAutoConfigureOnFirstRun:
                 "model_providers.Databricks.auth"
                 in cli_mod.codex_agent._managed_relayed_conflicts(policy)
             )
+        if default_model and not relay:
+            assert tomllib.loads(policy.read_text())["model"] == default_model
+        if listed:
+            catalog = json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_text())
+            assert [m["slug"] for m in catalog["models"] if m["visibility"] == "list"] == listed
         assert set(calls["launch"].call_args.args[1]["available_tools"]) == {"claude", "codex"}
 
     @pytest.mark.parametrize(
         "error",
         [subprocess.CalledProcessError(1, "codex"), subprocess.TimeoutExpired("codex", 300)],
     )
-    def test_codex_default_relay_login_failure_stops_launch(self, codex_first_run, error):
+    def test_codex_explicit_relay_login_failure_stops_launch(self, codex_first_run, error):
         policy, calls = codex_first_run
         codex = cli_mod.codex_agent
         managed = {
@@ -5710,7 +5741,7 @@ class TestAutoConfigureOnFirstRun:
             patch.object(codex, "_run_codex") as run_codex,
         ):
             calls["launch"].side_effect = agents.launch
-            result = runner.invoke(app, ["codex"])
+            result = runner.invoke(app, ["codex", "--model", "main.team.seat"])
 
         assert result.exit_code == 1, result.output
         assert "`codex login`" in result.output

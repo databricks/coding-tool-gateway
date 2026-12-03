@@ -2996,7 +2996,8 @@ Codex model-service relay component tests reuse the existing subscription relay 
 including saved-provider and stored-auth model switching. No separate model-service listener
 or local session credential is configured. Relay lookup component coverage checks 24-hour
 reuse and explicit configure refresh, matching Claude’s saved-result lifetime.
-CLI component coverage also checks native login invocation for signed-out plain/default relay
-launches (including a mixed list with an ordinary default), no prompt for explicit ordinary
-selections or configure, and no agent launch after failed or timed-out login. Browser consent
-and live gateway fallback remain separate checks.
+CLI component coverage checks that signed-out list/default launches and configure warn about
+manual login and keep workspace authentication. Interactive and exec launches retain the model
+list and configured default without invoking browser login. Explicit relay selection retains
+native login and stops on login failure/timeout. Browser consent and live gateway fallback remain
+separate checks.
