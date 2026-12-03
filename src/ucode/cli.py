@@ -1072,7 +1072,9 @@ def _read_policy_for_other_agent(state: dict) -> ManagedConfigResult:
             "to switch the machine, or ask your IT team or an administrator."
         )
     # --user applies the latest policy. --global applies the installed cache after a live
-    # compatibility check, so agent settings stay aligned with the machine policy.
+    # compatibility check, so agent settings stay aligned with the machine policy. Explicit
+    # configure must not report success with stale policy when the server's spec advances;
+    # launches can still fall back to the installed cache until ug is upgraded.
     return refresh_managed_config(
         state,
         force_refresh=config_scope() == "user",
