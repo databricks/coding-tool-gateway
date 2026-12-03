@@ -28,6 +28,7 @@ from ucode.state import (
     save_config_scope,
     save_state,
     save_user_mcp_delivery,
+    seed_user_mcp_delivery,
     self_managed_agents,
     set_applied_managed_update_time,
     set_current_workspace,
@@ -117,6 +118,14 @@ def test_user_mcp_delivery_survives_workspace_state_writes():
     assert load_user_mcp_delivery() == (FAKE_WS, [server])
     save_user_mcp_delivery(other, [])
     assert load_user_mcp_delivery() == (other, [])
+
+
+def test_seed_user_mcp_delivery_only_for_a_pre_marker_state():
+    first = {"name": "first", "url": f"{FAKE_WS}/mcp", "clients": ["claude"]}
+    seed_user_mcp_delivery(FAKE_WS, [first])
+    assert load_user_mcp_delivery() == (FAKE_WS, [first])
+    seed_user_mcp_delivery("https://other.databricks.com", [])
+    assert load_user_mcp_delivery() == (FAKE_WS, [first])
 
 
 # ---------------------------------------------------------------------------

@@ -3996,6 +3996,45 @@ class TestResolveManagedMcpServers:
 
 
 class TestReconcileManagedMcpServers:
+    def test_cross_workspace_launch_removes_user_entries_without_discovery(
+        self, tmp_path, monkeypatch
+    ):
+        old, new = "https://old.example.com", "https://new.example.com"
+        path = tmp_path / "claude.json"
+        path.write_text(json.dumps({"mcpServers": {"old-tool": {"command": "ug"}}}))
+        previous = [{"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude"]}]
+        delivery = [(old, previous)]
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+        monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: delivery[0])
+        monkeypatch.setattr(
+            mcp,
+            "save_user_mcp_delivery",
+            lambda workspace, servers: delivery.__setitem__(0, (workspace, servers)),
+        )
+
+        mcp.clear_previous_workspace_user_mcp_servers({"workspace": new})
+
+        assert json.loads(path.read_text())["mcpServers"] == {}
+        assert delivery[0] == (new, [])
+
+    def test_cross_workspace_cleanup_failure_keeps_delivery_for_retry(self, monkeypatch):
+        old, new = "https://old.example.com", "https://new.example.com"
+        previous = [{"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude"]}]
+        monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: (old, previous))
+        monkeypatch.setattr(
+            mcp,
+            "apply_mcp_server_changes",
+            lambda *args, **kwargs: (_ for _ in ()).throw(OSError("write denied")),
+        )
+        monkeypatch.setattr(
+            mcp,
+            "save_user_mcp_delivery",
+            lambda *args: pytest.fail("failed cleanup must retain the old delivery marker"),
+        )
+
+        with pytest.raises(OSError, match="write denied"):
+            mcp.clear_previous_workspace_user_mcp_servers({"workspace": new})
+
     def test_user_scope_tracks_shared_delivery_across_workspace_switches(
         self, tmp_path, monkeypatch
     ):
@@ -4058,6 +4097,7 @@ class TestReconcileManagedMcpServers:
         project_file.write_text(
             json.dumps({"mcpServers": {"shared": {"url": "https://project/mcp"}}})
         )
+        monkeypatch.chdir(tmp_path)
         active[0] = b
         mcp.reconcile_managed_mcp_servers({}, set(), user_only=True)
         assert json.loads(path.read_text())["mcpServers"] == {}

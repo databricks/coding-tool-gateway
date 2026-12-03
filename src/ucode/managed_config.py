@@ -34,7 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import Literal, NamedTuple, cast
 
 import ucode.config_io as config_io
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
@@ -1046,7 +1046,7 @@ def _record_refresh(
         print_warning(f"Could not save the workspace policy refresh record: {exc}")
 
 
-def _managed_policy_source(workspace: str) -> str:
+def _managed_policy_source(workspace: str) -> Literal["published", "user", "machine"]:
     """Choose the same persisted policy source for launch and absence checks."""
     if published_agent_config_used() and not machine_wide_only():
         return "published"
@@ -1284,7 +1284,7 @@ def _saved_user_result(workspace: str) -> ManagedConfigResult | None:
 
 
 def managed_config_absence_confirmed(workspace: str) -> bool:
-    """Whether a successful policy read established that this workspace has no config.
+    """Whether a successful read found no config or the feature disabled in this workspace.
 
     A failed first read also returns ``None`` to the launch, but must never remove MCP
     registrations left by an earlier managed setup.

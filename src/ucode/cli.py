@@ -186,6 +186,7 @@ from ucode.mcp import (
     add_mcp_command,
     add_skills_command,
     available_mcp_clients,
+    clear_previous_workspace_user_mcp_servers,
     configure_bare_skills_mcp_command,
     configure_mcp_command,
     configure_skills_mcp_picker_command,
@@ -246,7 +247,7 @@ from ucode.state import (
     remove_self_managed_agent,
     save_config_scope,
     save_state,
-    save_user_mcp_delivery,
+    seed_user_mcp_delivery,
     set_claude_auto_revert_targets,
     set_current_workspace,
     set_managed_model_source_expansions,
@@ -671,8 +672,8 @@ def configure_shared_state(
     else:
         state.pop("workspace_id", None)
     # After `load_state`, which selected the previous workspace.
-    if previous_key and previous_key != key and load_user_mcp_delivery()[0] is None:
-        save_user_mcp_delivery(previous_key, state.get("managed_mcp_servers") or [])
+    if previous_key and previous_key != key:
+        seed_user_mcp_delivery(previous_key, state.get("managed_mcp_servers") or [])
     activate(workspace, workspace_id)
     if previous_key != key:
         # Model discovery below refreshes the selected workspace. MCP selections are different:
@@ -1111,8 +1112,8 @@ def _launch_workspace_state(workspace: str | None) -> dict:
     target = managed_launch_workspace(requested or saved)
     # An explicit --workspace always saves the selection, as on main.
     if target and (requested or not saved or normalize_workspace_url(saved) != target):
-        if prior_key and prior_key != target and load_user_mcp_delivery()[0] is None:
-            save_user_mcp_delivery(prior_key, state.get("managed_mcp_servers") or [])
+        if prior_key and prior_key != target:
+            seed_user_mcp_delivery(prior_key, state.get("managed_mcp_servers") or [])
         set_current_workspace(target)
         state = load_state()
         if state_workspace_key(state) != target:
@@ -3885,7 +3886,7 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
             metrics.MANAGED_MCP_RECONCILE_DURATION_MS,
             operation=metrics.MANAGED_MCP_RECONCILE_OPERATION,
             workspace=workspace_key,
-            continued_with_fallback=True,
+            continued_with_fallback=not cross_workspace,
         ):
             with spinner("Registering workspace MCP servers..."):
                 reconcile_managed_mcp_servers(managed or {}, ready_agents, user_only=True)
@@ -3907,12 +3908,9 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
             if isinstance(retry, dict) and retry.get("key") == reconcile_key
             else 0
         )
-        failures = min(
-            previous_failures + 1
-            if type(previous_failures) is int and previous_failures >= 0
-            else 1,
-            7,
-        )
+        if type(previous_failures) is not int or previous_failures < 0:
+            previous_failures = 0
+        failures = min(previous_failures + 1, 7)
         delay = min(MANAGED_MCP_RETRY_SECONDS * 2 ** (failures - 1), MANAGED_MCP_MAX_RETRY_SECONDS)
         retry = {"key": reconcile_key, "after": time.time() + delay, "failures": failures}
         state[MANAGED_MCP_RETRY_KEY] = retry
@@ -5078,6 +5076,16 @@ def _launch_tool(
             )
         if recommendation is not None:
             _print_budget_panel(recommendation, tool, managed)
+        # Workspace selection can change even when preflight is skipped or this agent is
+        # self-managed. Remove the previous workspace's user tools locally before launch.
+        if tool in MCP_CLIENTS:
+            try:
+                clear_previous_workspace_user_mcp_servers(state)
+            except (RuntimeError, OSError, ValueError, TypeError, KeyError) as exc:
+                raise RuntimeError(
+                    "Could not remove MCP servers from the previous workspace; "
+                    "refusing to launch with another workspace's tools."
+                ) from exc
         # MDM can install native HTTP MCP entries, but Claude's proxy entries need the developer's
         # user config. Reconcile after sign-in when the workspace policy or agent set changes;
         # a failed attempt is retried on the next launch. Never rewrite MDM-owned files.

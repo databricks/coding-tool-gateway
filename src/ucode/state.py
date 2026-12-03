@@ -164,6 +164,12 @@ def save_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
         raise RuntimeError(f"Failed to write state file: {STATE_PATH}") from exc
 
 
+def seed_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
+    """Remember a pre-marker user's last delivery before changing their workspace."""
+    if load_user_mcp_delivery()[0] is None:
+        save_user_mcp_delivery(workspace, servers)
+
+
 def load_state() -> dict:
     """Load the current workspace's state as a flat dict."""
     ws_state = current_workspace_state(load_full_state())

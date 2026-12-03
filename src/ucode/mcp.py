@@ -1423,6 +1423,7 @@ def reconcile_managed_mcp_servers(
         if not workspace:
             return []
         profile, clients, working = state.get("profile"), [], []
+    delivery_key = state_workspace_key(state) or workspace
     use_pat = bool(state.get("use_pat"))
 
     oauth_clients = (
@@ -1501,7 +1502,7 @@ def reconcile_managed_mcp_servers(
         for agent, module in _MANAGED_FILE_AGENTS.items():
             if agent not in configured:
                 continue
-            in_managed_file = module.read_managed_mcp_urls(state_workspace_key(state) or workspace)
+            in_managed_file = module.read_managed_mcp_urls(delivery_key)
             delivered.update(
                 (name, agent)
                 for server in working
@@ -1548,16 +1549,7 @@ def reconcile_managed_mcp_servers(
             if (name, client) not in delivered or (name, client) in developer_owned:
                 continue
             user_removals[client].add(name)
-    for client, names in user_removals.items():
-        if not names:
-            continue
-        try:
-            _MCP_CLIENT_MODULES[client].write_user_mcp_servers({}, names)
-        except RuntimeError as exc:
-            print_warning(
-                f"Failed to unregister managed {', '.join(sorted(names))} from "
-                f"{MCP_CLIENTS[client]['display']}: {exc}"
-            )
+    _batch_remove_stale_servers(user_removals)
 
     # User-scope path for what the managed files don't deliver, diffed so drops apply. Removals key on
     # each server's own clients, so a client that is no longer configured is still unregistered.
@@ -1592,12 +1584,11 @@ def reconcile_managed_mcp_servers(
         batch_agents=frozenset(batch_agents),
         oauth_clients=oauth_clients,
         login_required=login_required,
-        force_reapply=delivery_workspace is not None
-        and delivery_workspace != (state_workspace_key(state) or workspace),
+        force_reapply=delivery_workspace is not None and delivery_workspace != delivery_key,
     )
     state["managed_mcp_servers"] = working_fallback
     save_state(state)
-    save_user_mcp_delivery(state_workspace_key(state) or workspace, working_fallback)
+    save_user_mcp_delivery(delivery_key, working_fallback)
     return working
 
 
@@ -2000,6 +1991,33 @@ def apply_mcp_server_changes(
 
     _run_client_work(work)
     return changed
+
+
+def clear_previous_workspace_user_mcp_servers(state: dict) -> None:
+    """Remove the last workspace's user MCP entries before any launch path can use them.
+
+    This is local cleanup: a skipped preflight or failed discovery must not retain tools from
+    another workspace. Keep the delivery record unchanged when a config write fails so the next
+    launch retries and the current launch can fail closed.
+    """
+    workspace = state_workspace_key(state)
+    previous_workspace, previous = load_user_mcp_delivery()
+    if workspace is None or previous_workspace is None or previous_workspace == workspace:
+        return
+    clients = {
+        client
+        for server in previous
+        for client in _mcp_server_clients(server)
+        if client in _MCP_CLIENT_MODULES
+    }
+    apply_mcp_server_changes(
+        previous,
+        [],
+        [],
+        workspace,
+        batch_agents=frozenset(clients),
+    )
+    save_user_mcp_delivery(workspace, [])
 
 
 def restore_workspace_mcp_servers(state: dict, agents: set[str]) -> None:

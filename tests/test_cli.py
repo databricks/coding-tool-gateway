@@ -5499,12 +5499,14 @@ class TestAutoConfigureOnFirstRun:
             _launch_policy_patches(managed) as calls,
             patch("ucode.cli._launches_self_managed", return_value=True),
             patch("ucode.cli._reconcile_managed_mcp_on_launch") as reconcile,
+            patch("ucode.cli.clear_previous_workspace_user_mcp_servers") as cleanup,
         ):
             existing = [{"name": "system.ai.web_search", "clients": ["claude"]}]
             calls["state"]["managed_mcp_servers"] = existing
             result = runner.invoke(app, ["claude"])
         assert result.exit_code == 0, result.output
         reconcile.assert_not_called()
+        cleanup.assert_called_once_with(calls["state"])
         calls["launch"].assert_called_once()
 
     def test_skip_preflight_does_not_discover_mcp_servers(self):
@@ -5515,10 +5517,12 @@ class TestAutoConfigureOnFirstRun:
         with (
             _launch_policy_patches(managed) as calls,
             patch("ucode.cli._reconcile_managed_mcp_on_launch") as reconcile,
+            patch("ucode.cli.clear_previous_workspace_user_mcp_servers") as cleanup,
         ):
             result = runner.invoke(app, ["claude", "--skip-preflight"])
         assert result.exit_code == 0, result.output
         reconcile.assert_not_called()
+        cleanup.assert_called_once_with(calls["state"])
         calls["launch"].assert_called_once()
 
     @pytest.mark.parametrize(
@@ -9030,6 +9034,28 @@ class TestConfigureSharedStateSkipPreflight:
         assert state["codex_models"] == ["databricks-gpt-5"]
         assert saved and saved[-1]["base_urls"] == {"codex": "u/codex"}
 
+    def test_configure_switch_seeds_delivery_for_existing_user(self, monkeypatch):
+        cli_mod, _ = self._stub(monkeypatch)
+        old = "https://old.databricks.com"
+        server = {"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude"]}
+        monkeypatch.setattr(
+            cli_mod,
+            "load_state",
+            lambda: {"workspace": old, "managed_mcp_servers": [server]},
+        )
+        seeded = []
+        monkeypatch.setattr(
+            cli_mod,
+            "seed_user_mcp_delivery",
+            lambda workspace, servers: seeded.append((workspace, servers)),
+        )
+
+        cli_mod.configure_shared_state(
+            self.WS, profile="DEFAULT", tools=["codex"], skip_preflight=True
+        )
+
+        assert seeded == [(old, [server])]
+
     def test_resolves_profile_locally_when_missing(self, monkeypatch):
         cli_mod, _ = self._stub(monkeypatch)
         monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": self.WS})
@@ -9332,6 +9358,18 @@ class TestPickerOnSharedHosts:
 
 
 class TestLaunchWorkspaceStateOnSharedHosts:
+    def test_launch_switch_seeds_delivery_for_existing_user(self, monkeypatch):
+        import ucode.state as state_mod
+
+        old, new = "https://old.databricks.com", "https://new.databricks.com"
+        server = {"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude"]}
+        real_save_state({"workspace": old, "managed_mcp_servers": [server]})
+        monkeypatch.setattr(cli_mod, "resolve_workspace", lambda value: value)
+
+        cli_mod._launch_workspace_state(new)
+
+        assert state_mod.load_user_mcp_delivery() == (old, [server])
+
     def test_launch_selector_saves_the_workspace_key(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
