@@ -1143,6 +1143,11 @@ class TestPolicyReadAuthentication:
         # A best-effort read never re-authenticates, and no hard error is reported.
         assert not any(line.startswith("auth login") for line in lines)
         assert metric_observations(metrics_recorder, "ug_cli_error") == []
+        # The fetch the read did make is still timed and reported.
+        [(_, fetch_labels)] = metric_observations(
+            metrics_recorder, "databricks_token_fetch_duration_ms"
+        )
+        assert fetch_labels["token_source"] == "cli"
         # The first successful read records the outcome, so the next launch replays it
         # without a token fetch or an HTTP request.
         assert json.loads(mc_mod.REFRESH_TS_PATH.read_text())[WORKSPACE]["outcome"] == "published"
@@ -1173,7 +1178,7 @@ class TestPolicyReadAuthentication:
             "outcome": "published",
         }
 
-    def test_cold_unauthenticated_launch_never_reauths_or_reports_an_error(
+    def test_cold_unauthenticated_launch_never_reauths_or_blocks(
         self, tmp_path, monkeypatch, metrics_recorder
     ):
         login_called = tmp_path / "login-called"
@@ -1201,26 +1206,20 @@ class TestPolicyReadAuthentication:
         assert not login_called.exists()
         assert http_calls == []
         assert not mc_mod.REFRESH_TS_PATH.exists()
-        assert metric_observations(metrics_recorder, "ug_cli_error") == []
+        # The failed fetch is reported once, as a recovered error rather than a hard failure.
+        [(labels, _value)] = [
+            (labels, value)
+            for value, labels in metric_observations(metrics_recorder, "ug_cli_error")
+        ]
+        assert labels["operation"] == "databricks_token_fetch"
+        assert labels["error_code"] == "authentication_failed"
+        assert labels["continued_with_fallback"] is True
+        assert metric_observations(metrics_recorder, "databricks_token_fetch_duration_ms")
 
     def test_explicit_configure_keeps_the_full_reauth(
         self, tmp_path, monkeypatch, metrics_recorder
     ):
-        signed_in = tmp_path / "signed-in"
-        log = self._fake_databricks(
-            tmp_path,
-            monkeypatch,
-            "if sys.argv[1:3] == ['auth', 'login'] and '--help' in sys.argv:\n"
-            "    print('      --no-browser   Do not open a browser')\n"
-            "    sys.exit(0)\n"
-            "if sys.argv[1:3] == ['auth', 'login']:\n"
-            f"    Path({str(signed_in)!r}).touch()\n"
-            "    sys.exit(0)\n"
-            "if sys.argv[1:3] == ['auth', 'token']:\n"
-            f"    if Path({str(signed_in)!r}).exists():\n"
-            '        print(json.dumps({"access_token": "reauthorized-token"}))\n'
-            "        sys.exit(0)\n" + self._credential_failure(),
-        )
+        log, signed_in = self._reauth_recovery_cli(tmp_path, monkeypatch)
         http_calls = self._http_get(monkeypatch)
 
         result = refresh_managed_config(self._custom_oauth_state(), force_refresh=True)

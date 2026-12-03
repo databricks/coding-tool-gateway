@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import NamedTuple, cast
 
 import ucode.config_io as config_io
+from ucode import metrics
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
@@ -1060,20 +1061,27 @@ def _record_refresh(
         print_warning(f"Could not save the workspace policy refresh record: {exc}")
 
 
-def _policy_read_token(
-    host: str, state: dict, *, force_refresh: bool, fail_on_incompatible_spec: bool
-) -> str:
+def _policy_read_token(host: str, state: dict, *, allow_reauth: bool) -> str:
     """The token a policy read authenticates with.
 
     A best-effort launch read never re-authenticates: without usable credentials it falls back
     to the saved policy instead of blocking on ``databricks auth login``. Explicit configure
-    keeps the full timed fetch, re-auth included; ``fail_on_incompatible_spec`` is set only by
-    explicit configure, so it selects the full fetch too.
+    passes ``allow_reauth`` for the full timed fetch, re-auth included.
     """
     profile = state_cli_profile(state)
-    if force_refresh or fail_on_incompatible_spec:
+    if allow_reauth:
         return get_databricks_token(host, profile)
-    return fetch_databricks_token_untimed(host, profile)
+    # Still timed: the launch reports how long its policy read's token fetch took, and a
+    # failed one as a recovered error rather than the hard fetch failure the full path emits.
+    with metrics.measure(
+        metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS,
+        workspace=host,
+        operation=metrics.DATABRICKS_TOKEN_FETCH_OPERATION,
+        continued_with_fallback=True,
+        token_source="cli",
+        in_process_cache_hit=False,
+    ):
+        return fetch_databricks_token_untimed(host, profile)
 
 
 def refresh_managed_config(
@@ -1129,10 +1137,7 @@ def refresh_managed_config(
             return cached
     try:
         token = _policy_read_token(
-            host,
-            state,
-            force_refresh=force_refresh,
-            fail_on_incompatible_spec=fail_on_incompatible_spec,
+            host, state, allow_reauth=force_refresh or fail_on_incompatible_spec
         )
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
@@ -1271,10 +1276,7 @@ def _refresh_user_cache(
             return cached
     try:
         token = _policy_read_token(
-            host,
-            state,
-            force_refresh=force_refresh,
-            fail_on_incompatible_spec=fail_on_incompatible_spec,
+            host, state, allow_reauth=force_refresh or fail_on_incompatible_spec
         )
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
