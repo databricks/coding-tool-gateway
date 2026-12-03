@@ -154,7 +154,12 @@ def _gateway_error_client(httpx: ModuleType) -> type:
                 .startswith("application/json")
             ):
                 return response
-            error = _json_rpc_error(await response.aread())
+            try:
+                content = await response.aread()
+            except BaseException:
+                await response.aclose()
+                raise
+            error = _json_rpc_error(content)
             message = _json_object(await request.aread())
             if error is None or message is None:
                 return response

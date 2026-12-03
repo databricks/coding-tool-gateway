@@ -128,7 +128,7 @@ def failure_detail(exc: subprocess.CalledProcessError) -> str:
         if len(detail) > _MAX_FAILURE_DETAIL_CHARS:
             detail = detail[: _MAX_FAILURE_DETAIL_CHARS - 1].rstrip() + "…"
         return detail if detail.endswith((".", "!", "?", "…")) else f"{detail}."
-    return f"It exited with code {exc.returncode}."
+    return f"it printed nothing and exited with code {exc.returncode}."
 
 
 def popen(args: list[str] | str, **kwargs: Any) -> subprocess.Popen[Any]:

@@ -261,6 +261,19 @@ def test_silent_add_mcp_server_failure_reports_the_exit_code(monkeypatch, add):
     assert "code 3" in str(raised.value)
 
 
+def test_long_add_mcp_server_failure_output_is_bounded(monkeypatch):
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args, output="", stderr="x" * 5000)
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="Failed to add") as raised:
+        mcp.add_codex_mcp_server("exa", _proxy_argv())
+
+    assert "xxxx" in str(raised.value)
+    assert len(str(raised.value)) < 700
+
+
 class TestAddGeminiMcpServer:
     def test_registers_stdio_proxy_command(self, monkeypatch):
         calls: list[dict] = []
