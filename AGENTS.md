@@ -371,10 +371,10 @@ and its tests.
 - When a change makes ug write, strip, or reserve an agent key, update the matching table entry.
   Then run `uv run python -m ucode.ownership --write docs/admin-managed-settings-reference.md`.
   Otherwise `tests/test_ownership.py` fails.
-- The run leaves the marker file `/etc/unitygateway/agents-state.json`. While the marker file
-  exists (`managed_files.published_agent_config_used()`), every other run skips the machine-wide
-  files, as `UG_SKIP_OS_SETTINGS` does, and reads the agent configuration that the managed run
-  saved.
+- The run leaves the marker file `/etc/unitygateway/agents-state.json` (or `%ProgramData%\UnityGateway\agents-state.json` on Windows). While the marker file
+ exists (`managed_files.published_agent_config_used()`), every other run skips the machine-wide
+ files, as `UG_SKIP_OS_SETTINGS` does, and reads the agent configuration that the managed run
+ saved.
 - A managed run also installs and enables the recipe mod (never the header mod: a managed run
   doesn't support per-launch headers), so the smart-router recipe reaches the gateway from the
   policy tier on Claude releases that seat the guard.

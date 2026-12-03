@@ -723,7 +723,7 @@ def write_tool_config(
                 reconcile_codex_native_config(
                     state, announce=not managed_wrote, include_provider=include_provider
                 )
-    if _explicit_configure:
+    if _explicit_configure or published_agent_config_used():
         from ucode.published_agent_config import reconcile_codex_windows_user_config
 
         reconcile_codex_windows_user_config(state)

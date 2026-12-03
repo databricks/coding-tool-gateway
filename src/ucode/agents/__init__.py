@@ -581,7 +581,11 @@ def refuse_user_scope_over_managed_files(tools: list[str]) -> None:
             if primary is not None:
                 from ucode import managed_files as _managed_files
 
-                if _managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH != primary:
+                if (
+                    _managed_files.current_os()
+                    in (_managed_files.OS.LINUX, _managed_files.OS.MACOS)
+                    and _managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH != primary
+                ):
                     managed_paths.append(_managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH)
         else:
             continue

@@ -5,9 +5,28 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 
 from ucode.os_compatibility import subprocess_cross_os, system_cross_os
+
+_TRUSTED_SIDS = frozenset(
+    {
+        "S-1-5-18",
+        "S-1-5-32-544",
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+    }
+)
+# Same write/modify/take-ownership/change-permissions mask as _CHECK_ACLS below.
+_WRITE_RIGHTS_MASK = 0x500D0156
+_SE_FILE_OBJECT = 1
+_OWNER_SECURITY_INFORMATION = 0x00000001
+_DACL_SECURITY_INFORMATION = 0x00000004
+_ACL_SIZE_INFORMATION_CLASS = 2
+_ACCESS_ALLOWED_ACE_TYPE = 0x00
+_ACCESS_DENIED_ACE_TYPE = 0x01
+_ACCESS_DENIED_OBJECT_ACE_TYPE = 0x06
+_INHERIT_ONLY_ACE = 0x08
 
 _CHECK_ACLS = r"""
 $ErrorActionPreference = 'Stop'
@@ -80,3 +99,143 @@ def validate_tree(root: Path) -> None:
         return
     for path in root.rglob("*"):
         reject_links(path)
+
+
+def _ace_allows_untrusted_write(ace_type: int, ace_flags: int, mask: int, sid: str | None) -> bool:
+    """True when an effective DACL ACE grants write-like rights to a non-admin SID (or is unknown)."""
+    if ace_flags & _INHERIT_ONLY_ACE:
+        return False
+    if ace_type in (_ACCESS_DENIED_ACE_TYPE, _ACCESS_DENIED_OBJECT_ACE_TYPE):
+        return False
+    if ace_type == _ACCESS_ALLOWED_ACE_TYPE:
+        return bool(mask & _WRITE_RIGHTS_MASK) and sid not in _TRUSTED_SIDS
+    # Fail closed on unrecognized allow ACE types (object/callback ACEs).
+    return True
+
+
+def _path_is_admin_owned_win32(path: Path) -> bool:
+    """Verify via Win32 GetNamedSecurityInfoW that ``path`` is admin-owned and not user-writable."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    class _AclSizeInformation(ctypes.Structure):
+        _fields_ = (
+            ("AceCount", wintypes.DWORD),
+            ("AclBytesInUse", wintypes.DWORD),
+            ("AclBytesFree", wintypes.DWORD),
+        )
+
+    class _AceHeader(ctypes.Structure):
+        _fields_ = (
+            ("AceType", wintypes.BYTE),
+            ("AceFlags", wintypes.BYTE),
+            ("AceSize", wintypes.WORD),
+        )
+
+    class _AccessAllowedAce(ctypes.Structure):
+        _fields_ = (
+            ("Header", _AceHeader),
+            ("Mask", wintypes.DWORD),
+            ("SidStart", wintypes.DWORD),
+        )
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32.GetNamedSecurityInfoW.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    )
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.ConvertSidToStringSidW.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    advapi32.GetAclInformation.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    )
+    advapi32.GetAclInformation.restype = wintypes.BOOL
+    advapi32.GetAce.argtypes = (ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p))
+    advapi32.GetAce.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = (ctypes.c_void_p,)
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    def _sid_to_str(sid_ptr: int) -> str | None:
+        if not sid_ptr:
+            return None
+        str_ptr = ctypes.c_void_p()
+        if not advapi32.ConvertSidToStringSidW(sid_ptr, ctypes.byref(str_ptr)) or not str_ptr.value:
+            return None
+        try:
+            return ctypes.wstring_at(str_ptr.value)
+        finally:
+            kernel32.LocalFree(str_ptr)
+
+    owner_sid = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    sd = ctypes.c_void_p()
+    status = advapi32.GetNamedSecurityInfoW(
+        str(path),
+        _SE_FILE_OBJECT,
+        _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
+        ctypes.byref(owner_sid),
+        None,
+        ctypes.byref(dacl),
+        None,
+        ctypes.byref(sd),
+    )
+    if status != 0 or not sd.value:
+        return False
+    try:
+        owner = _sid_to_str(owner_sid.value or 0)
+        if owner not in _TRUSTED_SIDS:
+            return False
+        # A NULL DACL grants Everyone full control.
+        if not dacl.value:
+            return False
+        size_info = _AclSizeInformation()
+        if not advapi32.GetAclInformation(
+            dacl,
+            ctypes.byref(size_info),
+            ctypes.sizeof(size_info),
+            _ACL_SIZE_INFORMATION_CLASS,
+        ):
+            return False
+        for index in range(size_info.AceCount):
+            ace_ptr = ctypes.c_void_p()
+            if not advapi32.GetAce(dacl, index, ctypes.byref(ace_ptr)) or not ace_ptr.value:
+                return False
+            header = _AceHeader.from_address(ace_ptr.value)
+            if header.AceType == _ACCESS_ALLOWED_ACE_TYPE:
+                ace = _AccessAllowedAce.from_address(ace_ptr.value)
+                sid = _sid_to_str(ace_ptr.value + _AccessAllowedAce.SidStart.offset)
+                if _ace_allows_untrusted_write(header.AceType, header.AceFlags, ace.Mask, sid):
+                    return False
+            elif _ace_allows_untrusted_write(header.AceType, header.AceFlags, 0, None):
+                return False
+        return True
+    finally:
+        kernel32.LocalFree(sd)
+
+
+def is_admin_owned(path: Path) -> bool:
+    """Whether ``path`` (and its parent folder) are unlinked, admin-owned, and non-user-writable.
+
+    Used on the hot path (such as reading the published-agent-config marker on every CLI startup),
+    so it queries Win32 security descriptors directly instead of spawning PowerShell.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        reject_links(path)
+    except (RuntimeError, OSError):
+        return False
+    return _path_is_admin_owned_win32(path) and _path_is_admin_owned_win32(path.parent)

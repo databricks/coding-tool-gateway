@@ -1,9 +1,10 @@
 # Admin-managed agent settings reference
 
 A managed run is `ug configure --global` on a workspace that publishes an agent configuration. It
-rebuilds each supported agent's machine-wide files from that configuration. It runs as root, often
-from an MDM policy, a provisioning script, or a fleet tool. This page lists the files, fields, exit codes, report outcomes,
-and keys that Unity Gateway owns. For why it works this way, see
+rebuilds each supported agent's machine-wide files from that configuration. It runs as root on
+Linux and macOS, or as Administrator/SYSTEM on Windows, often from an MDM policy, a provisioning
+script, or a fleet tool. This page lists the files, fields, exit codes, report outcomes, and keys
+that Unity Gateway owns. For why it works this way, see
 [About admin-managed agent settings](admin-managed-settings-explained.md).
 
 The supported agents are Claude Code and Codex.
@@ -20,12 +21,12 @@ leaves a marker that makes subsequent ordinary runs leave those files unchanged.
 
 | Agent | File | Developers can override |
 | --- | --- | --- |
-| Claude Code | `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `/etc/claude-code/managed-settings.json` on Linux | No |
-| Codex | `/etc/codex/requirements.toml` | No |
-| Codex | `/etc/codex/config.toml` | Yes |
-| Codex | `/etc/codex/ug-model-catalog.json` and `/etc/codex/managed_config.toml`, only for a static model list | No |
-| Unity Gateway | `/etc/unitygateway/managed-settings.json`: the saved agent configuration | — |
-| Unity Gateway | `/etc/unitygateway/agents-state.json`: the marker file | — |
+| Claude Code | `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `/etc/claude-code/managed-settings.json` on Linux, `C:\Program Files\ClaudeCode\managed-settings.json` on Windows | No |
+| Codex | `/etc/codex/requirements.toml` on Linux and macOS, `C:\ProgramData\OpenAI\Codex\requirements.toml` on Windows | No |
+| Codex | `/etc/codex/config.toml` (Linux and macOS; Windows Codex has no machine-wide `config.toml` layer, so `codex.config` defaults are written into `~/.codex/config.toml` per user) | Yes |
+| Codex | `/etc/codex/ug-model-catalog.json` and `/etc/codex/managed_config.toml` (Linux and macOS, only for a static model list) | No |
+| Unity Gateway | `/etc/unitygateway/managed-settings.json` on Linux and macOS, `C:\ProgramData\UnityGateway\managed-settings.json` on Windows: the saved agent configuration | — |
+| Unity Gateway | `/etc/unitygateway/agents-state.json` on Linux and macOS, `C:\ProgramData\UnityGateway\agents-state.json` on Windows: the marker file | — |
 | Unity Gateway | The recipe mod's files, in the `ucode-plugins` folder beside the Claude Code managed file: the smart-router recipe rides `CLAUDE_CODE_EXTRA_BODY` from the policy tier | — |
 
 The run builds each agent file from these layers. A later layer replaces an earlier one:
@@ -115,7 +116,7 @@ machine-wide files when the workspace publishes no agent configuration.
 | --- | --- | --- |
 | 0 | Written, already current, or removed | Updated |
 | 2 | Usage or setup error, such as a `ug` installation that other users can't run, or a model provider service that relays a subscription | Unchanged |
-| 3 | Not root, `sudo -n` fails, and no terminal can approve a sudo prompt | Unchanged |
+| 3 | Not root, `sudo -n` fails, and no terminal can approve a sudo prompt (or not elevated on Windows) | Unchanged |
 | 4 | The agent configuration, or its MCP servers couldn't be read. Before the first managed run, a failed read of the configuration warns and merges instead | Unchanged |
 | 5 | No agent configuration is published, or coding agent configs are off, on a machine with the marker file | Unchanged |
 | 6 | A write failed, or another process changed a file during the write | Each file is replaced atomically. After a failed write, the run restores every file it changed. A file that another process changed is left as that process wrote it |
@@ -139,7 +140,7 @@ machine-wide files when the workspace publishes no agent configuration.
 | `ug status` | Shows `Machine-wide settings: From the published agent configuration` |
 | `ug --header` or `UG_HEADERS` | Not sent. The launch warns, because a managed run doesn't support per-launch headers. Add them to the agent configuration's `http_headers` instead |
 | `ug revert` | Reverts the developer's own settings and leaves the machine-wide files |
-| `ug revert` as root | Deletes the machine-wide files, the saved agent configuration, and the marker file. It then removes what an earlier `ug configure --global` without a published agent configuration left, such as the header mod |
+| `ug revert` as root (Linux/macOS) or Administrator (Windows) | Deletes the machine-wide files, the saved agent configuration, and the marker file. It then removes what an earlier `ug configure --global` without a published agent configuration left, such as the header mod |
 | `claude` or `codex` | Uses the gateway, the sign-in, and the native fields, after one `ug claude` or `ug codex` run. Discovered models, tracing, and smart routing need `ug` |
 
 Codex reads its files when it starts. Claude Code rereads `managed-settings.json` during a session,

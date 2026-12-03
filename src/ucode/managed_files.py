@@ -51,7 +51,7 @@ MANAGED_FINGERPRINT_VERSION = 1
 # Written by a managed run: `ug configure --global` on a workspace that publishes an agent
 # configuration. While it exists, the machine-wide files come from that published agent
 # configuration, and every other run leaves them alone.
-PUBLISHED_AGENT_CONFIG_MARKER_PATH = Path("/etc/unitygateway/agents-state.json")
+_POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH = Path("/etc/unitygateway/agents-state.json")
 CODEX_SYSTEM_REQUIREMENTS_PATH = Path("/etc/codex/requirements.toml")
 CODEX_SYSTEM_CONFIG_PATH = Path("/etc/codex/config.toml")
 _MISSING = object()
@@ -131,6 +131,17 @@ def unity_gateway_managed_settings_path() -> Path:
 
 UNITY_GATEWAY_MANAGED_SETTINGS_PATH = unity_gateway_managed_settings_path()
 
+
+def published_agent_config_marker_path() -> Path:
+    """The marker a managed run writes: root-owned on Linux/macOS, administrator-only under
+    ProgramData on Windows."""
+    if current_os() is OS.WINDOWS:
+        return system_cross_os.windows_program_data_dir() / "UnityGateway" / "agents-state.json"
+    return _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH
+
+
+PUBLISHED_AGENT_CONFIG_MARKER_PATH = published_agent_config_marker_path()
+
 _SUDO_REPLACE_TARGETS = {
     OS.LINUX: frozenset(
         {
@@ -138,7 +149,7 @@ _SUDO_REPLACE_TARGETS = {
             Path("/etc/codex/managed_config.toml"),
             Path("/etc/codex/ug-model-catalog.json"),
             _POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
-            PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+            _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH,
             CODEX_SYSTEM_REQUIREMENTS_PATH,
             CODEX_SYSTEM_CONFIG_PATH,
             *(CLAUDE_HEADER_MOD_ROOTS[OS.LINUX] / name for name in CLAUDE_HEADER_MOD_FILES),
@@ -150,7 +161,7 @@ _SUDO_REPLACE_TARGETS = {
             Path("/etc/codex/managed_config.toml"),
             Path("/etc/codex/ug-model-catalog.json"),
             _POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
-            PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+            _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH,
             CODEX_SYSTEM_REQUIREMENTS_PATH,
             CODEX_SYSTEM_CONFIG_PATH,
             CLAUDE_DESKTOP_POLICY_PATH,
@@ -209,15 +220,24 @@ def per_user_paths(paths: list[str]) -> list[str]:
 def published_agent_config_marker() -> dict | None:
     """The marker a managed run left on this machine, or None when it left none.
 
-    Only a root-owned regular file counts, so a developer can't create or forge one.
+    Only a root-owned (Linux/macOS) or administrator-owned (Windows) regular file counts,
+    so a developer can't create or forge one.
     """
-    if current_os() not in (OS.LINUX, OS.MACOS):
+    os_kind = current_os()
+    if os_kind not in MANAGED_FILES_SUPPORTED_OSES:
         return None
     try:
         info = PUBLISHED_AGENT_CONFIG_MARKER_PATH.lstat()
     except OSError:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    if os_kind is OS.WINDOWS:
+        from ucode.os_compatibility import windows_machine_paths
+
+        if not windows_machine_paths.is_admin_owned(PUBLISHED_AGENT_CONFIG_MARKER_PATH):
+            return None
+    elif info.st_uid != 0 or info.st_mode & 0o022:
         return None
     try:
         data = json.loads(PUBLISHED_AGENT_CONFIG_MARKER_PATH.read_text(encoding="utf-8"))
@@ -1396,8 +1416,8 @@ def _set_path_value(doc: dict, path: list[str], value: object) -> None:
     for key in path[:-1]:
         child = node.get(key)
         if not isinstance(child, dict):
-            child = {}
-            node[key] = child
+            node[key] = {}
+            child = node[key]
         node = child
     node[path[-1]] = deepcopy(value)
 
@@ -1902,6 +1922,8 @@ def _privileged_remove(path: Path) -> None:
         _sudo_remove(path)
         return
     _validate_windows_target(path)
+    if not system_cross_os.is_admin():
+        raise PermissionError("administrator rights are required")
     path.unlink(missing_ok=True)
 
 
@@ -1910,6 +1932,7 @@ def _windows_managed_targets() -> tuple[Path, ...]:
         windows_claude_managed_settings_path(),
         windows_codex_managed_settings_path(),
         UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
+        PUBLISHED_AGENT_CONFIG_MARKER_PATH,
     )
 
 
@@ -1930,7 +1953,7 @@ def _validate_windows_target(path: Path) -> None:
         for folder in (path.parent, path.parent.parent):
             if folder.is_symlink() or folder.is_junction():
                 raise RuntimeError(f"Refusing to write managed settings through link {folder}")
-    elif path == UNITY_GATEWAY_MANAGED_SETTINGS_PATH:
+    elif path in (UNITY_GATEWAY_MANAGED_SETTINGS_PATH, PUBLISHED_AGENT_CONFIG_MARKER_PATH):
         if path.parent.is_symlink() or path.parent.is_junction():
             raise RuntimeError(f"Refusing to write managed settings through link {path.parent}")
 
@@ -1992,13 +2015,16 @@ def _windows_replace(path: Path, desired_text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path == windows_codex_managed_settings_path():
         _secure_windows_codex_folders(path)
-    elif path == UNITY_GATEWAY_MANAGED_SETTINGS_PATH:
+    elif path in (UNITY_GATEWAY_MANAGED_SETTINGS_PATH, PUBLISHED_AGENT_CONFIG_MARKER_PATH):
         _secure_windows_leaf_folder(path.parent)
     _validate_windows_target(path)  # a folder may have been created or swapped for a link meanwhile
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as tmp:
             tmp.write(desired_text)
+        if path == PUBLISHED_AGENT_CONFIG_MARKER_PATH:
+            # Ensure Administrators owns the marker even when GPO sets default owner to creator.
+            _run_windows_icacls(Path(tmp_name), "/setowner", _WINDOWS_ADMINISTRATORS_SID)
         os.replace(tmp_name, path)
     except BaseException:
         with suppress(FileNotFoundError):
