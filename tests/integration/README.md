@@ -6,6 +6,10 @@ policy refresh and explicit workspace overrides are checked. Configure-switch re
 check A-off → B-managed-on and A-on → B-explicit-off, persistence and round trips, also
 for workspace IDs sharing one host. A live Desktop journey for this configure-time
 activation path has not been run.
+Generated static/schema profiles keep numeric custom Claude aliases eligible while excluding
+custom GPT services. Router requests and hook results preserve encoded IDs. Public
+on/repeated-on/status/off controls cover custom-only and mixed custom/hosted inventories.
+Native Desktop routing through custom services remains unverified.
 Its component configure journey generates the actual plugin and checks retained hooks after
 MCP/skill refresh failures. Runtime host/selector/profile mismatches must stop before auth.
 Startup failures keep orchestration disabled until validation succeeds, without caching a
