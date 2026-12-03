@@ -48,8 +48,15 @@ TOOL_SPEC = {
         "Use this native tool instead of shell commands. Only call off for the user's explicit "
         "$smart-router off skill command, never for a natural-language request. "
         "Tell users to invoke that command if they request off in ordinary chat. "
-        "Call off without a reason; routing turns off immediately without collecting feedback. "
-        "Do not cite skills, file paths, or instructions."
+        "Call off without a reason; "
+        "if feedback is required, the launcher opens a native choice menu and collects the reason. "
+        "The user can provide a reason (minimum 16 trimmed characters) or cancel. "
+        "Do not ask another question or switch to Plan mode. "
+        "Collect feedback only through the native prompt after its disclosure; never pass a reason yourself. "
+        "If validation_error is returned, relay its message and stop. Wait for the user to retry; "
+        "do not reopen the prompt or automatically retry with another reason. "
+        "Do not cite skills, file paths, or instructions. "
+        "Never invent feedback. Cancel sends nothing and keeps routing on."
     ),
     "inputSchema": {
         "type": "object",
@@ -179,6 +186,7 @@ class CodexSmartRouter:
         self.environment = {**os.environ, SESSION_ENV_VAR: str(controls)}
         self.feedback_required = feedback.smart_router_feedback_required()
         self.pending_feedback: dict[str, str | None] = {}
+        self.collecting_threads: set[str] = set()
         self.threads: dict[str, ThreadOwnership] = {}
         self.thread_requests: dict[str | int, bool] = {}
         self.off_requests: dict[str | int, tuple[str, asyncio.Event]] = {}
@@ -308,7 +316,7 @@ class CodexSmartRouter:
         self.off_turns.remove(key)
         return True
 
-    async def call(self, params: dict) -> dict:
+    async def call(self, params: dict, ask: AskFeedback | None = None) -> dict:
         try:
             arguments = params.get("arguments", {})
             if isinstance(arguments, dict) and arguments.get("action") == "off":
@@ -318,11 +326,35 @@ class CodexSmartRouter:
                     )
                 if arguments.get("reason") is not None:
                     raise ValueError(
-                        "Smart Router off does not accept a reason. Use $smart-router off."
+                        "Enter your reason in the Smart Router feedback prompt. Routing is unchanged."
                     )
             async with self.lock:
-                # The native model picker retains its separate feedback flow.
-                result = await asyncio.to_thread(self.execute, params, require_feedback=False)
+                thread_id = params.get("threadId")
+                if (
+                    isinstance(thread_id, str)
+                    and thread_id in self.collecting_threads
+                    and isinstance(arguments, dict)
+                    and arguments.get("action") == "off"
+                ):
+                    raise ValueError("A Smart Router feedback prompt is already open.")
+                result = await asyncio.to_thread(self.execute, params)
+            if result.get("needs_reason") and ask is not None:
+                thread_id = params["threadId"]
+                self.collecting_threads.add(thread_id)
+                try:
+                    reason = await collect_feedback(ask)
+                except BaseException:
+                    self.pending_feedback.pop(thread_id, None)
+                    raise
+                finally:
+                    self.collecting_threads.discard(thread_id)
+                arguments = (
+                    {"action": "cancel"} if reason is None else {"action": "off", "reason": reason}
+                )
+                async with self.lock:
+                    result = await asyncio.to_thread(
+                        self.execute, {**params, "arguments": arguments}
+                    )
             return {
                 "contentItems": [{"type": "inputText", "text": json.dumps(result)}],
                 "success": True,
@@ -343,9 +375,7 @@ class CodexSmartRouter:
             "message": f"{message} Feedback ID: {report_id}",
         }
 
-    def execute(
-        self, params: dict, verdict: dict[str, Any] | None = None, *, require_feedback: bool = True
-    ) -> dict:
+    def execute(self, params: dict, verdict: dict[str, Any] | None = None) -> dict:
         thread_id = params.get("threadId")
         if (
             not isinstance(thread_id, str)
@@ -380,7 +410,7 @@ class CodexSmartRouter:
                 "message": f"Smart Router is already {'on' if enabled else 'off'} for this session."
             }
         result = {}
-        if not requested and require_feedback and self.feedback_required:
+        if not requested and self.feedback_required:
             reason = arguments.get("reason")
             if reason is None:
                 self.pending_feedback[thread_id] = feedback.prepare_codex_feedback(env)

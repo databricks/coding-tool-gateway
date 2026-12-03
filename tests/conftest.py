@@ -109,6 +109,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_TOOL_SEARCH",
         "ISAAC_LAUNCH_MODE",
         "ISAAC_SMART_ROUTER_FEEDBACK",
+        "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING",
         "SMART_ROUTER_CONFIG_VERSION",
         "SMART_ROUTER_NAME",
         "UCODE_AGENT_LABELS_DIR",

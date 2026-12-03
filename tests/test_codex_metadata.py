@@ -663,7 +663,7 @@ def native_tool_request(thread_id, action="off"):
 def test_native_tool_is_serviced_by_host_and_other_requests_forward(
     running_interposer, monkeypatch
 ):
-    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "0")
 
     async def run():
         async with running_interposer() as (task, upstream, tui, controls):
@@ -832,7 +832,7 @@ def test_native_tool_preparation_does_not_block_interrupts_or_other_frames(
 ):
     started, release = threading.Event(), threading.Event()
 
-    def execute(self, params, **kwargs):
+    def execute(self, params):
         started.set()
         if not release.wait(5):
             raise RuntimeError("test did not release preparation")
@@ -872,7 +872,7 @@ def test_native_delivery_notice_after_turn_without_model_or_shell(
 ):
     process = object()
 
-    def execute(self, _params, **kwargs):
+    def execute(self, _params):
         self.uploads["report"] = process
         return {"delivery": "pending", "feedback_id": "report"}
 
@@ -921,7 +921,7 @@ def test_overlapping_pending_deliveries_keep_each_process_during_backpressure(
 ):
     processes, monitored = [], []
 
-    def execute(self, _params, **kwargs):
+    def execute(self, _params):
         process = object()
         processes.append(process)
         report_id = f"report-{len(processes)}"
@@ -982,6 +982,7 @@ def test_overlapping_pending_deliveries_keep_each_process_during_backpressure(
 
 def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypatch):
     inputs = []
+
     real_input = codex_interposer.CodexFeedbackInput
 
     class SpyInput(real_input):
@@ -991,12 +992,18 @@ def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypat
 
     monkeypatch.setattr(codex_interposer, "CodexFeedbackInput", SpyInput)
 
+    def execute(self, _params):
+        return {"needs_reason": True}
+
+    monkeypatch.setattr(codex_interposer.CodexSmartRouter, "execute", execute)
+
     async def run():
         async with running_interposer() as (_, upstream, tui, _):
             thread_id = await register_native_router(upstream, tui)
             upstream.incoming.put_nowait(native_tool_request(thread_id))
-            assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["result"]["success"]
-            assert tui.outgoing.empty()
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["method"] == (
+                "item/tool/requestUserInput"
+            )
             interrupt = {
                 "id": "interrupt",
                 "method": "turn/interrupt",
@@ -1006,6 +1013,11 @@ def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypat
             assert await asyncio.wait_for(upstream.outgoing.get(), 2) == interrupt
             feedback_input = inputs[0]
             assert feedback_input.canceled_turns == {(thread_id, "turn")}
+            resolved = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert resolved == {
+                "method": "serverRequest/resolved",
+                "params": {"threadId": thread_id, "requestId": resolved["params"]["requestId"]},
+            }
             for _ in range(2):
                 completed = {
                     "method": "turn/completed",
@@ -1020,66 +1032,81 @@ def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypat
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("ending", ["cancel", "interrupt", "disconnect", "error"])
-def test_auto_feedback_replies_stay_local_and_cancel_cleanly(
+@pytest.mark.parametrize("ending", ["cancel", "interrupt", "completed", "disconnect", "error"])
+def test_native_selector_replies_stay_local_and_cancel_cleanly(
     running_interposer, monkeypatch, ending
 ):
-    from ucode.smart_routing import feedback
+    calls = []
 
-    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
-    monkeypatch.setenv("ISAAC_LAUNCH_MODE", "direct")
-    monkeypatch.setattr(feedback, "prepare_codex_feedback", Mock(return_value=None))
-    submit = Mock()
-    monkeypatch.setattr(feedback, "submit_codex_feedback", submit)
+    def execute(self, params):
+        calls.append(params["arguments"])
+        return (
+            {"needs_reason": True}
+            if params["arguments"]["action"] == "off"
+            else {"message": "Canceled"}
+        )
+
+    monkeypatch.setattr(codex_interposer.CodexSmartRouter, "execute", execute)
 
     async def run():
-        async with running_interposer(auto_picker=True) as (task, upstream, tui, controls):
-            thread_id, _ = await register_auto_picker(upstream, tui)
-            prompt = await open_auto_selection(upstream, tui, thread_id, "gpt-two", "high")
+        async with running_interposer() as (task, upstream, tui, controls):
+            thread_id = await register_native_router(upstream, tui)
+            upstream.incoming.put_nowait(native_tool_request(thread_id))
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
             assert prompt["method"] == "item/tool/requestUserInput"
             assert prompt["params"]["threadId"] == thread_id
+            assert prompt["params"]["turnId"] == "turn"
             question = prompt["params"]["questions"][0]
-            assert question["id"] == "smart_router_feedback"
+            assert [option["label"] for option in question["options"]] == [
+                "Provide a reason",
+                "Cancel",
+            ]
             approval = {"id": "unrelated-approval", "result": {"decision": "accept"}}
             tui.incoming.put_nowait(approval)
             assert await asyncio.wait_for(upstream.outgoing.get(), 2) == approval
             if ending == "disconnect":
                 tui.incoming.put_nowait(None)
                 await asyncio.wait_for(task, 2)
-                submit.assert_not_called()
+                assert calls == [{"action": "off"}]
                 assert upstream.outgoing.empty()
                 return
             if ending == "interrupt":
                 message = {
                     "id": "escape",
                     "method": "turn/interrupt",
-                    "params": {"threadId": thread_id, "turnId": "last-inference"},
+                    "params": {"threadId": thread_id, "turnId": "turn"},
                 }
                 tui.incoming.put_nowait(message)
                 assert await asyncio.wait_for(upstream.outgoing.get(), 2) == message
+            elif ending == "completed":
+                message = {
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": {"id": "turn"}},
+                }
+                upstream.incoming.put_nowait(message)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == message
             else:
                 result = {"answers": {question["id"]: {"answers": ["Cancel"]}}}
-                tui.incoming.put_nowait(
+                reply = (
                     {"id": prompt["id"], "result": result}
                     if ending == "cancel"
                     else {"id": prompt["id"], "error": {"code": -32601, "message": "unsupported"}}
                 )
+                tui.incoming.put_nowait(reply)
             resolved = await asyncio.wait_for(tui.outgoing.get(), 2)
             assert resolved == {
                 "method": "serverRequest/resolved",
                 "params": {"threadId": thread_id, "requestId": prompt["id"]},
             }
-            if ending == "error":
-                rollback = await asyncio.wait_for(upstream.outgoing.get(), 2)
-                assert rollback["method"] == "thread/settings/update"
-                assert rollback["params"]["model"] == "gpt-one"
-                upstream.incoming.put_nowait({"id": rollback["id"], "result": {}})
-                assert (await asyncio.wait_for(tui.outgoing.get(), 2))["method"] == "warning"
-            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
-            assert updated["method"] == "thread/settings/updated"
-            assert updated["params"]["threadSettings"]["model"] == AUTO_MODEL
+            reply = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert reply["id"] == "native-call"
+            assert reply["result"]["success"] == (ending != "error")
+            assert calls == (
+                [{"action": "off"}]
+                if ending == "error"
+                else [{"action": "off"}, {"action": "cancel"}]
+            )
             assert json.loads(controls.read_text()) == {}
-            submit.assert_not_called()
             tui.incoming.put_nowait({"id": prompt["id"], "result": {"answers": {}}})
             sentinel = {"id": "after-stale", "method": "ping"}
             tui.incoming.put_nowait(sentinel)

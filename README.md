@@ -790,6 +790,15 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` don't turn routing off. Without it, UG recognizes the launch only when
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
+To disable smart routing without Isaac feedback, launch with
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1`. This applies to Claude's
+`/smart-router off`, Codex's `$smart-router off`, and leaving Auto through the
+model picker. The default is `0`: unset or any value other than exactly `1`
+keeps the existing feedback behavior. Manual `/isaac-feedback` remains available.
+Like `ISAAC_SMART_ROUTER_FEEDBACK`, this feedback-policy setting is independent
+of routing presets and session on/off flags. Omnigent's Codex CLI menu-state
+marker is still required independently of feedback.
+
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next
 main turn receives the new state. UG adds no user prompt or automatic continuation.

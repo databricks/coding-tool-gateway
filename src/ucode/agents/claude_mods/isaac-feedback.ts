@@ -3,17 +3,18 @@ import { envBool, SMART_ROUTER_OFF_REPLY } from './constants.ts';
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-// Accept the legacy marker for callers that still send it.
+// Pass this with /smart-router off when the reason was already collected outside this form and
+// saved through Isaac, so the form doesn't ask again. Currently only honored when ISAAC_LAUNCH_MODE=omni.
 const FEEDBACK_COLLECTED_FLAG = '--feedback-collected';
 type FeedbackCategory = 'smart-routing' | 'other';
 
-type SmartRouterCommand = { action: 'on' | 'off' };
+type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
 
 export function parseSmartRouterCommand(args: string): SmartRouterCommand | undefined {
   const [action, flag, ...rest] = args.trim().split(/\s+/);
   if (action !== 'on' && action !== 'off') return undefined;
-  if (flag === undefined) return { action };
-  if (action === 'off' && flag === FEEDBACK_COLLECTED_FLAG && !rest.length) return { action };
+  if (flag === undefined) return { action, feedbackCollected: false };
+  if (action === 'off' && flag === FEEDBACK_COLLECTED_FLAG && !rest.length) return { action, feedbackCollected: true };
   return undefined;
 }
 
@@ -130,6 +131,7 @@ async function submitFeedback(
   state.submitted = true;
   const feedbackId = state.category === 'smart-routing' ? crypto.randomUUID() : '';
   const { turnOff, disableRouting } = state;
+  const offRetry = state.paneId === 'auto-main' ? 'selecting a model in /model' : '/smart-router off';
   let env: Record<string, string> | undefined;
   let promptId: string | null | undefined;
   let args = ['--category', 'other'];
@@ -159,7 +161,7 @@ async function submitFeedback(
       await disableRouting(['--smart-router-feedback', message]);
       $.ui.log(SMART_ROUTER_OFF_REPLY);
     } catch {
-      $.ui.log(`Could not turn Smart Router off. Feedback is still being sent; retry selecting a model in /model or restart through UG.`);
+      $.ui.log(`Could not turn Smart Router off. Feedback is still being sent; retry ${offRetry} or restart through UG.`);
     }
   }
   state.submitted = false;
@@ -184,12 +186,13 @@ async function openRoutingOff(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
 ): Promise<string | undefined> {
   if (state.submitted) return 'Feedback is being prepared.';
+  const autoRequest = state.paneId === 'auto-main';
   try {
     if (!state.readRoutingEnabled || !state.disableRouting) {
       throw new Error('Smart Router controls are unavailable.');
     }
     if (!await state.readRoutingEnabled()
-      && !state.routingOffPending?.()) return SMART_ROUTER_OFF_REPLY;
+      && !(autoRequest && state.routingOffPending?.())) return SMART_ROUTER_OFF_REPLY;
     state.submitted = false;
     state.reason = '';
     state.category = 'smart-routing';
@@ -198,7 +201,9 @@ async function openRoutingOff(
   } catch {
     // No reason was collected, so leave routing unchanged.
   }
-  return 'Could not open the feedback form. Retry selecting a model in /model.';
+  return autoRequest
+    ? 'Could not open the feedback form. Retry selecting a model in /model.'
+    : 'Could not open the feedback form. Smart Router is still on; retry /smart-router off.';
 }
 
 export function registerIsaacFeedback(
@@ -272,6 +277,19 @@ export function registerIsaacFeedback(
       // An unavailable form must not submit feedback or leave a delayed question.
     }
     return { text: 'Could not open the feedback form. Retry /isaac-feedback in the Claude terminal.' };
+  });
+
+  // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
+  on('command.run', {command: 'smart-router'}, async ($, e, next) => {
+    const command = parseSmartRouterCommand(e.args);
+    if (command?.action !== 'off') return next(e);
+    const feedbackRequired = envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'));
+    if (!feedbackRequired || await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING') === '1' || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {
+      return next(e);
+    }
+    state.paneId = undefined;
+    const error = await openRoutingOff($, state, isaacExecutable, isaacFeedbackDirectory);
+    return error ? {text:error} : {};
   });
 
   on('ui.render', { component: 'Pane' }, ($, e, next) => {

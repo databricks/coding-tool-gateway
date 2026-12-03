@@ -795,19 +795,24 @@ The Claude mod entry point has separate native component checks in
 `../native_claude/test_mod.py`. Claude 2.1.290 validates the module and runs its
 TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
-Codex's native `/smart-router off` has component coverage in
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING` defaults to `0`. Exact `1`
+skips disable feedback in Claude and Codex; unset, `0`, and other values retain
+existing feedback behavior. Shared-policy/CLI/native Codex tests cover parsing,
+no prompt or Isaac calls, and repeated off/on. Native Claude tests cover plain off
+in direct and Omnigent sessions with the bypass enabled, plus default feedback
+and Auto's bypass. These checks do not establish live workspace upload coverage.
+
+Codex's native off-feedback selector has component coverage in
 `../test_smart_router_feedback.py` and `../test_codex_metadata.py`: native tool binding,
-explicit-command authorization, immediate disable with feedback enabled, no question
-or Isaac subprocess, and preservation of routing when the controls write fails.
-The model picker's separate Auto-off feedback flow still has component coverage,
-including cancellation, interrupts, disconnects, error rollback and stale input
-replies. Plain Claude off in direct/Omnigent modes and legacy marked off are
-covered by real native-process tests with feedback enabled.
+explicit-command authorization, original-task selection, 16-character validation,
+exact reason text, pre-toggle routing context, cancellation, and the Omni exemption.
 Transport component cases also verify caller-owned same-name tool calls and replies
 pass through on thread start/resume while UG-owned controls continue working.
+The menu offers Provide a reason or Cancel. A short submission ends the attempt with
+an error; the user must explicitly retry. Interrupted open prompts send nothing.
 
-Auto-off feedback submission follows Claude's existing
-`isaac feedback --with-evidence` command in the background, then routing turns off. Worker success/failure follows Isaac's exit code;
+Submission follows Claude's existing `isaac feedback --with-evidence` command in the
+background, then routing turns off. Worker success/failure follows Isaac's exit code;
 delivery failures leave routing off. Retry uses `isaac feedback --retry` without
 recapturing. UG no longer persists target files, validates captured-receipt schemas,
 or offers its own status reader. Those tests were replaced with command/exit-result,

@@ -3983,12 +3983,9 @@ def _toggle_current_smart_routing_session(
         controls = session_env_path()
     except RuntimeError:
         return False
+    from ucode.smart_routing.feedback import smart_router_feedback_required
     from ucode.smart_routing.session_env import session_routing_enabled
 
-    if reason is not None:
-        print_warning(
-            "--smart-router-feedback is deprecated and ignored; session toggles no longer require a reason."
-        )
     state = "on" if enabled else "off"
     try:
         unchanged = session_routing_enabled(controls) == enabled
@@ -3997,7 +3994,7 @@ def _toggle_current_smart_routing_session(
     if unchanged:
         print_success(_SMART_ROUTER_UNCHANGED_REPLY.format(state=state))
         return True
-    # Omnigent's model menu owns the toggle; the marker confirms it updated that state.
+    # Claude's mod checks this marker itself before it runs a plain off.
     if (
         agent == AGENT_CODEX
         and not enabled
@@ -4007,6 +4004,15 @@ def _toggle_current_smart_routing_session(
         print_err(
             "Smart Router is still on. To turn it off, open Omnigent's model menu in this "
             "session's message composer and switch off Smart Routing."
+        )
+        raise typer.Exit(2)
+    feedback_required = not enabled and smart_router_feedback_required()
+    if feedback_required and len((reason or "").strip()) < 16:
+        print_err(
+            "Turning Smart Router off requires a reason of at least 16 characters, excluding "
+            "surrounding whitespace. Use the Smart Router skill to collect and submit feedback, "
+            "or pass a reason with --smart-router-feedback to toggle routing directly. "
+            "The direct CLI command does not submit feedback."
         )
         raise typer.Exit(2)
     try:

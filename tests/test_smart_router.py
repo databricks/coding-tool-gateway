@@ -250,14 +250,12 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
     "launch_mode,reason,turned_off",
     [
         ("omni", None, True),
-        (None, None, True),
-        ("direct", "too short", True),
+        (None, None, False),
+        ("direct", "too short", False),
         (None, "the router picked a weak model", True),
     ],
 )
-def test_launches_turn_routing_off_without_requiring_a_reason(
-    tmp_path, launch_mode, reason, turned_off
-):
+def test_omni_launches_turn_routing_off_without_a_reason(tmp_path, launch_mode, reason, turned_off):
     session_file = tmp_path / "env.json"
     session_file.write_text("{}")
     env = {
