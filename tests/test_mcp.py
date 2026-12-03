@@ -5362,7 +5362,8 @@ class TestV2McpSelectors:
             }
         ]
 
-    def test_additive_v2_selector_preserves_other_registered_agents(self, monkeypatch):
+    @pytest.mark.parametrize("append", [True, False])
+    def test_v2_selector_preserves_other_registered_agents(self, monkeypatch, append):
         url = f"{WS}/api/2.0/mcp/genie/x"
         original = {"name": "genie-x", "url": url, "auth": "proxy", "clients": ["claude"]}
         state = {"workspace": WS, "mcp_servers": [original]}
@@ -5380,7 +5381,7 @@ class TestV2McpSelectors:
         monkeypatch.setattr(mcp, "configure_client_mcp_server", lambda *a, **kw: [])
 
         assert (
-            mcp._configure_v2_mcp_selectors(["genie-space:x"], append=True, agents={"codex"}) == 0
+            mcp._configure_v2_mcp_selectors(["genie-space:x"], append=append, agents={"codex"}) == 0
         )
 
         assert removed == []

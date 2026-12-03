@@ -2614,8 +2614,9 @@ def _configure_v2_mcp_selectors(
     on request. These require workspace access, which consumer-only identities lack — but that's
     enforced upstream at the Unity Gateway (which ucode already hits during model setup), not here:
     the listing calls this uses don't reliably signal consumer access (see `PermissionDeniedError`).
-    Registration mirrors the interactive add path: additive under ``append`` (`ucode mcp add`), an
-    exact replacement otherwise (replace mode), always preserving the skills connection."""
+    Registration mirrors the interactive add path: additive under ``append`` (`ucode mcp add`),
+    replacing unselected names otherwise. A selected name keeps registrations on other agents;
+    the skills connection is always preserved."""
     state = load_state()
     workspace, profile, clients = setup_mcp_clients(
         state,
@@ -2653,7 +2654,7 @@ def _configure_v2_mcp_selectors(
             skipped_managed.add(entry_name)
             continue
         selected_clients = list(clients)
-        if append and (original := original_by_name.get(entry_name)) is not None:
+        if (original := original_by_name.get(entry_name)) is not None:
             selected_clients = list(dict.fromkeys([*_mcp_server_clients(original), *clients]))
         working_mcp_servers.append(
             {"name": entry_name, "url": url, "auth": "proxy", "clients": selected_clients}
