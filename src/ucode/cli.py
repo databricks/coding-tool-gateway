@@ -547,7 +547,7 @@ def _parse_workspace_option(workspace: str) -> list[tuple[str, str | None]]:
 
 
 def _parse_profile_option(
-    profile: str, *, workspace: str | None = None
+    profile: str, *, workspace: str | None = None, use_pat: bool = False
 ) -> list[tuple[str, str | None]]:
     """Parse `--profile` into a single-element [(url, profile_name)] entry.
 
@@ -575,6 +575,17 @@ def _parse_profile_option(
                     f"Databricks CLI profile '{name}' belongs to a different host ({host}). "
                     "Use a profile for the selected workspace host or a new profile name."
                 )
+            if use_pat and entry.get("auth_type") == "pat":
+                target_id = split_workspace_key(target)[1]
+                profile_id = (
+                    str(entry.get("workspace_id") or "").strip()
+                    or split_workspace_url(host).workspace_id
+                )
+                if target_id and profile_id and target_id != profile_id:
+                    raise RuntimeError(
+                        f"PAT profile '{name}' belongs to a different workspace ({profile_id}). "
+                        "Use a PAT profile for the selected workspace or omit --use-pat for OAuth."
+                    )
         return [(target, name)]
     if entry is None:
         known = ", ".join(sorted(available)) or "none"
@@ -5963,7 +5974,7 @@ def configure(
                 "profile explicitly, e.g. `ug configure --profile DEFAULT --use-pat`."
             )
         if profile is not None:
-            workspace_entries = _parse_profile_option(profile, workspace=workspace)
+            workspace_entries = _parse_profile_option(profile, workspace=workspace, use_pat=use_pat)
         else:
             workspace_entries = (
                 _parse_workspace_option(workspace) if workspace is not None else None
@@ -6208,7 +6219,9 @@ def _configure_global_from_agent_config(
             try:
                 install_databricks_cli()
                 if profile is not None:
-                    _parse_profile_option(profile, workspace=key)
+                    _parse_profile_option(
+                        profile, workspace=key, use_pat=conflicting.get("--use-pat", False)
+                    )
             except RuntimeError as exc:
                 raise published_agent_config.ManagedRunError(
                     published_agent_config.EXIT_USAGE, str(exc)

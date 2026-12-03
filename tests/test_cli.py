@@ -6979,6 +6979,20 @@ class TestParseProfileOption:
             "new-profile", workspace="https://target.databricks.com/"
         ) == [("https://target.databricks.com", "new-profile")]
 
+    @pytest.mark.parametrize("use_pat,target_id", [(False, "111"), (True, "111"), (False, "222")])
+    def test_pat_profile_allows_its_workspace_or_oauth(self, monkeypatch, use_pat, target_id):
+        import ucode.workspace as workspace_mod
+
+        shared = "https://acme.cloud.databricks.com"
+        cli_mod = self._patch_profiles(
+            monkeypatch,
+            [{"name": "ci", "host": shared, "workspace_id": "111", "auth_type": "pat"}],
+        )
+        monkeypatch.setattr(workspace_mod, "host_type", lambda host: "unified")
+        assert cli_mod._parse_profile_option(
+            "ci", workspace=f"{shared}?o={target_id}", use_pat=use_pat
+        ) == [(f"{shared}?w={target_id}", "ci")]
+
     @pytest.mark.parametrize(
         ("profile", "workspace", "reason"),
         [
@@ -7280,6 +7294,40 @@ class TestConfigureProfilesFlag:
         assert "different host" in _strip_ansi(result.output)
         run.assert_not_called()
         pat.assert_not_called()
+        configure.assert_not_called()
+
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    def test_pat_workspace_mismatch_stops_before_authentication(self, monkeypatch, scope):
+        from ucode import published_agent_config
+        from ucode import workspace as workspace_mod
+
+        shared = "https://acme.cloud.databricks.com"
+        monkeypatch.setattr(workspace_mod, "host_type", lambda host: "unified")
+        entries = [{"name": "ci", "host": shared, "workspace_id": "111", "auth_type": "pat"}]
+        with (
+            patch("ucode.cli.install_databricks_cli"),
+            patch("ucode.cli.list_profile_entries", return_value=entries),
+            patch("ucode.cli.configure_workspace_command") as configure,
+            patch("ucode.cli.resolve_pat_token") as pat,
+            patch.object(published_agent_config, "sign_in", return_value="token") as sign_in,
+            patch.object(published_agent_config, "fetch_published", return_value=None),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "configure",
+                    "--workspace",
+                    f"{shared}?o=222",
+                    "--profile",
+                    "ci",
+                    "--use-pat",
+                    *([scope] if scope else []),
+                ],
+            )
+        assert result.exit_code != 0
+        assert "different workspace" in _strip_ansi(result.output)
+        pat.assert_not_called()
+        sign_in.assert_not_called()
         configure.assert_not_called()
 
     def test_unreadable_profiles_stop_configure_before_login(self, monkeypatch):

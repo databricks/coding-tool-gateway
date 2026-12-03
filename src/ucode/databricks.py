@@ -1623,23 +1623,24 @@ def list_profile_entries(*, strict: bool = False) -> list[dict]:
         return []
     try:
         payload = json.loads(result.stdout or "{}")
-        profiles = payload.get("profiles") if isinstance(payload, dict) else None
-        # The CLI emits null when no profiles exist.
-        if profiles is None:
-            profiles = []
-        if strict and (
-            not isinstance(payload, dict)
-            or "profiles" not in payload
-            or not isinstance(profiles, list)
-            or any(not isinstance(p, dict) or not p.get("name") for p in profiles)
-        ):
-            raise ValueError("invalid profile list")
-        profiles = profiles or []
     except ValueError as exc:
         _debug("list_profile_entries", f"json decode error: {exc}")
         if strict:
             raise RuntimeError(lookup_error) from exc
         return []
+    profiles = payload.get("profiles") if isinstance(payload, dict) else None
+    # The CLI emits null when no profiles exist.
+    if profiles is None:
+        profiles = []
+    if strict and (
+        not isinstance(payload, dict)
+        or "profiles" not in payload
+        or not isinstance(profiles, list)
+        or any(not isinstance(p, dict) or not p.get("name") for p in profiles)
+    ):
+        _debug("list_profile_entries", "invalid profile list shape")
+        raise RuntimeError(lookup_error)
+    profiles = profiles or []
     entries = [p for p in profiles if isinstance(p, dict)]
     # The CLI infers implicit PAT auth only during validation. Retain ug's PAT
     # filtering and explicit --use-pat support without contacting those hosts.
