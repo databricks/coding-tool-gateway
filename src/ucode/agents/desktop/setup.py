@@ -16,7 +16,13 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from ucode.agents.copilot import CopilotModel, claude_model_name
+from ucode.agents.copilot import (
+    SYSTEM_AI_PREFIX,
+    CopilotModel,
+    claude_model_name,
+    external_claude_model,
+    system_ai_claude_model,
+)
 from ucode.agents.desktop import copilot_app, copilot_app_plugin, copilot_app_tracing
 from ucode.agents.desktop.claude import (
     can_initialize_claude_desktop_directory,
@@ -35,6 +41,7 @@ from ucode.constants import (
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
 from ucode.smart_routing.routing import (
+    claude_desktop_model_id,
     claude_discovery_model_id,
     unwrap_anthropic_gateway_model,
 )
@@ -219,15 +226,27 @@ def resolve_gateway_profile(
 
     advertised_ids = set(catalog.model_ids)
     catalog_display_names = dict(catalog.model_id_to_display_name)
+    hosted_display_names = {
+        unwrap_anthropic_gateway_model(model): label
+        for model, label in catalog.model_id_to_display_name.items()
+    }
     queried_schemas: set[str] = set()
     desktop_ids = []
+    desktop_names = {}
     for model_id in model_ids:
         entity_name = unwrap_anthropic_gateway_model(model_id)
         if (
             not provider
-            and entity_name.startswith("system.ai.")
-            and not entity_name.startswith("system.ai.claude-")
+            and entity_name.startswith(SYSTEM_AI_PREFIX)
+            and not entity_name.startswith(f"{SYSTEM_AI_PREFIX}claude-")
         ):
+            desktop_id = claude_desktop_model_id(model_id)
+            desktop_ids.append(desktop_id)
+            desktop_names[desktop_id] = entity_name
+            label = hosted_display_names.get(entity_name)
+            if not label or unwrap_anthropic_gateway_model(label) == entity_name:
+                label = model_picker_label(claude_model_name(entity_name))
+            catalog_display_names[desktop_id] = label
             continue
         candidate = claude_discovery_model_id(model_id) if static_models else model_id
         if candidate != model_id:
@@ -246,6 +265,16 @@ def resolve_gateway_profile(
     if not desktop_ids:
         raise RuntimeError("No Claude models are available for Claude Desktop")
     model_ids = desktop_ids
+    # Desktop resolves effort levels from its own catalog, keyed by Anthropic model IDs, and
+    # doesn't recognize gateway routing IDs. Taken from the ID, not the label, which can fall
+    # back to the full ID when labels collide. A provider lists only its External Models
+    # targets, which name their models; discovery keeps custom model services out.
+    claude_model_behind_id = external_claude_model if provider else system_ai_claude_model
+    behaves_as = {
+        model_id: name
+        for model_id in model_ids
+        if (name := claude_model_behind_id(model_id)) is not None
+    }
 
     display_names = {}
     custom_service_ids = set()
@@ -254,7 +283,7 @@ def resolve_gateway_profile(
         if (
             not provider
             and is_valid_catalog_schema_name(entity_name)
-            and not entity_name.startswith("system.ai.")
+            and not entity_name.startswith(SYSTEM_AI_PREFIX)
         ):
             display_names[model_id] = entity_name
             custom_service_ids.add(model_id)
@@ -265,7 +294,7 @@ def resolve_gateway_profile(
         display_names[model_id] = label
     label_counts = Counter(display_names.values())
     display_names = {
-        model_id: model_id
+        model_id: desktop_names.get(model_id, model_id)
         if label_counts[label] > 1 and model_id not in custom_service_ids
         else label
         for model_id, label in display_names.items()
@@ -288,6 +317,7 @@ def resolve_gateway_profile(
     return {
         "model_ids": model_ids,
         "model_id_to_display_name": display_names,
+        "model_id_to_behaves_as": behaves_as,
         "base_url": build_tool_base_url("claude", workspace.rstrip("/")),
         "custom_headers": headers,
         "otel_endpoint": (

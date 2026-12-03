@@ -126,6 +126,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UCODE_WEB_SEARCH_MODEL",
         "UG_AUTO_UPGRADE_AGENT",
         "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH",
+        "UG_CODEX_CALLER_OWNS_APP_SERVER",
         "UG_CODEX_MODEL_PROVIDER_SERVICE",
         "UG_CODEX_MODEL_SERVICE_PARENT_SCHEMA",
         "UG_CODEX_REQUEST_TAGS",

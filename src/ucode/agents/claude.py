@@ -53,6 +53,7 @@ from ucode.custom_oauth import (
     custom_oauth_cli_enabled,
 )
 from ucode.databricks import (
+    ANTHROPIC_FAMILIES,
     AnthropicModelCatalog,
     RelayLookup,
     _debug,
@@ -882,7 +883,8 @@ def render_overlay(
 
 
 _CLAUDE_PICKER_LABEL_RE = re.compile(
-    r"^Claude (Fable|Opus|Sonnet|Haiku) (\d+(?:\.\d+)*)$", re.IGNORECASE
+    rf"^Claude ({'|'.join(f.capitalize() for f in ANTHROPIC_FAMILIES)}) (\d+(?:\.\d+)*)$",
+    re.IGNORECASE,
 )
 
 

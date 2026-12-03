@@ -4315,6 +4315,27 @@ class TestGetDatabricksProfiles:
         self._patched_run(monkeypatch, {"profiles": []}, returncode=1)
         assert get_databricks_profiles() == []
 
+    @pytest.mark.parametrize("failure", ["exit", "timeout", "json", "shape"])
+    def test_strict_lookup_does_not_treat_failure_as_a_new_profile(self, monkeypatch, failure):
+        def fail(args, **kwargs):
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(args, 20)
+            return subprocess.CompletedProcess(
+                args,
+                1 if failure == "exit" else 0,
+                stdout="invalid" if failure == "json" else "{}",
+            )
+
+        monkeypatch.setattr(db_mod, "run", fail)
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        with pytest.raises(RuntimeError, match="Could not read Databricks profiles"):
+            db_mod.list_profile_entries(strict=True)
+
+    @pytest.mark.parametrize("profiles", [[], None])
+    def test_strict_lookup_accepts_an_empty_profile_list(self, monkeypatch, profiles):
+        self._patched_run(monkeypatch, {"profiles": profiles})
+        assert db_mod.list_profile_entries(strict=True) == []
+
     def test_lists_metadata_without_validating_other_workspaces(self, monkeypatch):
         entries = [
             {"name": "mine", "host": WS, "auth_type": "databricks-cli", "valid": False},
@@ -7143,7 +7164,7 @@ class TestSharedHostProfiles:
 
     def _capture_login(self, monkeypatch, entries):
         calls = []
-        monkeypatch.setattr(db_mod, "list_profile_entries", lambda: entries)
+        monkeypatch.setattr(db_mod, "list_profile_entries", lambda **kw: entries)
         monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
         monkeypatch.setattr(db_mod, "run", lambda cmd, **kwargs: calls.append(cmd))
         return calls
@@ -7163,11 +7184,30 @@ class TestSharedHostProfiles:
             ]
         ]
 
-    def test_login_reuses_a_profile_on_the_host(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("profile", "workspace_id", "login_id", "login_profile"),
+        [
+            (None, "111", "111", "mine"),
+            ("mine", "222", "111", "mine"),
+            (None, "333", "222", "other"),
+            ("new", "333", "333", "new"),
+        ],
+    )
+    def test_login_preserves_existing_profile_workspace(
+        self, monkeypatch, profile, workspace_id, login_id, login_profile
+    ):
         calls = self._capture_login(monkeypatch, self.ENTRIES)
-        db_mod.run_databricks_login(self.SHARED, workspace_id="111")
+        db_mod.run_databricks_login(self.SHARED, profile, workspace_id=workspace_id)
         assert calls == [
-            ["databricks", "auth", "login", "--host", self.SHARED, "--profile", "mine"]
+            [
+                "databricks",
+                "auth",
+                "login",
+                "--host",
+                f"{self.SHARED}?w={login_id}",
+                "--profile",
+                login_profile,
+            ]
         ]
 
     def test_classic_login_argv_is_unchanged(self, monkeypatch):
@@ -7177,6 +7217,29 @@ class TestSharedHostProfiles:
         assert calls == [
             ["databricks", "auth", "login", "--host", "https://dbc-1.cloud.databricks.com"]
         ]
+
+    @pytest.mark.parametrize("saved_id", [None, "222"])
+    def test_login_rejects_profile_on_another_host(self, monkeypatch, saved_id):
+        calls = self._capture_login(
+            monkeypatch,
+            [{"name": "mine", "host": "https://other.databricks.com", "workspace_id": saved_id}],
+        )
+        with pytest.raises(RuntimeError, match="different host"):
+            db_mod.run_databricks_login(self.SHARED, "mine", workspace_id="111")
+        assert calls == []
+
+    def test_failed_profile_listing_never_starts_login(self, monkeypatch):
+        calls = []
+
+        def fail_listing(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unreadable config")
+
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        monkeypatch.setattr(db_mod, "run", fail_listing)
+        with pytest.raises(RuntimeError, match="Could not read Databricks profiles"):
+            db_mod.run_databricks_login(self.SHARED, workspace_id="111")
+        assert calls and all(cmd[1:3] == ["auth", "profiles"] for cmd in calls)
 
 
 class TestModelServiceDestinationModels:
