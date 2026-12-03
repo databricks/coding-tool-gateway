@@ -4078,7 +4078,7 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
             persisted = load_state()
             persisted[MANAGED_MCP_RETRY_KEY] = retry
             save_state(persisted)
-        except (RuntimeError, OSError, ValueError, TypeError, KeyError):
+        except (RuntimeError, OSError, ValueError):
             pass  # A failed bookkeeping write must not block the agent launch.
         print_warning(f"Could not register your workspace's MCP servers: {exc}")
         return

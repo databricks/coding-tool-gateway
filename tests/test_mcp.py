@@ -4480,6 +4480,56 @@ class TestReconcileManagedMcpServers:
 
         assert applied["force_reapply"] is True
 
+    def test_configure_keeps_pending_record_when_cleanup_fails(self, monkeypatch, capsys):
+        previous = {"name": "tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": [previous]}
+        applied: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["claude", "codex"],
+            resolved=[previous],
+            applied=applied,
+            saved={},
+            setup_calls=[],
+        )
+        pending = []
+        completed = []
+        monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: (WS, [previous]))
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(mcp.claude, "managed_mcp_uses_managed_file", lambda *a, **kw: True)
+        monkeypatch.setattr(mcp.codex, "managed_mcp_uses_managed_file", lambda: False)
+        monkeypatch.setattr(
+            mcp,
+            "_agent_managed_file_entries",
+            lambda *a, **kw: {"tool": {"url": previous["url"]}},
+        )
+        monkeypatch.setattr(mcp.claude, "reconcile_managed_mcp", lambda *a, **kw: True)
+        monkeypatch.setattr(mcp.codex, "reconcile_managed_mcp", lambda *a, **kw: False)
+        monkeypatch.setattr(
+            mcp.claude, "read_managed_mcp_urls", lambda *a: {"tool": previous["url"]}
+        )
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *a: {})
+        monkeypatch.setattr(
+            mcp,
+            "save_pending_user_mcp_delivery",
+            lambda *a, **kw: pending.append((a, kw)),
+        )
+        monkeypatch.setattr(mcp, "save_user_mcp_delivery", lambda *a: completed.append(a))
+        monkeypatch.setattr(
+            mcp,
+            "_batch_remove_stale_servers",
+            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("Claude config locked")),
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github"]}}, {"claude", "codex"}
+        )
+
+        assert applied["working"] == [dict(previous, clients=["codex"])]
+        assert pending and not completed
+        assert "Claude config locked" in _unwrap(capsys.readouterr().out)
+
     def test_registers_for_enabled_mcp_clients(self, monkeypatch):
         # Both selector shapes reach reconcile the same way (resolution is unit-tested separately),
         # so a `names` config drives registration for every enabled MCP-client agent.

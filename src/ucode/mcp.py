@@ -1421,8 +1421,10 @@ def reconcile_managed_mcp_servers(
     Returns the servers resolved this run. Propagates the distinct
     :class:`McpServiceListingRateLimited` when discovery is rate-limited (HTTP 429), so the caller
     can skip MCP setup for the run without treating it as a hard failure; any other discovery
-    failure raises plain ``RuntimeError``. Either way the caller keeps it best-effort, except that
-    ``ug configure`` fails on a denied machine-wide write (:class:`ManagedFileWriteUnavailable`).
+    failure raises plain ``RuntimeError``. Launch handles expected discovery errors as
+    best-effort, but a conflicting Codex machine entry and programming errors stop that launch.
+    ``ug configure`` also fails on a denied machine-wide write
+    (:class:`ManagedFileWriteUnavailable`).
     ``launch_agent`` identifies which agent must fail closed on a conflicting machine MCP entry;
     other agents can complete their own user-scope registrations while cleanup ownership stays
     pending for a later retry.
@@ -1661,7 +1663,16 @@ def reconcile_managed_mcp_servers(
     save_pending_user_mcp_delivery(
         delivery_workspace or delivery_key, list(pending_by_name.values()), target=delivery_key
     )
-    _batch_remove_stale_servers(user_removals, fail_closed=True)
+    cleanup_failed = False
+    try:
+        _batch_remove_stale_servers(user_removals, fail_closed=True)
+    except RuntimeError as exc:
+        if user_only:
+            raise
+        # A regular configure can still register the other agents. Keep the pending
+        # ownership record until the failed removal succeeds on a later run.
+        print_warning(str(exc))
+        cleanup_failed = True
     # A managed-file agent stays a fallback target only while it still has an undelivered server here
     # (e.g. a non-mcp-services Claude server on the proxy); a fully-delivered agent drops out.
     fallback_agents = {
@@ -1695,7 +1706,7 @@ def reconcile_managed_mcp_servers(
     )
     state["managed_mcp_servers"] = apply_working
     save_state(state)
-    if not ignored_user_pairs:
+    if not ignored_user_pairs and not cleanup_failed:
         save_user_mcp_delivery(delivery_key, working_fallback)
     return working
 
