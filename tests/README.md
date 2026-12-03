@@ -148,8 +148,10 @@ fail rather than silently dropping cross-platform coverage.
 `test_integration_contract.py::test_claude_launch_smoke_does_not_inherit_repo_instructions`
 checks the smoke probe's working-directory isolation with a real child process.
 `test_claude_launch_diagnostics.py` checks that the Claude smoke probe adds a fresh case tag,
-retains valid inherited tags, and ignores malformed values. These component checks do not
-exercise Claude or gateway inference.
+retains valid inherited tags, and ignores malformed values. `test_gemini_auth_diagnostics.py`
+checks that Gemini auth-recovery attempts send fresh case tags on the direct gateway probe
+and include the same tag in timeout and HTTP-failure reports. These component checks do not
+exercise live agent or gateway inference.
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
@@ -998,6 +1000,9 @@ cover Desktop token-only stdout, explicit workspace/profile arguments, interacti
 browser recovery, bounded login/lock waits, cancellation, and lock contention.
 Recovery regressions check token recheck before browser login, lock release after
 success/failure, one shared deadline, and network/CLI failures at each recovery stage.
+Long DNS diagnostics, including leading metadata warnings, remain network errors in
+interactive and mid-session refresh contexts without starting browser login. Credential
+values containing network markers remain redacted and do not change auth classification.
 macOS CLI discovery regressions in `test_databricks.py::TestDatabricksCliResolution`
 cover Homebrew and user-local installs with a Dock-style PATH.
 They preserve existing PATH selection and keep fallback searches macOS-only.

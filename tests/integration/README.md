@@ -487,6 +487,11 @@ selected workspace without a managed CodingAgentConfig. The test fails its prere
 check when a policy controls model sources; it never bypasses that policy. This checks
 installed CLI behavior and live inference; no Desktop GUI is launched.
 
+Long DNS-error classification and browser-login suppression have component coverage in
+`../test_desktop_auth.py`, documented in the [main test guide](../README.md).
+These cases simulate CLI diagnostics; they do not reproduce a live DNS outage or
+Desktop's Windows process-start timeout.
+
 Claude Desktop has installed-CLI lifecycle and subscription-relay coverage on Linux and
 Windows. The lifecycle journey configures twice and reverts against an isolated native profile
 path, preserves an unrelated profile and metadata, then runs the exact generated credential
