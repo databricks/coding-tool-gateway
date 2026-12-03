@@ -1454,26 +1454,19 @@ profile/token preservation, and replay without refreshing workspace credentials.
 PAT and non-401 errors retain their behavior.
 These checks do not establish live login or launch-time savings.
 
-`TestConfigureSharedStateOverlapsProbeAndListing` in `test_cli.py` checks that the
-model-service listing starts on a daemon thread before the gateway probe returns, that a
-probe failure raises its own error while the listing is still blocked (with and without
-discovery skipped), that a listing error propagates without saving state, and that the
-overlap reuses the process-local probe and listing caches. Two of these drive the real
-probe and listing against a loopback HTTP server through the pooled client (shared with
-`test_databricks.py`): the skip-discovery overlap test, where a launch with Claude in scope
-overlaps its web-search listing GET with the probe GET from two threads on one pooled
-client, joins that single background call, and sends the bearer token and JSON Accept
-header on the wire; and the cache-composition test, whose second configure answers from the
-process caches without further requests. The others stub the calls under test:
-`test_listing_runs_while_probe_is_in_flight` stubs both the discovery and the probe, and
-`test_skip_model_discovery_without_claude_never_lists_models` stubs the HTTP transport and
-checks that a launch without Claude in scope makes only the probe GET. The
-empty-UC-listing fallback to the legacy Codex endpoint listing is covered at the
-discovery-function boundary by
+`TestConfigureSharedStateOverlapsProbeAndListing` in `test_cli.py` uses a loopback HTTP
+server and the real pooled client for three paths: a skip-discovery Claude launch overlaps
+its web-search listing with the probe and saves the selected model; ordinary discovery
+overlaps the calls and reuses both process caches on a second configure; and a skip-discovery
+Codex-only launch sends only the probe. The overlap check also asserts the bearer token,
+JSON Accept header, and a single listing GET on the wire. A transport-level fake holds the
+listing open while a failed probe abandons a skip-discovery launch. A separate exception
+injection checks that a listing error propagates without saving state. The shared pooled-client
+fixtures remain covered by the transport tests in `test_databricks.py`.
+The empty-UC-listing fallback to legacy Codex endpoints remains covered by
 `TestConfigureSharedStateSkipDiscovery::test_fetches_web_search_model_without_replacing_agent_models`.
-The skip-preflight tests also reject starting a background worker. These component checks
-control the HTTP boundary with events; they do not establish live gateway timing, agent
-launch, or launch-time savings.
+The skip-preflight tests also reject starting a background worker. These are component
+checks, not live gateway timing, agent launch, or launch-time savings evidence.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled
 HTTP and authentication boundaries. It covers concurrent results and catalog requests,
