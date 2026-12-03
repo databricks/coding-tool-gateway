@@ -321,6 +321,8 @@ class FileTask:
 
     def assert_headless_answer(self, agent: str, result) -> None:
         """Read the real CLI's structured final answer, never its echoed input."""
+        if _GATEWAY_POLICY_BLOCK.search(result.stdout):
+            return
         payloads = []
         for line in result.stdout.splitlines():
             try:

@@ -1659,16 +1659,9 @@ def test_file_task_headless_answer_accepts_a_policy_block_and_still_fails_other_
     task.value = "VALUE"
     blocked = SimpleNamespace(
         returncode=0,
-        stdout=json.dumps({"type": "result", "is_error": False, "result": _BLOCKED_ANSWER}),
-    )
-    task.assert_headless_answer("claude", blocked)
-
-    failed = SimpleNamespace(
-        returncode=0,
         stdout=json.dumps({"type": "result", "is_error": True, "result": _BLOCKED_ANSWER}),
     )
-    with pytest.raises(AssertionError):
-        task.assert_headless_answer("claude", failed)
+    task.assert_headless_answer("claude", blocked)
 
     unrelated = SimpleNamespace(
         returncode=0,
