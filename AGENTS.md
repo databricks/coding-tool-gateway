@@ -394,14 +394,15 @@ in `~/.ucode/claude-desktop.json`; profile contents are not restored on revert.
 Old random-ID and workspace-derived profiles are left untouched.
 Desktop setup is configure-only and best-effort. Writes retain atomic replacement,
 failure rollback, and the Desktop-only five-second lock timeout.
-Desktop preserves recognizable Claude model names so the native harness can select model
-metadata and context limits. Only non-Claude `system.ai.*` model IDs outside provider catalogs
-are encoded locally as `anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`.
-Encode each UTF-8 byte as three decimal digits, keeping dots between components. This numeric
-payload pattern is reserved for aliases; no version or checksum field is added. Canonical,
-legacy and numeric hosted-model inputs produce the same numeric IDs. Keep existing custom-service
-behavior: static models use a legacy alias only when advertised by workspace or schema discovery,
-otherwise retain the supplied ID. Discovered custom IDs and all provider targets stay as supplied.
+Desktop preserves recognizable hosted Claude model names so the native harness can select model
+metadata and context limits. Non-Claude `system.ai.*` IDs and custom UC service FQNs outside
+provider catalogs use `anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`.
+Encode each UTF-8 byte as three decimal digits, keeping dots. Custom services migrate only
+when workspace or schema discovery advertises an alias, or the supplied ID is already aliased;
+otherwise retain their previous raw IDs. A schema source can check the workspace catalog for
+capability without adding those models to its list. Keep full decoded custom FQNs as labels,
+including literal brackets. Provider targets remain unchanged. Canonical, legacy and numeric
+custom inputs normalize to the same numeric ID. The numeric payload pattern is reserved.
 Reuse Claude Code's GPT `[1m]` helper only for the hosted models before encoding, excluding
 GPT-OSS. Keep context hints outside the numeric payload so the harness can read them. Hosted
 GPT entries carrying this hint also set `prefer1m: true` in profiles and MDM policy to show

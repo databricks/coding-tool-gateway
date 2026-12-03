@@ -98,8 +98,10 @@ def _snapshot(device):
 
 
 @pytest.mark.parametrize("advertised_alias", [False, True])
-def test_mdm_preserves_static_custom_alias_selection(device, monkeypatch, advertised_alias):
-    custom = "main.models.custom"
+@pytest.mark.parametrize(
+    "custom", ["main.models.custom", "main.mcao.my_gpt_model_service", "main.mcao.claude_gpt"]
+)
+def test_mdm_preserves_static_custom_alias_selection(device, monkeypatch, advertised_alias, custom):
     alias = "anthropic-aigw-42886d28-main.models.custom"
     device.manifest["enabled_agents"][0]["config"]["models"] = {
         "model_services": [custom, "system.ai.gpt-5"]
@@ -114,7 +116,12 @@ def test_mdm_preserves_static_custom_alias_selection(device, monkeypatch, advert
         mdm.configure(WORKSPACE, "admin")
         policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
         assert json.loads(policy["inferenceModels"]) == [
-            {"name": alias if advertised_alias else custom, "labelOverride": custom},
+            {
+                "name": claude_desktop_model_id(custom, custom_services=True)
+                if advertised_alias
+                else custom,
+                "labelOverride": custom,
+            },
             {
                 "name": "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
                 "labelOverride": "GPT 5",

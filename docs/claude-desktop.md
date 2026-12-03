@@ -469,19 +469,26 @@ New native-module Windows and Apple Silicon validation remain pending.
 UG uses an admin's static model list when supplied. Otherwise it obtains the
 Anthropic-compatible gateway catalog, scoped to the same provider service or
 Unity Catalog location when applicable. Claude model names stay recognizable so the native
-harness can infer model metadata and context limits. Only non-Claude `system.ai.*` models
+harness can infer model metadata and context limits. Non-Claude `system.ai.*` models and custom UC services
 outside provider catalogs are encoded locally as
 `anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`. Each UTF-8 byte becomes
 three decimal digits, with dots preserved between components. No version or checksum field
 is added; the numeric pattern is reserved for aliases. Canonical, legacy and numeric hosted
 IDs produce the same Desktop-safe ID.
 
-Custom services retain their existing behavior. Static `main.models.custom` uses its legacy
-`anthropic-aigw-42886d28-main.models.custom` alias when advertised by workspace or schema
-discovery; otherwise it stays `main.models.custom`. Discovered custom IDs and provider targets
-stay as supplied, including existing aliases. UG adds no numeric alias, context hint, or
-context preference to those routes. Static allowlists preserve their selected models, order
-and duplicates. Backend discovery and Claude Code's model list stay unchanged.
+Custom UC services use numeric IDs only in Desktop, including user profiles and macOS/Windows
+MDM policy. For example, `main.models.custom` becomes
+`anthropic-aigw-109097105110.109111100101108115.099117115116111109`.
+Both `main.mcao.my_model_service` and `main.mcao.my_gpt_model_service` follow this rule;
+the picker still shows each full FQN. Names containing `claude` also follow this custom-service
+rule. Static lists and schema discovery normalize raw, legacy and numeric aliases identically.
+
+Custom services migrate only when discovery advertises alias support, or their supplied ID is
+already aliased. If the workspace catalog contains only raw IDs or cannot be read, existing raw
+custom IDs remain unchanged. A schema source may check the workspace catalog for capability;
+this never adds models to the selected source. Static allowlists preserve selection, order and
+duplicates. No context hints or preferences are inferred from custom names. Provider targets,
+backend discovery and Claude Code's model list stay unchanged.
 
 For the hosted `system.ai` entries, Desktop reuses Claude Code's GPT context-hint rule before
 encoding: versioned GPT models gain `[1m]`, while GPT-OSS does not. The hint stays outside
@@ -490,12 +497,11 @@ the numeric payload, for example `system.ai.gpt-5` becomes
 Those GPT entries also set [`prefer1m: true`](https://claude.com/docs/third-party/claude-desktop/configuration#models)
 so Desktop shows only the 1M option instead of separate standard-context and 1M rows.
 The same preference is included in MDM policy. `system.ai.claude-sonnet-5[1m]` stays unchanged.
-Literal brackets in custom service names stay unchanged.
+Literal brackets in custom service names are encoded inside the payload and decode literally.
 
 The new hosted-model aliases require the backend's dual-format decoder and existing
 `enableClaudeCodeModelAliases` gate enabled in that workspace. No additional header or
-advertisement flag is required. Keep decoding enabled for existing profiles. Raw custom and
-provider IDs do not gain an alias prerequisite from this change.
+advertisement flag is required. Keep decoding enabled for existing profiles. Custom-service migration checks advertised support first; provider IDs remain unchanged.
 
 Interactive custom-location selections and later configure runs reuse Claude Code's saved
 model location. An explicit location, provider service, or managed static model list takes
@@ -692,7 +698,7 @@ orchestration; they do not prove GUI inference on every app version.
   Inheriting a particular Claude Code default needs further native evidence; UG
   does not guess a field or claim that list order selects the default.
 - Desktop rejects model IDs containing other vendors' names before inference. UG's numeric IDs
-  encode non-Claude `system.ai` names while labels and Claude names stay readable.
+  encode non-Claude `system.ai` and supported custom service names while labels stay readable.
   Custom/provider IDs retain their existing naming behavior. Underlying services keep their names. Native OSS acceptance remains a rollout gate until the decoder reaches a workspace
   with working OSS routes.
 - Component checks verify context hints in generated profiles. Native Desktop context-window

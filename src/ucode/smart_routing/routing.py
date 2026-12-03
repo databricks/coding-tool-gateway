@@ -232,14 +232,18 @@ def claude_desktop_model(model_id: str) -> tuple[str, bool]:
     suffix = ""
     if hint:
         model, suffix = model[: hint.start()], hint.group()
-    encoded_parts = (
+    prefers_1m = suffix == "[1m]" and maybe_add_gpt_1m_suffix(model) == model + suffix
+    return encode_anthropic_gateway_model(model) + suffix, prefers_1m
+
+
+def encode_anthropic_gateway_model(model: str) -> str:
+    """Encode a literal routing ID; callers own any context hints."""
+    return "anthropic-aigw-" + ".".join(
         "".join(f"{byte:03d}" for byte in part.encode("utf-8")) for part in model.split(".")
     )
-    prefers_1m = suffix == "[1m]" and maybe_add_gpt_1m_suffix(model) == model + suffix
-    return "anthropic-aigw-" + ".".join(encoded_parts) + suffix, prefers_1m
 
 
-def unwrap_anthropic_gateway_model(model: str) -> str:
+def unwrap_anthropic_gateway_model(model: str, *, hosted_only: bool = True) -> str:
     """Strip Claude's synthetic Anthropic gateway prefix from a model id."""
     if match := _ANTHROPIC_AIGW_DESKTOP_MODEL_RE.fullmatch(model):
         payload, suffix = match.groups()
@@ -256,13 +260,13 @@ def unwrap_anthropic_gateway_model(model: str) -> str:
         except ValueError:
             return model
         if (
-            not original.startswith("system.ai.")
+            (hosted_only and not original.startswith("system.ai."))
             or not original.removeprefix("system.ai.")
             or not original.isprintable()
             or any(character.isspace() for character in original)
         ):
             return model
-        return original + (suffix or "")
+        return original + (suffix or "") if original.startswith("system.ai.") else original
     if match := _ANTHROPIC_AIGW_MODEL_RE.fullmatch(model):
         return match.group(1)
     return model

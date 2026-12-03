@@ -1080,7 +1080,7 @@ CUJ3's existing picker journey checks Desktop exposes its scoped
 `claude_haiku` and `claude_sonnet` routes, retains GPT/Kimi aliases, and preserves unrelated
 profiles. `test_ug_configure_claude_desktop_custom_model` configures an existing custom service
 without `claude-` in its ID and completes both ordinary and streamed Messages inference
-using its generated Desktop credential helper, URL, headers, and exact discovered model ID.
+using its generated Desktop credential helper, URL, headers, and the numeric Desktop ID when aliases are advertised (raw fallback otherwise).
 Its Desktop label must be the full custom service entity name without a gateway alias prefix.
 It selects the custom location through the interactive picker, reconfigures without a source
 flag, checks inference again, and reverts. Component tests reproduce interactive selection and
@@ -2644,3 +2644,9 @@ override legacy values without mutating input; Codex defaults and requirements r
 system files through the real writer; refresh, withdrawal, revert, reserved gateway keys, null
 values, failed privileged writes, and MDM/user/platform exclusions are checked with the privileged
 filesystem boundary replaced. Live validation on a clean Linux host is separate.
+
+Desktop custom-service aliases have component coverage for static and schema sources,
+neutral/GPT/Claude-like names, literal brackets and Unicode, reconfigure, allowlist order
+and duplicates, raw fallback when alias support is absent, and macOS/Windows MDM output.
+Shared CLI alias behavior remains covered separately. New native custom-service GUI coverage
+has not been executed; installed-CLI ordinary/streamed inference is a separate journey.

@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tests.integration.utils.model_discovery import claude_desktop_model_id
 from ucode import managed_config, managed_files
 from ucode.agents.desktop import mdm, mdm_windows, setup
 from ucode.databricks import AnthropicModelCatalog
@@ -276,10 +277,12 @@ def workspace(machine, monkeypatch):
 
 
 @pytest.mark.parametrize("advertised_alias", [False, True])
+@pytest.mark.parametrize(
+    "custom", ["main.models.custom", "main.mcao.my_gpt_model_service", "main.mcao.claude_gpt"]
+)
 def test_windows_mdm_preserves_static_custom_alias_selection(
-    machine, workspace, monkeypatch, advertised_alias
+    machine, workspace, monkeypatch, advertised_alias, custom
 ):
-    custom = "main.models.custom"
     alias = "anthropic-aigw-42886d28-main.models.custom"
     manifest, _ = workspace
     manifest["enabled_agents"][0]["config"]["models"] = {
@@ -294,7 +297,12 @@ def test_windows_mdm_preserves_static_custom_alias_selection(
     for _ in range(2):
         mdm.configure("https://workspace.example", "admin")
         assert json.loads(machine.registry.values["inferenceModels"][0]) == [
-            {"name": alias if advertised_alias else custom, "labelOverride": custom},
+            {
+                "name": claude_desktop_model_id(custom, custom_services=True)
+                if advertised_alias
+                else custom,
+                "labelOverride": custom,
+            },
             {
                 "name": "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
                 "labelOverride": "GPT 5",

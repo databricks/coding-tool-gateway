@@ -43,6 +43,7 @@ from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, mac
 from ucode.smart_routing.routing import (
     claude_desktop_model_id,
     claude_discovery_model_id,
+    encode_anthropic_gateway_model,
     unwrap_anthropic_gateway_model,
 )
 from ucode.state import (
@@ -231,10 +232,11 @@ def resolve_gateway_profile(
         for model, label in catalog.model_id_to_display_name.items()
     }
     queried_schemas: set[str] = set()
+    workspace_catalog_checked = not parent_schema
     desktop_ids = []
     desktop_names = {}
     for model_id in model_ids:
-        entity_name = unwrap_anthropic_gateway_model(model_id)
+        entity_name = unwrap_anthropic_gateway_model(model_id, hosted_only=bool(provider))
         if (
             not provider
             and entity_name.startswith(SYSTEM_AI_PREFIX)
@@ -261,6 +263,26 @@ def resolve_gateway_profile(
                     catalog_display_names.update(scoped_catalog.model_id_to_display_name)
             if candidate not in advertised_ids:
                 candidate = model_id
+        if (
+            not provider
+            and is_valid_catalog_schema_name(entity_name)
+            and not entity_name.startswith(SYSTEM_AI_PREFIX)
+        ):
+            aliases_supported = any(
+                unwrap_anthropic_gateway_model(model, hosted_only=False) != model
+                for model in advertised_ids
+            )
+            if not aliases_supported and not workspace_catalog_checked:
+                workspace_catalog_checked = True
+                workspace_catalog = list_anthropic_model_catalog(workspace, token)
+                advertised_ids.update(workspace_catalog.model_ids)
+                aliases_supported = any(
+                    unwrap_anthropic_gateway_model(model, hosted_only=False) != model
+                    for model in advertised_ids
+                )
+            if aliases_supported or entity_name != model_id:
+                candidate = encode_anthropic_gateway_model(entity_name)
+            desktop_names[candidate] = entity_name
         desktop_ids.append(candidate)
     if not desktop_ids:
         raise RuntimeError("No Claude models are available for Claude Desktop")
@@ -279,7 +301,7 @@ def resolve_gateway_profile(
     display_names = {}
     custom_service_ids = set()
     for model_id in model_ids:
-        entity_name = unwrap_anthropic_gateway_model(model_id)
+        entity_name = desktop_names.get(model_id, unwrap_anthropic_gateway_model(model_id))
         if (
             not provider
             and is_valid_catalog_schema_name(entity_name)

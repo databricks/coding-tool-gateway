@@ -474,8 +474,8 @@ preservation check requires the exact UG Code plugin and marketplace entries
 alongside every seeded user setting; unexpected additions or changes still fail.
 
 `test_ug_configure_claude_desktop_custom_model` configures a custom model service whose ID
-has no `claude-` marker, requires its exact gateway-discovered ID and full entity-name
-label in Desktop's profile,
+has no `claude-` marker, requires its numeric Desktop ID when discovery advertises aliases
+(raw fallback otherwise) and full entity-name label in Desktop's profile,
 and uses the generated credential helper and profile headers for ordinary and streamed
 Messages inference. Request artifacts retain the actual payload, endpoint, header names,
 and an allowlisted set of routing/protocol header values; credential values are omitted.
@@ -2872,3 +2872,7 @@ component coverage described in `../README.md`. The live check uses an installed
 published configuration on a clean Linux host, without `--global`: inspect the generated Claude
 managed settings and both Codex native files, reconfigure after a published edit, and complete real
 Claude and Codex turns. This check is not an automated integration-suite case.
+
+Desktop custom-service component checks cover neutral and vendor-containing names in static,
+schema and MDM profiles, preserving raw IDs without advertised support. This does not establish
+native macOS/Windows picker or inference coverage for custom-service numeric IDs.

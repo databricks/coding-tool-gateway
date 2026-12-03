@@ -176,6 +176,28 @@ def test_gateway_desktop_alias_preserves_malformed_ids(alias):
 
 
 @pytest.mark.parametrize(
+    "model,alias",
+    [
+        ("main.models.custom", "anthropic-aigw-109097105110.109111100101108115.099117115116111109"),
+        (
+            "main.mcao.my_gpt[1m]",
+            "anthropic-aigw-109097105110.109099097111.109121095103112116091049109093",
+        ),
+        ("main.mcao.模型", "anthropic-aigw-109097105110.109099097111.230168161229158139"),
+    ],
+)
+def test_custom_desktop_aliases_preserve_literal_ids_without_changing_cli(model, alias):
+    assert routing.encode_anthropic_gateway_model(model) == alias
+    assert routing.unwrap_anthropic_gateway_model(alias, hosted_only=False) == model
+    assert routing.unwrap_anthropic_gateway_model(alias + "[200k]", hosted_only=False) == model
+    assert routing.unwrap_anthropic_gateway_model(alias) == alias
+    assert routing.claude_discovery_model_id(model) != alias
+    assert claude_desktop_model_id(model, custom_services=True) == alias
+    assert claude_desktop_model_id(alias, custom_services=True) == alias
+    assert claude_desktop_model_id(alias + "[200k]", custom_services=True) == alias
+
+
+@pytest.mark.parametrize(
     ("tool_name", "expected"),
     [("Agent", True), ("Task", True), (" task ", True), ("Bash", False), (None, False)],
 )
