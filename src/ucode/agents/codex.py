@@ -679,7 +679,7 @@ def write_tool_config(
         return base
 
     tracing = bool(state.get("codex_otel_tracing"))
-    include_provider = not (relayed or tracing)
+    include_provider = not relayed
     requirements_passthrough: SettingsPassthrough | None = None
     managed_path = codex_managed_config_path()
     if (
@@ -693,36 +693,22 @@ def write_tool_config(
         requirements_passthrough = codex_windows_requirements_passthrough(state)
 
     with managed_write_session():
-        if _explicit_configure and relayed:
+        managed_wrote = _reconcile_managed_config(
+            state,
+            compose_managed,
+            relayed=relayed,
+            catalog=catalog if managed_catalog_path is not None else None,
+            requirements_passthrough=requirements_passthrough,
+            include_provider=include_provider,
+        )
+        if _explicit_configure:
             from ucode.published_agent_config import reconcile_codex_native_config
 
-            native_wrote = reconcile_codex_native_config(
-                state, announce=True, include_provider=False
+            reconcile_codex_native_config(
+                state, announce=not managed_wrote, include_provider=include_provider
             )
-            _reconcile_managed_config(
-                state,
-                compose_managed,
-                relayed=True,
-                catalog=catalog if managed_catalog_path is not None else None,
-                requirements_passthrough=requirements_passthrough,
-                include_provider=False,
-                announce=not native_wrote,
-            )
-        else:
-            managed_wrote = _reconcile_managed_config(
-                state,
-                compose_managed,
-                relayed=relayed,
-                catalog=catalog if managed_catalog_path is not None else None,
-                requirements_passthrough=requirements_passthrough,
-                include_provider=include_provider,
-            )
-            if _explicit_configure:
-                from ucode.published_agent_config import reconcile_codex_native_config
-
-                reconcile_codex_native_config(
-                    state, announce=not managed_wrote, include_provider=include_provider
-                )
+        elif not relayed and not managed_settings_skipped():
+            _warn_stale_requirements_provider(overlay)
     if _explicit_configure:
         from ucode.published_agent_config import reconcile_codex_windows_user_config
 
@@ -1274,6 +1260,13 @@ def _reconcile_managed_config(
             f"Refusing to use Codex managed settings through symlink {path}. Replace it with a "
             "regular file or contact your administrator."
         )
+    snapshots = None
+    previous_leaves: list = []
+    if requirements_passthrough is not None:
+        snapshots = managed_file_snapshots("codex", _parse_managed_config)
+        previous_leaves = snapshots.settings_passthrough or []
+        if not requirements_passthrough.leaves and not previous_leaves:
+            requirements_passthrough = None
     if relayed:
         # The relay's loopback proxy only runs during `ug codex`, so skip the machine-wide provider.
         check_paths = [path]
@@ -1311,11 +1304,7 @@ def _reconcile_managed_config(
     managed_before = copy.deepcopy(existing)
     omit_provider = is_requirements_file and not include_provider
     desired_doc = copy.deepcopy(existing) if omit_provider else compose(existing)
-    previous_leaves: list = []
-    snapshots = None
-    if requirements_passthrough is not None:
-        snapshots = managed_file_snapshots("codex", _parse_managed_config)
-        previous_leaves = snapshots.settings_passthrough or []
+    if requirements_passthrough is not None and snapshots is not None:
         desired_doc = apply_settings_passthrough(
             desired_doc,
             requirements_passthrough,
@@ -1821,6 +1810,34 @@ def _requirements_locks_provider() -> bool:
         ):
             return True
     return False
+
+
+def _warn_stale_requirements_provider(overlay: dict) -> None:
+    """Warn when a Linux/macOS ``requirements.toml`` locks Databricks to a different gateway/auth."""
+    if current_os() not in (OS.LINUX, OS.MACOS):
+        return
+    from ucode import managed_files as _managed_files
+
+    req_path = _managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+    text = read_managed_file(req_path)
+    if text is None:
+        return
+    try:
+        doc = _parse_managed_config(text)
+    except RuntimeError:
+        return
+    providers = doc.get("model_providers")
+    locked = providers.get(CODEX_MODEL_PROVIDER_NAME) if isinstance(providers, dict) else None
+    desired = (overlay.get("model_providers") or {}).get(CODEX_MODEL_PROVIDER_NAME)
+    if not isinstance(locked, dict) or not isinstance(desired, dict):
+        return
+    if locked.get("base_url") != desired.get("base_url") or locked.get("auth") != desired.get(
+        "auth"
+    ):
+        print_warning_err(
+            f"Codex requirements at {req_path} lock {CODEX_MODEL_PROVIDER_NAME} to a different "
+            "gateway or authentication setup; run `ug configure --agents codex` to update it."
+        )
 
 
 def _add_launch_headers(config: dict) -> None:

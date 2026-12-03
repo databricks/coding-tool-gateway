@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -284,11 +285,18 @@ def codex_requirements_ug_values(
         }
     native = _native(_agent_entry(manifest, "codex"), "codex", "requirements")
     allowlist = native.get("mcp_servers") if isinstance(native, dict) else None
-    if isinstance(allowlist, dict) and mcp_entries:
+    if isinstance(allowlist, dict):
         # Only an admin allowlist limits MCP servers; add UG's so it doesn't block them.
-        values["mcp_servers"] = {
-            name: {"identity": _codex_identity(entry)} for name, entry in mcp_entries.items()
+        ug_mcp: dict[str, dict] = {
+            name: {"identity": _codex_identity(entry)}
+            for name, entry in (mcp_entries or {}).items()
         }
+        if "smart_routing" in agent_features(manifest, "codex"):
+            from ucode.smart_routing import codex_statusline
+
+            ug_mcp[codex_statusline.SERVER_NAME] = {"identity": {"command": sys.executable}}
+        if ug_mcp:
+            values["mcp_servers"] = ug_mcp
     return values
 
 
@@ -307,7 +315,12 @@ def build_codex(
     table = ownership.load_table("codex")
     entry = _agent_entry(manifest, "codex")
     features = agent_features(manifest, "codex")
-    names: dict[tuple[str, ...], set[str]] = {("mcp_servers",): set(mcp_entries or {})}
+    mcp_names = set(mcp_entries or {})
+    req_mcp_names = set(mcp_names)
+    if "smart_routing" in features:
+        from ucode.smart_routing import codex_statusline
+
+        req_mcp_names.add(codex_statusline.SERVER_NAME)
     requirements = ownership.compose(
         table.section("requirements"),
         native=_native(entry, "codex", "requirements"),
@@ -323,7 +336,7 @@ def build_codex(
             include_provider=include_provider,
         ),
         features=features,
-        ug_table_names=names,
+        ug_table_names={("mcp_servers",): req_mcp_names},
     )
     default_model = managed_default_model(manifest, "codex")
     settings = ownership.compose(
@@ -331,7 +344,7 @@ def build_codex(
         native=_native(entry, "codex", "config"),
         ug_values={"model": default_model} if default_model else {},
         features=features,
-        ug_table_names=names,
+        ug_table_names={("mcp_servers",): mcp_names},
     )
     return requirements, settings
 
