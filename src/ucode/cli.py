@@ -884,8 +884,10 @@ def configure_shared_state(
     ):
         if not cli_custom_oauth:
             token = get_databricks_token(workspace, profile)
-        # A skip-discovery launch still needs the listing for Claude's web-search model.
-        needs_model_listing = not skip_model_discovery or want_claude
+        # The listing is independent of the probe, so overlap the two round trips. The probe still
+        # gates the launch; its failure abandons the listing rather than waiting for it.
+        needs_web_search_model = want_claude and not gateway_verified
+        needs_model_listing = not skip_model_discovery or needs_web_search_model
         model_services_discovery = (
             _start_in_background(discover_model_services, workspace, token)
             if needs_model_listing
@@ -945,7 +947,7 @@ def configure_shared_state(
     if skip_model_discovery:
         # The agent uses its provider, but web search needs a hosted model. Prefer UC IDs
         # so gateway-only models do not inherit legacy serving-endpoint names.
-        if want_claude and not gateway_verified:
+        if needs_web_search_model:
             with spinner("Fetching available models..."):
                 assert model_services_discovery is not None
                 _, ws_models, _, _, _ = model_services_discovery.result()
