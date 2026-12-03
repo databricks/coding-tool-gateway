@@ -9024,7 +9024,7 @@ class TestDeniedMachineWorkspaceSwitch:
             assert "Run `ug upgrade`" in _strip_ansi(result.output)
         configure.assert_not_called()
 
-    def test_mdm_other_agent_gets_installer_ref_guidance(self, monkeypatch):
+    def test_mdm_published_fetch_gets_installer_ref_guidance(self, monkeypatch):
         import ucode.managed_config as mc_mod
         from ucode import published_agent_config as pub_mod
 
@@ -9053,7 +9053,7 @@ class TestDeniedMachineWorkspaceSwitch:
 
         result = runner.invoke(
             app,
-            ["configure", "--global", "--mdm", "--agent", "opencode", "--workspace", self.SELECTED],
+            ["configure", "--global", "--mdm", "--agent", "claude", "--workspace", self.SELECTED],
         )
 
         assert result.exit_code != 0
