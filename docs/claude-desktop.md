@@ -482,6 +482,20 @@ fallback labels also work when discovery is unavailable. The admin's model IDs a
 order remain authoritative. Labels refresh on `ug configure` alongside the
 model list.
 
+Desktop shows a model's effort levels only when it recognizes the model, and it
+does not recognize gateway routing IDs such as `system.ai.claude-opus-5-5`. UG
+therefore also writes [`behavesAs`](https://claude.com/docs/third-party/claude-desktop/configuration#param-behaves-as)
+with the Claude model ID behind a routing ID. Databricks-hosted `system.ai`
+Claude IDs — including their `anthropic-aigw-` gateway-alias spelling — and
+External Models targets, which name their model, both resolve to their Claude
+model ID, e.g. `claude-opus-5-5`: Anthropic native IDs, dated and regional
+Bedrock IDs (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`), Vertex
+`@`-dated IDs, and legacy `databricks-claude-*` spellings. It is taken from the
+ID, not the label, so it stays set when colliding labels show full IDs. Custom
+model services — full entity names and `main.models.*` pointers — and targets
+that don't name a Claude model, such as a Foundry deployment name, get no
+`behavesAs`.
+
 The profile uses a credential helper bound to the Python installation running UG.
 It stores only the workspace/profile name and command arguments, never a bearer
 token. The helper asks the Databricks CLI for a cached or silently refreshed token.
