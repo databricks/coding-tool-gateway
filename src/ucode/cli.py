@@ -1210,7 +1210,7 @@ def _expand_managed_model_sources(
     wildcards = [source for source in sources if is_model_source_wildcard(source)]
     if tool not in SCHEMA_MODEL_CATALOGS or not wildcards:
         return managed, {}
-    token = get_databricks_token(state["workspace"], _get_catalog_profile(state))
+    token = get_databricks_token(state["workspace"], state_cli_profile(state))
     expanded, live_expansions = resolve_model_sources(
         sources, tool, state["workspace"], token, fallbacks=fallbacks
     )
@@ -4393,12 +4393,6 @@ def _skip_model_discovery(
     )
 
 
-def _get_catalog_profile(state: dict) -> str | None:
-    """The Databricks CLI profile used to fetch the Claude model catalog: the saved custom-OAuth
-    profile when one exists (e.g. Isaac), otherwise the workspace profile."""
-    return state_cli_profile(state)
-
-
 @dataclass
 class _SpeculativePickerCatalog:
     """The picker catalog fetch started before `configure_shared_state`, with the launch
@@ -4745,7 +4739,7 @@ def _launch_tool(
             picker_catalog_scope = {}
         if unmanaged_picker_catalog or scoped_picker_catalog:
             picker_catalog_speculation = _SpeculativePickerCatalog.start(
-                state, _get_catalog_profile(state), **picker_catalog_scope
+                state, state_cli_profile(state), **picker_catalog_scope
             )
 
         state = configure_shared_state(
@@ -4813,7 +4807,7 @@ def _launch_tool(
         # lookup via resolve_gemini_provider_model (below), and uses no family model map.
         provider_models = None
         picker_catalog = None
-        catalog_profile = _get_catalog_profile(state)
+        catalog_profile = state_cli_profile(state)
         relayed = False
         coding_agent_config_defaults = (
             managed_claude_family_models(managed) or {}

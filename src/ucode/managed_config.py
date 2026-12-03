@@ -41,7 +41,7 @@ from ucode import metrics
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
-    fetch_databricks_token_untimed,
+    fetch_databricks_token_without_reauth,
     fetch_managed_coding_agent_configs,
     fetch_model_recommendation,
     get_databricks_token,
@@ -1073,6 +1073,8 @@ def _policy_read_token(host: str, state: dict, *, allow_reauth: bool) -> str:
         return get_databricks_token(host, profile)
     # Still timed: the launch reports how long its policy read's token fetch took, and a
     # failed one as a recovered error rather than the hard fetch failure the full path emits.
+    # The fetch reports through this measurement, so a later timed caller reusing the
+    # memoized token reports only its own cache hit.
     with metrics.measure(
         metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS,
         workspace=host,
@@ -1081,7 +1083,7 @@ def _policy_read_token(host: str, state: dict, *, allow_reauth: bool) -> str:
         token_source="cli",
         in_process_cache_hit=False,
     ):
-        return fetch_databricks_token_untimed(host, profile)
+        return fetch_databricks_token_without_reauth(host, profile)
 
 
 def refresh_managed_config(

@@ -2396,6 +2396,25 @@ def fetch_databricks_token_untimed(
     )
 
 
+def fetch_databricks_token_without_reauth(
+    workspace: str,
+    profile: str | None = None,
+) -> str:
+    """The best-effort token fetch for a caller that measures it itself: like
+    :func:`fetch_databricks_token_untimed` it never re-auths or opens a browser (a credential
+    failure raises :class:`DatabricksLoginRequiredError`), but it reports through the caller's
+    measurement the way :func:`get_databricks_token` does, so a fetch is timed exactly once
+    even when a later timed caller reuses the memoized token."""
+    return _fetch_databricks_token(
+        workspace,
+        profile,
+        force_refresh=False,
+        browser_login=False,
+        allow_reauth=False,
+        untimed=False,
+    )
+
+
 def _fetch_databricks_token(
     workspace: str,
     profile: str | None,

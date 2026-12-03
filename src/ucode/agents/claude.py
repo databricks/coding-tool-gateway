@@ -51,6 +51,7 @@ from ucode.custom_oauth import (
     CustomOAuthConfig,
     build_custom_auth_shell_command,
     custom_oauth_cli_enabled,
+    state_cli_profile,
 )
 from ucode.databricks import (
     ANTHROPIC_FAMILIES,
@@ -2148,12 +2149,7 @@ def write_tool_config(
         ),
     )
 
-    custom_oauth = state.get("custom_oauth")
-    web_search_profile = (
-        custom_oauth.get("profile")
-        if isinstance(custom_oauth, dict) and custom_oauth.get("profile")
-        else state.get("profile")
-    )
+    web_search_profile = state_cli_profile(state)
     # Ownership describes the installed registration, even when no search model is available.
     if web_search_model and not external_search:
         web_search_entry = _web_search_mcp_entry(

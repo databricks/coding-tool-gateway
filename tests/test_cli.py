@@ -9199,7 +9199,7 @@ class TestDeniedMachineWorkspaceSwitch:
         monkeypatch.setattr(cli_mod, "managed_state_workspace", lambda: None)
         monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
         monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
-        monkeypatch.setattr(mc_mod, "fetch_databricks_token_untimed", lambda *_a: "tok")
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", lambda *_a: "tok")
         monkeypatch.setattr(
             mc_mod,
             "get_managed_config",

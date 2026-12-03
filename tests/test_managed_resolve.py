@@ -339,7 +339,9 @@ class TestStateFileIsNotRewritten:
         monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
         # No live managed config: fail the token fetch like an unauthenticated Databricks CLI.
         monkeypatch.setattr(managed_config, "get_databricks_token", _unauthenticated)
-        monkeypatch.setattr(managed_config, "fetch_databricks_token_untimed", _unauthenticated)
+        monkeypatch.setattr(
+            managed_config, "fetch_databricks_token_without_reauth", _unauthenticated
+        )
         monkeypatch.setattr(state_mod, "STATE_PATH", tmp_path / "state.json")
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
         monkeypatch.setattr(claude, "CLAUDE_BACKUP_PATH", tmp_path / "backup.json")

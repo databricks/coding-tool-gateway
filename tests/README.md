@@ -2231,8 +2231,9 @@ Policy-read authentication cases in `test_managed_config.py` drive a PATH-isolat
 transport boundary: a saved custom-OAuth profile is the profile the read authenticates with
 (expired default profile otherwise), the recorded outcome lets the next launch replay without a
 token fetch or HTTP request, the per-user cache path uses the same profile, an unauthenticated
-best-effort read never runs `auth login` and reports no `ug_cli_error`, and an explicit configure
-keeps the timed fetch with `auth login --no-browser` re-auth. These are component checks of the
+best-effort read never runs `auth login` and reports only a recovered `ug_cli_error`, its fetch
+is timed once even when a later timed fetch reuses the token, and an explicit configure keeps
+the timed fetch with `auth login --no-browser` re-auth. These are component checks of the
 subprocess and HTTP boundaries; they do not establish live sign-in or gateway latency.
 Pending-change regressions cover one warning across rechecks, distinct-change warnings,
 retrieval/key-order stability, removal, and clearing after remote/MDM/configure reconciliation.

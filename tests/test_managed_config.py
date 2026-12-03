@@ -825,7 +825,7 @@ def _stub_both_token_fetches(monkeypatch, token: str = "tok") -> None:
     """Answer both policy-read token entry points: the timed full fetch an explicit configure
     uses and the untimed best-effort fetch a launch uses."""
     monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: token)
-    monkeypatch.setattr(mc_mod, "fetch_databricks_token_untimed", lambda ws, profile: token)
+    monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", lambda ws, profile: token)
 
 
 class TestRefreshManagedConfig:
@@ -909,7 +909,7 @@ class TestRefreshManagedConfig:
             raise RuntimeError("no token")
 
         monkeypatch.setattr(mc_mod, "get_databricks_token", boom)
-        monkeypatch.setattr(mc_mod, "fetch_databricks_token_untimed", boom)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", boom)
         monkeypatch.setattr(mc_mod, "load_managed_state", lambda ws: MANAGED)
         monkeypatch.setattr(mc_mod, "print_warning", lambda msg: warnings.append(msg))
         assert refresh_managed_config(_state()) == (MANAGED, False)
@@ -920,7 +920,7 @@ class TestRefreshManagedConfig:
             raise RuntimeError("no token")
 
         monkeypatch.setattr(mc_mod, "get_databricks_token", boom)
-        monkeypatch.setattr(mc_mod, "fetch_databricks_token_untimed", boom)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", boom)
         monkeypatch.setattr(mc_mod, "load_managed_state", lambda ws: None)
         monkeypatch.setattr(
             mc_mod, "print_warning", lambda msg: pytest.fail(f"should not warn: {msg}")
@@ -1234,6 +1234,32 @@ class TestPolicyReadAuthentication:
         assert [token for _, token in http_calls] == ["reauthorized-token"]
         assert metric_observations(metrics_recorder, "databricks_token_fetch_duration_ms")
 
+    def test_policy_read_fetch_is_timed_once_even_when_reused(
+        self, tmp_path, monkeypatch, metrics_recorder
+    ):
+        # The launch's later timed fetch reuses the memoized token: it must report only its
+        # own cache hit, not the policy read's fetch duration a second time.
+        self._fake_databricks(
+            tmp_path,
+            monkeypatch,
+            "if sys.argv[1:3] == ['auth', 'token']:\n"
+            '    print(json.dumps({"access_token": "custom-token"}))\n'
+            "    sys.exit(0)\n",
+        )
+        self._http_get(monkeypatch)
+
+        refresh_managed_config(self._custom_oauth_state())
+        token = db_mod.get_databricks_token(WORKSPACE, self.CUSTOM_PROFILE)
+
+        assert token == "custom-token"
+        hits = [
+            labels.get("in_process_cache_hit")
+            for _, labels in metric_observations(
+                metrics_recorder, "databricks_token_fetch_duration_ms"
+            )
+        ]
+        assert hits == [False, True]
+
     def _reauth_recovery_cli(self, tmp_path, monkeypatch) -> tuple[Path, Path]:
         """A fake CLI whose `auth token` fails until `auth login --no-browser` signs in."""
         signed_in = tmp_path / "signed-in"
@@ -1349,7 +1375,7 @@ class TestLaunchReplaysSavedConfig:
         )
         monkeypatch.setattr(
             mc_mod,
-            "fetch_databricks_token_untimed",
+            "fetch_databricks_token_without_reauth",
             lambda ws, profile: pytest.fail("a launch with a saved config needs no token"),
         )
 
@@ -2085,7 +2111,7 @@ class TestPolicyWithoutInstallation:
         )
         monkeypatch.setattr(
             mc_mod,
-            "fetch_databricks_token_untimed",
+            "fetch_databricks_token_without_reauth",
             lambda *_a: pytest.fail("a replay needs no token"),
         )
 
@@ -2235,7 +2261,7 @@ class TestInstalledWorkspaceLaunch:
             "_saved_result",
             "_saved_user_result",
             "get_databricks_token",
-            "fetch_databricks_token_untimed",
+            "fetch_databricks_token_without_reauth",
             "get_managed_config",
             "save_managed_state",
         ):
@@ -2270,7 +2296,7 @@ class TestInstalledWorkspaceLaunch:
             return RAW_MANIFEST, None
 
         monkeypatch.setattr(mc_mod, "get_databricks_token", token)
-        monkeypatch.setattr(mc_mod, "fetch_databricks_token_untimed", token)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", token)
         monkeypatch.setattr(mc_mod, "get_managed_config", fetch)
         assert refresh_managed_config({"workspace": selected, "profile": "developer"}).manifest == (
             normalize_managed_config(RAW_MANIFEST)
