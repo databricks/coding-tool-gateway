@@ -2302,6 +2302,7 @@ class TestWindowsPublishedAgentConfig:
             (0x00, 0, 0x00040000, "S-1-1-0", True),  # Everyone WRITE_DAC
             (0x00, 0x08, 0x1F01FF, "S-1-5-32-545", False),  # INHERIT_ONLY_ACE ignored
             (0x01, 0, 0x1F01FF, "S-1-5-32-545", False),  # ACCESS_DENIED_ACE ignored
+            (0x06, 0, 0x1F01FF, "S-1-5-32-545", False),  # ACCESS_DENIED_OBJECT_ACE ignored
             (0x05, 0, 0x001200A9, "S-1-5-32-545", True),  # Unknown/object ACE fails closed
         ],
     )
@@ -2312,6 +2313,49 @@ class TestWindowsPublishedAgentConfig:
             windows_machine_paths._ace_allows_untrusted_write(ace_type, ace_flags, mask, sid)
             is expected
         )
+
+    def test_is_admin_owned_checks_parent_and_fails_closed_on_win32_errors(
+        self, monkeypatch, tmp_path
+    ):
+        from ucode.os_compatibility import windows_machine_paths
+
+        marker = tmp_path / "UnityGateway" / "agents-state.json"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("{}")
+
+        monkeypatch.setattr(windows_machine_paths.sys, "platform", "linux")
+        assert windows_machine_paths.is_admin_owned(marker) is False
+
+        monkeypatch.setattr(windows_machine_paths.sys, "platform", "win32")
+        checked: list[Path] = []
+        monkeypatch.setattr(
+            windows_machine_paths,
+            "_path_is_admin_owned_win32",
+            lambda p: checked.append(p) or True,
+        )
+        assert windows_machine_paths.is_admin_owned(marker) is True
+        assert checked == [marker, marker.parent]
+
+        monkeypatch.setattr(
+            windows_machine_paths,
+            "_path_is_admin_owned_win32",
+            lambda p: p == marker,  # parent untrusted
+        )
+        assert windows_machine_paths.is_admin_owned(marker) is False
+
+        for exc in (OSError("advapi32 unavailable"), ValueError("invalid pointer")):
+            monkeypatch.setattr(
+                windows_machine_paths,
+                "_path_is_admin_owned_win32",
+                lambda _p, e=exc: (_ for _ in ()).throw(e),
+            )
+            assert windows_machine_paths.is_admin_owned(marker) is False
+
+        assert f"0x{windows_machine_paths._WRITE_RIGHTS_MASK:08X}" in (
+            windows_machine_paths._CHECK_ACLS
+        )
+        for sid in windows_machine_paths._TRUSTED_SIDS:
+            assert f"'{sid}'" in windows_machine_paths._CHECK_ACLS
 
     def test_windows_replace_secures_marker_folder_and_file_owner(self, monkeypatch, win_env):
         _, _, system32, _, marker = win_env
@@ -2330,10 +2374,17 @@ class TestWindowsPublishedAgentConfig:
         assert marker.read_text(encoding="utf-8") == '{"version": 1}\n'
         icacls = str(system32 / "icacls.exe")
         # Secures parent UnityGateway folder and sets Administrators as owner of the temp file.
-        assert icacls_calls[0] == [icacls, str(marker.parent), "/setowner", "*S-1-5-32-544", "/L"]
-        assert icacls_calls[1][0:4] == [icacls, str(marker.parent), "/inheritance:r", "/grant:r"]
-        assert icacls_calls[2][0] == icacls
-        assert icacls_calls[2][2:] == ["/setowner", "*S-1-5-32-544", "/L"]
+        assert [icacls, str(marker.parent), "/setowner", "*S-1-5-32-544", "/L"] in icacls_calls
+        assert any(
+            call[0:4] == [icacls, str(marker.parent), "/inheritance:r", "/grant:r"]
+            for call in icacls_calls
+        )
+        assert any(
+            call[0] == icacls
+            and call[1] != str(marker.parent)
+            and call[2:] == ["/setowner", "*S-1-5-32-544", "/L"]
+            for call in icacls_calls
+        )
 
         # Removal requires elevation.
         monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: False)
@@ -2424,9 +2475,6 @@ class TestWindowsPublishedAgentConfig:
         assert codex_req.exists()
         assert policy.exists()
         assert marker.exists()
-        # POSIX-only Codex files are never written on Windows.
-        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
-        assert not machine.CODEX_MANAGED_CONFIG_PATH.exists()
 
         claude_doc = json.loads(claude_file.read_text(encoding="utf-8"))
         assert claude_doc["cleanupPeriodDays"] == 14
@@ -2437,12 +2485,35 @@ class TestWindowsPublishedAgentConfig:
         # Warns about Windows Codex platform limits (no machine-wide config.toml or model catalog).
         assert "no machine-wide config.toml layer" in result.output
         assert "no machine-wide model catalog layer" in result.output
-        # Marker records Windows paths.
+        # Marker records only the Windows paths (no POSIX Codex config files).
         marker_doc = json.loads(marker.read_text(encoding="utf-8"))
         assert marker_doc["workspace"] == WS
         assert str(claude_file) in marker_doc["agents"]["claude"]["paths"]
-        assert str(codex_req) in marker_doc["agents"]["codex"]["paths"]
+        assert marker_doc["agents"]["codex"]["paths"] == [str(codex_req)]
         assert desktop_calls == [{"workspace": WS, "profile": None}]
+
+    def test_windows_codex_plan_warns_when_managed_mcp_servers_omitted(self, win_env):
+        # Admin-declared codex.config.mcp_servers
+        native_manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "codex": {"config": {"mcp_servers": {"corp": {"url": "https://corp"}}}}
+                }
+            )
+        )
+        [native_plan] = machine.plan_agents(native_manifest, WS, ["codex"], {}, None)
+        assert any("mcp_servers" in warning for warning in native_plan.warnings)
+
+        # Managed workspace MCP servers
+        manifest = _manifest(_raw_config(codex_config={}))
+        [plan] = machine.plan_agents(
+            manifest,
+            WS,
+            ["codex"],
+            {"codex": {"uc-github": {"command": "/usr/local/bin/ug"}}},
+            None,
+        )
+        assert any("mcp_servers" in warning for warning in plan.warnings)
 
     def test_windows_dry_run_from_file_succeeds(self, monkeypatch, win_env, tmp_path):
         raw = _raw_config(

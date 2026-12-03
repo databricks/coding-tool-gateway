@@ -28,31 +28,32 @@ _ACCESS_DENIED_ACE_TYPE = 0x01
 _ACCESS_DENIED_OBJECT_ACE_TYPE = 0x06
 _INHERIT_ONLY_ACE = 0x08
 
-_CHECK_ACLS = r"""
-$ErrorActionPreference = 'Stop'
-$trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-$readers = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545')
-foreach ($path in (ConvertFrom-Json ([Console]::In.ReadToEnd()))) {
-    $acl = Get-Acl -LiteralPath $path
-    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-    if ($owner -notin $trusted) { throw "Shared path must be owned by Administrators or SYSTEM: $path" }
-    $read = 0
-    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
-        if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
-        $sid = $rule.IdentityReference.Value
-        $rights = [int]$rule.FileSystemRights
-        if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) {
-            if (($rights -band 0x500D0156) -and $sid -notin $trusted) {
-                throw "Shared path is writable by a non-administrator: $path ($sid)"
-            }
-            if ($sid -in $readers) { $read = $read -bor $rights }
-        } elseif ($sid -in $readers -and ($rights -band 0xA9)) {
-            throw "Shared path denies access to device users: $path"
-        }
-    }
-    if (($read -band 0xA9) -ne 0xA9) { throw "Shared path must allow device users read and execute access: $path" }
-}
-"""
+_TRUSTED_SIDS_PS = ", ".join(f"'{sid}'" for sid in sorted(_TRUSTED_SIDS))
+_CHECK_ACLS = (
+    "$ErrorActionPreference = 'Stop'\n"
+    f"$trusted = @({_TRUSTED_SIDS_PS})\n"
+    "$readers = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545')\n"
+    "foreach ($path in (ConvertFrom-Json ([Console]::In.ReadToEnd()))) {\n"
+    "    $acl = Get-Acl -LiteralPath $path\n"
+    "    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value\n"
+    '    if ($owner -notin $trusted) { throw "Shared path must be owned by Administrators or SYSTEM: $path" }\n'
+    "    $read = 0\n"
+    "    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {\n"
+    "        if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }\n"
+    "        $sid = $rule.IdentityReference.Value\n"
+    "        $rights = [int]$rule.FileSystemRights\n"
+    "        if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) {\n"
+    f"            if (($rights -band 0x{_WRITE_RIGHTS_MASK:08X}) -and $sid -notin $trusted) {{\n"
+    '                throw "Shared path is writable by a non-administrator: $path ($sid)"\n'
+    "            }\n"
+    "            if ($sid -in $readers) { $read = $read -bor $rights }\n"
+    "        } elseif ($sid -in $readers -and ($rights -band 0xA9)) {\n"
+    '            throw "Shared path denies access to device users: $path"\n'
+    "        }\n"
+    "    }\n"
+    '    if (($read -band 0xA9) -ne 0xA9) { throw "Shared path must allow device users read and execute access: $path" }\n'
+    "}\n"
+)
 
 
 def reject_links(path: Path) -> None:
@@ -236,6 +237,6 @@ def is_admin_owned(path: Path) -> bool:
         return False
     try:
         reject_links(path)
-    except (RuntimeError, OSError):
+        return _path_is_admin_owned_win32(path) and _path_is_admin_owned_win32(path.parent)
+    except (RuntimeError, OSError, ValueError):
         return False
-    return _path_is_admin_owned_win32(path) and _path_is_admin_owned_win32(path.parent)

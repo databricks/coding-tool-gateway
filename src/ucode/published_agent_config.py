@@ -827,12 +827,18 @@ def plan_agents(
                     )
                 plan.files[req_path] = dump_codex(requirements.doc)
                 plan.reports.append((req_path, requirements))
-                if settings.doc:
+                if "mcp_servers" in settings.doc or mcp_entries.get("codex"):
+                    plan.warnings.append(
+                        "Codex on Windows has no machine-wide config.toml layer, so managed "
+                        "Codex mcp_servers aren't written machine-wide (requirements.toml only "
+                        "enforces the allowlist)."
+                    )
+                if any(key != "mcp_servers" for key in settings.doc):
                     plan.warnings.append(
                         "Codex on Windows has no machine-wide config.toml layer, so codex.config "
                         "defaults and default_models.default_model aren't written machine-wide; "
-                        "developers get them in ~/.codex/config.toml when they run `ug configure` "
-                        "or `ug codex`."
+                        "developers get codex.config defaults in ~/.codex/config.toml when they "
+                        "run `ug configure` or `ug codex`."
                     )
                 if _codex_static_models(manifest):
                     plan.warnings.append(
