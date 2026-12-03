@@ -520,46 +520,64 @@ def test_target_model_label_is_unambiguous(harness, label):
 
 
 @pytest.mark.parametrize(
-    ("model", "wire_id"),
+    ("model", "wire_id", "provider_wire_id"),
     [
-        ("system.ai.gpt-5", "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"),
-        ("main.models.custom", "main.models.custom"),
-        ("claude-haiku-4-5", "claude-haiku-4-5"),
+        (
+            "system.ai.gpt-5",
+            "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
+            "anthropic-aigw-115121115116101109.097105.103112116045053",
+        ),
+        (
+            "main.models.custom",
+            "main.models.custom",
+            "anthropic-aigw-109097105110.109111100101108115.099117115116111109",
+        ),
+        ("claude-haiku-4-5", "claude-haiku-4-5", "claude-haiku-4-5"),
     ],
 )
 @pytest.mark.parametrize("provider", ["", "main.models.provider"])
 def test_canonical_model_selects_its_desktop_wire_id(
-    harness, monkeypatch, model, wire_id, provider
+    harness, monkeypatch, model, wire_id, provider_wire_id, provider
 ):
     monkeypatch.setattr(harness.probe, "MODEL", model)
     monkeypatch.setattr(harness.probe, "PROVIDER", provider)
-    target_id = model if provider else wire_id
+    target_id = provider_wire_id if provider else wire_id
     profile = {"inferenceModels": [{"name": target_id, "labelOverride": "Requested model"}]}
 
     assert harness.probe.configured_model_label(profile) == "Requested model"
 
 
 @pytest.mark.parametrize(
-    ("model", "wire_id"),
+    ("model", "wire_id", "provider_wire_id"),
     [
-        ("system.ai.gpt-5", "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"),
-        ("main.models.custom", "main.models.custom"),
-        ("claude-haiku-4-5", "claude-haiku-4-5"),
+        (
+            "system.ai.gpt-5",
+            "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
+            "anthropic-aigw-115121115116101109.097105.103112116045053",
+        ),
+        (
+            "main.models.custom",
+            "main.models.custom",
+            "anthropic-aigw-109097105110.109111100101108115.099117115116111109",
+        ),
+        ("claude-haiku-4-5", "claude-haiku-4-5", "claude-haiku-4-5"),
     ],
 )
-def test_desktop_model_id_helper_entrypoint(model, wire_id):
+@pytest.mark.parametrize("provider", [False, True])
+def test_desktop_model_id_helper_entrypoint(model, wire_id, provider_wire_id, provider):
     converted = subprocess.run(
         [
             sys.executable,
             str(SCRIPTS.parents[2] / "tests/integration/utils/model_discovery.py"),
             model,
+            *(["--provider-target"] if provider else []),
         ],
         capture_output=True,
         text=True,
         timeout=10,
         check=True,
     )
-    assert converted.stdout.strip() == wire_id
+    assert converted.stdout.strip() == (provider_wire_id if provider else wire_id)
 
 
 @pytest.mark.parametrize("other", [{"name": "Haiku"}, {"name": "other", "labelOverride": "Haiku"}])
