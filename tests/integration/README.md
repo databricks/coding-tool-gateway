@@ -2687,10 +2687,9 @@ The runner returns nonzero on installation or test failure.
 The runner uses uv/npm's built-in HTTP retries (two retries each). Direct Antigravity
 and VS Code archive downloads share a helper with three attempts, 2/4-second backoff,
 and a 300-second socket timeout per attempt. Interrupted archives restart from scratch;
-certificate and checksum failures still fail immediately. Runner tests use a local HTTP server for
-archive recovery, exhaustion and HTTP 404 rejection, with real backoff delays and no
-monkeypatching. Certificate rejection has no dedicated unpatched regression case;
-live upstream download/inference validation is separate.
+certificate and checksum failures still fail immediately. Existing installer tests retain
+checksum/extraction coverage; retry-specific automated coverage remains a gap.
+Live upstream validation is separate.
 
 Do not drop the mirror flags if public registries resolve to `127.0.0.1` or return
 `ECONNREFUSED`. The runner deliberately ignores host `.npmrc` and resolver settings.
