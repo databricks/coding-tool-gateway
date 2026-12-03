@@ -208,11 +208,7 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         assert native_assignment in (assignment, assignment + "\n"), native_assignment
         assignment = native_assignment
 
-        routing_requests = [
-            request
-            for request in recorder.requests_after(request_checkpoint)
-            if request.method == "POST" and request.path == "/ai-gateway/routing/v1/routes:select"
-        ]
+        routing_requests = recorder.routing_requests_after(request_checkpoint)
         assert routing_requests, "Codex made no live routes:select request"
         routing_outcomes = Counter()
         routing_prompts = []

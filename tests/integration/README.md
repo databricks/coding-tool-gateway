@@ -1,5 +1,12 @@
 # Integration tests
 
+Routing assertions count completed selections. A recorded HTTP 429 is accepted only
+when a later request with the identical body receives HTTP 200; raw attempts remain
+in the recorder. Exhausted rate limits still fail, and model/child correlation checks
+apply to every completed selection. The routing client retries at most twice within
+its existing timeout budget. Offline checks in `../test_routing_retry.py` cover
+recovery, exhaustion, non-retryable failures, budget limits, and attempt metrics.
+
 Relayed Claude smart-routing launcher coverage is currently component-level in
 `../test_claude_smart_routing_v2.py`: first-prompt, print-mode, and subagent routing,
 provider/static catalogs, subscription credentials, and proxy cleanup/fallback.

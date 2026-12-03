@@ -179,7 +179,7 @@ def test_ug_claude_relayed_picker_and_smart_routing(live_session, workspace, cla
         requests = recorder.requests_after(checkpoint)
         routes = [
             request
-            for request in requests
+            for request in recorder.routing_requests_after(checkpoint)
             if request.method == "POST"
             and request.path.endswith("/routes:select")
             and task.filename in request.payload.get("task", {}).get("prompt", "")

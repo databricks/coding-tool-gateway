@@ -418,7 +418,7 @@ class TestModelSources(BaseCujTest):
     def test_sources_claude_routing_response_selects_an_expanded_source(self, cuj):
         """Scenario: configure the Claude-only managed router and delegate a real TUI file task.
 
-        Expected: at least one routing request occurs, every routes:select response is HTTP 200
+        Expected: at least one routing request occurs, every routing selection completes with HTTP 200
         and selects an offered source model, and the native child and parent both finish.
         """
         session, _, recorder = cuj
@@ -448,8 +448,7 @@ class TestModelSources(BaseCujTest):
             tui.exit_normally()
         task.assert_completed(session, CLAUDE, child=True)
         task.assert_completed(session, CLAUDE)
-        requests = recorder.requests_after(checkpoint)
-        routes = [request for request in requests if request.path == ROUTING_PATH]
+        routes = recorder.routing_requests_after(checkpoint)
         assert routes, "No routing request was recorded for the delegated file task"
         expected_options = {claude.discovery_model_id(model) for model in CLAUDE_MODELS}
         for route in routes:

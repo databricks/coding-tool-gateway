@@ -472,7 +472,7 @@ def select_route(
     timeout: float = REQUEST_TIMEOUT_S,
     attribution_headers: Mapping[str, str] | None = None,
 ) -> tuple[RoutingDecision | None, str | None]:
-    """POST one ``routes:select`` request and return the router's pick.
+    """POST ``routes:select``, retrying rate limits within the timeout budget.
 
     ``route_options`` are ``(model, harness)`` pairs sent as given. The gateway
     canonicalizes model names itself and returns the option it was sent, so a
@@ -501,36 +501,57 @@ def select_route(
         },
         method="POST",
     )
-    request_started = time.perf_counter()
-    status = None
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = getattr(response, "status", None)
-            payload = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        status = exc.code
-        detail = ""
+    deadline = time.monotonic() + timeout
+    for attempt in range(3):
+        remaining = timeout if attempt == 0 else deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "router request timed out"
+        request_started = time.perf_counter()
+        status = None
+        if attempt:
+            metrics.record(
+                metrics.HTTP_RETRY_COUNT, 1, api_operation="routes_select", http_method="POST"
+            )
         try:
-            detail = exc.read().decode("utf-8", errors="replace").strip()
-        except OSError:
-            pass
-        reason = f"router returned HTTP {exc.code}"
-        if detail:
-            reason = f"{reason}: {detail[:300]}"
-        return None, reason
-    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
-        return None, f"router request failed: {exc}"
-    finally:
-        metrics.record(
-            metrics.HTTP_REQUEST_DURATION_MS,
-            (time.perf_counter() - request_started) * 1000,
-            workspace=workspace,
-            api_operation=metrics.api_operation(request.full_url),
-            http_method="POST",
-            http_status_code=status,
-            attempt=1,
-        )
-        metrics.annotate(http_status_code=status)
+            with urllib.request.urlopen(request, timeout=remaining) as response:
+                status = getattr(response, "status", None)
+                payload = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace").strip()
+            except OSError:
+                pass
+            finally:
+                exc.close()
+            reason = f"router returned HTTP {exc.code}"
+            if detail:
+                reason = f"{reason}: {detail[:300]}"
+            if exc.code != 429 or attempt == 2:
+                return None, reason
+            # Reuse gateway backoff without extending the caller's routing budget.
+            from ucode.databricks import _http_get_retry_delay
+
+            retry_after = exc.headers.get("Retry-After") if exc.headers is not None else None
+            delay = _http_get_retry_delay(retry_after, attempt)
+            if time.monotonic() + delay >= deadline:
+                return None, reason
+        except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
+            return None, f"router request failed: {exc}"
+        finally:
+            metrics.record(
+                metrics.HTTP_REQUEST_DURATION_MS,
+                (time.perf_counter() - request_started) * 1000,
+                workspace=workspace,
+                api_operation=metrics.api_operation(request.full_url),
+                http_method="POST",
+                http_status_code=status,
+                attempt=attempt + 1,
+            )
+            metrics.annotate(http_status_code=status)
+        time.sleep(delay)
 
     model = _selected_model(payload)
     if model is None:

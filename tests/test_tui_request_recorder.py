@@ -417,6 +417,34 @@ def _protocol_upstream(responses, release=None):
             thread.join()
 
 
+@pytest.mark.parametrize(
+    "attempts, recovered",
+    [
+        ([(429, "task"), (200, "task")], True),
+        ([(429, "task"), (429, "task")], False),
+        ([(429, "task"), (200, "other task")], False),
+        ([(200, "task"), (429, "task")], False),
+    ],
+)
+def test_routing_selections_require_later_identical_recovery(attempts, recovered):
+    responses = [(status, {}, b"{}") for status, _ in attempts]
+    with _protocol_upstream(responses) as upstream, TuiRequestRecorder(upstream) as recorder:
+        for _, prompt in attempts:
+            httpx.post(
+                recorder.url + "/ai-gateway/routing/v1/routes:select",
+                json={"task": {"prompt": prompt}},
+            )
+        if recovered:
+            [selection] = recorder.routing_requests_after(0)
+            assert selection.sequence == 2
+            assert recorder.response_for(selection).status_code == 200
+            assert len(recorder.requests_after(0)) == 2
+            assert recorder.routing_requests_after(recorder.checkpoint()) == ()
+        else:
+            with pytest.raises(AssertionError, match="never recovered"):
+                recorder.routing_requests_after(0)
+
+
 def _message(block_type="text", stop_reason="end_turn"):
     return {
         "type": "message",

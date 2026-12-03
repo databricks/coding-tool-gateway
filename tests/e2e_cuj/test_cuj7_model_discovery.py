@@ -464,7 +464,7 @@ def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provide
     requests = recorder.requests_after(checkpoint)
     routes = [
         request
-        for request in requests
+        for request in recorder.routing_requests_after(checkpoint)
         if request.method == "POST"
         and request.path.endswith("/routes:select")
         and task.filename in request.payload.get("task", {}).get("prompt", "")

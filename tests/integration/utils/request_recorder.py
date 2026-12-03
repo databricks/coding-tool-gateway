@@ -210,6 +210,24 @@ class TuiRequestRecorder:
         with self._condition:
             return tuple(request for request in self._requests if request.sequence > checkpoint)
 
+    def routing_requests_after(self, checkpoint: int) -> tuple[RecordedRequest, ...]:
+        """Return selections, requiring every rate limit to recover on the identical request."""
+        selections = []
+        pending = set()
+        for request in self.requests_after(checkpoint):
+            if request.method != "POST" or request.path != "/ai-gateway/routing/v1/routes:select":
+                continue
+            response = self.response_for(request)
+            key = hashlib.sha256(request.body).digest()
+            if response.status_code == 429:
+                pending.add(key)
+            else:
+                if response.status_code == 200:
+                    pending.discard(key)
+                selections.append(request)
+        assert not pending, "A rate-limited routing request never recovered with HTTP 200"
+        return tuple(selections)
+
     def stream_timings(self) -> list[dict[str, Any]]:
         """Snapshot body-chunk timing without recording request or response content."""
         with self._condition:

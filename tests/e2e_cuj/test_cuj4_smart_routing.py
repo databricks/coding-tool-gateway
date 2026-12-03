@@ -595,7 +595,7 @@ class TestCujSmartRouting(BaseCujTest):
                 tui.submit(task.prompt)
                 tui.task(evidence, task)
                 requests = recorder.requests_after(checkpoint)
-                routes = [request for request in requests if request.path == ROUTING_PATH]
+                routes = recorder.routing_requests_after(checkpoint)
                 assert len(routes) == int(first_prompt_routed), (agent, routes)
                 expected_model = configs[agent]["default_models"]["default_model"]
                 if first_prompt_routed:
@@ -709,9 +709,7 @@ class TestCujSmartRouting(BaseCujTest):
                 decision_tasks = {decision[task_field] for decision in decisions}
                 requests = recorder.requests_after(checkpoint)
                 routes = []
-                for request in requests:
-                    if request.path != ROUTING_PATH:
-                        continue
+                for request in recorder.routing_requests_after(checkpoint):
                     prompt = request.payload.get("task", {}).get("prompt")
                     if not isinstance(prompt, str):
                         continue
