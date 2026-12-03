@@ -596,13 +596,15 @@
         "setup": 230,
         "run": 1130,
         "total": 1320
-      },
-      "Anthropic MPS - Staging workspace · Copilot · Linux (non-blocking)": {
+      }
+    },
+    "anthropic-mps-copilot": {
+      "Anthropic MPS - Staging workspace · Copilot · Linux": {
         "setup": 45,
         "run": 95,
         "total": 135
       },
-      "Anthropic MPS - Staging workspace · Copilot · Windows (non-blocking)": {
+      "Anthropic MPS - Staging workspace · Copilot · Windows": {
         "setup": 235,
         "run": 220,
         "total": 400
@@ -637,12 +639,12 @@
       }
     },
     "copilot": {
-      "Full journeys · Copilot · Linux (non-blocking)": {
+      "Full journeys · Copilot · Linux": {
         "setup": 30,
         "run": 915,
         "total": 940
       },
-      "Full journeys · Copilot · Windows (non-blocking)": {
+      "Full journeys · Copilot · Windows": {
         "setup": 65,
         "run": 1170,
         "total": 1220
@@ -835,19 +837,19 @@
       }
     },
     "managed-opencode": {
-      "Managed OpenCode self-managed (non-blocking)": {
+      "Managed OpenCode self-managed": {
         "setup": 35,
         "run": 120,
         "total": 150
       }
     },
     "opencode": {
-      "Full journeys · OpenCode · Linux (non-blocking)": {
+      "Full journeys · OpenCode · Linux": {
         "setup": 35,
         "run": 90,
         "total": 115
       },
-      "Full journeys · OpenCode · Windows (non-blocking)": {
+      "Full journeys · OpenCode · Windows": {
         "setup": 65,
         "run": 140,
         "total": 195
@@ -876,12 +878,12 @@
       }
     },
     "vscode": {
-      "Full journeys · VS Code Copilot Chat · Linux (non-blocking)": {
+      "Full journeys · VS Code Copilot Chat · Linux": {
         "setup": 60,
         "run": 400,
         "total": 450
       },
-      "Full journeys · VS Code Copilot Chat · Windows (non-blocking)": {
+      "Full journeys · VS Code Copilot Chat · Windows": {
         "setup": 65,
         "run": 430,
         "total": 490
@@ -1770,7 +1772,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/anthropic-mps/Anthropic MPS - Staging workspace · Copilot · Linux (non-blocking)": {
+      "integration/anthropic-mps-copilot/Anthropic MPS - Staging workspace · Copilot · Linux": {
         "samples": 94,
         "distinct_runs": 91,
         "source_set": "C15",
@@ -1797,7 +1799,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/anthropic-mps/Anthropic MPS - Staging workspace · Copilot · Windows (non-blocking)": {
+      "integration/anthropic-mps-copilot/Anthropic MPS - Staging workspace · Copilot · Windows": {
         "samples": 95,
         "distinct_runs": 92,
         "source_set": "C16",
@@ -1932,7 +1934,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/copilot/Full journeys · Copilot · Linux (non-blocking)": {
+      "integration/copilot/Full journeys · Copilot · Linux": {
         "samples": 89,
         "distinct_runs": 86,
         "source_set": "C19",
@@ -1959,7 +1961,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/copilot/Full journeys · Copilot · Windows (non-blocking)": {
+      "integration/copilot/Full journeys · Copilot · Windows": {
         "samples": 86,
         "distinct_runs": 83,
         "source_set": "C20",
@@ -2818,7 +2820,7 @@
         "limited_sample": true,
         "total_only": 0
       },
-      "integration/managed-opencode/Managed OpenCode self-managed (non-blocking)": {
+      "integration/managed-opencode/Managed OpenCode self-managed": {
         "samples": 97,
         "distinct_runs": 94,
         "source_set": "C37",
@@ -2926,7 +2928,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/opencode/Full journeys · OpenCode · Linux (non-blocking)": {
+      "integration/opencode/Full journeys · OpenCode · Linux": {
         "samples": 96,
         "distinct_runs": 94,
         "source_set": "C37",
@@ -2953,7 +2955,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/opencode/Full journeys · OpenCode · Windows (non-blocking)": {
+      "integration/opencode/Full journeys · OpenCode · Windows": {
         "samples": 96,
         "distinct_runs": 93,
         "source_set": "C40",
@@ -3088,7 +3090,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/vscode/Full journeys · VS Code Copilot Chat · Linux (non-blocking)": {
+      "integration/vscode/Full journeys · VS Code Copilot Chat · Linux": {
         "samples": 93,
         "distinct_runs": 91,
         "source_set": "C44",
@@ -3115,7 +3117,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/vscode/Full journeys · VS Code Copilot Chat · Windows (non-blocking)": {
+      "integration/vscode/Full journeys · VS Code Copilot Chat · Windows": {
         "samples": 94,
         "distinct_runs": 91,
         "source_set": "C44",

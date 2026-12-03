@@ -20,15 +20,12 @@ BUDGETS = ROOT / ".github" / "ci-time-budgets.json"
 def test_every_ci_job_checks_a_budget():
     assert BUDGETS.is_file(), "CI jobs have no shared budgets yet"
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
-    # The advisory lanes keep their `integration` budget entries: they report the
-    # same workflow, job ids and names they had before the split.
     live_steps_use = "- uses: ./.ug-ci-trusted/.github/actions/live-steps"
     live_steps = (ROOT / ".github/actions/live-steps/action.yml").read_text(encoding="utf-8")
     assert "- name: Mark setup done" in live_steps
     for workflow, budget_key in (
         ("ci", "ci"),
         ("integration", "integration"),
-        ("integration-advisory", "integration"),
         ("publish-skills-test", "publish-skills-test"),
         ("user-journey-test-required", "user-journey-test-required"),
         ("zizmor", "zizmor"),
@@ -277,7 +274,6 @@ def test_blocking_jobs_do_not_suppress_budget_failures():
     for workflow in (
         "ci",
         "integration",
-        "integration-advisory",
         "publish-skills-test",
         "user-journey-test-required",
         "zizmor",
@@ -443,11 +439,7 @@ def _merge_queue_shape(source):
 def test_every_integration_matrix_variant_has_a_budget():
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
     source = (WORKFLOWS / "integration.yml").read_text(encoding="utf-8")
-    advisory_source = (WORKFLOWS / "integration-advisory.yml").read_text(encoding="utf-8")
     jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", source))
-    advisory_jobs = dict(
-        re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", advisory_source)
-    )
 
     def values(suite, job, field):
         match = re.search(rf"(?m)^        {field}: (.+)$", suite[job])
@@ -481,27 +473,26 @@ def test_every_integration_matrix_variant_has_a_budget():
             + (" · Smart routing" if entry.get("smart_routing") == "true" else "")
             for entry in full_entries
         }
-    # The blocking Claude legs (integration.yml) and the advisory Copilot legs
-    # (integration-advisory.yml) keep the same budget variants the one lane had.
+    # The Claude legs (anthropic-mps) and Copilot legs (anthropic-mps-copilot)
+    # of the staging lane each keep their own budget variants.
     mps_matrix = jobs["anthropic-mps"].split("      matrix:\n", 1)[1].split("\n    env:", 1)[0]
     anthropic = set()
     for block in re.split(r"(?m)^          - ", mps_matrix)[1:]:
         fields = dict(line.strip().split(":", 1) for line in block.splitlines() if ":" in line)
         entry = {key: value.strip().strip('"') for key, value in fields.items()}
         anthropic.add(f"Anthropic MPS - Staging workspace · Claude · {os_name(entry['os'])}")
-    anthropic |= {
-        f"Anthropic MPS - Staging workspace · Copilot · {os_name(os)} (non-blocking)"
-        for os in values(advisory_jobs, "anthropic-mps", "os")
-    }
     expected["anthropic-mps"] = anthropic
+    expected["anthropic-mps-copilot"] = {
+        f"Anthropic MPS - Staging workspace · Copilot · {os_name(os)}"
+        for os in values(jobs, "anthropic-mps-copilot", "os")
+    }
     for job, label in (
         ("opencode", "OpenCode"),
         ("copilot", "Copilot"),
         ("vscode", "VS Code Copilot Chat"),
     ):
         expected[job] = {
-            f"Full journeys · {label} · {os_name(os)} (non-blocking)"
-            for os in values(advisory_jobs, job, "os")
+            f"Full journeys · {label} · {os_name(os)}" for os in values(jobs, job, "os")
         }
     expected["managed"] = {
         f"Managed config · {agent.capitalize()}" for agent in values(jobs, "managed", "agent")
@@ -530,9 +521,8 @@ def test_every_integration_matrix_variant_has_a_budget():
 
 
 def test_budget_steps_do_not_inherit_job_level_secrets():
-    # integration-advisory.yml carries its own anchor definitions, and the shared
-    # live-steps action runs the budget steps for every live lane.
-    for workflow in ("ci", "integration", "integration-advisory", "publish-skills-test", "zizmor"):
+    # The shared live-steps action runs the budget steps for every live lane.
+    for workflow in ("ci", "integration", "publish-skills-test", "zizmor"):
         source = (WORKFLOWS / f"{workflow}.yml").read_text(encoding="utf-8")
         secret_free = source.split("env: &budget-secret-free\n", 1)[1].split("        run:", 1)[0]
         check = re.split(
@@ -564,18 +554,17 @@ def test_budget_steps_do_not_inherit_job_level_secrets():
     action = (ROOT / ".github/actions/live-steps/action.yml").read_text(encoding="utf-8")
     action_cleared = set(re.findall(r"(?m)^        ([A-Z_]+): ''$", action))
     assert action_cleared
-    for workflow in ("integration", "integration-advisory"):
-        source = (WORKFLOWS / f"{workflow}.yml").read_text(encoding="utf-8")
-        jobs = dict(
-            re.findall(
-                r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)",
-                source.split("\njobs:\n", 1)[1],
-            )
+    source = (WORKFLOWS / "integration.yml").read_text(encoding="utf-8")
+    jobs = dict(
+        re.findall(
+            r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)",
+            source.split("\njobs:\n", 1)[1],
         )
-        for job_id, job in jobs.items():
-            header = job.split("\n    steps:", 1)[0]
-            names = set(re.findall(r"(?m)^      ([A-Z_]+): .*secrets\.", header))
-            assert names <= action_cleared, (workflow, job_id, names - action_cleared)
+    )
+    for job_id, job in jobs.items():
+        header = job.split("\n    steps:", 1)[0]
+        names = set(re.findall(r"(?m)^      ([A-Z_]+): .*secrets\.", header))
+        assert names <= action_cleared, (job_id, names - action_cleared)
 
 
 def test_trusted_user_journey_budget_fails_on_overrun(tmp_path):
