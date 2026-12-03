@@ -145,9 +145,10 @@ Each task delegates a hidden-file read. Enabled evidence checks every classifier
 decision's assignment digest, tool-use ID and offered model. Decisions for explicitly
 failed or incomplete attempts remain diagnostic evidence; completed decisions must
 match a native receipt and the selected child model. A missing native outcome still fails.
-The parent model stays unchanged. Every inference call must succeed: any parent or child
-transcript turn, including one in a failed extra attempt, that Claude Code records as an API error (`isApiErrorMessage`, `apiErrorStatus`,
-or a synthetic "API Error" reply) fails the task. The parent and each completed child need a
+The parent model stays unchanged. A parent or completed-child transcript turn that Claude Code
+records as an API error (`isApiErrorMessage`, `apiErrorStatus`, or a synthetic "API Error"
+reply) fails the task. Errors in failed or incomplete attempts are ignored, since native
+recovery can replace them, but a routed child must still complete. The parent and each completed child need a
 finished, non-empty reply from a real model; the reply text and which agent read `input.txt`
 are model behavior and are not checked. With routing on, at least one routed child must complete.
 Disabled evidence requires the same completed file task with no routing decisions or

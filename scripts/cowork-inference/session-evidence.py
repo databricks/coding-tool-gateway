@@ -286,12 +286,6 @@ def evaluate_routing(records, children, decisions, task):
     # parent or child chose to Read the file, are model behavior and are deliberately unchecked.
     if error := first_api_error(records):
         return {"status": "failed", "error": f"Parent inference call failed: {error}"}
-    for agent_id, rows in children.items():
-        if error := first_api_error(rows):
-            return {
-                "status": "failed",
-                "error": f"Child {agent_id} inference call failed: {error}",
-            }
     messages = [row["message"] for row in records if isinstance(row.get("message"), dict)]
     replies = model_replies(messages)
     if not completed_reply(replies):
@@ -376,6 +370,12 @@ def evaluate_routing(records, children, decisions, task):
         rows = children.get(receipt.get("agentId"), [])
         if not rows:
             return {**failure, "error": "Missing native child transcript"}
+        # Failed or incomplete attempts are never scanned: native recovery may replace them.
+        if error := first_api_error(rows):
+            return {
+                **failure,
+                "error": f"Child {receipt.get('agentId')} inference call failed: {error}",
+            }
         expected_model = next(
             (d["selected_model"] for d in completed_decisions if d.get("tool_use_id") == tool_id),
             receipt.get("resolvedModel"),

@@ -207,8 +207,8 @@ def test_native_routing_fails_on_each_recorded_inference_error_marker(
     assert ("HTTP 400" in result["error"]) == (marker in {"all", "status"})
 
 
-def test_native_routing_fails_on_an_api_error_in_a_failed_extra_child(routed_evidence):
-    # Any failed inference call fails the journey, even one native recovery worked around.
+def test_native_routing_ignores_an_api_error_in_a_failed_extra_child(routed_evidence):
+    # Native recovery replaced the failed attempt; only completed delegations must succeed.
     parent, children, decisions, task = routed_evidence
     extra_call = copy.deepcopy(parent[0]["message"]["content"][0])
     extra_call["id"] = "extra"
@@ -219,8 +219,8 @@ def test_native_routing_fails_on_an_api_error_in_a_failed_extra_child(routed_evi
     parent.insert(1, extra_receipt)
     children["failed"] = [api_error_row(400)]
     result = evaluate_routing(parent, children, decisions, task)
-    assert result["status"] == "failed"
-    assert result["error"].startswith("Child failed inference call failed: HTTP 400")
+    assert result["status"] == "passed"
+    assert result["incompleteDelegations"] == ["extra"]
 
 
 def test_native_routing_allows_the_parent_to_read_the_file(routed_evidence):
