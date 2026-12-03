@@ -278,6 +278,7 @@ async function writeSessionControls(
   $: EngineInterface,
   enabled: boolean,
   sessionControlArgs: readonly string[],
+  restoreSavedOff = false,
 ): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
   const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
@@ -287,9 +288,21 @@ async function writeSessionControls(
   }
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
   const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
-  const result = await $.process.run(args);
+  // Resuming an accepted OFF choice is not another user disable or feedback submission.
+  const result = await $.process.run(args,
+    restoreSavedOff ? {env: {ISAAC_SMART_ROUTER_FEEDBACK: '0'}} : undefined);
   if (result.exitCode !== 0) {
     throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
+  }
+}
+
+async function rememberRoutingChoice($: EngineInterface, enabled: boolean): Promise<void> {
+  try {
+    const key = `smart-router-off:${await $.session.id()}`;
+    if (enabled) await $.store.delete(key);
+    else await $.store.set(key, true);
+  } catch {
+    $.ui.log('Smart Router changed for this session, but could not save the choice for resume.');
   }
 }
 
@@ -565,8 +578,19 @@ export function register(on: On, options: PluginOptions): void {
         await syncAutoRouting($, options, auto, routingSync);
       }
       if (launchedEnabled) {
+        // Auto restores routing from its selected model. Only native on/off commands
+        // in ordinary routing mode keep a separate conversation preference.
+        let savedOff = false;
+        if (!auto) {
+          try {
+            savedOff = await $.store.get(`smart-router-off:${await $.session.id()}`) === true;
+          } catch {
+            $.ui.log("Could not read the saved Smart Router choice; keeping this launch's routing setting.");
+          }
+        }
+        if (savedOff) await writeSessionControls($, false, [], true);
         const current = await readEnvironment($);
-        await setRouting($, options, isRoutingEnabled(current), false);
+        await setRouting($, options, !savedOff && isRoutingEnabled(current), false);
       }
     } finally {
       // After the launch write, so a disabling result cannot be overwritten by it.
@@ -1192,11 +1216,15 @@ export function register(on: On, options: PluginOptions): void {
       feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
       feedback.disableRouting = async (sessionControlArgs) => {
         await setRouting($, options, false, true, sessionControlArgs);
+        await rememberRoutingChoice($, false);
         showStatusBand();
         $.ui.invalidate('ui.render');
       };
     }
-    return next(e);
+    const result = await next(e);
+    // An already-OFF reply can bypass the form without invoking disableRouting.
+    if (command.action === 'off' && result.text === SMART_ROUTER_OFF_REPLY) await rememberRoutingChoice($, false);
+    return result;
   });
   registerIsaacFeedback(on, feedback, options.isaacExecutable as string, options.isaacFeedbackDirectory as string);
   // External integrations match the "smart-router" command name exactly.
@@ -1208,6 +1236,8 @@ export function register(on: On, options: PluginOptions): void {
       const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
       enabled &&= !verdict?.disabled;
       await setRouting($, options, enabled, true);
+      // A rejected ON validation is temporary; never save it as the user's OFF choice.
+      if (action === 'on') await rememberRoutingChoice($, true);
       showStatusBand();
       if (verdict?.disabled) {
         if (verdict.failed) warnValidationFailed();

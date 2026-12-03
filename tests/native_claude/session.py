@@ -44,12 +44,14 @@ class Session:
         model="claude-sonnet-4-6",
         managed_settings=None,
         extra_body='{"caller_field":"keep"}',
+        config_dir=None,
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
             "Use env and auto_picker to configure the native session fixture"
         )
         self.root = root
         root.mkdir()
+        config_dir = config_dir or root / "config"
         resume_args = []
         if resume is not None:
             target = root / "resume" / resume.name
@@ -60,13 +62,13 @@ class Session:
         _write_routed_claude_plugin(self.plugin, [])
         shutil.copyfile(Path(__file__).with_name("observe.ts"), self.plugin / "hooks/observe.ts")
         (self.plugin / "hooks/hooks.json").write_text('{"modules":["./observe.ts"]}')
-        skill = root / "config/skills/smart-router"
-        skill.mkdir(parents=True)
+        skill = config_dir / "skills/smart-router"
+        skill.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(
             Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
         )
         if user_settings is not None:
-            (root / "config/settings.json").write_text(json.dumps(user_settings))
+            (config_dir / "settings.json").write_text(json.dumps(user_settings))
         options = {
             **_claude_mod_launch_options(env),
             **(options or {}),
@@ -117,7 +119,7 @@ class Session:
                 if key in os.environ
             },
             "HOME": str(root),
-            "CLAUDE_CONFIG_DIR": str(root / "config"),
+            "CLAUDE_CONFIG_DIR": str(config_dir),
             "ANTHROPIC_BASE_URL": api,
             "ANTHROPIC_API_KEY": "fixture-dummy-key",
             "CLAUDE_CODE_MAX_RETRIES": "0",

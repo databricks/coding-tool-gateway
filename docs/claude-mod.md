@@ -217,15 +217,20 @@ The gateway must support body-recipe parsing.
 
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running
-child processes retain their inherited environment. No toggle writes settings or snapshots.
+child processes retain their inherited environment. No toggle rewrites settings.
 
 An explicit `/smart-router on|off` also asks UG's CLI to replace the session controls that
 routing hooks apply over the environment, so an "off" saved earlier by the CLI or the skill
 cannot outlast the command. The mod writes no file itself: it runs the existing
 `--enable-smart-routing`/`--disable-smart-routing` entry point, which validates and replaces
-that file atomically. Session start restores only the launch baseline, so an override saved
-before `/clear` still survives it. The live skill-toggle journey covers the real CLI write;
-native component tests stub the process calls.
+that file atomically. Outside Auto, successful native OFF commands also save the choice
+in Claude's plugin store by native conversation ID. Relaunching that conversation restores
+OFF into the new controls file and process environment without collecting feedback again.
+Native ON removes the saved OFF choice, including when validation temporarily keeps routing
+off. New conversations use their launch default; Auto uses its restored model selection.
+CLI/skill-only toggles still affect the current process's controls. Overrides saved before
+`/clear` retain their existing behavior. The live skill-toggle journey covers the real CLI
+write; the native resume component test also runs the real CLI with no model requests.
 
 Before each on-to-off change, Isaac sessions with
 `ISAAC_SMART_ROUTER_FEEDBACK=1` or `true` require a reason of at least 16 characters after
