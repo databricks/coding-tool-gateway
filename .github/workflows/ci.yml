@@ -217,7 +217,7 @@ jobs:
           QUARANTINE_HOST: ${{ secrets.UCODE_TEST_WORKSPACE }}
           QUARANTINE_TOKEN: ${{ secrets.DATABRICKS_BEARER }}
           QUARANTINE_WAREHOUSE_ID: 9d3acfa2b34c7aa8
-          QUARANTINE_TABLE: aigw_integration_tests.default.unity_gateway_quarantined_tests
+          QUARANTINE_TABLE: rohit.default.unity_gateway_quarantined_tests
           QUARANTINE_REPO: ${{ github.repository }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then

@@ -1,11 +1,12 @@
 # Flaky-test quarantine
 
 A quarantined test is skipped in normal CI so a known-flaky case stops blocking merges. An
-automation owns the list; this document describes the mechanism and how to edit the list by hand.
+automation owns the list: it quarantines a test that fails in at least 2 of the last 10 completed
+`main` CI runs (threshold 2/10). This document describes the mechanism and how to edit the list by hand.
 
 ## How it works
 
-- The list lives in `aigw_integration_tests.default.unity_gateway_quarantined_tests`
+- The list lives in `rohit.default.unity_gateway_quarantined_tests`
   (workspace `eng-ml-inference-team-us-east-1`). CI reads rows with `repo = <this repo>` and
   `active = true`.
 - The `quarantine-list` job in `.github/workflows/ci.yml` runs `scripts/quarantine_fetch.py` once per
@@ -32,15 +33,17 @@ to decide when to un-quarantine. Push, pull_request and merge_group runs apply t
 
 ```sql
 -- Quarantine
-INSERT INTO aigw_integration_tests.default.unity_gateway_quarantined_tests
+INSERT INTO rohit.default.unity_gateway_quarantined_tests
   (repo, branch, test_id, active, quarantined_at, reason, last_evaluated_at, updated_by)
 VALUES ('databricks/unity-gateway', 'main', 'tests/test_x.py::TestY::test_z', true,
         current_timestamp(), 'manual: <why>', current_timestamp(), '<your-name>');
 
 -- Un-quarantine
-UPDATE aigw_integration_tests.default.unity_gateway_quarantined_tests
+UPDATE rohit.default.unity_gateway_quarantined_tests
 SET active = false, unquarantined_at = current_timestamp(), updated_by = '<your-name>'
 WHERE repo = 'databricks/unity-gateway' AND test_id = 'tests/test_x.py::TestY::test_z';
 ```
 
-The identity behind `DATABRICKS_BEARER` needs `USE CATALOG`, `USE SCHEMA` and `SELECT` on the table.
+The identity behind `DATABRICKS_BEARER` needs `USE CATALOG` on `rohit`, `USE SCHEMA` on `rohit.default`
+and `SELECT` on the table; the automation also needs `MODIFY`. The table name is set once, in the
+`QUARANTINE_TABLE` env of the `quarantine-list` job in `.github/workflows/ci.yml`.
