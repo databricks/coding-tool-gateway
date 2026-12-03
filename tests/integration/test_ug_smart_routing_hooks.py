@@ -160,7 +160,7 @@ def _run_calculation(
     else:
         assert all(task.marker in row.get("task_name", "") for row in new_decisions), new_decisions
     decision = new_decisions[0]
-    if agent == "claude":
+    if agent == "claude" and subagent_display:
         model = decision["requested_model"].removeprefix("system.ai.").removeprefix("databricks-")
         rationale = decision["rationale"]
         tui.wait_for(
@@ -407,6 +407,16 @@ CLAUDE_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
     ids=["subagent_orch_v0", MANAGED_DEFAULT],
 )
 
+
+def _subagent_display_shown(config_version) -> bool:
+    """Whether the version shows the child's model row in the main TUI.
+
+    The managed default is subagent_auto_v0, which hides it; the audited decision and the
+    recorded gateway traffic still prove the routing.
+    """
+    return config_version != MANAGED_DEFAULT
+
+
 CODEX_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
     "SMART_ROUTER_CONFIG_VERSION",
     ["subagent_orch_v0"],
@@ -614,7 +624,8 @@ def test_smart_router_routes_claude_subagent_at_launch(
     child sessions; its recorded inference payloads carry smart_router_recipe_name with the
     launch recipe, without a recipe header, and receive non-empty HTTP 200 responses
     (including verified native compatibility retries). The child shows the native
-    model/rationale row and produces one live gateway decision correlated with it. Claude's
+    model/rationale row (except under the managed default, subagent_auto_v0, which hides it)
+    and produces one live gateway decision. Claude's
     native task view reports no running tasks before /exit. No first-prompt routing wrapper
     starts.
     """
@@ -637,7 +648,15 @@ def test_smart_router_routes_claude_subagent_at_launch(
         ) as tui:
             tui.boot()
             checkpoint = recorder.checkpoint()
-            task = _run_calculation(tui, session, "claude", "1+1", "2", routed=True)
+            task = _run_calculation(
+                tui,
+                session,
+                "claude",
+                "1+1",
+                "2",
+                routed=True,
+                subagent_display=_subagent_display_shown(SMART_ROUTER_CONFIG_VERSION),
+            )
             _assert_claude_calculation_requests(
                 recorder,
                 checkpoint,
@@ -721,8 +740,8 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
     is_supported true. All uniquely tagged calculations complete in native parent and child
     sessions. The second child's recorded inference payloads carry smart_router_recipe_name
     DISABLED, with no native model/rationale row and no live gateway decision. The first and
-    third children show native model/rationale rows with live gateway decisions correlated with
-    them; the third is routed again with the same recipe as the first, and both carry that recipe. All payloads omit a recipe header and receive non-empty HTTP 200
+    third children have live gateway decisions and, except under the managed default
+    (subagent_auto_v0, which hides the row), native model/rationale rows correlated with them; the third is routed again with the same recipe as the first, and both carry that recipe. All payloads omit a recipe header and receive non-empty HTTP 200
     responses (including verified native compatibility retries). Claude's native task view
     reports no running tasks before /exit. No first-prompt routing wrapper starts.
     """
@@ -744,7 +763,15 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
         ) as tui:
             tui.boot()
             checkpoint = recorder.checkpoint()
-            launch_task = _run_calculation(tui, session, "claude", "1+1", "2", routed=True)
+            launch_task = _run_calculation(
+                tui,
+                session,
+                "claude",
+                "1+1",
+                "2",
+                routed=True,
+                subagent_display=_subagent_display_shown(SMART_ROUTER_CONFIG_VERSION),
+            )
             launch_recipe = _assert_claude_calculation_requests(
                 recorder,
                 checkpoint,
@@ -780,7 +807,15 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
             )
             _assert_route_validation_on_toggle(recorder, validation_checkpoint, "claude")
             checkpoint = recorder.checkpoint()
-            task = _run_calculation(tui, session, "claude", "2+2", "4", routed=True)
+            task = _run_calculation(
+                tui,
+                session,
+                "claude",
+                "2+2",
+                "4",
+                routed=True,
+                subagent_display=_subagent_display_shown(SMART_ROUTER_CONFIG_VERSION),
+            )
             _assert_claude_calculation_requests(
                 recorder,
                 checkpoint,

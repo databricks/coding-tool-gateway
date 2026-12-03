@@ -1640,7 +1640,7 @@ remain uncovered.
 Preset parameterization augments only routing hooks, skill toggles, and first-prompt routing;
 their original legacy-env cases remain, and the Claude skill toggles add a managed-default case in
 which `smart_routing.enabled` alone routes Claude subagents with Smart Router Orchestrator and no
-first-prompt wrapper starts. Codex's managed default has two launch journeys.
+first-prompt wrapper starts. The managed default is `subagent_auto_v0`, which hides the child's model row in the main TUI, so its Claude and Codex journeys skip the on-screen model/rationale checks and rely on the audited decision and recorded gateway traffic. Codex's managed default has two launch journeys.
 `test_smart_router_managed_default_matches_codex_version_at_launch` reads the actual native
 version. Before 0.171.0 it declines the offered upgrade, requires a warning, and
 completes native child work in the same launch without routing skills or an explicit
