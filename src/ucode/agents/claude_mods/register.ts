@@ -29,7 +29,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { createIsaacFeedbackState, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
+import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
@@ -1087,8 +1087,7 @@ export function register(on: On, options: PluginOptions): void {
             dismissAutoChooser();
             return result;
           }
-          if (envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))
-            && await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING') !== '1') {
+          if (await offFeedbackRequired($)) {
             await $.ui.open({id:'auto-main', title:'Smart Router feedback'});
             await $.ui.close({id:'auto-main'});
           }
@@ -1156,8 +1155,7 @@ export function register(on: On, options: PluginOptions): void {
       const manualModel = setModel && !internalSwitch ? await selectedModel($, auto) : undefined;
       const requested: ManualOffRequest | undefined = manualModel && previousAuto && auto.models.some(row => row.autoModel === previousAuto)
         && !auto.models.some(row => row.autoModel === manualModel)
-        && envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))
-        && await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING') !== '1'
+        && await offFeedbackRequired($)
         && isRoutingEnabled(await readSessionEnvironment($))
         ? {autoModel: previousAuto, manualModel, phase:'restoring'} : undefined;
       const restored = internalSwitch && manualOffRequest?.phase === 'restoring'

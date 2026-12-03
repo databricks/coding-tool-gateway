@@ -649,10 +649,15 @@ test('leaving Auto skips Isaac feedback when explicitly requested', {
 }, async ($, on) => {
   const session = await feedbackSession($, on);
   session.env.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING = '1';
-  await session.select(MANUAL);
+  await $.command.run({command:'model', args:''});
+  session.setSelected(MANUAL);
+  await confirmModel($, MANUAL);
   await session.complete();
   expect(session.selected()).toBe(MANUAL);
   expect(session.routed()).toBe(false);
+  expect(JSON.parse(session.files['/session/env.json'] ?? '{}')).toEqual({
+    ENABLE_SMART_ROUTING_V2:'0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY:'0', ENABLE_SMART_ROUTER_ORCHESTRATOR:'0',
+  });
   expect(session.opened).not.toContain('auto-main');
   expect(session.opened).not.toContain('smart-router-feedback');
   expect(session.feedbackCommands).toEqual([]);
