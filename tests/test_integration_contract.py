@@ -554,6 +554,65 @@ def test_claude_gateway_cache_diagnostics_capture_missing_and_present_cache(tmp_
     assert secret not in contents
 
 
+def test_claude_gateway_diagnostics_capture_native_startup_error(tmp_path):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    debug = session.home / "claude-discovery-debug.log"
+    debug.write_bytes(b"GET /v1/models failed: TLS handshake timeout\ninvalid: \xff")
+
+    session.record_claude_gateway_diagnostics(["model-a"])
+
+    captured = json.loads((session.artifacts / "claude-gateway-cache-diagnostics.json").read_text())
+    assert captured["contents"] is None
+    assert captured["startup_debug_path"] == str(debug)
+    assert captured["startup_debug_read_error"] is None
+    assert "TLS handshake timeout" in captured["startup_debug_tail"]
+    assert "�" in captured["startup_debug_tail"]
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_claude_gateway_diagnostics_survive_missing_or_unreadable_startup_log(tmp_path, unreadable):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    if unreadable:
+        (session.home / "claude-discovery-debug.log").mkdir()
+
+    session.record_claude_gateway_diagnostics(["model-a"])
+
+    captured = json.loads((session.artifacts / "claude-gateway-cache-diagnostics.json").read_text())
+    assert captured["startup_debug_tail"] is None
+    assert captured["startup_debug_read_error"] in (
+        "FileNotFoundError",
+        "IsADirectoryError",
+        "PermissionError",
+    )
+
+
+def test_claude_gateway_diagnostics_redact_before_bounding_startup_log(tmp_path, monkeypatch):
+    secret = "synthetic-startup-credential-" * 4
+    monkeypatch.setenv("DATABRICKS_BEARER", secret)
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    debug = session.home / "claude-discovery-debug.log"
+    suffix = "y" * 15970 + "\nGET /v1/models: EOF"
+    debug.write_text("x" * 17000 + secret + suffix)
+
+    session.record_claude_gateway_diagnostics(["model-a"])
+
+    captured = json.loads((session.artifacts / "claude-gateway-cache-diagnostics.json").read_text())
+    tail = captured["startup_debug_tail"]
+    assert len(tail) == 16000
+    assert tail.endswith(suffix)
+    assert "<redacted>" in tail
+    assert "startup-credential" not in tail
+
+
 def test_isolated_sessions_capture_proxy_diagnostics(tmp_path, monkeypatch):
     monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "0")
     root, project = tmp_path / "session", tmp_path / "project"
