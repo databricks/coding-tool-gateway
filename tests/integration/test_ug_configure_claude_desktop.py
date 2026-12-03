@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -20,7 +21,7 @@ from utils.desktop import (
     prepare_cowork_home,
 )
 from utils.harness import process_group_options, stop_process
-from utils.model_discovery import claude_discovery_model_id
+from utils.model_discovery import claude_desktop_model_id
 from utils.provider_catalog import fetch_anthropic_parent_catalog
 from utils.terminal import ConfigureTerminal, TerminalProcess
 
@@ -296,8 +297,6 @@ def test_ug_configure_claude_desktop_custom_model(
         configure.submit(parent_schema)
         configure.finish(timeout=240)
     profile = _desktop_profile(session, config_library, workspace)
-    model = claude_discovery_model_id(claude_parent_model)
-    assert {"name": model, "labelOverride": claude_parent_model} in profile["inferenceModels"]
     headers = {key.lower(): value for key, value in profile["inferenceCustomHeaders"].items()}
     assert headers["databricks-model-service-parent-schema"] == parent_schema
     assert headers["x-databricks-use-coding-agent-mode"] == "true"
@@ -305,7 +304,15 @@ def test_ug_configure_claude_desktop_custom_model(
     token_matches = token == session.env["DATABRICKS_BEARER"].strip()
     assert token_matches, "Desktop helper must emit only the configured CI bearer"
     catalog = fetch_anthropic_parent_catalog(workspace, token, parent_schema)
-    assert model in catalog.model_ids, catalog
+    matching_models = [
+        entry
+        for entry in catalog.model_ids
+        if entry == claude_parent_model
+        or re.fullmatch(r"anthropic-aigw-[0-9a-fA-F]{7,8}-" + re.escape(claude_parent_model), entry)
+    ]
+    assert len(matching_models) == 1, catalog
+    model = matching_models[0]
+    assert {"name": model, "labelOverride": claude_parent_model} in profile["inferenceModels"]
     _assert_desktop_message(
         session, profile, model, {"Authorization": "Bearer " + token}, "desktop-custom-message.json"
     )
@@ -377,17 +384,18 @@ def test_ug_configure_claude_desktop_profile_lifecycle(live_session, workspace):
 
     models = profile["inferenceModels"]
     assert models
-    assert all(model["name"].startswith("system.ai.claude-") for model in models), models
-    assert {model["name"] for model in models} <= set(catalog.model_ids)
+    assert {model["name"] for model in models} == {
+        claude_desktop_model_id(model) for model in catalog.model_ids
+    }
     headers = {key.casefold(): value for key, value in profile["inferenceCustomHeaders"].items()}
     assert headers["x-databricks-use-coding-agent-mode"] == "true"
     assert "databricks-model-provider-service" not in headers
-    assert CLAUDE_TEST_MODEL in {model["name"] for model in models}
+    assert claude_desktop_model_id(CLAUDE_TEST_MODEL) in {model["name"] for model in models}
     assert_desktop_model_labels(session, {CLAUDE_TEST_MODEL: "Claude Haiku 4.5"})
     _assert_desktop_message(
         session,
         profile,
-        CLAUDE_TEST_MODEL,
+        claude_desktop_model_id(CLAUDE_TEST_MODEL),
         {"Authorization": "Bearer " + token_output.strip()},
         "desktop-system-ai-message.json",
     )

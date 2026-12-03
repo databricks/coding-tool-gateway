@@ -6475,7 +6475,7 @@ class TestConfigureAgentsSelection:
 
         assert result.exit_code == 0, result.output
         assert "(Provider: Databricks)" in _strip_ansi(result.output)
-        refresh.assert_called_once_with(state, force_refresh=True)
+        refresh.assert_called_once_with(state, force_refresh=True, fail_on_incompatible_spec=True)
         configure.assert_called_once_with(
             "codex", state, parent_schema="main.models", provider=None, with_vscode=True
         )
@@ -6544,7 +6544,7 @@ class TestConfigureAgentsSelection:
 
         assert result.exit_code == 0, result.output
         assert "(Provider: Databricks)" in _strip_ansi(result.output)
-        refresh.assert_called_once_with(state, force_refresh=True)
+        refresh.assert_called_once_with(state, force_refresh=True, fail_on_incompatible_spec=True)
         configure.assert_called_once_with(
             "copilot", state, parent_schema="main.models", provider=None, with_vscode=True
         )
@@ -6580,7 +6580,9 @@ class TestConfigureAgentsSelection:
         calls = []
         monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": "https://a.com"})
         monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
-        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda state: (None, None))
+        monkeypatch.setattr(
+            cli_mod, "_refresh_configured_policy", lambda state, *args: (None, None)
+        )
         monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_config", lambda *a: None)
         monkeypatch.setattr(cli_mod, "configure_single_tool", lambda *a, **k: state)
         monkeypatch.setattr(cli_mod, "_record_unmanaged_configured_agents", lambda s, t: s)
@@ -8585,7 +8587,9 @@ class TestConfigureSharedStateMcpCleanup:
         monkeypatch.setattr(state_mod, "APP_DIR", state_mod.STATE_PATH.parent)
         monkeypatch.setattr(state_mod, "build_agent_state", lambda state: {})
         monkeypatch.setattr(cli_mod, "save_state", mcp.save_state)
-        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda state: (None, None))
+        monkeypatch.setattr(
+            cli_mod, "_refresh_configured_policy", lambda state, *args: (None, None)
+        )
         monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_files", lambda tools: None)
         monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_config", lambda *args: None)
         monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda state, tool: True)
@@ -9152,6 +9156,161 @@ class TestDeniedMachineWorkspaceSwitch:
     INSTALLED = "https://installed.example.com"
     SELECTED = "https://selected.example.com"
 
+    def test_mdm_guidance_replaces_unrecognized_spec_upgrade_hint(self):
+        reason = (
+            "Your managed configuration has an unrecognized spec_version ('v2'); "
+            "update Unity Gateway with `ug upgrade`."
+        )
+        guidance = cli_mod._mdm_spec_upgrade_guidance(reason)
+        assert "Update the provisioning script's `UG_REF`" in guidance
+        assert "`ug upgrade`" not in guidance
+
+    def test_incompatible_spec_restores_installed_workspace(self, monkeypatch):
+        import ucode.managed_config as mc_mod
+        from ucode.managed_config import load_managed_configuration, save_managed_state
+        from ucode.state import load_state
+
+        save_managed_state(self.INSTALLED, {"default_agent": "CODING_AGENT_CLAUDE_CODE"})
+        cli_mod.set_current_workspace(self.SELECTED)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
+        reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, reason))
+
+        with pytest.raises(
+            mc_mod.ManagedPolicySpecIncompatible,
+            match=f"spec_version 3.*Your selection stays on {self.INSTALLED}",
+        ):
+            cli_mod._refresh_configured_policy({"workspace": self.SELECTED, "profile": None})
+
+        assert load_state().get("workspace") == self.INSTALLED
+        assert load_managed_configuration(self.INSTALLED) == {
+            "default_agent": "CODING_AGENT_CLAUDE_CODE"
+        }
+
+    @pytest.mark.parametrize("other_agent", [False, True])
+    def test_incompatible_spec_restores_previous_selection_without_machine_policy(
+        self, monkeypatch, other_agent
+    ):
+        import ucode.managed_config as mc_mod
+        from ucode.state import load_state, save_state
+
+        save_state({"workspace": self.INSTALLED, "profile": None})
+        cli_mod.set_current_workspace(self.SELECTED)
+        monkeypatch.setattr(cli_mod, "managed_state_workspace", lambda: None)
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
+        monkeypatch.setattr(
+            mc_mod,
+            "get_managed_config",
+            lambda *_a: (None, "Unsupported spec_version 3. Run `ug upgrade`."),
+        )
+        selected = {"workspace": self.SELECTED, "profile": None}
+
+        with pytest.raises(
+            mc_mod.ManagedPolicySpecIncompatible,
+            match=f"Your selection stays on {self.INSTALLED}",
+        ):
+            if other_agent:
+                cli_mod._read_policy_for_other_agent(selected, self.INSTALLED)
+            else:
+                cli_mod._refresh_configured_policy(selected, self.INSTALLED)
+
+        assert load_state()["workspace"] == self.INSTALLED
+
+    @pytest.mark.parametrize("mdm", [True, False])
+    def test_global_configure_exits_nonzero_on_incompatible_spec(self, monkeypatch, mdm):
+        import ucode.managed_config as mc_mod
+
+        state = {"workspace": self.SELECTED, "profile": None}
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *_a, **_kw: True)
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **kw: None)
+        monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
+        )
+
+        configure = MagicMock()
+        monkeypatch.setattr(cli_mod, "configure_single_tool", configure)
+
+        args = ["configure", "--global"]
+        if mdm:
+            args.append("--mdm")
+        result = runner.invoke(app, [*args, "--agent", "claude", "--workspace", self.SELECTED])
+
+        assert result.exit_code != 0
+        assert "needs a newer Unity Gateway" in _strip_ansi(result.output)
+        if mdm:
+            assert "Update the provisioning script's `UG_REF`" in _strip_ansi(result.output)
+            assert "Run `ug upgrade`" not in _strip_ansi(result.output)
+        else:
+            assert "Update the provisioning script's `UG_REF`" not in _strip_ansi(result.output)
+            assert "Run `ug upgrade`" in _strip_ansi(result.output)
+        configure.assert_not_called()
+
+    def test_mdm_published_fetch_gets_installer_ref_guidance(self, monkeypatch):
+        import ucode.managed_config as mc_mod
+        from ucode import published_agent_config as pub_mod
+
+        state = {"workspace": self.SELECTED, "profile": None}
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *_a, **_kw: True)
+        monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
+        )
+        monkeypatch.setattr(pub_mod, "sign_in", lambda *_a: "tok")
+        monkeypatch.setattr(
+            pub_mod,
+            "fetch_published",
+            lambda *_a: (_ for _ in ()).throw(
+                pub_mod.ManagedRunError(
+                    pub_mod.EXIT_FETCH,
+                    "Your managed configuration needs a newer Unity Gateway (spec_version 3). "
+                    "Run `ug upgrade`.",
+                )
+            ),
+        )
+
+        result = runner.invoke(
+            app,
+            ["configure", "--global", "--mdm", "--agent", "claude", "--workspace", self.SELECTED],
+        )
+
+        assert result.exit_code != 0
+        assert "Update the provisioning script's `UG_REF`" in _strip_ansi(result.output)
+        assert "Run `ug upgrade`" not in _strip_ansi(result.output)
+
+    def test_user_configure_other_agent_rejects_newer_spec(self, monkeypatch):
+        import ucode.managed_config as mc_mod
+
+        state = {"workspace": self.SELECTED, "profile": None}
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *_a, **_kw: True)
+        monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
+        )
+        configure = MagicMock()
+        monkeypatch.setattr(cli_mod, "configure_single_tool", configure)
+
+        result = runner.invoke(
+            app, ["configure", "--user", "--agent", "opencode", "--workspace", self.SELECTED]
+        )
+
+        assert result.exit_code != 0
+        assert "needs a newer Unity Gateway" in _strip_ansi(result.output)
+        configure.assert_not_called()
+
     @pytest.mark.parametrize("published", [True, False], ids=["replace", "remove"])
     def test_denied_switch_keeps_the_saved_workspace_on_the_installed_one(
         self, monkeypatch, published
@@ -9348,7 +9507,10 @@ class TestConfigureOtherAgentReadsPolicyOnly:
         monkeypatch.setattr(
             cli_mod,
             "refresh_managed_config",
-            lambda state, force_refresh=False: calls.append(force_refresh) or (None, False),
+            lambda state, force_refresh=False, **kwargs: (
+                calls.append((force_refresh, kwargs.get("fail_on_incompatible_spec")))
+                or (None, False)
+            ),
         )
         monkeypatch.setattr(cli_mod, "configure_single_tool", lambda tool, state, **k: state)
         monkeypatch.setattr(cli_mod, "_record_unmanaged_configured_agents", lambda s, t: s)
@@ -9361,7 +9523,7 @@ class TestConfigureOtherAgentReadsPolicyOnly:
             [("https://example.databricks.com", None)], tool, apply_managed=True
         )
 
-        assert calls == [forced]
+        assert calls == [(forced, True)]
 
 
 class TestConfigureOtherAgentOnAnotherWorkspacesMachine:
