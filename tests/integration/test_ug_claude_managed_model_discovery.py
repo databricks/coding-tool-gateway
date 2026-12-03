@@ -131,23 +131,35 @@ def test_case_01_managed_claude_uses_admin_discovery_after_configure(
     )
     assert "Select coding agents to configure:" not in result.stdout, result.stdout
 
-    command = [str(session.binary), "claude"]
+    command = [
+        str(session.binary),
+        "claude",
+        "--",
+        "--debug-file",
+        str(session.home / "claude-discovery-debug.log"),
+    ]
     with AgentTerminal(session, "claude", command, "case-01-managed") as tui:
-        tui.boot()
-        # Static picker rows can render before Claude writes its gateway cache.
-        screen = tui.open_model_picker(
-            model_visible=lambda text: (
-                any(
-                    claude_model_in_picker(
-                        text, model_id, _managed_claude_provider_catalog.display_names[model_id]
+        try:
+            tui.boot()
+            # Static picker rows can render before Claude writes its gateway cache.
+            screen = tui.open_model_picker(
+                model_visible=lambda text: (
+                    any(
+                        claude_model_in_picker(
+                            text, model_id, _managed_claude_provider_catalog.display_names[model_id]
+                        )
+                        for model_id in _managed_claude_provider_catalog.model_ids
                     )
-                    for model_id in _managed_claude_provider_catalog.model_ids
-                )
-                and session.claude_gateway_cache_ready(
-                    list(_managed_claude_provider_catalog.model_ids)
+                    and session.claude_gateway_cache_ready(
+                        list(_managed_claude_provider_catalog.model_ids)
+                    )
                 )
             )
-        )
+        except AssertionError:
+            session.record_claude_gateway_diagnostics(
+                list(_managed_claude_provider_catalog.model_ids)
+            )
+            raise
         tui.exit_normally()
 
     _assert_managed_provider_in_picker(session, workspace, screen, _managed_claude_provider_catalog)
@@ -163,23 +175,37 @@ def test_case_01_fresh_managed_claude_uses_admin_discovery(
     replacement picker, and at least one expected model is visible in a numbered picker row.
     """
     session = live_session
-    command = [str(session.binary), "claude", "--workspace", workspace]
+    command = [
+        str(session.binary),
+        "claude",
+        "--workspace",
+        workspace,
+        "--",
+        "--debug-file",
+        str(session.home / "claude-discovery-debug.log"),
+    ]
     with AgentTerminal(session, "claude", command, "case-01-fresh-managed") as tui:
-        tui.boot()
-        # Static picker rows can render before Claude writes its gateway cache.
-        screen = tui.open_model_picker(
-            model_visible=lambda text: (
-                any(
-                    claude_model_in_picker(
-                        text, model_id, _managed_claude_provider_catalog.display_names[model_id]
+        try:
+            tui.boot()
+            # Static picker rows can render before Claude writes its gateway cache.
+            screen = tui.open_model_picker(
+                model_visible=lambda text: (
+                    any(
+                        claude_model_in_picker(
+                            text, model_id, _managed_claude_provider_catalog.display_names[model_id]
+                        )
+                        for model_id in _managed_claude_provider_catalog.model_ids
                     )
-                    for model_id in _managed_claude_provider_catalog.model_ids
-                )
-                and session.claude_gateway_cache_ready(
-                    list(_managed_claude_provider_catalog.model_ids)
+                    and session.claude_gateway_cache_ready(
+                        list(_managed_claude_provider_catalog.model_ids)
+                    )
                 )
             )
-        )
+        except AssertionError:
+            session.record_claude_gateway_diagnostics(
+                list(_managed_claude_provider_catalog.model_ids)
+            )
+            raise
         tui.exit_normally()
 
     _assert_managed_provider_in_picker(session, workspace, screen, _managed_claude_provider_catalog)
