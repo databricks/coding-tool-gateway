@@ -633,7 +633,10 @@ That case verifies one retry, routing OFF, the fallback request/warning, and no 
 it then requires a fresh native receipt. It does not prove unattended fallback across native cache consent.
 
 `mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto with a validate
-command adds the retry hint. These control the validation result and
+command adds the retry hint. It also checks that the logs list and decision detail show readable
+model labels instead of gateway routing IDs at 100, 80, 60 and 40 columns, with each model line
+fitting the pane, the routed model ahead of the alternatives, and each model's explanation reason
+beneath it. These are drawn-tree checks, not a live Claude Code render. These control the validation result and
 the validate command's reply; the live journeys use the real Gateway.
 A fresh Claude process reads a saved custom Auto alias. Its `/context` output verifies the catalog
 window and an explicit compaction preference.
