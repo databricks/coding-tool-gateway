@@ -6,7 +6,7 @@ import json
 import ntpath
 import posixpath
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import unquote_plus, urlparse
 
@@ -469,10 +469,173 @@ def inspect_sessions(root, task):
     return pending
 
 
+_DESKTOP_LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[(\w+)\] (.*)$")
+_INFERENCE = re.compile(r"(?i)(?:\binference\b|/v1/messages\b)")
+_REQUEST = re.compile(r"(?i)\b(?:request|request_start|sending|sent)\b")
+_RESPONSE = re.compile(r"(?i)\b(?:response|response_start|received)\b")
+_NO_RESPONSE = re.compile(r"(?i)\b(?:no|without)\s+response\b")
+_INFERENCE_ERROR = re.compile(r"(?i)\b(?:error|failed|failure|timeout)\b")
+_HTTP_STATUS = re.compile(r"(?i)\b(?:HTTP|status(?:_code)?)\s*[=: ]\s*([45]\d\d)\b")
+_LOG_COMPONENTS = ("process-memory", "EventLogging", "VM:start", "VM:proxy", "custom-3p")
+_TRANSPORT_ERROR = re.compile(
+    r"(?i)(?:\b(?:http|transport|network|connection|socket|tls|timeout)\b.*"
+    r"\b(?:error|failed|failure|timeout|reset|refused)\b|"
+    r"\b(?:error|failed|failure|timeout|reset|refused)\b.*"
+    r"\b(?:http|transport|network|connection|socket|tls)\b|"
+    r"\b(?:HTTP|status(?:_code)?)\s*[=: ]\s*[45]\d\d\b)"
+)
+
+
+def _timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    # Desktop log timestamps are local to the runner; session timestamps are UTC.
+    return parsed.astimezone(UTC)
+
+
+def summarize_progress(records, logs_dir, started_after, ended_at, tail_lines=40):
+    """Summarize observed signals, without copying transcript or arbitrary log content."""
+    start = _timestamp(started_after)
+    end = _timestamp(ended_at)
+    if start is None or end is None:
+        raise ValueError("Invalid progress window")
+    tool_times = []
+    assistant_times = []
+    for row in records:
+        timestamp = _timestamp(row.get("timestamp"))
+        message = row.get("message")
+        if timestamp is None or not start <= timestamp <= end or not isinstance(message, dict):
+            continue
+        if any(
+            block.get("type") == "tool_result" for block in content_blocks(message.get("content"))
+        ):
+            tool_times.append(timestamp)
+        if message.get("role") == "assistant":
+            assistant_times.append(timestamp)
+    last_tool = max(tool_times, default=None)
+    after_tool_assistant = min(
+        (t for t in assistant_times if last_tool and t > last_tool), default=None
+    )
+    events = []
+    requests = []
+    responses = []
+    errors = []
+    log_paths = sorted(logs_dir.glob("*-logs-*.log")) if logs_dir else []
+    for path in log_paths:
+        try:
+            lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            match = _DESKTOP_LOG_LINE.match(line)
+            if not match:
+                continue
+            timestamp = _timestamp(match[1])
+            if timestamp is None or not start <= timestamp <= end:
+                continue
+            message = match[3]
+            inference = bool(_INFERENCE.search(message))
+            response = (
+                inference and bool(_RESPONSE.search(message)) and not _NO_RESPONSE.search(message)
+            )
+            transport_error = bool(_TRANSPORT_ERROR.search(message))
+            inference_error = inference and bool(_INFERENCE_ERROR.search(message))
+            error = transport_error or inference_error
+            request = inference and bool(_REQUEST.search(message)) and not response and not error
+            if request:
+                requests.append(timestamp)
+            if response:
+                responses.append(timestamp)
+            status = _HTTP_STATUS.search(message)
+            if error and last_tool and timestamp >= last_tool.replace(microsecond=0):
+                errors.append(
+                    (
+                        timestamp,
+                        status.group(1) if status else None,
+                        inference_error,
+                        transport_error,
+                    )
+                )
+            # Retain only controlled labels; Desktop logs can contain prompts, credentials,
+            # or model thinking in arbitrary messages even after ordinary token redaction.
+            labels = [
+                name
+                for name, present in (
+                    ("inference request", request),
+                    ("inference response", response),
+                    ("inference error", inference_error),
+                    ("HTTP/transport error", transport_error),
+                )
+                if present
+            ]
+            component = next((name for name in _LOG_COMPONENTS if f"[{name}]" in message), None)
+            if component:
+                labels.insert(0, f"[{component}]")
+            if status:
+                labels.append(f"HTTP status {status.group(1)}")
+            level = (
+                match[2].lower()
+                if match[2].lower() in {"info", "warn", "error", "debug"}
+                else "other"
+            )
+            text = f"{match[1]} [{level}] " + ", ".join([*labels, "[message redacted]"])
+            if not last_tool or timestamp >= last_tool.replace(microsecond=0):
+                events.append((timestamp, path.name, text))
+    events.sort()
+
+    def stamp(t):
+        return t.isoformat().replace("+00:00", "Z") if t else None
+
+    request_after_tool = bool(last_tool and any(t > last_tool for t in requests))
+    if last_tool and not request_after_tool and last_tool.replace(microsecond=0) in requests:
+        # Whole-second log timestamps cannot order events within the tool result's second.
+        request_after_tool = None
+    return {
+        "lastToolResultAt": stamp(last_tool),
+        "assistantOutputAfterToolAt": stamp(after_tool_assistant),
+        "lastInferenceRequestAt": stamp(max(requests, default=None)),
+        "lastInferenceResponseAt": stamp(max(responses, default=None)),
+        "inferenceRequestObservedAfterTool": request_after_tool,
+        "inferenceOrTransportErrorsAfterTool": [
+            {
+                "timestamp": stamp(t),
+                "httpStatus": status,
+                "inference": inference_error,
+                "transport": transport_error,
+            }
+            for t, status, inference_error, transport_error in sorted(
+                errors, key=lambda item: item[0]
+            )[-tail_lines:]
+        ],
+        "desktopLogFiles": len(log_paths),
+        "desktopLogTail": [f"{name}: {text}" for _, name, text in events[-tail_lines:]],
+        "limitations": (
+            "Log signals are not session-correlated; absence does not prove no request was sent. "
+            "Log timestamps have one-second precision; same-second events may precede the tool result."
+        ),
+    }
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task", type=Path, required=True)
     parser.add_argument("--sessions-root", type=Path, required=True)
+    parser.add_argument("--progress", action="store_true")
+    parser.add_argument("--transcript", type=Path)
+    parser.add_argument("--logs-dir", type=Path)
+    parser.add_argument("--ended-at")
     args = parser.parse_args()
     task = json.loads(args.task.read_text(encoding="utf-8-sig"))
-    print(json.dumps(inspect_sessions(args.sessions_root, task)))
+    if args.progress:
+        records = read_records(args.transcript) if args.transcript else []
+        print(
+            json.dumps(
+                summarize_progress(records, args.logs_dir, task["startedAfter"], args.ended_at)
+            )
+        )
+    else:
+        print(json.dumps(inspect_sessions(args.sessions_root, task)))
