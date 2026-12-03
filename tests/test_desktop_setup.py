@@ -200,15 +200,28 @@ def test_custom_service_names_are_encoded_only_for_desktop(desktop, monkeypatch,
 
 
 @pytest.mark.parametrize("source", ["static", "schema"])
-@pytest.mark.parametrize("support", ["raw", "failed", "advertised"])
+@pytest.mark.parametrize("support", ["raw", "failed", "advertised", "schema_advertised"])
+@pytest.mark.parametrize(
+    ("model", "numeric"),
+    [
+        (
+            "main.mcao.my_gpt_model_service",
+            "anthropic-aigw-109097105110.109099097111.109121095103112116095109111100101108095115101114118105099101",
+        ),
+        (
+            "main.mcao.claude_gpt",
+            "anthropic-aigw-109097105110.109099097111.099108097117100101095103112116",
+        ),
+    ],
+    ids=["gpt-name", "claude-gpt-name"],
+)
 def test_custom_desktop_encoding_requires_workspace_alias_support(
-    desktop, monkeypatch, source, support
+    desktop, monkeypatch, source, support, model, numeric
 ):
-    model = "main.mcao.my_gpt_model_service"
-    numeric = "anthropic-aigw-109097105110.109099097111.109121095103112116095109111100101108095115101114118105099101"
-
     def catalog(*args, parent_schema=None, **kwargs):
         if parent_schema:
+            if support == "schema_advertised":
+                return AnthropicModelCatalog([model, "anthropic-aigw-12345678-main.mcao.other"], {})
             return AnthropicModelCatalog([model], {})
         if support == "advertised":
             return AnthropicModelCatalog(["anthropic-aigw-73ea02b2-system.ai.glm-5-2"], {})
@@ -222,11 +235,22 @@ def test_custom_desktop_encoding_requires_workspace_alias_support(
         state["claude_static_models"] = [model]
     else:
         state["model_locations"] = {"claude": "main.mcao"}
+    expected = [
+        {
+            "name": numeric if support in {"advertised", "schema_advertised"} else model,
+            "labelOverride": model,
+        }
+    ]
+    if source == "schema" and support == "schema_advertised":
+        expected.append(
+            {
+                "name": "anthropic-aigw-109097105110.109099097111.111116104101114",
+                "labelOverride": "main.mcao.other",
+            }
+        )
     for _ in range(2):
         desktop_setup.configure_claude_desktop(state)
-        assert configured_profile(desktop)["inferenceModels"] == [
-            {"name": numeric if support == "advertised" else model, "labelOverride": model}
-        ]
+        assert configured_profile(desktop)["inferenceModels"] == expected
 
 
 @pytest.mark.parametrize("duplicate_labels", [False, True])

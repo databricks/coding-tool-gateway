@@ -483,10 +483,11 @@ Both `main.mcao.my_model_service` and `main.mcao.my_gpt_model_service` follow th
 the picker still shows each full FQN. Names containing `claude` also follow this custom-service
 rule. Static lists and schema discovery normalize raw, legacy and numeric aliases identically.
 
-Custom services migrate only when discovery advertises alias support, or their supplied ID is
-already aliased. If the workspace catalog contains only raw IDs or cannot be read, existing raw
-custom IDs remain unchanged. A schema source may check the workspace catalog for capability;
-this never adds models to the selected source. Static allowlists preserve selection, order and
+Custom services migrate only when workspace or schema discovery advertises alias support, or
+their supplied ID is already aliased. Static lists also check the selected custom services'
+schemas, including services whose names contain `claude`. Existing raw IDs remain unchanged
+when neither catalog advertises support. A schema source may check the workspace catalog for
+capability; this never adds models to the selected source. Static allowlists preserve selection, order and
 duplicates. No context hints or preferences are inferred from custom names. Provider targets,
 backend discovery and Claude Code's model list stay unchanged.
 

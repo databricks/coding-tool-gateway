@@ -2660,3 +2660,6 @@ has not been executed; installed-CLI ordinary/streamed inference is a separate j
 Custom Desktop alias ordering coverage includes a static list with a duplicate Claude-named
 custom service before and after a different schema first advertises support. Every duplicate
 must use the same numeric ID without changing selected models or their order.
+Schema-only capability coverage also selects a single Claude-named custom service through a
+static list, including both MDM formats. An unselected sibling can advertise support without
+being added to the allowlist; absent support still preserves raw IDs.

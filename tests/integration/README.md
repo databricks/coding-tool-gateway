@@ -2885,3 +2885,5 @@ native macOS/Windows picker or inference coverage for custom-service numeric IDs
 Custom Desktop alias ordering coverage includes a static list with a duplicate Claude-named
 custom service before and after a different schema first advertises support. Every duplicate
 must use the same numeric ID without changing selected models or their order.
+Static-list component cases also cover schema-only alias support for a single Claude-named
+custom service in user profiles and both MDM outputs, without expanding the allowlist.

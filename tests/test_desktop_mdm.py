@@ -97,20 +97,23 @@ def _snapshot(device):
     }
 
 
-@pytest.mark.parametrize("advertised_alias", [False, True])
+@pytest.mark.parametrize("alias_source", ["none", "workspace", "schema"])
 @pytest.mark.parametrize(
     "custom", ["main.models.custom", "main.mcao.my_gpt_model_service", "main.mcao.claude_gpt"]
 )
-def test_mdm_preserves_static_custom_alias_selection(device, monkeypatch, advertised_alias, custom):
-    alias = "anthropic-aigw-42886d28-main.models.custom"
+def test_mdm_preserves_static_custom_alias_selection(device, monkeypatch, alias_source, custom):
+    alias = f"anthropic-aigw-12345678-{custom.rsplit('.', 1)[0]}.other"
     device.manifest["enabled_agents"][0]["config"]["models"] = {
         "model_services": [custom, "system.ai.gpt-5"]
     }
-    monkeypatch.setattr(
-        setup,
-        "list_anthropic_model_catalog",
-        lambda *a, **kw: AnthropicModelCatalog([alias] if advertised_alias else [], {}),
-    )
+
+    def catalog(*args, parent_schema=None, **kwargs):
+        advertised = (alias_source == "workspace" and parent_schema is None) or (
+            alias_source == "schema" and parent_schema == custom.rsplit(".", 1)[0]
+        )
+        return AnthropicModelCatalog([alias] if advertised else [custom], {})
+
+    monkeypatch.setattr(setup, "list_anthropic_model_catalog", catalog)
 
     for _ in range(2):
         mdm.configure(WORKSPACE, "admin")
@@ -118,7 +121,7 @@ def test_mdm_preserves_static_custom_alias_selection(device, monkeypatch, advert
         assert json.loads(policy["inferenceModels"]) == [
             {
                 "name": claude_desktop_model_id(custom, custom_services=True)
-                if advertised_alias
+                if alias_source != "none"
                 else custom,
                 "labelOverride": custom,
             },

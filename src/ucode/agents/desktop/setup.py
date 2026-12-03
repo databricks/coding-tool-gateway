@@ -241,17 +241,16 @@ def resolve_gateway_profile(
     }
     queried_schemas: set[str] = set()
     workspace_catalog_checked = not parent_schema
-    if static_models:
+    if static_models and not aliases_supported:
         for model_id in model_ids:
-            candidate = claude_discovery_model_id(model_id)
+            entity_name = unwrap_anthropic_gateway_model(model_id, hosted_only=False)
             if (
-                candidate == model_id
-                or candidate in advertised_ids
-                or model_id.startswith(SYSTEM_AI_PREFIX)
-                or not is_valid_catalog_schema_name(model_id)
+                entity_name != model_id
+                or entity_name.startswith(SYSTEM_AI_PREFIX)
+                or not is_valid_catalog_schema_name(entity_name)
             ):
                 continue
-            schema = model_id.rsplit(".", 1)[0]
+            schema = entity_name.rsplit(".", 1)[0]
             if schema in queried_schemas:
                 continue
             queried_schemas.add(schema)
