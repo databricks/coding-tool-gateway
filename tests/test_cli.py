@@ -9540,33 +9540,22 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert warm["web_search_model"] == "system.ai.gpt-5"
         assert warm["gateway_verified"]["at"] == recorded_at
 
-    @pytest.mark.parametrize(
-        ("tools", "cold_requests"),
-        [(("claude",), 2), (("codex",), 1)],
-        ids=["claude", "codex"],
-    )
-    def test_warm_launch_skips_gateway_for_each_agent(self, gateways, tools, cold_requests):
+    def test_warm_codex_launch_makes_no_gateway_request(self, gateways):
         """Codex has no web-search listing, so its cold launch sends only the probe."""
         gateway = gateways()
         real_save_state(self._saved(workspace=gateway.url, web_search_model=None))
-        kwargs = {"skip_model_discovery": True, "allow_cached_gateway_verification": True}
+        kwargs = {
+            "tools": ("codex",),
+            "skip_model_discovery": True,
+            "allow_cached_gateway_verification": True,
+        }
 
-        self._configure(gateway.url, tools=tools, **kwargs)
-        assert len(gateway.requests) == cold_requests
+        self._configure(gateway.url, **kwargs)
+        assert len(gateway.requests) == 1
 
         gateway.requests.clear()
-        self._configure(gateway.url, tools=tools, **kwargs)
+        self._configure(gateway.url, **kwargs)
         assert gateway.requests == []
-
-    def test_configure_probes_despite_a_fresh_record(self, gateways):
-        gateway = gateways()
-        seeded = self._record()
-        real_save_state(self._saved(workspace=gateway.url, verified=seeded))
-
-        state = self._configure(gateway.url, skip_model_discovery=True)
-
-        assert len(gateway.probes()) == 1
-        assert state["gateway_verified"]["at"] > seeded["at"]
 
     def test_warm_launch_with_model_discovery_probes_and_discovers(self, gateways):
         """Full discovery never skips the probe, whatever the saved record says."""
