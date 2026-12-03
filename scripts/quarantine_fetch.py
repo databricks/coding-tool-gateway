@@ -30,39 +30,55 @@ def workspace_base(host: str) -> str:
     return f"https://{parsed.netloc}"
 
 
-def _post_json(base: str, path: str, token: str, payload: dict) -> dict:
-    request = urllib.request.Request(
-        f"{base}{path}",
-        data=json.dumps(payload).encode(),
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310
-        return json.load(response)
+def _json_request(stage: str, request) -> dict:
+    """One HTTP call, logged as `stage -> status` so a CI failure pinpoints the failing call.
+    On an HTTP error only the structured error_code/message from the body is logged (never
+    tokens or raw bodies)."""
+
+    def _error_excerpt(error: urllib.error.HTTPError) -> str:
+        try:
+            body = json.loads(error.read().decode("utf-8", "replace"))
+        except (OSError, ValueError):
+            return ""
+        if not isinstance(body, dict):
+            return ""
+        fields = [str(body[key]) for key in ("error_code", "message") if body.get(key)]
+        return " ".join(fields)[:200]
+
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310
+            body = json.load(response)
+    except urllib.error.HTTPError as error:
+        excerpt = _error_excerpt(error)
+        raise ValueError(
+            f"{stage} -> HTTP {error.code}{f': {excerpt}' if excerpt else ''}"
+        ) from None
+    print(f"quarantine: {stage} -> {response.status}")
+    return body
 
 
-def mint_workspace_token(env: dict[str, str]) -> str:
-    """An access token for the workspace that owns the Lakebase project: M2M OAuth when the
-    service principal secrets are set (fresher than the static bearer), else the bearer."""
-    client_id = env.get("DATABRICKS_CLIENT_ID", "").strip()
-    secret = env.get("DATABRICKS_CLIENT_SECRET", "").strip()
+def mint_workspace_token(env: dict[str, str], source: str) -> str:
+    """An access token for the workspace that owns the Lakebase project. `m2m` exchanges the
+    service principal credentials at the workspace token endpoint; `bearer` reuses the static
+    token the integration tests use."""
     bearer = env.get("DATABRICKS_BEARER", "").strip()
-    if not client_id or not secret:
-        if bearer:
-            return bearer
-        raise ValueError("no Databricks credentials in this run (fork PR or unset secrets)")
+    if source == "bearer":
+        return bearer
     base = workspace_base(env["LAKEBASE_WORKSPACE_HOST"])
     request = urllib.request.Request(
         f"{base}/oidc/v1/token",
         data=b"grant_type=client_credentials&scope=all-apis",
         headers={
-            "Authorization": "Basic " + base64.b64encode(f"{client_id}:{secret}".encode()).decode(),
+            "Authorization": "Basic "
+            + base64.b64encode(
+                f"{env['DATABRICKS_CLIENT_ID']}:{env['DATABRICKS_CLIENT_SECRET']}".encode()
+            ).decode(),
             "Content-Type": "application/x-www-form-urlencoded",
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310
-        return json.load(response)["access_token"]
+    body = _json_request("POST /oidc/v1/token (m2m)", request)
+    return body["access_token"]
 
 
 def identity_name(base: str, token: str) -> str:
@@ -73,13 +89,18 @@ def identity_name(base: str, token: str) -> str:
         f"{base}/api/2.0/preview/scim/v2/Me",
         headers={"Authorization": f"Bearer {token}"},
     )
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310
-        return json.load(response)["userName"]
+    return _json_request("GET /api/2.0/preview/scim/v2/Me", request)["userName"]
 
 
 def mint_pg_password(base: str, token: str, endpoint: str) -> str:
     """A one-hour Lakebase OAuth token used as the psql password."""
-    return _post_json(base, "/api/2.0/postgres/credentials", token, {"endpoint": endpoint})["token"]
+    request = urllib.request.Request(
+        f"{base}/api/2.0/postgres/credentials",
+        data=json.dumps({"endpoint": endpoint}).encode(),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    return _json_request("POST /api/2.0/postgres/credentials", request)["token"]
 
 
 def parse_rows(csv_text: str) -> list[dict[str, str]]:
@@ -122,17 +143,43 @@ def run_query(env: dict[str, str], user: str, password: str) -> list[dict[str, s
         check=False,
     )
     if result.returncode != 0:
-        raise ValueError(f"psql exited {result.returncode}: {result.stderr.strip()}")
+        raise ValueError(
+            f"psql on {env['LAKEBASE_PG_HOST']} -> exit {result.returncode}: {result.stderr.strip()}"
+        )
+    print(f"quarantine: psql on {env['LAKEBASE_PG_HOST']} -> exit {result.returncode}")
     return parse_rows(result.stdout)
 
 
 def fetch(env: dict[str, str]) -> list[dict[str, str]]:
-    base = workspace_base(env["LAKEBASE_WORKSPACE_HOST"])
-    token = mint_workspace_token(env)
-    user = env.get("LAKEBASE_PG_USER", "").strip() or identity_name(base, token)
-    print(f"quarantine: CI identity {user} on {env['LAKEBASE_WORKSPACE_HOST']}")
-    password = mint_pg_password(base, token, env["LAKEBASE_ENDPOINT"])
-    return run_query(env, user, password)
+    """The whole chain, tried once per credential source (m2m first, then the static bearer)
+    so a workspace the service principal cannot reach still works with the bearer."""
+    host = env["LAKEBASE_WORKSPACE_HOST"]
+    base = workspace_base(host)
+    print(f"quarantine: workspace {host}")
+    sources = []
+    if (
+        env.get("DATABRICKS_CLIENT_ID", "").strip()
+        and env.get("DATABRICKS_CLIENT_SECRET", "").strip()
+    ):
+        sources.append("m2m")
+    if env.get("DATABRICKS_BEARER", "").strip():
+        sources.append("bearer")
+    if not sources:
+        raise ValueError("no Databricks credentials in this run (fork PR or unset secrets)")
+    failures = []
+    for source in sources:
+        try:
+            print(f"quarantine: credential source: {source}")
+            token = mint_workspace_token(env, source)
+            # Print the identity as soon as it is known, before anything can fail later.
+            user = env.get("LAKEBASE_PG_USER", "").strip() or identity_name(base, token)
+            print(f"quarantine: CI identity {user} on {host}")
+            password = mint_pg_password(base, token, env["LAKEBASE_ENDPOINT"])
+            return run_query(env, user, password)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            print(f"quarantine: {source} credential chain failed: {type(error).__name__}: {error}")
+            failures.append(error)
+    raise failures[-1]
 
 
 def main(argv: list[str] | None = None) -> int:

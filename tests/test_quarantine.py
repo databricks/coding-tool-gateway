@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import subprocess
 import sys
 import textwrap
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -17,8 +19,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 class _Reply:
     """A minimal stand-in for the object urllib.request.urlopen returns."""
 
-    def __init__(self, body):
+    def __init__(self, body, status=200):
         self._body = body
+        self.status = status
 
     def __enter__(self):
         return self
@@ -42,14 +45,21 @@ def _capture_urlopen(monkeypatch, body):
     return calls
 
 
-def test_mint_workspace_token_uses_m2m_oauth(monkeypatch):
+def _http_error(status, body):
+    return urllib.error.HTTPError(
+        "https://ws.example.com", status, "Forbidden", {}, io.BytesIO(json.dumps(body).encode())
+    )
+
+
+def test_mint_workspace_token_uses_m2m_oauth(monkeypatch, capsys):
     calls = _capture_urlopen(monkeypatch, {"access_token": "ws-tok"})
     token = quarantine_fetch.mint_workspace_token(
         {
             "LAKEBASE_WORKSPACE_HOST": "ws.example.com/?o=1",
             "DATABRICKS_CLIENT_ID": "sp-id",
             "DATABRICKS_CLIENT_SECRET": "sp-secret",
-        }
+        },
+        "m2m",
     )
     assert token == "ws-tok"
     request = calls[0]
@@ -57,24 +67,34 @@ def test_mint_workspace_token_uses_m2m_oauth(monkeypatch):
     assert request.data == b"grant_type=client_credentials&scope=all-apis"
     expected = base64.b64encode(b"sp-id:sp-secret").decode()
     assert request.headers["Authorization"] == f"Basic {expected}"
+    assert "POST /oidc/v1/token (m2m) -> 200" in capsys.readouterr().out
 
 
-def test_mint_workspace_token_falls_back_to_static_bearer():
+def test_mint_workspace_token_bearer_source_returns_the_static_token():
     assert (
-        quarantine_fetch.mint_workspace_token(
-            {
-                "DATABRICKS_BEARER": "static",
-                "DATABRICKS_CLIENT_ID": "",
-                "DATABRICKS_CLIENT_SECRET": "",
-            }
-        )
-        == "static"
+        quarantine_fetch.mint_workspace_token({"DATABRICKS_BEARER": "static"}, "bearer") == "static"
     )
 
 
-def test_mint_workspace_token_without_credentials_raises():
-    with pytest.raises(ValueError, match="no Databricks credentials"):
-        quarantine_fetch.mint_workspace_token({"DATABRICKS_BEARER": "", "DATABRICKS_CLIENT_ID": ""})
+def test_json_request_logs_stage_status_and_sanitized_error(monkeypatch, capsys):
+    def forbidden(_request, timeout=None):
+        raise _http_error(403, {"error_code": "PERMISSION_DENIED", "message": "not a member"})
+
+    monkeypatch.setattr(quarantine_fetch.urllib.request, "urlopen", forbidden)
+    with pytest.raises(ValueError, match="GET /x -> HTTP 403.*PERMISSION_DENIED not a member"):
+        quarantine_fetch._json_request("GET /x", object())
+    assert capsys.readouterr().out == ""  # errors carry the detail; the log stays clean
+
+
+def test_json_request_swallows_unparseable_error_bodies(monkeypatch):
+    def broken(_request, timeout=None):
+        raise urllib.error.HTTPError(
+            "https://ws.example.com", 500, "boom", {}, io.BytesIO(b"<html>")
+        )
+
+    monkeypatch.setattr(quarantine_fetch.urllib.request, "urlopen", broken)
+    with pytest.raises(ValueError, match="HTTP 500$"):
+        quarantine_fetch._json_request("GET /x", object())
 
 
 def test_identity_name_reads_scim_username(monkeypatch):
@@ -145,7 +165,7 @@ def test_run_query_passes_repo_as_a_psql_variable(monkeypatch):
 
 def test_run_query_raises_on_psql_failure(monkeypatch):
     _fake_psql(monkeypatch, stdout="", returncode=2)
-    with pytest.raises(ValueError, match="psql exited 2: boom"):
+    with pytest.raises(ValueError, match=r"psql on pg.example.com -> exit 2: boom"):
         quarantine_fetch.run_query(
             {
                 "LAKEBASE_PG_HOST": "pg.example.com",
@@ -158,26 +178,66 @@ def test_run_query_raises_on_psql_failure(monkeypatch):
         )
 
 
-def test_fetch_prints_the_identity_and_passes_it_to_psql(monkeypatch, capsys):
-    _capture_urlopen(
-        monkeypatch,
-        {"userName": "app-uuid"},  # the Me call; the credential POST is patched below
-    )
-    monkeypatch.setattr(quarantine_fetch, "mint_workspace_token", lambda _env: "ws-tok")
-    monkeypatch.setattr(quarantine_fetch, "mint_pg_password", lambda _b, _t, _e: "pg-tok")
-    calls = _fake_psql(monkeypatch, stdout="test_id,reason\n")
-    env = {
+def _fetch_env(**overrides):
+    return {
         "LAKEBASE_WORKSPACE_HOST": "ws.example.com",
         "LAKEBASE_ENDPOINT": "projects/p/endpoints/e",
         "LAKEBASE_PG_HOST": "pg.example.com",
         "LAKEBASE_PG_DATABASE": "db",
         "QUARANTINE_TABLE": "t",
         "QUARANTINE_REPO": "o/r",
-    }
-    assert quarantine_fetch.fetch(env) == []
+        "DATABRICKS_BEARER": "static",
+        "DATABRICKS_CLIENT_ID": "sp-id",
+        "DATABRICKS_CLIENT_SECRET": "sp-secret",
+    } | overrides
+
+
+def test_fetch_prints_the_identity_and_passes_it_to_psql(monkeypatch, capsys):
+    _capture_urlopen(
+        monkeypatch,
+        {"userName": "app-uuid"},  # the Me call; the other stages are patched below
+    )
+    monkeypatch.setattr(quarantine_fetch, "mint_workspace_token", lambda _env, source: "ws-tok")
+    monkeypatch.setattr(quarantine_fetch, "mint_pg_password", lambda _b, _t, _e: "pg-tok")
+    calls = _fake_psql(monkeypatch, stdout="test_id,reason\n")
+    assert quarantine_fetch.fetch(_fetch_env()) == []
     out = capsys.readouterr().out
+    assert "workspace ws.example.com" in out
+    assert "credential source: m2m" in out
     assert "CI identity app-uuid on ws.example.com" in out
     assert calls["command"][calls["command"].index("--username") + 1] == "app-uuid"
+
+
+def test_fetch_falls_back_to_bearer_when_m2m_fails(monkeypatch, capsys):
+    sources_tried = []
+
+    def fake_mint(_env, source):
+        sources_tried.append(source)
+        if source == "m2m":
+            raise ValueError("POST /oidc/v1/token (m2m) -> HTTP 403: not a member")
+        return "static"
+
+    _capture_urlopen(monkeypatch, {"userName": "ci-bot@databricks.com"})
+    monkeypatch.setattr(quarantine_fetch, "mint_workspace_token", fake_mint)
+    monkeypatch.setattr(quarantine_fetch, "mint_pg_password", lambda _b, _t, _e: "pg-tok")
+    calls = _fake_psql(monkeypatch, stdout="test_id,reason\n")
+    assert quarantine_fetch.fetch(_fetch_env()) == []
+    assert sources_tried == ["m2m", "bearer"]
+    out = capsys.readouterr().out
+    assert "m2m credential chain failed: ValueError" in out
+    assert "credential source: bearer" in out
+    assert "CI identity ci-bot@databricks.com on ws.example.com" in out
+    assert calls["command"][calls["command"].index("--username") + 1] == "ci-bot@databricks.com"
+
+
+def test_fetch_raises_the_last_error_when_every_source_fails(monkeypatch):
+    monkeypatch.setattr(
+        quarantine_fetch,
+        "mint_workspace_token",
+        lambda _env, _source: (_ for _ in ()).throw(OSError("unreachable")),
+    )
+    with pytest.raises(OSError, match="unreachable"):
+        quarantine_fetch.fetch(_fetch_env())
 
 
 def test_fetch_without_credentials_raises_so_main_fails_open(tmp_path, monkeypatch, capsys):
