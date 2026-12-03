@@ -69,7 +69,9 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
             for entry in profile.get("inferenceModels", [])
             if isinstance(entry, dict)
             and isinstance(model := entry.get("name"), str)
-            and _CLAUDE_MODEL.search(routing.unwrap_anthropic_gateway_model(model))
+            and _CLAUDE_MODEL.search(
+                routing.unwrap_anthropic_gateway_model(model, hosted_only=False)
+            )
         )
     )
     if not models or len(models) > routing.MAX_ROUTE_OPTIONS:

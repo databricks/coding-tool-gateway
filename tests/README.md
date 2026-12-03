@@ -69,6 +69,10 @@ Windows and Apple Silicon validation of this session-control path remain pending
 auth and HTTP transport: Agent/Task × Haiku/Sonnet selection, preserved assignments, immediate off,
 specialized/resumed/encrypted-task exclusions, UTF-8 assignments through Windows stdin,
 validation failures, source/workspace headers, plugin installation and cleanup.
+Generated static/schema profiles retain numeric custom Claude aliases as routing candidates,
+exclude custom GPT services, and keep encoded IDs in router requests and hook results.
+Public on/repeated-on/status/off controls cover custom-only and mixed custom/hosted profiles.
+These are component checks; native Desktop routing through custom services remains unverified.
 One CLI journey covers on/repeated-on/status/off without downloaded skills, connectors,
 routing authentication or validation, for single and multiple candidates whose eligibility
 is left to Desktop. Session checks cover
@@ -1100,7 +1104,7 @@ CUJ3's existing picker journey checks Desktop exposes its scoped
 `claude_haiku` and `claude_sonnet` routes, retains GPT/Kimi aliases, and preserves unrelated
 profiles. `test_ug_configure_claude_desktop_custom_model` configures an existing custom service
 without `claude-` in its ID and completes both ordinary and streamed Messages inference
-using its generated Desktop credential helper, URL, headers, and exact discovered model ID.
+using its generated Desktop credential helper, URL, headers, and the numeric Desktop ID when aliases are advertised (raw fallback otherwise).
 Its Desktop label must be the full custom service entity name without a gateway alias prefix.
 It selects the custom location through the interactive picker, reconfigures without a source
 flag, checks inference again, and reverts. Component tests reproduce interactive selection and
@@ -2668,3 +2672,18 @@ override legacy values without mutating input; Codex defaults and requirements r
 system files through the real writer; refresh, withdrawal, revert, reserved gateway keys, null
 values, failed privileged writes, and MDM/user/platform exclusions are checked with the privileged
 filesystem boundary replaced. Live validation on a clean Linux host is separate.
+
+Desktop custom-service aliases have component coverage for static and schema sources,
+neutral/GPT/Claude-like names, literal brackets and Unicode, reconfigure, allowlist order
+and duplicates, raw fallback when alias support is absent, and macOS/Windows MDM output.
+CUJ3 checks numeric custom-service IDs in the complete generated Desktop profile while
+retaining legacy CLI catalog/picker expectations. Shared CLI alias behavior remains covered
+separately. New native custom-service GUI coverage
+has not been executed; installed-CLI ordinary/streamed inference is a separate journey.
+
+Custom Desktop alias ordering coverage includes a static list with a duplicate Claude-named
+custom service before and after a different schema first advertises support. Every duplicate
+must use the same numeric ID without changing selected models or their order.
+Schema-only capability coverage also selects a single Claude-named custom service through a
+static list, including both MDM formats. An unselected sibling can advertise support without
+being added to the allowlist; absent support still preserves raw IDs.

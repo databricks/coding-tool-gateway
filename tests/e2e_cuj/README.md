@@ -143,9 +143,10 @@ They do not launch Desktop or execute the credential helper.
 
 CUJ3's existing Claude picker journey also configures beside a personal Desktop profile and
 compares the complete generated profile and metadata after configure. It checks scoped custom
-service IDs, including `ug_e2e.models.claude_haiku` and gateway aliases, with full entity names
-as labels and the existing MCP registrations. The personal profile is preserved. Desktop
-validates custom service names itself; these checks do not launch its native GUI.
+numeric Desktop service IDs, including `ug_e2e.models.claude_haiku` and `ug_e2e.models.gpt_luna`,
+with full entity names as labels and the existing MCP registrations. Claude Code's gateway
+catalog/picker still uses its existing discovery IDs. The personal profile is preserved;
+these checks do not launch Desktop's native GUI.
 
 CUJ2's Claude and Codex MPS inference cases ask for a short greeting. Each requires a completed
 native parent turn matching that prompt, a nonempty answer, the expected provider/model and

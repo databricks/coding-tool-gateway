@@ -26,7 +26,7 @@ def claude_discovery_model_id(model_id: str) -> str:
     return f"anthropic-aigw-{checksum}-{model_id}"
 
 
-def claude_desktop_model_id(model_id: str) -> str:
+def claude_desktop_model_id(model_id: str, *, custom_services: bool = False) -> str:
     """Independent wire contract so a product-encoder bug cannot validate itself."""
     supplied_id = model_id
     numeric = re.fullmatch(r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[(?:1m|200k)\])?", model_id)
@@ -38,11 +38,21 @@ def claude_desktop_model_id(model_id: str) -> str:
             model_id = ".".join(
                 bytes(int(part[index : index + 3]) for index in range(0, len(part), 3)).decode()
                 for part in parts
-            ) + (numeric.group(2) or "")
+            )
+            if model_id.startswith(_SYSTEM_AI_PREFIX):
+                model_id += numeric.group(2) or ""
         except ValueError:
             return supplied_id
     if match := re.fullmatch(r"anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)", model_id):
         model_id = match.group(1)
+    if (
+        custom_services
+        and not model_id.startswith(_SYSTEM_AI_PREFIX)
+        and len(model_id.split(".")) == 3
+    ):
+        return "anthropic-aigw-" + "".join(
+            "." if byte == 46 else f"{byte:03d}" for byte in model_id.encode()
+        )
     if not model_id.startswith(_SYSTEM_AI_PREFIX):
         return supplied_id
     name = re.split(r"\.(?!\d)", model_id)[-1].lower().removeprefix("databricks-")
