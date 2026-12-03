@@ -1715,7 +1715,8 @@ jobs:
         run: |
           # Bare `ug configure` applies the admin's Claude/Codex agents, and the journey launches
           # OpenCode, so all three CLIs must be installed.
-          args=(--claude-version "$CLAUDE_VERSION" --codex-version "$CODEX_VERSION" --opencode-version "$OPENCODE_VERSION")
+          args=(--claude-version "$CLAUDE_VERSION" --codex-version "$CODEX_VERSION" \
+                --opencode-version "$OPENCODE_VERSION" --npm-registry "$NPM_REGISTRY")
           if [[ -n "$DEPENDENCY" ]]; then
             args+=(--dependency "$DEPENDENCY")
           fi

@@ -1663,9 +1663,6 @@ If Codex requests permission to read the controls, the driver approves only the 
 public toggle command through the native dialog, leaving the sandbox intact.
 Both explicitly request their children,
 including while routing is off.
-The Claude launch journey adds a seventh, launch-only `subagent_only_v0-glm` case whose
-managed fixture (`claude_smart_routing_glm.json`) offers only GLM, so its parent and routed child
-run on GLM; the shared Claude routing fixtures leave GLM out.
 Claude's toggle variants run in the scheduled **advisory** workflow (`integration-advisory.yml`,
 every six hours on `main`): their first-attempt pass rates on main were 88% (Linux)
 and 86% (Windows) between 2026-11-30 and 2026-12-03. The Integration workflow

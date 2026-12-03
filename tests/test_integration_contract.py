@@ -876,6 +876,12 @@ def test_advisory_cases_stay_in_the_scheduled_advisory_workflow():
     assert "TEST_MARKER: live and claude and advisory" in lane
     assert "os: [ubuntu-22.04, windows-latest]" in lane
     assert "needs: workspace" in lane
+    # The lane selects exactly the quarantined cases; nothing else selects them.
+    assert _collect_integration_cases(_ci_marker_expression(lane, "claude")) == {
+        f"test_ug_smart_routing_hooks.py::{toggle}[{variant}]"
+        for toggle in CLAUDE_TOGGLE_TESTS
+        for variant in ("subagent_orch_v0", "managed-default")
+    }
 
     # The required lanes stay blocking.
     diagnostic_steps = {
@@ -1176,25 +1182,16 @@ def test_full_claude_lane_includes_both_desktop_journeys():
             True,
             "test_smart_router_skill_turns_codex_subagent_routing_back_on",
         ),
-        ("claude-smart-router-toggles", "claude", False, None),
     ],
 )
 def test_required_lane_selectors_preserve_coverage(job_name, agent, smart_routing, retained_test):
     job = _job_text(job_name)
-    # Required lanes get the runner's central advisory exclusion; the advisory
-    # row's expression names the marker and selects exactly the quarantined cases.
+    # Required lanes get the runner's central advisory exclusion.
     cases = _collect_integration_cases(
         _ci_marker_expression(job, agent, smart_routing=smart_routing)
     )
-    if retained_test is not None:
-        assert any(f"::{retained_test}" in case for case in cases), cases
-        assert not any(f"::{toggle}[" in case for case in cases for toggle in CLAUDE_TOGGLE_TESTS)
-        return
-    assert cases == {
-        f"test_ug_smart_routing_hooks.py::{toggle}[{variant}]"
-        for toggle in CLAUDE_TOGGLE_TESTS
-        for variant in ("subagent_orch_v0", "managed-default")
-    }
+    assert any(f"::{retained_test}" in case for case in cases), cases
+    assert not any(f"::{toggle}[" in case for case in cases for toggle in CLAUDE_TOGGLE_TESTS)
 
 
 def _discover_cujs(root, output):

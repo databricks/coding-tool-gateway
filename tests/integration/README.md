@@ -1610,10 +1610,7 @@ answer, and a correlated routing decision. Its recipe is temporarily pinned to
 `m2-r315-quality-20260929`. Automatic fallback for subscription relays and unknown versions
 has no live journey. The skill toggles' legacy-env cases load the `_off` copy of the
 workspace's routing fixture (`claude_smart_routing_off.json` or `codex_smart_routing_off.json`): the same models without `smart_routing`, because managed
-smart routing overrides individual routing env vars. The shared Claude fixtures omit GLM. Only
-`test_smart_router_routes_claude_subagent_at_launch[subagent_only_v0-glm]` loads
-`claude_smart_routing_glm.json`, which offers only GLM, so that case's parent and routed child run
-on GLM; the off and back-on journeys keep their six cases.
+smart routing overrides individual routing env vars.
 Claude's toggle variants run in the scheduled **advisory** workflow (`integration-advisory.yml`, every
 six hours on `main`), not in required CI: their first-attempt pass rates on main were 88%
 (Linux) and 86% (Windows) between 2026-11-30 and 2026-12-03, below the required lanes'
