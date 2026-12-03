@@ -618,7 +618,11 @@ class TestRun:
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL",
             )
         }
-        assert {pin.removesuffix("[1m]") for pin in pins.values()} == set(models)
+        assert {key: pin.removesuffix("[1m]") for key, pin in pins.items()} == {
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-5-5",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": "system.ai.claude-sonnet-5-5",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "system.ai.claude-haiku-5-5",
+        }
 
     def test_codex_catalog_lists_concrete_models(self, monkeypatch, writes):
         written, _saved = writes
@@ -644,6 +648,41 @@ class TestRun:
         assert exc.value.code == machine.EXIT_FETCH
         assert "system.ai.*" in str(exc.value)
         assert written == {}
+
+    @pytest.mark.parametrize(
+        ("sources", "expected"),
+        [
+            (["system.ai.*", "main.default.gone.*"], ["system.ai.claude-a", "system.ai.claude-b"]),
+            (["system.ai.claude-x", "main.default.gone.*"], ["system.ai.claude-x"]),
+        ],
+        ids=["two-wildcards", "explicit-id"],
+    )
+    def test_claude_leaves_out_a_wildcard_with_no_models(
+        self, monkeypatch, writes, sources, expected
+    ):
+        written, _saved = writes
+        self._expansions(monkeypatch, {"system.ai.*": ["system.ai.claude-a", "system.ai.claude-b"]})
+        raw = _raw_config(claude_config={"models": {"sources": sources}})
+        _run(raw, agents=["claude"])
+        text = written[claude.managed_settings_path()]
+        doc = json.loads(text)
+        assert doc["availableModels"] == expected
+        assert "*" not in json.dumps([doc["availableModels"], doc["modelPicker"]])
+
+    def test_codex_leaves_out_a_wildcard_with_no_models(self, monkeypatch, writes):
+        written, _saved = writes
+        models = ["system.ai.gpt-a", "system.ai.gpt-b"]
+        self._expansions(monkeypatch, {"system.ai.*": models})
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda binary, names, **kwargs: {"models": [{"slug": name} for name in names]},
+        )
+        sources = ["system.ai.*", "main.default.ks_ug_anthropic.*"]
+        _run(_raw_config(codex_config={"models": {"sources": sources}}), agents=["codex"])
+        text = written[machine.CODEX_MANAGED_CATALOG_PATH]
+        assert [model["slug"] for model in json.loads(text)["models"]] == models
+        assert "*" not in text
 
     def test_write_failure_is_exit_6(self, monkeypatch, writes):
         def fail(files, *, display):
