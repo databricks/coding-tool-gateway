@@ -1046,6 +1046,15 @@ def _record_refresh(
         print_warning(f"Could not save the workspace policy refresh record: {exc}")
 
 
+def _managed_policy_source(workspace: str) -> str:
+    """Choose the same persisted policy source for launch and absence checks."""
+    if published_agent_config_used() and not machine_wide_only():
+        return "published"
+    if not _machine_policy_installable() and _installed_config(workspace) is None:
+        return "user"
+    return "machine"
+
+
 def refresh_managed_config(state: dict, *, force_refresh: bool = False) -> ManagedConfigResult:
     """Read the workspace policy; a launch replays what ``ug configure`` saved.
 
@@ -1068,7 +1077,8 @@ def refresh_managed_config(state: dict, *, force_refresh: bool = False) -> Manag
     workspace = selected if force_refresh else managed_launch_workspace(selected)
     if not workspace:
         return ManagedConfigResult(None, False)
-    if published_agent_config_used() and not machine_wide_only():
+    source = _managed_policy_source(workspace)
+    if source == "published":
         # The managed run fetched the policy and saved a copy; per-user runs read that copy, so the
         # per-user settings follow the same policy as the machine-wide files, with no request.
         saved = load_managed_state(workspace)
@@ -1080,7 +1090,7 @@ def refresh_managed_config(state: dict, *, force_refresh: bool = False) -> Manag
             )
         return ManagedConfigResult(saved, False)
     host = split_workspace_key(workspace)[0]
-    if not _machine_policy_installable() and _installed_config(workspace) is None:
+    if source == "user":
         return _refresh_user_cache(state, workspace, force_refresh=force_refresh)
     if config_io.is_dry_run() and not force_refresh:
         return ManagedConfigResult(load_managed_state(workspace), False)
@@ -1279,15 +1289,12 @@ def managed_config_absence_confirmed(workspace: str) -> bool:
     A failed first read also returns ``None`` to the launch, but must never remove MCP
     registrations left by an earlier managed setup.
     """
-    if published_agent_config_used() and not machine_wide_only():
+    source = _managed_policy_source(workspace)
+    if source == "published":
         # The marker is written only for a published policy. A missing saved copy means the file
         # is gone or unreadable, not that the administrator removed the policy.
         return False
-    result = (
-        _saved_user_result(workspace)
-        if not _machine_policy_installable() and _installed_config(workspace) is None
-        else _saved_result(workspace)
-    )
+    result = _saved_user_result(workspace) if source == "user" else _saved_result(workspace)
     return result is not None and result.manifest is None
 
 

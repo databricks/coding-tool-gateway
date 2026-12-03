@@ -4246,7 +4246,9 @@ class TestReconcileManagedMcpServers:
         )
         removed = []
         monkeypatch.setattr(
-            mcp, "remove_client_mcp_server", lambda client, name: removed.append((client, name))
+            mcp.codex,
+            "write_user_mcp_servers",
+            lambda add, names: removed.append((add, names)) or set(names),
         )
 
         mcp.reconcile_managed_mcp_servers(

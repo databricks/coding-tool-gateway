@@ -5435,6 +5435,8 @@ class TestAutoConfigureOnFirstRun:
             "mcp_servers": {"names": ["system.ai.web_search"]},
         }
         with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
             patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
             patch("ucode.cli.load_state", return_value={"managed_mcp_servers": []}),
             patch("ucode.cli.save_state"),
@@ -5536,6 +5538,8 @@ class TestAutoConfigureOnFirstRun:
         state = {"workspace": "https://ws.example.com"}
         persisted = {"workspace": "https://ws.example.com"}
         with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
             patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=error) as reconcile,
             patch("ucode.cli.load_state", return_value=persisted),
             patch("ucode.cli.save_state") as save,
@@ -5549,6 +5553,8 @@ class TestAutoConfigureOnFirstRun:
             assert persisted[cli_mod.MANAGED_MCP_RETRY_KEY] == state[cli_mod.MANAGED_MCP_RETRY_KEY]
             assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["after"] == 1060
         with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
             patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=error) as reconcile,
             patch("ucode.cli.load_state", return_value=state),
             patch("ucode.cli.save_state"),
@@ -5568,6 +5574,8 @@ class TestAutoConfigureOnFirstRun:
         }
         state = {"workspace": "https://ws.example.com", "available_tools": ["claude"]}
         with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
             patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
             patch("ucode.cli.load_state", return_value={}),
             patch("ucode.cli.save_state", side_effect=OSError("disk full")),
