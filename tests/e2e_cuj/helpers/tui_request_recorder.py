@@ -99,9 +99,13 @@ class TuiRequestRecorder(RequestRecorder):
             original = path.read_text(encoding="utf-8")
             if upstream not in original:
                 continue
-            with tempfile.NamedTemporaryFile("w", suffix=path.suffix, dir=home) as staged:
+            with tempfile.NamedTemporaryFile(
+                "w", suffix=path.suffix, dir=home, delete=False
+            ) as staged:
                 staged.write(original.replace(upstream, self.url))
-                staged.flush()
+            try:
                 subprocess.run(["sudo", "cp", staged.name, str(path)], check=True)
+            finally:
+                Path(staged.name).unlink(missing_ok=True)
         self._session_home = home
         self.prepare_launch()
