@@ -853,13 +853,14 @@ def configure_shared_state(
         or "copilot" in tools
         or "pi" in tools
     )
+    cacheable_auth = auth_mode in ("cli", "custom_oauth")
     verification = state.get(GATEWAY_VERIFICATION_STATE_KEY)
     if not isinstance(verification, dict):
         verification = {}
     verified_at = verification.get("at")
     gateway_verified = (
         allow_cached_gateway_verification
-        and auth_mode in ("cli", "custom_oauth")
+        and cacheable_auth
         and skip_model_discovery
         and previous_key == key
         and isinstance(verified_at, int | float)
@@ -876,15 +877,31 @@ def configure_shared_state(
             prior_state.pop(GATEWAY_VERIFICATION_STATE_KEY)
             save_state(prior_state)
 
-    def verify_gateway() -> None:
-        try:
-            model_service_probe = probe_unity_gateway_capabilities(workspace, token)
-        except Exception:
-            clear_saved_gateway_verification()
-            raise
+    with (
+        nullcontext()
+        if gateway_verified and cli_custom_oauth
+        else spinner("Authenticating..." if gateway_verified else "Verifying Unity Gateway...")
+    ):
+        if not cli_custom_oauth:
+            token = get_databricks_token(workspace, profile)
+        # A skip-discovery launch still needs the listing for Claude's web-search model.
+        needs_model_listing = not skip_model_discovery or want_claude
+        model_services_discovery = (
+            _start_in_background(discover_model_services, workspace, token)
+            if needs_model_listing
+            else None
+        )
+        model_service_probe = None
+        if not gateway_verified:
+            try:
+                model_service_probe = probe_unity_gateway_capabilities(workspace, token)
+            except Exception:
+                clear_saved_gateway_verification()
+                raise
+    if model_service_probe is not None:
         if model_service_probe.resource_available:
             print_success("Unity Gateway connected")
-            if auth_mode in ("cli", "custom_oauth"):
+            if cacheable_auth:
                 state[GATEWAY_VERIFICATION_STATE_KEY] = {
                     "at": time.time(),
                     "profile": profile,
@@ -895,20 +912,6 @@ def configure_shared_state(
         else:
             clear_saved_gateway_verification()
             print_warning(f"Model service: {model_service_probe.detail}")
-
-    spinner_label = "Authenticating..." if gateway_verified else "Verifying Unity Gateway..."
-    with nullcontext() if gateway_verified and cli_custom_oauth else spinner(spinner_label):
-        if not cli_custom_oauth:
-            token = get_databricks_token(workspace, profile)
-        # A skip-discovery launch still needs the listing for Claude's web-search model.
-        needs_model_listing = not skip_model_discovery or want_claude
-        model_services_discovery = (
-            _start_in_background(discover_model_services, workspace, token)
-            if needs_model_listing
-            else None
-        )
-        if not gateway_verified:
-            verify_gateway()
 
     want_gemini = (
         fetch_all

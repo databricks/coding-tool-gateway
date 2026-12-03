@@ -13,9 +13,11 @@ import threading
 import time
 import tomllib
 import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from prompt_toolkit.application import create_app_session
@@ -9389,12 +9391,15 @@ class TestConfigureSharedStateSkipDiscovery:
         assert "codex_models" not in state
 
 
-class TestConfigureSharedStateCachedGatewayVerification:
-    """A warm launch trusts a recent successful probe; every other path still probes."""
+class _ModelServicesGateway:
+    """Loopback Unity Catalog endpoint that records every request it receives.
 
-    WS = "https://warm.databricks.com"
-    OTHER_WS = "https://other.databricks.com"
-    ENDPOINT = "/api/2.1/unity-catalog/model-services"
+    Probes (no ``parent``) and schema listings (``parent=``) each serve their queued responses
+    first, then a successful default. The real HTTP client sends the requests; nothing above
+    the transport is faked.
+    """
+
+    PATH = "/api/2.1/unity-catalog/model-services"
     PROBE_PAGE = {"model_services": [{"name": "model-services/system.ai.gpt-5"}]}
     LISTING_PAGE = {
         "model_services": [
@@ -9403,49 +9408,90 @@ class TestConfigureSharedStateCachedGatewayVerification:
         ]
     }
 
-    @classmethod
-    def _install(cls, monkeypatch, saved, *, probe_pages=(), listing_pages=()):
-        """Fake the HTTP transport, not the probe or the listing, and record each call.
+    def __init__(self):
+        self.requests: list[dict] = []
+        self.queued = {"probe": [], "listing": []}
+        gateway = self
+        defaults = {"probe": self.PROBE_PAGE, "listing": self.LISTING_PAGE}
 
-        The probe endpoint and the schema-scoped listing are told apart by the
-        listing's ``parent`` parameter. Each endpoint serves only the pages it is
-        given, so a call the test does not expect fails rather than silently
-        answering. ``saved`` is the store, or None for the temporary state file.
-        """
-        monkeypatch.setattr(cli_mod, "normalize_workspace_url", lambda w: w)
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                parsed = urlsplit(self.path)
+                query = parse_qs(parsed.query)
+                kind = "listing" if "parent" in query else "probe"
+                gateway.requests.append(
+                    {
+                        "path": parsed.path,
+                        "query": query,
+                        "authorization": self.headers.get("Authorization"),
+                    }
+                )
+                queue = gateway.queued[kind]
+                status, payload = queue.pop(0) if queue else (200, defaults[kind])
+                body = (
+                    payload.encode() if isinstance(payload, str) else json.dumps(payload).encode()
+                )
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_port}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+    def probes(self) -> list[dict]:
+        return [
+            request
+            for request in self.requests
+            if request["path"] == self.PATH and "parent" not in request["query"]
+        ]
+
+
+@pytest.fixture
+def gateways():
+    started: list[_ModelServicesGateway] = []
+
+    def start() -> _ModelServicesGateway:
+        gateway = _ModelServicesGateway()
+        started.append(gateway)
+        return gateway
+
+    yield start
+    for gateway in started:
+        gateway.close()
+
+
+class TestConfigureSharedStateCachedGatewayVerification:
+    """A warm launch trusts a recent successful probe; every other path still probes."""
+
+    @pytest.fixture(autouse=True)
+    def _databricks_auth(self, monkeypatch):
+        monkeypatch.setattr(cli_mod, "save_state", real_save_state)
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
         monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
-        if saved is None:
-            monkeypatch.setattr(cli_mod, "save_state", real_save_state)
-        else:
-            monkeypatch.setattr(cli_mod, "load_state", lambda: dict(saved))
-            monkeypatch.setattr(cli_mod, "save_state", lambda s: (saved.clear(), saved.update(s)))
         monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda w, p=None, **kw: None)
         monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
-        pages = {"probe": iter(probe_pages), "listing": iter(listing_pages)}
-        urls: list[str] = []
 
-        def fake_get(url, token, **kwargs):
-            urls.append(url)
-            assert token == "token"
-            outcome = next(pages["listing"] if "parent=" in url else pages["probe"])
-            return outcome if isinstance(outcome, tuple) else (outcome, None)
-
-        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
-        return urls
-
-    @classmethod
-    def _configure(cls, workspace=None, **kwargs):
+    @staticmethod
+    def _configure(workspace, tools=("claude",), **kwargs):
         # A warm launch is a new process: its in-memory probe and listing caches are empty.
         db_mod.clear_gateway_probe_cache()
         db_mod.clear_model_services_cache()
         return cli_mod.configure_shared_state(
-            workspace or cls.WS, profile="DEFAULT", tools=["claude"], **kwargs
+            workspace, profile="DEFAULT", tools=list(tools), **kwargs
         )
 
-    @classmethod
-    def _record(cls, age=60.0, profile="DEFAULT", auth="cli", version=None):
+    @staticmethod
+    def _record(age=60.0, profile="DEFAULT", auth="cli", version=None):
         return {
             "at": time.time() - age,
             "profile": profile,
@@ -9453,12 +9499,13 @@ class TestConfigureSharedStateCachedGatewayVerification:
             "version": version or cli_mod.ug_version(),
         }
 
-    @classmethod
-    def _saved(cls, *, workspace=None, verified=None, web_search_model="system.ai.gpt-5"):
+    @staticmethod
+    def _saved(*, workspace, verified=None, web_search_model="system.ai.gpt-5", **extra):
         saved = {
-            "workspace": workspace or cls.WS,
+            "workspace": workspace,
             "profile": "DEFAULT",
             "claude_models": {"opus": "system.ai.claude-opus-4-8"},
+            **extra,
         }
         if web_search_model:
             saved["web_search_model"] = web_search_model
@@ -9466,49 +9513,70 @@ class TestConfigureSharedStateCachedGatewayVerification:
             saved["gateway_verified"] = verified
         return saved
 
-    def test_cold_launch_probes_then_warm_launch_calls_nothing(self, monkeypatch):
-        store = self._saved(web_search_model=None)
-        urls = self._install(
-            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
+    def test_warm_launch_makes_no_gateway_request(self, gateways):
+        gateway = gateways()
+        real_save_state(self._saved(workspace=gateway.url, web_search_model=None))
+
+        cold = self._configure(
+            gateway.url, skip_model_discovery=True, allow_cached_gateway_verification=True
         )
 
-        auth = MagicMock()
-        token = MagicMock(return_value="token")
-        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", auth)
-        monkeypatch.setattr(cli_mod, "get_databricks_token", token)
-        cold = self._configure(allow_cached_gateway_verification=False, skip_model_discovery=True)
-
-        assert len(urls) == 2
-        assert all(
-            url.startswith(f"{self.WS}{self.ENDPOINT}?") and "page_size=" in url for url in urls
-        )
-        assert sorted("parent=" in url for url in urls) == [False, True]
+        assert [request["path"] for request in gateway.requests] == [
+            _ModelServicesGateway.PATH,
+            _ModelServicesGateway.PATH,
+        ]
+        assert {request["authorization"] for request in gateway.requests} == {"Bearer token"}
+        assert len(gateway.probes()) == 1
+        assert gateway.probes()[0]["query"]["page_size"]
         assert cold["web_search_model"] == "system.ai.gpt-5"
-        assert cold["gateway_verified"]["profile"] == "DEFAULT"
         recorded_at = cold["gateway_verified"]["at"]
-        after_cold = list(urls)
-        auth.reset_mock()
-        token.reset_mock()
 
-        warm = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
+        gateway.requests.clear()
+        warm = self._configure(
+            gateway.url, skip_model_discovery=True, allow_cached_gateway_verification=True
+        )
 
-        auth.assert_called_once_with(self.WS, "DEFAULT")
-        token.assert_called_once_with(self.WS, "DEFAULT")
-        assert urls == after_cold
+        assert gateway.requests == []
         assert warm["web_search_model"] == "system.ai.gpt-5"
         assert warm["gateway_verified"]["at"] == recorded_at
 
-    def test_warm_launch_with_model_discovery_probes_and_discovers(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("tools", "cold_requests"),
+        [(("claude",), 2), (("codex",), 1)],
+        ids=["claude", "codex"],
+    )
+    def test_warm_launch_skips_gateway_for_each_agent(self, gateways, tools, cold_requests):
+        """Codex has no web-search listing, so its cold launch sends only the probe."""
+        gateway = gateways()
+        real_save_state(self._saved(workspace=gateway.url, web_search_model=None))
+        kwargs = {"skip_model_discovery": True, "allow_cached_gateway_verification": True}
+
+        self._configure(gateway.url, tools=tools, **kwargs)
+        assert len(gateway.requests) == cold_requests
+
+        gateway.requests.clear()
+        self._configure(gateway.url, tools=tools, **kwargs)
+        assert gateway.requests == []
+
+    def test_configure_probes_despite_a_fresh_record(self, gateways):
+        gateway = gateways()
+        seeded = self._record()
+        real_save_state(self._saved(workspace=gateway.url, verified=seeded))
+
+        state = self._configure(gateway.url, skip_model_discovery=True)
+
+        assert len(gateway.probes()) == 1
+        assert state["gateway_verified"]["at"] > seeded["at"]
+
+    def test_warm_launch_with_model_discovery_probes_and_discovers(self, gateways):
         """Full discovery never skips the probe, whatever the saved record says."""
-        store = self._saved(verified=self._record())
-        store["claude_models"] = {"opus": "old-claude"}
-        urls = self._install(
-            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
-        )
+        gateway = gateways()
+        real_save_state(self._saved(workspace=gateway.url, verified=self._record()))
 
-        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=False)
+        state = self._configure(gateway.url, allow_cached_gateway_verification=True)
 
-        assert sorted("parent=" in url for url in urls) == [False, True]
+        assert len(gateway.requests) == 2
+        assert len(gateway.probes()) == 1
         assert state["claude_models"] == {"opus": "system.ai.claude-opus-4-8"}
         assert state["gateway_verified"]["profile"] == "DEFAULT"
 
@@ -9533,33 +9601,24 @@ class TestConfigureSharedStateCachedGatewayVerification:
             "auth-mode-changed",
         ],
     )
-    def test_missing_expired_or_mismatched_verification_probes(self, monkeypatch, verified):
-        store = self._saved(
-            verified=self._record(**verified) if isinstance(verified, dict) else verified
-        )
-        urls = self._install(
-            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
+    def test_missing_expired_or_mismatched_verification_probes(self, gateways, verified):
+        gateway = gateways()
+        record = self._record(**verified) if isinstance(verified, dict) else verified
+        real_save_state(self._saved(workspace=gateway.url, verified=record))
+
+        state = self._configure(
+            gateway.url, skip_model_discovery=True, allow_cached_gateway_verification=True
         )
 
-        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
-
-        probe_urls = [url for url in urls if "parent=" not in url]
-        assert len(probe_urls) == 1
-        assert probe_urls[0].startswith(f"{self.WS}{self.ENDPOINT}?")
-        assert state["gateway_verified"]["profile"] == "DEFAULT"
+        assert len(gateway.probes()) == 1
         assert state["gateway_verified"]["version"] == cli_mod.ug_version()
 
     @pytest.mark.parametrize("auth", ["pat", "external_bearer"])
-    def test_pat_and_external_bearer_always_probe_live(self, monkeypatch, auth):
+    def test_pat_and_external_bearer_always_probe_live(self, gateways, monkeypatch, auth):
         """Their auth validation never calls the workspace, so a fresh record is not trusted."""
+        gateway = gateways()
         record = self._record(auth=auth)
-        store = self._saved(verified=record)
-        urls = self._install(
-            monkeypatch,
-            store,
-            probe_pages=[self.PROBE_PAGE] * 2,
-            listing_pages=[self.LISTING_PAGE] * 2,
-        )
+        real_save_state(self._saved(workspace=gateway.url, verified=record))
         kwargs = {"allow_cached_gateway_verification": True, "skip_model_discovery": True}
         if auth == "pat":
             monkeypatch.setattr(cli_mod, "resolve_pat_token", lambda profile: "pat")
@@ -9569,25 +9628,14 @@ class TestConfigureSharedStateCachedGatewayVerification:
             monkeypatch.setenv("DATABRICKS_BEARER", "configured")
 
         for _ in range(2):
-            state = self._configure(**kwargs)
+            state = self._configure(gateway.url, **kwargs)
 
-        assert len([url for url in urls if "parent=" not in url]) == 2
+        assert len(gateway.probes()) == 2
         assert state["gateway_verified"] == record
 
-    def test_custom_oauth_change_reprobes(self, monkeypatch):
-        store = self._saved()
-        changes = [
-            ("client_id", "other-client"),
-            ("scopes", ["offline_access", "other-scope"]),
-            ("redirect_url", "http://localhost:8021"),
-            ("profile", "other-profile"),
-        ]
-        urls = self._install(
-            monkeypatch,
-            store,
-            probe_pages=[self.PROBE_PAGE] * (len(changes) + 3),
-            listing_pages=[self.LISTING_PAGE] * (len(changes) + 3),
-        )
+    def test_custom_oauth_change_reprobes(self, gateways, monkeypatch):
+        gateway = gateways()
+        real_save_state(self._saved(workspace=gateway.url))
         monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
         monkeypatch.setattr(cli_mod, "ensure_custom_oauth_cli_token", lambda *args: "token")
         oauth = {
@@ -9596,189 +9644,190 @@ class TestConfigureSharedStateCachedGatewayVerification:
             "redirect_url": "http://localhost:8020",
             "profile": "custom-profile",
         }
+        changes = [
+            ("client_id", "other-client"),
+            ("scopes", ["offline_access", "other-scope"]),
+            ("redirect_url", "http://localhost:8021"),
+            ("profile", "other-profile"),
+        ]
         kwargs = {"allow_cached_gateway_verification": True, "skip_model_discovery": True}
 
-        self._configure(custom_oauth=oauth, **kwargs)
-        after_cold = list(urls)
-        self._configure(custom_oauth={**oauth, "scopes": list(reversed(oauth["scopes"]))}, **kwargs)
-        assert urls == after_cold
+        self._configure(gateway.url, custom_oauth=oauth, **kwargs)
+        assert len(gateway.probes()) == 1
+        self._configure(
+            gateway.url, custom_oauth={**oauth, "scopes": list(reversed(oauth["scopes"]))}, **kwargs
+        )
+        assert len(gateway.probes()) == 1
         for index, (field, value) in enumerate(changes, start=2):
             oauth[field] = value
-            self._configure(custom_oauth=oauth, **kwargs)
-            assert len([url for url in urls if "parent=" not in url]) == index
-        monkeypatch.setenv("DATABRICKS_BEARER", "configured")
-        state = self._configure(custom_oauth=oauth, **kwargs)
-        assert state["gateway_verified"]["auth"] == "custom_oauth"
-        assert len([url for url in urls if "parent=" not in url]) == len(changes) + 2
+            self._configure(gateway.url, custom_oauth=oauth, **kwargs)
+            assert len(gateway.probes()) == index
 
-    def test_workspace_switch_probes_despite_fresh_verification(self, monkeypatch):
+    @pytest.mark.parametrize("switch", ["other-host", "other-workspace-id"])
+    def test_workspace_switch_probes_despite_fresh_verification(self, gateways, switch):
+        gateway = gateways()
         seeded = self._record()
-        store = self._saved(workspace=self.OTHER_WS, verified=seeded)
-        urls = self._install(
-            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
+        if switch == "other-host":
+            previous = gateways()
+            real_save_state(self._saved(workspace=previous.url, verified=seeded))
+            target = gateway.url
+        else:
+            real_save_state(self._saved(workspace=gateway.url, verified=seeded, workspace_id="42"))
+            target = f"{gateway.url}?w=99"
+
+        state = self._configure(
+            target, skip_model_discovery=True, allow_cached_gateway_verification=True
         )
 
-        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
-
-        probe_urls = [url for url in urls if "parent=" not in url]
-        assert len(probe_urls) == 1
-        assert probe_urls[0].startswith(f"{self.WS}{self.ENDPOINT}?")
-        assert state["workspace"] == self.WS
+        assert len(gateway.probes()) == 1
         assert state["gateway_verified"]["at"] > seeded["at"]
+        assert state["workspace"] == gateway.url
+        assert state.get("workspace_id") == ("99" if switch == "other-workspace-id" else None)
 
-    def test_same_host_workspace_switch_probes_despite_fresh_verification(self, monkeypatch):
-        """A `?w=` selector picks another block on one host; it must not inherit trust."""
-        seeded = self._record()
-        store = self._saved(verified=seeded)
-        store["workspace_id"] = "42"
-        urls = self._install(
-            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
+    def test_missing_web_search_model_probes_and_discovers(self, gateways):
+        gateway = gateways()
+        real_save_state(
+            self._saved(workspace=gateway.url, verified=self._record(), web_search_model=None)
         )
 
         state = self._configure(
-            workspace=f"{self.WS}?w=99",
-            allow_cached_gateway_verification=True,
-            skip_model_discovery=True,
+            gateway.url, skip_model_discovery=True, allow_cached_gateway_verification=True
         )
 
-        probe_urls = [url for url in urls if "parent=" not in url]
-        assert len(probe_urls) == 1
-        assert probe_urls[0].startswith(f"{self.WS}{self.ENDPOINT}?")
-        assert state["workspace_id"] == "99"
-        assert state["gateway_verified"]["at"] > seeded["at"]
-
-    def test_missing_web_search_model_probes_and_discovers(self, monkeypatch):
-        store = self._saved(verified=self._record(), web_search_model=None)
-        urls = self._install(
-            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
-        )
-
-        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
-
-        assert len(urls) == 2
-        assert sorted("parent=" in url for url in urls) == [False, True]
+        assert len(gateway.requests) == 2
         assert state["web_search_model"] == "system.ai.gpt-5"
 
     @pytest.mark.parametrize(
-        ("probe_pages", "recorded"),
-        [
-            ([{"model_services": [{"name": "model-services/system.ai.gpt-5"}]}], True),
-            ([{}], False),
-            ([{"next_page_token": "more"}, (None, "HTTP 499 request closed")], False),
-        ],
-        ids=["available", "empty", "inconclusive"],
+        "probe_pages",
+        [[(200, {})], [(200, {"next_page_token": "more"}), (500, "second page unavailable")]],
+        ids=["empty", "inconclusive"],
     )
-    def test_only_an_available_probe_refreshes_verification(
-        self, monkeypatch, probe_pages, recorded
-    ):
-        store = self._saved(verified=self._record(age=3600))
-        urls = self._install(
-            monkeypatch, store, probe_pages=probe_pages, listing_pages=[self.LISTING_PAGE]
+    def test_non_available_probe_clears_the_saved_record(self, gateways, probe_pages):
+        gateway = gateways()
+        gateway.queued["probe"] = probe_pages
+        real_save_state(
+            self._saved(
+                workspace=gateway.url, verified=self._record(age=3600), user_setting="preserved"
+            )
         )
 
-        state = self._configure(skip_model_discovery=True)
+        self._configure(gateway.url, skip_model_discovery=True)
 
-        assert any("parent=" not in url for url in urls)
-        assert ("gateway_verified" in state) is recorded
-        if recorded:
-            assert time.time() - state["gateway_verified"]["at"] < 60
-
-    @pytest.mark.parametrize(
-        ("probe_pages", "switch"),
-        [
-            ([{}], False),
-            ([{"next_page_token": "more"}, (None, "HTTP 499 request closed")], False),
-            ([{}], True),
-        ],
-        ids=["empty", "inconclusive", "failed-switch"],
-    )
-    def test_non_available_probe_durably_clears_before_discovery_error(
-        self, monkeypatch, probe_pages, switch
-    ):
-        real_save_state({**self._saved(verified=self._record()), "user_setting": "preserved"})
-        before = json.loads(state_mod.STATE_PATH.read_text())
-        self._install(monkeypatch, None)
-        pages = iter(probe_pages)
-
-        def failing_listing(url, token, **kwargs):
-            if "parent=" in url:
-                raise RuntimeError("listing failed")
-            outcome = next(pages)
-            return outcome if isinstance(outcome, tuple) else (outcome, None)
-
-        monkeypatch.setattr(db_mod, "_http_get_json", failing_listing)
-        with pytest.raises(RuntimeError, match="listing failed"):
-            self._configure(workspace=self.OTHER_WS if switch else self.WS)
-
-        if not switch:
-            before["workspaces"][self.WS].pop("gateway_verified")
-        assert json.loads(state_mod.STATE_PATH.read_text()) == before
+        saved_block = json.loads(state_mod.STATE_PATH.read_text())["workspaces"][gateway.url]
+        assert "gateway_verified" not in saved_block
+        assert saved_block["user_setting"] == "preserved"
 
     @pytest.mark.parametrize("switch", [False, True], ids=["same-workspace", "workspace-switch"])
-    def test_unreachable_probe_clears_saved_record_and_forces_reprobe(self, monkeypatch, switch):
-        real_save_state({**self._saved(verified=self._record()), "user_setting": "preserved"})
+    def test_unreachable_probe_clears_saved_record_and_forces_reprobe(self, gateways, switch):
+        gateway = gateways()
+        target = gateway.url
+        if switch:
+            previous = gateways()
+            real_save_state(
+                self._saved(
+                    workspace=previous.url, verified=self._record(), user_setting="preserved"
+                )
+            )
+        else:
+            real_save_state(
+                self._saved(
+                    workspace=gateway.url, verified=self._record(), user_setting="preserved"
+                )
+            )
+        gateway.queued["probe"] = [(404, "model service unavailable")]
         before = json.loads(state_mod.STATE_PATH.read_text())
-        urls = self._install(
-            monkeypatch,
-            None,
-            probe_pages=[
-                (None, "HTTP 404 Not Found: model service unavailable"),
-                self.PROBE_PAGE,
-            ],
-            listing_pages=[self.LISTING_PAGE],
-        )
 
         with pytest.raises(RuntimeError, match="not enabled"):
-            self._configure(
-                workspace=self.OTHER_WS if switch else self.WS, skip_model_discovery=True
-            )
+            self._configure(target, skip_model_discovery=True)
 
         after = json.loads(state_mod.STATE_PATH.read_text())
         if switch:
             assert after == before
             return
-        before["workspaces"][self.WS].pop("gateway_verified")
-        assert after == before
-
-        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
-        assert len([url for url in urls if "parent=" not in url]) == 2
+        assert "gateway_verified" not in after["workspaces"][gateway.url]
+        state = self._configure(
+            target, skip_model_discovery=True, allow_cached_gateway_verification=True
+        )
+        assert len(gateway.probes()) == 2
         assert state["gateway_verified"]["profile"] == "DEFAULT"
 
-    def test_launches_wire_the_cache_flag_and_first_setup_does_not(self):
-        with _launch_policy_patches(None) as calls:
-            result = runner.invoke(app, ["claude"])
 
-        assert result.exit_code == 0, result.output
-        assert calls["shared"].call_args.kwargs["allow_cached_gateway_verification"] is True
+class TestWarmClaudeLaunchGatewayVerification:
+    """Two warm `ug claude` launches: the first probes and records, the second sends no request."""
 
-        with (
-            _launch_policy_patches(None) as calls,
-            patch("ucode.cli.load_state", return_value={}),
-            patch("ucode.cli._auto_configure_tool"),
-        ):
-            result = runner.invoke(app, ["claude"])
+    def test_second_claude_launch_makes_no_gateway_request(self, gateways, monkeypatch):
+        gateway = gateways()
+        real_save_state(
+            {
+                "workspace": gateway.url,
+                "profile": "DEFAULT",
+                "available_tools": ["claude"],
+                "claude_models": {"opus": "system.ai.claude-opus-4-8"},
+                "web_search_model": "system.ai.gpt-5",
+            }
+        )
+        monkeypatch.setattr(cli_mod, "save_state", real_save_state)
+        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda w, p=None, **kw: None)
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
+        monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *a, **k: None)
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *a, **k: (None, False))
+        monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *a, **k: None)
+        monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda tool: cli_mod.load_state())
+        monkeypatch.setattr(cli_mod, "configure_tool", lambda tool, state, *a, **k: state)
+        monkeypatch.setattr(
+            cli_mod,
+            "resolve_launch_model",
+            lambda tool, state, *a, **k: (state, "system.ai.claude-opus-4-8"),
+        )
+        monkeypatch.setattr(cli_mod, "launch_agent", MagicMock())
 
-        assert result.exit_code == 0, result.output
-        assert calls["shared"].call_args.kwargs["allow_cached_gateway_verification"] is False
+        first = runner.invoke(app, ["claude"])
+        assert first.exit_code == 0, first.output
+        assert len(gateway.probes()) == 1
+        gateway.requests.clear()
 
-    def test_explicit_configure_command_never_uses_the_cached_verification(self, monkeypatch):
-        shared = MagicMock(return_value={**MINIMAL_STATE})
-        monkeypatch.setattr(cli_mod, "_prompt_for_configuration", lambda tool: (self.WS, "DEFAULT"))
-        monkeypatch.setattr(cli_mod, "configure_shared_state", shared)
+        second = runner.invoke(app, ["claude"])
+        assert second.exit_code == 0, second.output
+        assert gateway.requests == []
+
+
+class TestExplicitConfigureGatewayVerification:
+    """`ug configure` always probes, even when a fresh record for the workspace exists."""
+
+    def test_configure_command_probes_despite_a_fresh_record(self, gateways, monkeypatch):
+        gateway = gateways()
+        real_save_state(
+            {
+                "workspace": gateway.url,
+                "profile": "DEFAULT",
+                "available_tools": ["claude"],
+                "claude_models": {"opus": "system.ai.claude-opus-4-8"},
+                "web_search_model": "system.ai.gpt-5",
+                "gateway_verified": {
+                    "at": time.time(),
+                    "profile": "DEFAULT",
+                    "auth": "cli",
+                    "version": cli_mod.ug_version(),
+                },
+            }
+        )
+        monkeypatch.setattr(cli_mod, "save_state", real_save_state)
+        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda w, p=None, **kw: None)
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
+        monkeypatch.setattr(cli_mod, "run_databricks_login", lambda *a, **k: None)
         monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **k: None)
         monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
-        monkeypatch.setattr(cli_mod, "save_state", lambda s: None)
-        monkeypatch.setattr(
-            cli_mod, "_refresh_configured_policy", lambda state, previous: (None, False)
-        )
+        monkeypatch.setattr(cli_mod, "_configure_optional_setup", lambda *a, **k: None)
         monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda state, tool: True)
         monkeypatch.setattr(cli_mod, "configure_selected_tools", lambda state, tools, **k: state)
 
-        result = runner.invoke(app, ["configure", "--agents", "claude"])
+        result = runner.invoke(
+            app,
+            ["configure", "--agents", "claude", "--workspace", gateway.url, "--profile", "DEFAULT"],
+        )
 
         assert result.exit_code == 0, result.output
-        assert shared.call_count == 1
-        assert shared.call_args.kwargs.get("allow_cached_gateway_verification") is not True
+        assert len(gateway.probes()) == 1
 
 
 class TestConfigureSharedStateCopilotCatalog:

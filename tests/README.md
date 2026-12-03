@@ -1475,22 +1475,19 @@ The empty-UC-listing fallback to legacy Codex endpoints remains covered by
 The skip-preflight tests also reject starting a background worker. These are component
 checks, not live gateway timing, agent launch, or launch-time savings evidence.
 
-`TestConfigureSharedStateCachedGatewayVerification` in `test_cli.py` checks, with the gateway
-probe and model-services listing served by a fake at the `_http_get_json` transport boundary, that
-a warm launch within 7 days by the same ug version makes no workspace call when model discovery is
-skipped (keeping the saved web-search model and not refreshing the record) while authentication
-and token lookup still run. A warm launch with full model discovery still runs both the probe and
-the listing. Only an available CLI or custom OAuth probe records verification. Explicit configure, a malformed, expired or
-future-dated record, a changed ug version, profile or auth mode, custom OAuth client,
-scopes, redirect URL or profile, a workspace switch, and a missing saved web-search model still probe.
-PAT and external-bearer launches always probe live, even with a fresh matching record, and never write
-or overwrite the record, because their auth validation does not call the workspace.
-Reordered OAuth scopes reuse the record. Empty and inconclusive probes durably clear the same workspace's
-record before later discovery can fail. A raised probe also clears it; a failed workspace switch leaves
-disk state unchanged.
-Launch and configure wiring is covered too: a launch of an already-configured tool enables
-`allow_cached_gateway_verification`; first-time launch and `ug configure` do not. These component checks
-do not establish live launch-time savings.
+`TestConfigureSharedStateCachedGatewayVerification` in `test_cli.py` serves the gateway probe and
+model-services listing from a loopback HTTP server, so requests use the real HTTP client and
+the saved state file. A cold launch probes and records verification; a warm launch within 7 days
+by the same ug version, profile and auth mode that skips model discovery sends no request, for
+both Claude and Codex. Full discovery, explicit configure, a missing, malformed, expired or
+future-dated record, a changed ug version, profile or auth mode, changed custom OAuth settings
+(reordered scopes excepted), a workspace switch on another host or workspace ID, and a missing
+saved web-search model still probe. PAT and external-bearer launches always probe live and never
+write the record. Empty, inconclusive and unreachable probes clear the same workspace's record
+on disk. `TestWarmClaudeLaunchGatewayVerification` runs two `ug claude` launches through the CLI
+and asserts the second sends no request. `TestExplicitConfigureGatewayVerification` asserts
+`ug configure` probes despite a fresh record. Authentication and the agent launch are faked at
+the CLI boundary. These are component checks and do not establish live launch-time savings.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled
 HTTP and authentication boundaries. It covers concurrent results and catalog requests,

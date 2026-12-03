@@ -1023,24 +1023,14 @@ attempt and fresh tokens on async proxy retries. This suite
 does not assert live token-fetch counts, stale-profile recovery, or launch-time
 savings; credential/profile routing is unchanged.
 
-Overlapping the model-service listing with the gateway probe is covered only by
-component tests in `../test_cli.py`. Loopback HTTP checks cover skip-discovery web-search
-overlap, ordinary discovery with process-cache reuse, and no listing for a skip-discovery
-Codex-only launch. Controlled failure checks cover abandoning the listing after a failed
-probe and propagating listing exceptions without saving state. The `skip_preflight` checks
-remain separate. Cached verification component checks also cover continued authentication,
-malformed cached records, custom OAuth client/scope/redirect/profile invalidation, and unchanged-scope
-reordering at a fake HTTP transport. This suite does not assert live request overlap, probe/listing timing, or launch-time savings.
-component tests in `../test_cli.py`: overlap, probe failure without waiting, listing
-errors, the `skip_model_discovery` and `skip_preflight` paths, and reuse of the process-local
-probe and listing caches. Cached verification component checks also cover continued authentication,
-malformed cached records, custom OAuth client/scope/redirect/profile changes, PAT and external-bearer
-launches that always probe live,
-and unchanged-scope reordering; the cache applies only to launches that skip model discovery, and a
-full-discovery launch still probes. Empty, inconclusive and raised probes durably invalidate
-same-workspace records even when discovery later fails; failed workspace switches leave state
-unchanged. These component checks use a fake HTTP transport and temporary state file.
-This suite does not assert live request overlap, probe/listing timing, or launch-time savings.
+Overlapping the model-service listing with the gateway probe, and the cached gateway
+verification that lets warm launches skip that probe, are covered only by component tests
+in `../test_cli.py`. Loopback HTTP checks cover skip-discovery web-search overlap, ordinary
+discovery with process-cache reuse, and no listing for a skip-discovery Codex-only launch.
+Controlled failure checks cover abandoning the listing after a failed probe and propagating
+listing exceptions without saving state. The `skip_preflight` checks remain separate. This
+suite does not assert live request overlap, probe/listing timing, cached verification, or
+launch-time savings.
 
 `test_ug_configure_scope.py` runs, for Claude and Codex separately (Linux/macOS only), plain
 `ug configure`, `--user`, `UG_SKIP_OS_SETTINGS=1`, and `--global` over a user-owned
