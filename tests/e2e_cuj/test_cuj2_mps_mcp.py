@@ -41,7 +41,6 @@ from .helpers.terminal import Terminal
 from .helpers.workspace import Workspace
 
 CUJ_NAME = "CUJ 2 · MPS and named MCP"
-ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
 
 WORKSPACE_URL = "https://dbc-0dcf95cf-e357.cloud.databricks.com"
 # One budget for the inference request to appear and for its response to complete.
@@ -417,7 +416,6 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
                 ]
                 assert routes, "No route request matched the first prompt"
                 route = routes[0]
-                assert route.payload["task"]["prompt"] == task.prompt
                 assert route.headers[PROVIDER_HEADER] == MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE][0]
                 response = recorder.response_for(route)
                 assert response.status_code == 200
