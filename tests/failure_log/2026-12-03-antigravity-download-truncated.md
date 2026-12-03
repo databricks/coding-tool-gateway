@@ -1,7 +1,7 @@
 - date: 2026-12-03
 - test: `Integration / Full journeys · Antigravity · Linux`
 - kind: test bug
-- PR: pending
+- PR: https://github.com/databricks/unity-gateway/pull/2069
 
 Run 47195847241 failed before tests started: the Antigravity archive download raised
 `IncompleteRead(64283 bytes read, 73865726 more expected)`. The installer now retries

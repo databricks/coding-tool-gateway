@@ -447,8 +447,10 @@ removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capt
 and graceful timeout termination of a real isolated subprocess. Component tests also cover
 transient OAuth and PAT-revocation retries, bounded bearer-command deadlines, and
 fail-closed authentication errors. `test_integration_runner.py` covers the CI OAuth
-bootstrap retry and redacted failure paths, plus Antigravity archive-download recovery,
-retry exhaustion and immediate certificate/checksum rejection. Native app/OS
+bootstrap retry and redacted failure paths, plus Antigravity/VS Code archive recovery,
+HTTP and subprocess retry exhaustion, shared time budgets, partial-file cleanup,
+immediate certificate/checksum rejection, and acquisition-only retry selection.
+Real offline subprocess checks verify redaction and leave command/test failures visible. Native app/OS
 boundaries are controlled in these component tests; they do not establish live inference.
 
 Windows first-launch configuration has component coverage in

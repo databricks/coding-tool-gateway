@@ -378,7 +378,7 @@ def test_antigravity_download_recovers_from_transport_failure(tmp_path, monkeypa
     attempts = []
 
     class Interrupted(io.BytesIO):
-        def read(self):
+        def read(self, size=-1):
             raise failures[failure]
 
     def download(url, timeout):
@@ -967,3 +967,281 @@ def test_m2m_oauth_error_body_read_failure_is_sanitized(monkeypatch):
         runner.mint_m2m_token("https://workspace.example", "service-principal-id", "secret")
     assert "HTTP 401" in str(error.value)
     assert "arbitrary-access-token" not in str(error.value)
+
+
+@pytest.mark.parametrize("installer", ["antigravity", "vscode"])
+@pytest.mark.parametrize("status", [429, 503, 404])
+def test_archive_http_retry_policy(tmp_path, monkeypatch, installer, status):
+    import hashlib
+
+    payload = _archive(tmp_path) if installer == "antigravity" else _vscode_archive()
+    _serve(monkeypatch, payload)
+    calls = []
+
+    def download(url, timeout):
+        calls.append(timeout)
+        if len(calls) == 1 or status == 404:
+            raise urllib.error.HTTPError(url, status, "unavailable", {}, None)
+        return io.BytesIO(payload)
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", download)
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
+
+    def install():
+        if installer == "antigravity":
+            return runner.install_native_agent(
+                installer,
+                "1.5.4-5037094733742080",
+                tmp_path,
+                sha512=hashlib.sha512(payload).hexdigest(),
+            )
+        return runner.install_vscode(
+            "1.144.0", tmp_path, sha256=hashlib.sha256(payload).hexdigest()
+        )
+
+    if status == 404:
+        with pytest.raises(urllib.error.HTTPError):
+            install()
+        assert len(calls) == 1
+    else:
+        assert Path(install()["path"]).is_file()
+        assert len(calls) == 2
+    assert all(0 < timeout <= 300 for timeout in calls)
+
+
+def test_vscode_retry_discards_partial_archive_and_digest(tmp_path, monkeypatch):
+    import hashlib
+
+    payload = _vscode_archive()
+    _serve(monkeypatch, payload)
+    calls = []
+
+    class Interrupted(io.BytesIO):
+        def read(self, size=-1):
+            if self.tell():
+                raise runner.http.client.IncompleteRead(b"partial", 100)
+            return super().read(7)
+
+    def download(url, timeout):
+        calls.append(url)
+        return Interrupted(payload) if len(calls) == 1 else io.BytesIO(payload)
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", download)
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
+    result = runner.install_vscode("1.144.0", tmp_path, sha256=hashlib.sha256(payload).hexdigest())
+    assert result["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert len(calls) == 2
+    assert not (tmp_path / "vscode.tar.gz").exists()
+
+
+@pytest.mark.parametrize(
+    ("message", "acquisition", "failures", "attempts"),
+    [
+        ("HTTP status 503", True, 1, 2),
+        ("ECONNRESET", True, 3, 3),
+        ("EAI_AGAIN", True, 1, 2),
+        ("certificate verify failed; ECONNRESET", True, 3, 1),
+        ("EINTEGRITY; ECONNRESET", True, 3, 1),
+        ("No solution found", True, 3, 1),
+        ("Permission denied", True, 3, 1),
+        ("HTTP 401", True, 3, 1),
+        ("HTTP 503", False, 3, 1),
+    ],
+)
+def test_command_retry_is_opt_in_bounded_and_redacted(
+    tmp_path, monkeypatch, capsys, message, acquisition, failures, attempts
+):
+    # A real subprocess exercises logging and cleanup without installing any package.
+    count = tmp_path / "count"
+    log = tmp_path / "install.log"
+    command = [
+        runner.sys.executable,
+        "-c",
+        "import os, pathlib, sys; p = pathlib.Path(sys.argv[1]); "
+        "n = int(p.read_text()) + 1 if p.exists() else 1; p.write_text(str(n)); "
+        "print(os.environ.get('UV_HTTP_RETRIES', 'unset')); "
+        "print(os.environ.get('npm_config_fetch_retries', 'unset')); "
+        "print(sys.argv[2] + ' secret', file=sys.stderr); "
+        "sys.exit(1 if n <= int(sys.argv[3]) else 0)",
+        str(count),
+        message,
+        str(failures),
+    ]
+    delays = []
+    monkeypatch.setattr(runner.time, "sleep", delays.append)
+    env = dict(os.environ)
+    options = {
+        "cwd": tmp_path,
+        "env": env,
+        "timeout": 30,
+        "build_log": log,
+        "redact": lambda value: runner.redact_secrets(value, ["secret"]),
+        "acquisition": acquisition,
+    }
+    if failures >= attempts:
+        with pytest.raises(RuntimeError) as error:
+            runner.run_logged_command(command, **options)
+        assert "secret" not in str(error.value)
+    else:
+        assert runner.run_logged_command(command, **options) == "0\n0"
+    assert count.read_text() == str(attempts)
+    assert delays == [2 * n for n in range(1, attempts)]
+    assert "secret" not in log.read_text() + capsys.readouterr().out
+    if acquisition:
+        assert log.read_text().count("0\n0\n") == attempts
+    assert env == dict(os.environ)
+
+
+@pytest.mark.parametrize("error", [PermissionError("denied"), KeyboardInterrupt()])
+def test_acquisition_does_not_retry_local_errors_or_cancellation(monkeypatch, error):
+    calls = []
+
+    def fail(timeout):
+        calls.append(timeout)
+        raise error
+
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: pytest.fail("unexpected retry"))
+    with pytest.raises(type(error)):
+        runner.retry_acquisition(fail, timeout=300)
+    assert len(calls) == 1
+
+
+def test_acquisition_backoff_and_attempts_share_deadline(monkeypatch):
+    clock = [0]
+    remaining = []
+    monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        runner.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    )
+
+    def fail(timeout):
+        remaining.append(timeout)
+        clock[0] += 4
+        raise ConnectionResetError()
+
+    with pytest.raises(ConnectionResetError):
+        runner.retry_acquisition(fail, timeout=10)
+    assert remaining == [10, 4]
+
+
+@pytest.mark.parametrize("locked", [True, False])
+@pytest.mark.parametrize("checkout", [True, False])
+def test_runner_retries_only_acquisition_callers_and_never_test_execution(
+    tmp_path, monkeypatch, locked, checkout
+):
+    import contextlib
+
+    output = tmp_path / "run"
+    argv = [
+        "--claude-version",
+        "2.1.268",
+        "--ug-version",
+        "checkout" if checkout else "1.0.0",
+        "--installation-only",
+        "--output",
+        str(output),
+    ]
+    if locked:
+        lock = tmp_path / "package-lock.json"
+        lock.write_text("{}")
+        argv += ["--npm-lock", str(lock)]
+    args = runner.arguments(argv, environment={})
+    monkeypatch.setattr(runner, "arguments", lambda: args)
+    monkeypatch.setattr(runner.shutil, "which", lambda name: runner.sys.executable)
+    acquisitions = []
+
+    def command(command, *, acquisition=False, **kwargs):
+        command = [str(part) for part in command]
+        action = command[1]
+        expected = action in {"venv", "build", "ci", "install"} or command[1:3] == [
+            "pip",
+            "install",
+        ]
+        assert acquisition == expected
+        if acquisition:
+            acquisitions.append(command)
+        if action == "venv":
+            path = Path(command[-1])
+            binary = runner.venv_executable(path, "ug")
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+        if action == "build":
+            wheels = output / "wheels"
+            wheels.mkdir()
+            (wheels / "ug.whl").write_bytes(b"wheel")
+        if action in {"ci", "install"}:
+            (output / "agents/package-lock.json").write_text("{}")
+        if action == "ls":
+            return '{"dependencies": {}}'
+        if action == "-c":
+            return json.dumps({"path": str(output / "ug-runtime/lib/ucode/__init__.py")})
+        return "2.1.268"
+
+    monkeypatch.setattr(runner, "run_logged_command", command)
+    test_commands = []
+
+    @contextlib.contextmanager
+    def test_process(command, **kwargs):
+        test_commands.append(command)
+        yield SimpleNamespace(returncode=1, wait=lambda timeout: None)
+
+    monkeypatch.setattr(runner, "managed_process", test_process)
+    assert runner.main() == 1
+    assert len(test_commands) == 1
+    assert test_commands[0][1:3] == ["-m", "pytest"]
+    assert len(acquisitions) == (6 if checkout else 5)
+
+
+def test_acquisition_command_timeout_fails_without_retry(tmp_path, monkeypatch):
+    count = tmp_path / "count"
+    monkeypatch.setattr(
+        runner,
+        "time",
+        SimpleNamespace(
+            monotonic=runner.time.monotonic,
+            sleep=lambda seconds: pytest.fail("unexpected retry"),
+        ),
+    )
+    with pytest.raises(RuntimeError, match="exceeded"):
+        runner.run_logged_command(
+            [
+                runner.sys.executable,
+                "-c",
+                "import pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text('1'); time.sleep(30)",
+                str(count),
+            ],
+            cwd=tmp_path,
+            env=dict(os.environ),
+            timeout=0.5,
+            build_log=tmp_path / "install.log",
+            redact=lambda value: value,
+            acquisition=True,
+        )
+    assert count.read_text() == "1"
+
+
+@pytest.mark.parametrize("algorithm", ["sha256", "sha512"])
+def test_archive_premature_eof_is_retried_before_checksum_validation(
+    tmp_path, monkeypatch, algorithm
+):
+    import hashlib
+
+    payload = b"complete archive"
+    attempts = []
+
+    class Response(io.BytesIO):
+        headers = {"Content-Length": str(len(payload))}
+
+    def download(url, timeout):
+        attempts.append(timeout)
+        return Response(payload[:3] if len(attempts) == 1 else payload)
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", download)
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
+    archive = tmp_path / "archive"
+    assert (
+        runner.download_archive("https://example.test/pinned", archive, algorithm)
+        == hashlib.new(algorithm, payload).hexdigest()
+    )
+    assert archive.read_bytes() == payload
+    assert len(attempts) == 2

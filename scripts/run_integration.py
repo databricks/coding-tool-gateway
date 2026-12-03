@@ -465,6 +465,120 @@ def vscode_expected_sha256(
     return expected
 
 
+class AcquisitionCommandError(RuntimeError):
+    def __init__(self, message, output):
+        super().__init__(message)
+        # Permanent failures win even when another line mentions a network error.
+        permanent = re.search(
+            r"certificate|cert_verify|self.signed|unable_to_verify|checksum|integrity|hash mismatch",
+            output,
+            re.I,
+        )
+        self.transient = not permanent and bool(
+            re.search(
+                r"ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|"
+                r"connection reset|connection refused|connection closed|connection timed out|operation timed out|"
+                r"\bE(?:408|429|500|502|503|504)\b|"
+                r"temporary failure in name resolution|incomplete (?:read|message)|"
+                r"(?:HTTP|status(?: code)?)[^\n]{0,30}\b(?:408|429|500|502|503|504)\b",
+                output,
+                re.I,
+            )
+        )
+
+
+def retry_acquisition(operation, *, timeout):
+    """Share one time budget across at most three acquisition attempts."""
+    deadline = time.monotonic() + timeout
+    for attempt in range(1, 4):
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Dependency acquisition exceeded its time budget")
+            return operation(remaining)
+        except (AcquisitionCommandError, OSError, http.client.IncompleteRead) as exc:
+            if isinstance(exc, AcquisitionCommandError):
+                transient = exc.transient
+            elif isinstance(exc, urllib.error.HTTPError):
+                transient = exc.code in (408, 429, 500, 502, 503, 504)
+                exc.close()
+            else:
+                transient = _is_transient_transport(exc)
+            delay = 2 * attempt
+            if not transient or attempt == 3 or deadline - time.monotonic() <= delay:
+                raise
+            # Never include exception text: package URLs and output may contain credentials.
+            print(
+                f"Dependency acquisition interrupted ({type(exc).__name__}); retrying.", flush=True
+            )
+            time.sleep(delay)
+
+
+def download_archive(url, archive, algorithm):
+    def download(timeout):
+        digest = hashlib.new(algorithm)
+        deadline = time.monotonic() + timeout
+        try:
+            with (
+                urllib.request.urlopen(url, timeout=timeout) as response,  # noqa: S310
+                archive.open("wb") as file,
+            ):
+                while chunk := response.read(1 << 20):
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Archive download exceeded its time budget")
+                    digest.update(chunk)
+                    file.write(chunk)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Archive download exceeded its time budget")
+                length = getattr(response, "headers", {}).get("Content-Length")
+                if length is not None and file.tell() < int(length):
+                    # read(size) can return EOF without raising for a truncated HTTP body.
+                    raise http.client.IncompleteRead(b"", int(length) - file.tell())
+        except (OSError, http.client.IncompleteRead):
+            archive.unlink(missing_ok=True)
+            raise
+        return digest.hexdigest()
+
+    return retry_acquisition(download, timeout=300)
+
+
+def run_logged_command(command, *, cwd, env, timeout, build_log, redact, acquisition=False):
+    def execute(remaining):
+        timed_out = False
+        with managed_process(
+            [str(x) for x in command],
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+        ) as proc:
+            try:
+                stdout, stderr = proc.communicate(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+        if timed_out:
+            stdout, stderr = proc.communicate(timeout=5)
+        with build_log.open("a") as log:
+            log.write(redact(stdout + stderr))
+        if timed_out:
+            raise RuntimeError(f"{command[0]} exceeded {timeout}s; see {build_log}")
+        if proc.returncode:
+            raise AcquisitionCommandError(
+                f"{command[0]} failed; see {build_log}\n" + redact(stderr[-2000:]),
+                stdout + stderr,
+            )
+        return stdout.strip()
+
+    if acquisition:
+        # One retry layer also covers build dependencies and npm lifecycle downloads.
+        env = dict(env, UV_HTTP_RETRIES="0", npm_config_fetch_retries="0")
+        return retry_acquisition(execute, timeout=timeout)
+    return execute(timeout)
+
+
 def install_vscode(version: str, destination: Path, *, sha256: str | None = None) -> dict:
     """Download a pinned VS Code archive and extract it whole into ``destination``.
 
@@ -479,17 +593,10 @@ def install_vscode(version: str, destination: Path, *, sha256: str | None = None
     destination.mkdir(parents=True, exist_ok=True)
     windows = vscode_archive_platform(system, machine).startswith("win32")
     archive = destination / ("vscode.zip" if windows else "vscode.tar.gz")
-    digest = hashlib.sha256()
-    with (
-        urllib.request.urlopen(url, timeout=300) as response,  # noqa: S310 (pinned https URL)
-        archive.open("wb") as file,
-    ):
-        while chunk := response.read(1 << 20):
-            digest.update(chunk)
-            file.write(chunk)
-    if digest.hexdigest() != expected:
+    digest = download_archive(url, archive, "sha256")
+    if digest != expected:
         archive.unlink()
-        raise RuntimeError(f"{url} has SHA-256 {digest.hexdigest()}, expected {expected}.")
+        raise RuntimeError(f"{url} has SHA-256 {digest}, expected {expected}.")
     if windows:
         # The Windows archive has no top-level folder.
         root = destination / "VSCode-win32-x64"
@@ -518,7 +625,7 @@ def install_vscode(version: str, destination: Path, *, sha256: str | None = None
         raise RuntimeError(f"{url} bundles no Copilot Chat extension.")
     return {
         "url": url,
-        "sha256": digest.hexdigest(),
+        "sha256": digest,
         "path": str(command),
         "copilot_chat": json.loads(copilot_chat.read_text(encoding="utf-8"))["version"],
     }
@@ -538,18 +645,7 @@ def install_native_agent(
     expected = antigravity_expected_sha512(build, system, machine, sha512)
     archive = destination / "agy.tar.gz"
     destination.mkdir(parents=True, exist_ok=True)
-    for attempt in range(1, 4):
-        try:
-            with urllib.request.urlopen(url, timeout=300) as response:  # noqa: S310 (pinned https URL)
-                payload = response.read()
-            break
-        except (urllib.error.URLError, OSError, http.client.IncompleteRead) as exc:
-            if attempt == 3 or not _is_transient_transport(exc):
-                raise
-            print(f"Antigravity download interrupted ({type(exc).__name__}); retrying.", flush=True)
-            time.sleep(2 * attempt)
-    archive.write_bytes(payload)
-    digest = hashlib.sha512(archive.read_bytes()).hexdigest()
+    digest = download_archive(url, archive, "sha512")
     if digest != expected:
         archive.unlink()
         raise RuntimeError(f"{url} has SHA-512 {digest}, expected {expected}.")
@@ -1073,31 +1169,16 @@ def main() -> int:
             ),
         )
 
-    def run(command, *, cwd=output, env=base_env, timeout=600) -> str:
-        timed_out = False
-        with managed_process(
-            [str(x) for x in command],
+    def run(command, *, cwd=output, env=base_env, timeout=600, acquisition=False) -> str:
+        return run_logged_command(
+            command,
             cwd=cwd,
             env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            encoding="utf-8",
-            errors="replace",
-        ) as proc:
-            try:
-                stdout, stderr = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-        if timed_out:
-            stdout, stderr = proc.communicate(timeout=5)
-        with build_log.open("a") as log:
-            log.write(redact(stdout + stderr))
-        if timed_out:
-            raise RuntimeError(f"{command[0]} exceeded {timeout}s; see {build_log}")
-        if proc.returncode:
-            raise RuntimeError(f"{command[0]} failed; see {build_log}\n" + redact(stderr[-2000:]))
-        return stdout.strip()
+            timeout=timeout,
+            build_log=build_log,
+            redact=redact,
+            acquisition=acquisition,
+        )
 
     report = {
         "shard": args.test_shard or "",
@@ -1166,7 +1247,7 @@ def main() -> int:
         uv = binaries["uv"]
         runtime, testenv = output / "ug-runtime", output / "test-runtime"
         for path in (runtime, testenv):
-            run([uv, "venv", "--python", args.python, path])
+            run([uv, "venv", "--python", args.python, path], acquisition=True)
         python = venv_executable(runtime, "python")
         test_python = venv_executable(testenv, "python")
         report["python"] = run([python, "--version"])
@@ -1189,6 +1270,7 @@ def main() -> int:
             run(
                 [uv, "build", "--wheel", "--out-dir", wheels, ROOT],
                 cwd=ROOT,
+                acquisition=True,
             )
             (wheel,) = wheels.glob("*.whl")
             report["git_commit"] = run(["git", "rev-parse", "HEAD"], cwd=ROOT)
@@ -1221,6 +1303,7 @@ def main() -> int:
                 constraints.as_uri(),
                 package,
             ],
+            acquisition=True,
         )
         run([uv, "pip", "check", "--python", python])
         freeze = run([uv, "pip", "freeze", "--python", python])
@@ -1289,6 +1372,7 @@ def main() -> int:
                     "--registry",
                     args.npm_registry,
                 ],
+                acquisition=True,
             )
         else:
             run(
@@ -1304,6 +1388,7 @@ def main() -> int:
                     args.npm_registry,
                     *[f"{AGENT_PACKAGES[a]}@{getattr(args, f'{a}_version')}" for a in npm_agents],
                 ],
+                acquisition=True,
             )
         if npm_agents:
             shutil.copyfile(npm_prefix / "package-lock.json", output / "npm-lock.json")
@@ -1449,6 +1534,7 @@ def main() -> int:
                 args.default_index,
                 *test_dependencies,
             ],
+            acquisition=True,
         )
         (output / "test-dependencies.txt").write_text(
             run([uv, "pip", "freeze", "--python", test_python]) + "\n"
