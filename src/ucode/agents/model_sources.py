@@ -3,38 +3,16 @@
 from collections.abc import Callable
 
 from ucode.agents.copilot import build_copilot_catalog
-from ucode.codex_config import catalog_slugs
 from ucode.databricks import (
-    _NO_ANTHROPIC_MODEL_IDS,
-    CodexCatalogSource,
-    CodexModelCatalogEmpty,
-    _fetch_codex_model_catalog,
     get_model_provider_service,
-    list_anthropic_model_catalog,
     list_anthropic_provider_models,
+    list_anthropic_schema_models,
     list_codex_provider_models,
+    list_codex_schema_models,
     list_model_service_entries,
     list_provider_service_models,
 )
 from ucode.ui import print_warning
-
-
-def _claude_schema_models(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
-    catalog = list_anthropic_model_catalog(workspace, token, parent_schema=schema)
-    return (
-        catalog.model_ids,
-        None if catalog.error_msg == _NO_ANTHROPIC_MODEL_IDS else catalog.error_msg,
-    )
-
-
-def _codex_schema_models(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
-    try:
-        catalog = _fetch_codex_model_catalog(
-            workspace, token, source=CodexCatalogSource.PARENT_SCHEMA, identifier=schema
-        )
-    except CodexModelCatalogEmpty:
-        return [], None
-    return catalog_slugs(catalog), None
 
 
 def _copilot_schema_models(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
@@ -43,8 +21,8 @@ def _copilot_schema_models(workspace: str, token: str, schema: str) -> tuple[lis
 
 
 SCHEMA_MODEL_CATALOGS: dict[str, Callable[[str, str, str], tuple[list[str], str | None]]] = {
-    "claude": _claude_schema_models,
-    "codex": _codex_schema_models,
+    "claude": list_anthropic_schema_models,
+    "codex": list_codex_schema_models,
     "copilot": _copilot_schema_models,
 }
 
@@ -115,13 +93,16 @@ def resolve_model_sources(
                 fallback = (fallbacks or {}).get(source)
                 if fallback:
                     targets = fallback
-                    print_warning(prefix + "using the list from the last configure.")
+                    if not strict:
+                        print_warning(prefix + "using the list from the last configure.")
+                elif strict:
+                    # Empty is left out; an error fails the run once every source is tried.
+                    if reason:
+                        errors.append(f"{source}: {reason}")
                 else:
                     print_warning(
                         prefix + "check service access and compatible models, then retry."
                     )
-                    if strict and reason:
-                        errors.append(f"{source}: {reason}")
             lookups[source] = targets
         expanded.extend(lookups[source])
     if errors:

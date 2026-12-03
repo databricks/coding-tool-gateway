@@ -71,7 +71,7 @@ class TestSchemaWildcardOutcomes:
         def codex_empty(*_a, **_k):
             raise db_mod.CodexModelCatalogEmpty("no Codex models")
 
-        monkeypatch.setattr(model_sources, "_fetch_codex_model_catalog", codex_empty)
+        monkeypatch.setattr(db_mod, "_fetch_codex_model_catalog", codex_empty)
 
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     def test_a_schema_with_no_models_is_empty_not_an_error(self, listing, tool):
@@ -82,7 +82,7 @@ class TestSchemaWildcardOutcomes:
         def fail(*_a, **_k):
             raise RuntimeError("network error")
 
-        monkeypatch.setattr(model_sources, "_fetch_codex_model_catalog", fail)
+        monkeypatch.setattr(db_mod, "_fetch_codex_model_catalog", fail)
 
     def test_an_error_only_warns_unless_strict(self, failing):
         sources = ["system.ai.claude-x", "main.default.*"]
@@ -103,3 +103,18 @@ class TestSchemaWildcardOutcomes:
             strict=True,
         )
         assert models == ["main.default.gpt-a"]
+
+    def test_strict_prints_no_warning(self, failing, monkeypatch):
+        warnings: list[str] = []
+        monkeypatch.setattr(model_sources, "print_warning", warnings.append)
+        with pytest.raises(RuntimeError):
+            model_sources.resolve_model_sources(
+                ["main.default.*"], "codex", WS, "token", strict=True
+            )
+        monkeypatch.setattr(db_mod, "_fetch_codex_model_catalog", self._empty)
+        model_sources.resolve_model_sources(["main.default.*"], "codex", WS, "token", strict=True)
+        assert warnings == []
+
+    @staticmethod
+    def _empty(*_a, **_k):
+        raise db_mod.CodexModelCatalogEmpty("no Codex models")

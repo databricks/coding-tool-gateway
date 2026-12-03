@@ -5068,6 +5068,34 @@ def list_codex_provider_models(
     return catalog_slugs(catalog), None
 
 
+def list_anthropic_schema_models(
+    workspace: str, token: str, schema: str
+) -> tuple[list[str], str | None]:
+    """The Anthropic-catalog models the gateway lists for ``catalog.schema``, and why listing
+    failed. An empty listing is not a failure.
+    """
+    listing = list_anthropic_model_catalog(workspace, token, parent_schema=schema)
+    reason = listing.error_msg
+    return listing.model_ids, None if reason == _NO_ANTHROPIC_MODEL_IDS else reason
+
+
+def list_codex_schema_models(
+    workspace: str, token: str, schema: str
+) -> tuple[list[str], str | None]:
+    """The Codex-catalog models the gateway lists for ``catalog.schema``, and why listing
+    failed. An empty listing is not a failure.
+    """
+    try:
+        catalog = _fetch_codex_model_catalog(
+            workspace, token, source=CodexCatalogSource.PARENT_SCHEMA, identifier=schema
+        )
+    except CodexModelCatalogEmpty:
+        return [], None
+    except RuntimeError as exc:
+        return [], str(exc)
+    return catalog_slugs(catalog), None
+
+
 def list_provider_service_models(
     workspace: str, token: str, service_name: str, provider_type: str
 ) -> tuple[list[str], str | None]:
