@@ -64,13 +64,25 @@ $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56
 $policyBackup = Join-Path $env:RUNNER_TEMP ("cowork-desktop-profile-" + [Guid]::NewGuid().ToString('N') + '.backup')
 $script:window = $null
 $started = Get-Date
+$timedOut = $false
+$timeoutAt = $null
 $vmLog = Join-Path $env:LOCALAPPDATA 'Claude-3p/logs/cowork_vm_node.log'
 
 function Get-SessionEvidence {
-    $raw = & $python "$PSScriptRoot/session-evidence.py" --task $taskPath `
-        --sessions-root (Join-Path $env:LOCALAPPDATA 'Claude-3p/local-agent-mode-sessions') | Out-String
-    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the native Desktop session' }
-    return $raw | ConvertFrom-Json
+    $stderrPath = Join-Path $env:RUNNER_TEMP ("session-evidence-" + [Guid]::NewGuid().ToString('N') + '.stderr')
+    try {
+        $raw = & $python "$PSScriptRoot/session-evidence.py" --task $taskPath `
+            --sessions-root (Join-Path $env:LOCALAPPDATA 'Claude-3p/local-agent-mode-sessions') 2> $stderrPath | Out-String
+        $exitCode = $LASTEXITCODE
+        if ($exitCode -ne 0) {
+            $tail = if (Test-Path -LiteralPath $stderrPath) {
+                Protect-DiagnosticText ((Get-Content -LiteralPath $stderrPath -Tail 40) -join "`n")
+            } else { '' }
+            $report.sessionInspector = @{ exitCode = $exitCode; stderrTail = $tail }
+            throw "Could not inspect the native Desktop session (exit $exitCode):`n$tail"
+        }
+        return $raw | ConvertFrom-Json
+    } finally { Remove-Item -LiteralPath $stderrPath -ErrorAction SilentlyContinue }
 }
 
 function Find-Control {
@@ -309,6 +321,10 @@ try {
         $report.passed = $true
         break
     } until ([DateTime]::UtcNow -ge $deadline)
+    if (-not $report.passed) {
+        $timedOut = $true
+        $timeoutAt = $deadline
+    }
     Save-UI 'result-ui'
     if (-not $report.passed) { throw 'No completed native task with successful tool evidence within 300 seconds' }
 } catch {
@@ -359,7 +375,7 @@ try {
             } catch { $report.captureError = $_.Exception.Message }
         }
     }
-    if ($Capability -eq 'mcp') {
+    if ($Capability -eq 'mcp' -or $timedOut) {
         # Desktop's own logs show whether it started each connector; MSIX may virtualize AppData.
         try {
             $logRoots = @(
@@ -381,7 +397,17 @@ try {
             $report.desktopLogs = $logs.Count
         } catch { $report.logCaptureError = $_.Exception.Message }
     }
+    if ($timedOut) {
+        try {
+            $progressArgs = @('--task', $taskPath, '--sessions-root', (Join-Path $env:LOCALAPPDATA 'Claude-3p/local-agent-mode-sessions'),
+                '--progress', '--logs-dir', (Join-Path $evidence 'desktop-logs'), '--ended-at', $timeoutAt.ToString('o'))
+            if ($report.session.transcript) { $progressArgs += @('--transcript', $report.session.transcript) }
+            $progress = & $python "$PSScriptRoot/session-evidence.py" @progressArgs 2>&1
+            if ($LASTEXITCODE -ne 0) { throw (Protect-DiagnosticText ($progress -join "`n")) }
+            $report.progress = ($progress | Out-String | ConvertFrom-Json)
+        } catch { $report.progressCaptureError = Protect-DiagnosticText $_.Exception.Message }
+    }
     Remove-Item $taskPath -ErrorAction SilentlyContinue
     Protect-DiagnosticText ($report | ConvertTo-Json -Depth 8) | Set-Content (Join-Path $evidence 'result.json')
 }
-if (-not $report.passed) { throw "$Capability task failed; see result.json and UI snapshots" }
+if (-not $report.passed) { throw "$Capability task failed: $(Protect-DiagnosticText $report.error); see result.json and UI snapshots" }
