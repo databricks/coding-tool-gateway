@@ -15,6 +15,19 @@ configure component fixtures do not depend on a globally installed `ug` executab
 The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream
 component test; live Desktop traffic recording and downstream usage remain separate verification.
 
+Cowork session controls have component coverage for on/off/on, session isolation and
+immutable attribution per main turn and child, including resume. A small-capacity cache
+regression checks that verdict eviction preserves explicit task controls and subsequent
+child-routing behavior; it does not run live Desktop inference. Component checks also
+cover a status write overlapping CLI disable and invalid controls disabling both routing
+and recipe attribution. The native process check
+asserts actual parent and fresh-child Messages bodies across on/off/on against controlled
+upstream responses, including the parent continuation after each child. It is not live
+gateway inference. The macOS routing-on task now adds same-task `/smart-router off` and
+`on` phases with exact hidden-file and child/model assertions. Checkpoints exclude earlier
+turns while still rejecting any new routing decision during the off phase. Usage-table correlation is performed separately against the live workspace,
+distinguishing primary model requests from auxiliary calls sharing their request IDs.
+
 Cowork native stream display has component coverage for independent child labels,
 parent-context fallback after a confirmed child launch, local display traces,
 permission-review guards, denied calls, failed selections and unchanged assignments.
@@ -24,10 +37,9 @@ the shortened model name without `system.ai.` and requiring no reason. This is a
 strict child-model, hidden-file and disabled-control assertions. Native display
 validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
 [run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
-Desktop 7.37095.0 / agent 2.1.331 on Intel verified routing and the disabled
-control in [run 46667318836](https://github.com/databricks/unity-gateway/actions/runs/46667318836),
-but failed the visible model/reason assertion. Windows and Apple Silicon validation
-of this native-module path remain pending.
+Desktop 7.37095.0 / agent 2.1.331 on Intel macOS 15.7.9 passed model-only labels
+and same-task on/off/on with completed hidden-file work in [run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577).
+Windows and Apple Silicon validation of this session-control path remain pending.
 
 The Windows Cowork hosted-model lane runs one on-then-off journey using
 `test-task.ps1 -Capability routing` followed by `-RoutingDisabled`, with Sonnet 4.6
@@ -48,7 +60,8 @@ in either the call or native receipt. Artifacts retain parent/child transcripts,
 decision details, UI snapshots and configuration output. The macOS hosted-model file leg
 runs the same on-then-off journey through `macos/terminal.py --capability routing-on`
 followed by `routing-off`, selecting Sonnet 4.6 in the native picker. Both platforms restart
-Desktop between phases and retain separate evidence; live same-session toggling is not covered.
+Desktop between baseline workspace-control phases and retain separate evidence. The macOS
+routing-on leg additionally verifies off/on within the same task without a restart.
 Folder selection handles the recent-folder menu with the existing macOS pointer driver,
 selecting an exact matching path or opening the native dialog for another folder.
 Native on/off verification passed
