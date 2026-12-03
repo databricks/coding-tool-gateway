@@ -1034,10 +1034,11 @@ reordering at a fake HTTP transport. This suite does not assert live request ove
 component tests in `../test_cli.py`: overlap, probe failure without waiting, listing
 errors, the `skip_model_discovery` and `skip_preflight` paths, and reuse of the process-local
 probe and listing caches. Cached verification component checks also cover continued authentication,
-malformed cached records, custom OAuth client/scope/redirect/profile invalidation, unchanged-scope
-reordering, transient discovery failures preserving saved family and OpenCode/Kilo models and defaults,
-definitive discovery failures forcing re-probing, and durable invalidation after a failed probe without
-switching workspaces. These component checks use a fake HTTP transport and temporary state file.
+malformed cached records, external bearer and custom OAuth client/scope/redirect/profile changes,
+unchanged-scope reordering, transient discovery failures preserving saved family and OpenCode/Kilo models
+and defaults, and definitive discovery failures triggering an immediate probe. Empty, inconclusive and
+raised probes durably invalidate same-workspace records even when discovery later fails; failed workspace
+switches leave state unchanged. These component checks use a fake HTTP transport and temporary state file.
 This suite does not assert live request overlap, probe/listing timing, or launch-time savings.
 
 `test_ug_configure_scope.py` runs, for Claude and Codex separately (Linux/macOS only), plain

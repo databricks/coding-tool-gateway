@@ -4532,6 +4532,25 @@ class TestListDatabricksApps:
         assert not isinstance(exc.value, db_mod.PermissionDeniedError)
 
 
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        (db_mod.WorkspaceSelectionReason("wrong workspace"), "definitive"),
+        (db_mod.WorkspaceSelectionReason(""), "definitive"),
+        ("HTTP 401 unauthorized", "definitive"),
+        ("HTTP 403 OAuth token missing required scopes", "definitive"),
+        ("HTTP 403 forbidden", "definitive"),
+        ("HTTP 404 not found", "definitive"),
+        ("HTTP 503 unavailable", "transient"),
+        ("network error: timed out", "transient"),
+        ("no models found", None),
+        (None, None),
+    ],
+)
+def test_classify_discovery_failure(reason, expected):
+    assert db_mod.classify_discovery_failure(reason) == expected
+
+
 class TestProbeUnityGatewayCapabilities:
     def test_probe_preserves_workspace_scheme_and_port(self, monkeypatch):
         calls = []

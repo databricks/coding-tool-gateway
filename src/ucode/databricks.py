@@ -4887,7 +4887,7 @@ _GATEWAY_PROBE_CACHE: dict[tuple[str, str], GatewayProbe] = {}
 
 
 def clear_gateway_probe_cache() -> None:
-    """Forget successful gateway probes (used by tests)."""
+    """Forget successful gateway probes."""
     _GATEWAY_PROBE_CACHE.clear()
 
 
@@ -4974,6 +4974,23 @@ def _looks_like_scope_failure(reason: str) -> bool:
 
 def _looks_like_permission_failure(reason: str) -> bool:
     return "HTTP 403" in reason
+
+
+def classify_discovery_failure(reason: str | None) -> Literal["definitive", "transient"] | None:
+    if isinstance(reason, WorkspaceSelectionReason):
+        return "definitive"
+    if not reason:
+        return None
+    if (
+        looks_like_definitive_auth_failure(reason)
+        or _looks_like_scope_failure(reason)
+        or _looks_like_permission_failure(reason)
+        or _is_not_found_reason(reason)
+    ):
+        return "definitive"
+    if _looks_like_transient_failure(reason):
+        return "transient"
+    return None
 
 
 def _parse_decimal(value: object) -> Decimal | None:

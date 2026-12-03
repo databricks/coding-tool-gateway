@@ -1,6 +1,6 @@
 - date: 2026-12-03
-- test: `tests/test_cli.py::TestConfigureSharedStateCachedGatewayVerification::test_unreachable_probe_leaves_the_saved_record_untouched`
-- kind: change detector
+- test: `tests/test_cli.py::TestConfigureSharedStateCachedGatewayVerification::test_unreachable_probe_clears_saved_record_and_forces_reprobe`
+- kind: caught regression
 - PR: #2039
 
-The previous assertion retained a contradicted verification after a failed probe. The updated test requires durable invalidation and preserves the current workspace on a failed switch.
+A failed probe left contradicted verification on disk. The production fix durably invalidates it while leaving state unchanged on a failed workspace switch.

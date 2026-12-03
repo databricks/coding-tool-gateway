@@ -1481,14 +1481,15 @@ a warm launch within 7 days by the same ug version makes no workspace call when 
 skipped (keeping the saved web-search model and not refreshing the record) while authentication
 and token lookup still run. Discovery still makes the listing call. On a warm launch, transient discovery
 and fallback failures preserve saved Claude, Codex, Gemini, OSS and derived OpenCode/Kilo models on
-disk and for a later skip-preflight launch, including their default model. Definitive 401, 403 and 404
-failures clear verification and force a new probe; a fresh probe retains existing discovery behavior.
-Mixed transient/definitive failures do not retain stale models. An explicit configure, a malformed,
-expired or future-dated record, a changed ug version, profile or auth mode, a custom OAuth client, scopes,
-redirect URL or profile change, a workspace switch, and a missing saved web-search model still probe.
-Reordered OAuth scopes reuse the record. Only a probe with an available model service records the
-verification; empty and inconclusive probes drop an existing record. A probe error durably clears the
-same workspace's record so the next launch probes; a failed workspace switch leaves disk state unchanged.
+disk and for a later skip-preflight launch, including their default model. Definitive 403, 404 and
+workspace-selection failures immediately clear verification and re-probe, even with an in-process probe
+cache. A fresh probe retains existing discovery behavior. Explicit configure, a malformed, expired or
+future-dated record, a changed ug version, profile or auth mode, external bearer, custom OAuth client,
+scopes, redirect URL or profile, a workspace switch, and a missing saved web-search model still probe.
+Reordered OAuth scopes reuse the record. Empty and inconclusive probes durably clear the same workspace's
+record before later discovery can fail. A raised probe also clears it; a failed workspace switch leaves
+disk state unchanged. `test_databricks.py` covers discovery-failure classification, including 401 and
+network timeouts.
 Launch and configure wiring is covered too: a launch of an already-configured tool enables
 `allow_cached_gateway_verification`; first-time launch and `ug configure` do not. These component checks
 do not establish live launch-time savings.

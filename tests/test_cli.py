@@ -9413,6 +9413,8 @@ class TestConfigureSharedStateCachedGatewayVerification:
         answering. ``saved`` is the store, or None for the temporary state file.
         """
         monkeypatch.setattr(cli_mod, "normalize_workspace_url", lambda w: w)
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
         if saved is None:
             monkeypatch.setattr(cli_mod, "save_state", real_save_state)
         else:
@@ -9509,38 +9511,8 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert state["claude_models"] == {"opus": "system.ai.claude-opus-4-8"}
         assert state["codex_models"] == ["system.ai.gpt-5"]
 
-    @pytest.mark.parametrize(
-        ("cached", "listing_reason", "fallback_reason", "preserved", "probe_error"),
-        [
-            (True, "HTTP 503 unavailable", "HTTP 503 unavailable", True, None),
-            (True, "network error: timed out", "network error: timed out", True, None),
-            (
-                True,
-                "HTTP 401 unauthorized",
-                "HTTP 401 unauthorized",
-                False,
-                "HTTP 401 unauthorized",
-            ),
-            (True, "HTTP 403 forbidden", "HTTP 403 forbidden", False, "HTTP 403 forbidden"),
-            (True, "HTTP 404 not found", "HTTP 404 not found", False, "HTTP 404 not found"),
-            (True, "HTTP 403 forbidden", "HTTP 503 unavailable", False, "HTTP 403 forbidden"),
-            (True, "HTTP 503 unavailable", "HTTP 403 forbidden", False, "HTTP 403 forbidden"),
-            (False, "HTTP 503 unavailable", "HTTP 503 unavailable", False, None),
-        ],
-        ids=[
-            "warm-503",
-            "warm-timeout",
-            "warm-401",
-            "warm-403",
-            "warm-404",
-            "uc-403",
-            "fallback-403",
-            "probe-required",
-        ],
-    )
-    def test_failed_full_discovery_preserves_models_only_on_warm_launch(
-        self, monkeypatch, cached, listing_reason, fallback_reason, preserved, probe_error
-    ):
+    @pytest.mark.parametrize("cached", [True, False], ids=["warm", "probe-required"])
+    def test_transient_discovery_preserves_models_only_on_warm_launch(self, monkeypatch, cached):
         saved_models = {
             "claude_models": {"opus": "system.ai.claude-opus-4-8"},
             "codex_models": ["system.ai.gpt-5"],
@@ -9559,11 +9531,9 @@ class TestConfigureSharedStateCachedGatewayVerification:
         def failed_listing(url, token, **kwargs):
             urls.append(url)
             assert token == "token"
-            if url.startswith(f"{self.WS}{self.ENDPOINT}?"):
-                if "parent=" in url:
-                    return None, listing_reason
-                return (None, probe_error) if probe_error else (self.PROBE_PAGE, None)
-            return None, fallback_reason
+            if url.startswith(f"{self.WS}{self.ENDPOINT}?") and "parent=" not in url:
+                return self.PROBE_PAGE, None
+            return None, "HTTP 503 unavailable"
 
         monkeypatch.setattr(db_mod, "_http_get_json", failed_listing)
         db_mod.clear_gateway_probe_cache()
@@ -9577,38 +9547,83 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
         saved = json.loads(state_mod.STATE_PATH.read_text())["workspaces"][self.WS]
         expected = (
-            saved_models
-            if preserved
-            else {key: type(value)() for key, value in saved_models.items()}
+            saved_models if cached else {key: type(value)() for key, value in saved_models.items()}
         )
         assert {key: state[key] for key in saved_models} == expected
         assert {key: saved[key] for key in saved_models} == expected
-        assert ("gateway_verified" in saved) is (probe_error is None)
-        probe_urls = [
-            url
-            for url in urls
-            if url.startswith(f"{self.WS}{self.ENDPOINT}?") and "parent=" not in url
-        ]
-        assert bool(probe_urls) is not cached
         assert any("parent=" in url for url in urls)
         assert any(db_mod.ANTHROPIC_MODELS_PATH in url for url in urls)
         assert any("/api/2.0/serving-endpoints:foundation-models" in url for url in urls)
-        assert all(
-            state["_discovery_reasons"][family] == fallback_reason
-            for family in ("claude", "gemini", "codex")
-        )
-        after_discovery = list(urls)
-        if preserved:
+        if cached:
+            after_discovery = list(urls)
             skipped = self._configure(skip_preflight=True)
             assert {key: skipped[key] for key in saved_models} == saved_models
             for tool in ("opencode", "kilo"):
                 assert agents.check_gateway_endpoint(skipped, tool)
                 assert agents.default_model_for_tool(tool, skipped) == "system.ai.claude-opus-4-8"
             assert urls == after_discovery
-        elif probe_error:
-            with pytest.raises(RuntimeError, match=probe_error):
-                self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
-            assert any("parent=" not in url for url in urls[len(after_discovery) :])
+
+    @pytest.mark.parametrize(
+        ("reason", "fallback", "message"),
+        [
+            ("HTTP 403 forbidden", True, "USE CATALOG"),
+            ("HTTP 404 not found", False, "not enabled"),
+            (db_mod.WorkspaceSelectionReason("wrong workspace"), False, "wrong workspace"),
+        ],
+        ids=["fallback-403", "uc-404", "workspace-selection"],
+    )
+    def test_definitive_discovery_reprobes_and_clears_verification(
+        self, monkeypatch, reason, fallback, message
+    ):
+        real_save_state({**self._saved(verified=self._record()), "user_setting": "preserved"})
+        before = json.loads(state_mod.STATE_PATH.read_text())
+        self._install(monkeypatch, None)
+        urls = []
+        priming = True
+
+        def failed_listing(url, token, **kwargs):
+            urls.append(url)
+            assert token == "token"
+            if url.startswith(f"{self.WS}{self.ENDPOINT}?"):
+                if "parent=" in url:
+                    return None, "HTTP 503 unavailable" if fallback else reason
+                return (self.PROBE_PAGE, None) if priming else (None, reason)
+            return None, reason
+
+        monkeypatch.setattr(db_mod, "_http_get_json", failed_listing)
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        db_mod.probe_unity_gateway_capabilities(self.WS, "token")
+        priming = False
+        urls.clear()
+        with pytest.raises(RuntimeError, match=message):
+            cli_mod.configure_shared_state(
+                self.WS, profile="DEFAULT", tools=["claude"], allow_cached_gateway_verification=True
+            )
+        assert any(
+            url.startswith(f"{self.WS}{self.ENDPOINT}?") and "parent=" not in url for url in urls
+        )
+        before["workspaces"][self.WS].pop("gateway_verified")
+        assert json.loads(state_mod.STATE_PATH.read_text()) == before
+
+    @pytest.mark.parametrize("available", [True, False], ids=["available", "empty"])
+    def test_definitive_discovery_accepts_actual_probe_result(self, monkeypatch, available):
+        real_save_state(self._saved(verified=self._record()))
+        self._install(monkeypatch, None)
+
+        def gateway_response(url, token, **kwargs):
+            if "parent=" in url:
+                return None, "HTTP 403 forbidden"
+            if url.startswith(f"{self.WS}{self.ENDPOINT}?"):
+                return (self.PROBE_PAGE if available else {}), None
+            return {}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", gateway_response)
+        state = self._configure(allow_cached_gateway_verification=True)
+        saved = json.loads(state_mod.STATE_PATH.read_text())["workspaces"][self.WS]
+        assert ("gateway_verified" in state) is available
+        assert ("gateway_verified" in saved) is available
+        assert not state["claude_models"]
 
     @pytest.mark.parametrize(
         "verified",
@@ -9647,22 +9662,36 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert state["gateway_verified"]["profile"] == "DEFAULT"
         assert state["gateway_verified"]["version"] == cli_mod.ug_version()
 
-    @pytest.mark.parametrize(
-        ("field", "value"),
-        [
+    @pytest.mark.parametrize("env_var", ["DATABRICKS_BEARER", "DATABRICKS_BEARER_COMMAND"])
+    def test_external_bearer_change_reprobes(self, monkeypatch, env_var):
+        store = self._saved(verified=self._record())
+        urls = self._install(
+            monkeypatch,
+            store,
+            probe_pages=[self.PROBE_PAGE] * 2,
+            listing_pages=[self.LISTING_PAGE] * 2,
+        )
+        monkeypatch.setenv(env_var, "configured")
+        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
+        assert state["gateway_verified"]["auth"] == "external_bearer"
+        monkeypatch.delenv(env_var)
+        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
+        assert state["gateway_verified"]["auth"] == "cli"
+        assert len([url for url in urls if "parent=" not in url]) == 2
+
+    def test_custom_oauth_change_reprobes(self, monkeypatch):
+        store = self._saved()
+        changes = [
             ("client_id", "other-client"),
             ("scopes", ["offline_access", "other-scope"]),
             ("redirect_url", "http://localhost:8021"),
             ("profile", "other-profile"),
-        ],
-    )
-    def test_custom_oauth_change_reprobes(self, monkeypatch, field, value):
-        store = self._saved()
+        ]
         urls = self._install(
             monkeypatch,
             store,
-            probe_pages=[self.PROBE_PAGE, self.PROBE_PAGE],
-            listing_pages=[self.LISTING_PAGE, self.LISTING_PAGE],
+            probe_pages=[self.PROBE_PAGE] * (len(changes) + 3),
+            listing_pages=[self.LISTING_PAGE] * (len(changes) + 3),
         )
         monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
         monkeypatch.setattr(cli_mod, "ensure_custom_oauth_cli_token", lambda *args: "token")
@@ -9678,12 +9707,17 @@ class TestConfigureSharedStateCachedGatewayVerification:
         after_cold = list(urls)
         self._configure(custom_oauth={**oauth, "scopes": list(reversed(oauth["scopes"]))}, **kwargs)
         assert urls == after_cold
-
-        self._configure(custom_oauth={**oauth, field: value}, **kwargs)
-
-        probe_urls = [url for url in urls if "parent=" not in url]
-        assert len(probe_urls) == 2
-        assert all(url.startswith(f"{self.WS}{self.ENDPOINT}?") for url in probe_urls)
+        for index, (field, value) in enumerate(changes, start=2):
+            oauth[field] = value
+            self._configure(custom_oauth=oauth, **kwargs)
+            assert len([url for url in urls if "parent=" not in url]) == index
+        monkeypatch.setenv("DATABRICKS_BEARER", "configured")
+        state = self._configure(custom_oauth=oauth, **kwargs)
+        assert state["gateway_verified"]["auth"] == "external_bearer"
+        monkeypatch.delenv("DATABRICKS_BEARER")
+        state = self._configure(custom_oauth=oauth, **kwargs)
+        assert state["gateway_verified"]["auth"] == "custom_oauth"
+        assert len([url for url in urls if "parent=" not in url]) == len(changes) + 3
 
     def test_workspace_switch_probes_despite_fresh_verification(self, monkeypatch):
         seeded = self._record()
@@ -9756,6 +9790,37 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert ("gateway_verified" in state) is recorded
         if recorded:
             assert time.time() - state["gateway_verified"]["at"] < 60
+
+    @pytest.mark.parametrize(
+        ("probe_pages", "switch"),
+        [
+            ([{}], False),
+            ([{"next_page_token": "more"}, (None, "HTTP 499 request closed")], False),
+            ([{}], True),
+        ],
+        ids=["empty", "inconclusive", "failed-switch"],
+    )
+    def test_non_available_probe_durably_clears_before_discovery_error(
+        self, monkeypatch, probe_pages, switch
+    ):
+        real_save_state({**self._saved(verified=self._record()), "user_setting": "preserved"})
+        before = json.loads(state_mod.STATE_PATH.read_text())
+        self._install(monkeypatch, None)
+        pages = iter(probe_pages)
+
+        def failing_listing(url, token, **kwargs):
+            if "parent=" in url:
+                raise RuntimeError("listing failed")
+            outcome = next(pages)
+            return outcome if isinstance(outcome, tuple) else (outcome, None)
+
+        monkeypatch.setattr(db_mod, "_http_get_json", failing_listing)
+        with pytest.raises(RuntimeError, match="listing failed"):
+            self._configure(workspace=self.OTHER_WS if switch else self.WS)
+
+        if not switch:
+            before["workspaces"][self.WS].pop("gateway_verified")
+        assert json.loads(state_mod.STATE_PATH.read_text()) == before
 
     @pytest.mark.parametrize("switch", [False, True], ids=["same-workspace", "workspace-switch"])
     def test_unreachable_probe_clears_saved_record_and_forces_reprobe(self, monkeypatch, switch):
