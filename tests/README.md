@@ -1479,14 +1479,17 @@ checks, not live gateway timing, agent launch, or launch-time savings evidence.
 probe and model-services listing served by a fake at the `_http_get_json` transport boundary, that
 a warm launch within 7 days by the same ug version makes no workspace call when model discovery is
 skipped (keeping the saved web-search model and not refreshing the record) while authentication
-and token lookup still run. Discovery still makes the listing call. An explicit configure, a malformed,
+and token lookup still run. Discovery still makes the listing call. On a warm launch, failed discovery
+and fallbacks preserve saved Claude, Codex, Gemini and OSS models on disk and for a later skip-preflight
+launch; a fresh probe retains the existing discovery behavior. An explicit configure, a malformed,
 expired or future-dated record, a changed ug version, profile or auth mode, a custom OAuth client, scopes,
 redirect URL or profile change, a workspace switch, and a missing saved web-search model still probe.
 Reordered OAuth scopes reuse the record. Only a probe with an available model service records the
-verification; empty and inconclusive probes drop an existing record, and an unreachable probe aborts
-the configure leaving the saved record untouched. Launch and configure wiring is covered too: a
-launch of an already-configured tool enables `allow_cached_gateway_verification`; first-time launch
-and `ug configure` do not. These component checks do not establish live launch-time savings.
+verification; empty and inconclusive probes drop an existing record. A probe error durably clears the
+same workspace's record so the next launch probes; a failed workspace switch leaves disk state unchanged.
+Launch and configure wiring is covered too: a launch of an already-configured tool enables
+`allow_cached_gateway_verification`; first-time launch and `ug configure` do not. These component checks
+do not establish live launch-time savings.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled
 HTTP and authentication boundaries. It covers concurrent results and catalog requests,

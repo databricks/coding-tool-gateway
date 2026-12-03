@@ -869,9 +869,15 @@ def configure_shared_state(
             if needs_model_listing
             else None
         )
-        model_service_probe = (
-            None if gateway_verified else probe_unity_gateway_capabilities(workspace, token)
-        )
+        try:
+            model_service_probe = (
+                None if gateway_verified else probe_unity_gateway_capabilities(workspace, token)
+            )
+        except Exception:
+            if previous_key == key and GATEWAY_VERIFICATION_STATE_KEY in prior_state:
+                prior_state.pop(GATEWAY_VERIFICATION_STATE_KEY)
+                save_state(prior_state)
+            raise
     if model_service_probe is not None:
         if model_service_probe.resource_available:
             print_success("Unity Gateway connected")
@@ -969,13 +975,21 @@ def configure_shared_state(
         if web_search_model:
             state["web_search_model"] = web_search_model
     else:
-        if want_claude:
+        if want_claude and not (
+            gateway_verified and not claude_models and claude_reason and state.get("claude_models")
+        ):
             state["claude_models"] = claude_models
-        if want_gemini:
+        if want_gemini and not (
+            gateway_verified and not gemini_models and gemini_reason and state.get("gemini_models")
+        ):
             state["gemini_models"] = gemini_models
-        if want_codex:
+        if want_codex and not (
+            gateway_verified and not codex_models and codex_reason and state.get("codex_models")
+        ):
             state["codex_models"] = codex_models
-        if want_oss:
+        if want_oss and not (
+            gateway_verified and not oss_models and ms_reason and state.get("oss_models")
+        ):
             state["oss_models"] = oss_models
         if want_copilot and copilot_models is not None:
             state[copilot_agent.CATALOG_STATE_KEY] = copilot_agent.catalog_state(copilot_models)
