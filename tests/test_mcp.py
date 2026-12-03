@@ -248,6 +248,19 @@ def test_add_mcp_server_failure_includes_the_agent_cli_error(monkeypatch, add, s
     assert "\x1b" not in str(raised.value)
 
 
+@pytest.mark.parametrize("add", _ADD_MCP_SERVER_HELPERS.values(), ids=_ADD_MCP_SERVER_HELPERS)
+def test_silent_add_mcp_server_failure_reports_the_exit_code(monkeypatch, add):
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(3, args, output="", stderr="\n")
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="Failed to add") as raised:
+        add()
+
+    assert "code 3" in str(raised.value)
+
+
 class TestAddGeminiMcpServer:
     def test_registers_stdio_proxy_command(self, monkeypatch):
         calls: list[dict] = []

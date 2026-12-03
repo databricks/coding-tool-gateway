@@ -34,6 +34,7 @@ GATEWAY_SIGN_IN_MESSAGE = (
     "You're not signed in to the MCP service 'main.default.exa'. "
     f"Sign in at {GATEWAY_SIGN_IN_URL}, then retry your request."
 )
+GATEWAY_DENIAL_MESSAGE = "The connection for MCP service 'main.default.exa' no longer exists."
 
 
 class _Client:
@@ -174,6 +175,15 @@ def peer():
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             method = request.get("method", "")
+            if self.path.endswith("/connection-deleted") and method != "initialize":
+                # The gateway's authorization denial: in-band for requests, HTTP 403 for
+                # notifications, which may not carry a 200 body.
+                denial = {"code": -32007, "message": GATEWAY_DENIAL_MESSAGE}
+                if "id" in request:
+                    self.reply(200, {"jsonrpc": "2.0", "id": request["id"], "error": denial})
+                else:
+                    self.reply(403, {"jsonrpc": "2.0", "id": None, "error": denial})
+                return
             if "id" not in request:
                 self.reply(202)
                 return
@@ -840,6 +850,17 @@ def test_gateway_sign_in_challenge_reaches_the_agent(clients, peer):
     other = clients(peer[0] + "/mcp")
     other.initialize()
     assert other.call("still-serving")["value"] == "still-serving"
+
+
+def test_gateway_denial_of_a_notification_keeps_the_session(clients, peer):
+    client = clients(peer[0] + "/connection-deleted")
+    client.initialize()
+    client.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    reply = client.receive()
+    assert reply["id"] == 2
+    assert reply["error"] == {"code": -32007, "message": GATEWAY_DENIAL_MESSAGE}
+    client.close()
+    assert client.process.returncode == 0, client.process.stderr.read()
 
 
 def test_backend_crash_fails_session_and_next_agent_restarts(clients, peer, tmp_path):

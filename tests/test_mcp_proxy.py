@@ -2110,3 +2110,18 @@ class TestPreflightToken:
         mcp_proxy._preflight_token(WS, "myprofile")
 
         assert calls == [(WS, "myprofile")]
+
+
+def test_http_error_status_without_a_json_rpc_body_reports_only_the_status():
+    # mcp 1.x raises HTTPStatusError for such a response inside the transport task group.
+    httpx_module = mcp_proxy._httpx()
+    request = httpx_module.Request("POST", f"{URL}?o=123&token=query-secret")
+    response = httpx_module.Response(502, request=request)
+    status_error = httpx_module.HTTPStatusError("bad gateway", request=request, response=response)
+
+    error = mcp_proxy._unwrap_proxy_error(ExceptionGroup("transport", [status_error]))
+
+    assert isinstance(error, mcp_proxy.ProxyTransportError)
+    assert "HTTP 502" in str(error)
+    assert "query-secret" not in str(error)
+    assert URL not in str(error)
