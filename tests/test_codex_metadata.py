@@ -2027,7 +2027,7 @@ async def ack_picker_requests(upstream, count):
 
 async def start_thread(upstream, tui, result_extra):
     tui.incoming.put_nowait({"id": "auto-start", "method": "thread/start", "params": {}})
-    assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"]["dynamicTools"]
+    assert "dynamicTools" not in (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"]
     thread_id = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
     upstream.incoming.put_nowait(
         {
