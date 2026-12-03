@@ -73,6 +73,7 @@ jobs:
           {
             echo "background<<$delimiter"
             cat AGENTS.md .github/ug-review-instructions.md
+            printf '\nApply every applicable review priority, including failure paths. Credit existing evidence; report concrete gaps rather than repeating the checklist.\n'
             echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 

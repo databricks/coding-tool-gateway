@@ -42,6 +42,10 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    For native UI changes, check the real model selector for expected readable names and require
    a completed agent response with the expected result; boot, echoed input, and config files alone
    do not establish inference or UI coverage.
+   For cost or savings displays, check that the comparison baseline is clear (for example,
+   savings versus the main model). Extend the existing routing TUI journey to assert the
+   visible value and its meaning; a positive-savings scenario should show a positive number,
+   without pinning the exact percentage or claiming every session must save money.
    When a hook changes delivery or UI state, check its registered event path, not just the pure
    recognizer: cover the enabled, disabled, and failed-lookup outcomes with the existing harness.
    Demo links must remain usable after squash merge; branch-only commit links are not durable
@@ -68,15 +72,35 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    Reuse managed custom headers and `UG_HEADERS` instead of hardcoding another agent or product
    identity. Preserve workspace selectors and explicit per-launch overrides. Keep shared ownership
    rules in one authoritative definition and derive repeated tables/checks when practical.
+   For optional hook/session metadata, follow rejected session-ID, store-read, and store-write
+   promises through to the continuation: an unavailable enhancement must not prevent the normal
+   recipe or agent launch. Preserve mandatory authorization and policy checks.
+   For acquired resources, inspect partial setup, child exit, and exec handoff: cleanup must
+   not read state assigned only after a fallible operation, mask the original error, or leave
+   credential files behind. Bind helper commands to the launching installation; check a newer
+   checkout with an older `ug` on PATH. For native hook argv changes, verify whether approval
+   hashes change across launches; a fresh CI home cannot prove approval is reused.
 6. **Keep metrics maintainable.** Apply `AGENTS.md`'s "CLI performance metrics" contract.
    When conventions change or necessary guidance is missing, keep its instructions on how,
    where, and when to bind, record, and extend metrics current. Do not request documentation
    edits for every instrumented call site.
+   When moving handoff or lifecycle boundaries, distinguish child-agent failures from UG's own
+   post-handoff failures, such as answer delivery. Ensure the latter still emit the appropriate
+   error metric; a successful spawn must not hide a later UG failure. Check that new helper
+   entrypoints actually initialize recording rather than only calling timed functions.
 7. **Account for latency and visible UX.** Check new startup requests, proxies, locks, retries,
    polling gates, and per-turn hooks for added waiting. Ask for before/after timing when latency
    changes are material or performance is claimed. Separate local/component timing from real
    agent readiness and CI queue time. An optimization must preserve submitted prompts and avoid
    confusing hook messages; explain the user-visible tradeoff as well as the saved work.
+   For changed catalog/discovery startup work, compare discovery-enabled and static-list
+   workspaces, including an unreachable gateway. Inspect total waiting across retries and
+   pagination, not only each request's timeout, and reuse an already-fetched catalog where
+   possible. A best-effort warning after a long stall is still a latency regression.
+   For CI sharding or lane promotion, assess shared provider/token quota headroom across
+   overlapping PR, main, and scheduled runs, plus required-check dependencies. One green run
+   does not establish capacity; request measured evidence and a stated concurrency/backoff
+   tradeoff without prescribing a global serialization policy or weaker success criteria.
 8. **Preserve supply-chain and CI trust boundaries.** Use internal package sources per
    [go/registry-access](https://go/registry-access). The trusted default-branch
    `.github/workflows/polly-review.yml` records the npm and PyPI proxy endpoints in
@@ -85,6 +109,10 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    policy, who can authorize privileged runs, and whether required checks cover the intended head
    and merge-queue events. Do not assume a passing skipped job establishes enforcement. Keep
    necessary rollout/admin instructions in the repository rather than only in a PR description.
+   Match security claims to the boundary actually tested: removing credentials from environment
+   dumps or using owner-only files does not isolate secrets from same-user hooks that can derive
+   the path. Verify file lifetime and descendants' access; do not claim isolation from a test
+   that can still read the secret. Diagnostic redaction claims must state their tested limits.
 
 ## Voice and tone
 
