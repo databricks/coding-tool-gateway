@@ -40,6 +40,7 @@ _SECRET_HEADERS = {
 }
 # How long teardown waits for in-flight forwards before leaving their connections to them.
 _DRAIN_SECONDS = 10
+ROUTE_SELECTION_PATH = "/ai-gateway/routing/v1/routes:select"
 ROUTE_VALIDATION_PATH = "/ai-gateway/routing/v1/routes:validate"
 _TIMED_HTTP_EVENTS = (
     "connect_tcp.started",
@@ -218,7 +219,7 @@ class TuiRequestRecorder:
         # shortcut: recovery is per payload; add operation IDs before testing concurrent identical assignments.
         pending = set()
         for request in self.requests_after(checkpoint):
-            if request.method != "POST" or request.path != "/ai-gateway/routing/v1/routes:select":
+            if request.method != "POST" or request.path != ROUTE_SELECTION_PATH:
                 continue
             response = self.response_for(request, timeout=timeout)
             key = hashlib.sha256(request.body).digest()
@@ -255,7 +256,7 @@ class TuiRequestRecorder:
             exchanges = [
                 (request, self._responses.get(request.sequence))
                 for request in self._requests
-                if request.method == "POST" and request.path.endswith("/routes:select")
+                if request.method == "POST" and request.path == ROUTE_SELECTION_PATH
             ]
         result = []
         for request, response in exchanges:
