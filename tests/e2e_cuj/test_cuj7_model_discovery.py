@@ -465,9 +465,7 @@ def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provide
     routes = [
         request
         for request in recorder.routing_requests_after(checkpoint)
-        if request.method == "POST"
-        and request.path.endswith("/routes:select")
-        and task.filename in request.payload.get("task", {}).get("prompt", "")
+        if task.filename in request.payload.get("task", {}).get("prompt", "")
     ]
     assert routes, session.redact(
         "No routing request matched the delegated file task: "

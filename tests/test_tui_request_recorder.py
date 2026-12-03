@@ -445,6 +445,23 @@ def test_routing_selections_require_later_identical_recovery(attempts, recovered
                 recorder.routing_requests_after(0)
 
 
+def test_routing_selection_uses_the_callers_response_timeout():
+    release = threading.Event()
+    with (
+        _protocol_upstream([(200, {}, b"{}")], release) as upstream,
+        TuiRequestRecorder(upstream) as recorder,
+        ThreadPoolExecutor() as pool,
+    ):
+        response = pool.submit(httpx.post, recorder.url + "/ai-gateway/routing/v1/routes:select")
+        recorder.expect_request(path="/ai-gateway/routing/v1/routes:select")
+        try:
+            with pytest.raises(AssertionError, match="Timed out waiting for response"):
+                recorder.routing_requests_after(0, timeout=0.02)
+        finally:
+            release.set()
+            response.result(timeout=5)
+
+
 def _message(block_type="text", stop_reason="end_turn"):
     return {
         "type": "message",

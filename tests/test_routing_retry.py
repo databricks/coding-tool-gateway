@@ -81,6 +81,11 @@ def test_rate_limit_recovery_preserves_request_and_records_each_attempt(
         sum(count for count, _ in metric_observations(metrics_recorder, metrics.HTTP_RETRY_COUNT))
         == 2
     )
+    assert all(
+        workspace == WORKSPACE and labels["api_operation"] == "routes_select"
+        for workspace, name, _, labels in metrics_recorder.pending
+        if name in {metrics.HTTP_RETRY_COUNT, metrics.HTTP_REQUEST_DURATION_MS}
+    )
 
 
 def test_persistent_rate_limit_falls_back_after_three_attempts(monkeypatch, clock):

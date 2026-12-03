@@ -210,14 +210,16 @@ class TuiRequestRecorder:
         with self._condition:
             return tuple(request for request in self._requests if request.sequence > checkpoint)
 
-    def routing_requests_after(self, checkpoint: int) -> tuple[RecordedRequest, ...]:
+    def routing_requests_after(
+        self, checkpoint: int, *, timeout: float = 30
+    ) -> tuple[RecordedRequest, ...]:
         """Return selections, requiring every rate limit to recover on the identical request."""
         selections = []
         pending = set()
         for request in self.requests_after(checkpoint):
             if request.method != "POST" or request.path != "/ai-gateway/routing/v1/routes:select":
                 continue
-            response = self.response_for(request)
+            response = self.response_for(request, timeout=timeout)
             key = hashlib.sha256(request.body).digest()
             if response.status_code == 429:
                 pending.add(key)

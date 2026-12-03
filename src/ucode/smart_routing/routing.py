@@ -501,6 +501,8 @@ def select_route(
         },
         method="POST",
     )
+    from ucode.databricks import http_retry_delay
+
     deadline = time.monotonic() + timeout
     for attempt in range(3):
         remaining = timeout if attempt == 0 else deadline - time.monotonic()
@@ -510,7 +512,11 @@ def select_route(
         status = None
         if attempt:
             metrics.record(
-                metrics.HTTP_RETRY_COUNT, 1, api_operation="routes_select", http_method="POST"
+                metrics.HTTP_RETRY_COUNT,
+                1,
+                workspace=workspace,
+                api_operation=metrics.api_operation(request.full_url),
+                http_method="POST",
             )
         try:
             with urllib.request.urlopen(request, timeout=remaining) as response:
@@ -532,10 +538,8 @@ def select_route(
             if exc.code != 429 or attempt == 2:
                 return None, reason
             # Reuse gateway backoff without extending the caller's routing budget.
-            from ucode.databricks import _http_get_retry_delay
-
             retry_after = exc.headers.get("Retry-After") if exc.headers is not None else None
-            delay = _http_get_retry_delay(retry_after, attempt)
+            delay = http_retry_delay(retry_after, attempt)
             if time.monotonic() + delay >= deadline:
                 return None, reason
         except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:

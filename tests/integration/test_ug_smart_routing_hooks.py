@@ -537,9 +537,7 @@ def _assert_claude_calculation_requests(
         routes = [
             request
             for request in recorder.routing_requests_after(checkpoint)
-            if request.method == "POST"
-            and request.path == "/ai-gateway/routing/v1/routes:select"
-            and task.marker in request.payload.get("task", {}).get("prompt", "")
+            if task.marker in request.payload.get("task", {}).get("prompt", "")
         ]
         assert routes, (task.marker, routes)
         assert any(

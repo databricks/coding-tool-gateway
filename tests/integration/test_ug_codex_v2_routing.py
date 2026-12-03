@@ -208,7 +208,7 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         assert native_assignment in (assignment, assignment + "\n"), native_assignment
         assignment = native_assignment
 
-        routing_requests = recorder.routing_requests_after(request_checkpoint)
+        routing_requests = recorder.routing_requests_after(request_checkpoint, timeout=240)
         assert routing_requests, "Codex made no live routes:select request"
         routing_outcomes = Counter()
         routing_prompts = []

@@ -410,7 +410,13 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
                 tui.boot(timeout=150)
                 tui.submit(task.prompt)
                 tui.wait_until(lambda: evidence.completed(task), "completed Claude task")
-                [route] = recorder.routing_requests_after(checkpoint)
+                routes = [
+                    request
+                    for request in recorder.routing_requests_after(checkpoint)
+                    if request.payload.get("task", {}).get("prompt") == task.prompt
+                ]
+                assert routes, "No route request matched the first prompt"
+                route = routes[0]
                 assert route.payload["task"]["prompt"] == task.prompt
                 assert route.headers[PROVIDER_HEADER] == MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE][0]
                 response = recorder.response_for(route)
@@ -443,9 +449,7 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
                 routes = [
                     request
                     for request in recorder.routing_requests_after(checkpoint)
-                    if request.method == "POST"
-                    and request.path == ROUTING_PATH
-                    and child.filename in request.payload.get("task", {}).get("prompt", "")
+                    if child.filename in request.payload.get("task", {}).get("prompt", "")
                 ]
                 assert routes, "No route request matched the delegated task"
                 for route in routes:

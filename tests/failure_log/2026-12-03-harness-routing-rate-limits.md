@@ -1,7 +1,7 @@
 - date: 2026-12-03
 - test: `tests/e2e_cuj/test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent`
 - kind: caught regression
-- PR: this PR
+- PR: https://github.com/databricks/unity-gateway/pull/2031
 
 Harness-latest run [46982527612](https://github.com/databricks/unity-gateway/actions/runs/46982527612)
 failed for `subagent_orch_v1-codex` and `subagent_orch_v0_blind_subagent_model`
