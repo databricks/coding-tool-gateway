@@ -821,6 +821,7 @@ class TestSubcommandRouting:
                 for version in (
                     smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
                     smart_routing_config.SUBAGENT_ONLY_V0,
+                    smart_routing_config.SUBAGENT_ORCH_V0,
                     smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY,
                     smart_routing_config.SUBAGENT_ORCH_V0,
                 )
@@ -834,6 +835,7 @@ class TestSubcommandRouting:
             "unknown-version",
             "first-prompt-version",
             "subagent-only-version",
+            "subagent-orch-version",
             "claude-only-version",
             "orch-v0-version",
         ],
