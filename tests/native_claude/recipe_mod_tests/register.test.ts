@@ -59,10 +59,9 @@ test('a non-routed ug launch gains the model field but no recipe', async ($, on)
     UG_CLAUDE_SEND_DEFAULT_MODEL: '1', UG_CLAUDE_LAUNCH_MODEL: 'system.ai.claude-opus-5-5',
     CLAUDE_CODE_EXTRA_BODY: body,
   });
-  on('session.model', () => ({ value: 'system.ai.claude-sonnet-4-6' }));
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
-    caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-sonnet-4-6',
+    caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
   });
 });
 
@@ -161,12 +160,66 @@ test('a session that starts with routing off still reports its launch model once
   on('session.model', () => ({ value: model }));
   let enabled = false;
   on('fs.read', () => ({ value: JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: enabled ? '1' : '0' }) }));
-  // Routing is off at start and the body carries no recipe, so it stays the caller's.
+  // Routing is off at start: the model field is sent with no recipe, and the switch
+  // must not rewrite it once routing turns on.
   await $.session.start(start);
-  expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(body);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
   enabled = true;
   model = 'system.ai.claude-haiku-4-5';
   await step($.turn.step(event), chunk, result);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
+});
+
+test('launch flags reading zero send the model field with no recipe', async ($, on) => {
+  // The Auto picker and a routing-setup failure launch with every flag at '0'; a gated
+  // session still reports its model without gaining a recipe.
+  const {env} = setup(on, {
+    ...routed,
+    ENABLE_SMART_ROUTING_V2: '0',
+    ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0',
+    UG_CLAUDE_SEND_DEFAULT_MODEL: '1',
+    UG_CLAUDE_LAUNCH_MODEL: 'system.ai.claude-opus-5-5',
+    CLAUDE_CODE_EXTRA_BODY: body,
+  });
+  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
+});
+
+test('an ungated non-routed launch with no body writes nothing', async ($, on) => {
+  const {env} = setup(on, {
+    ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', UG_CLAUDE_LAUNCH_MODEL: '',
+  });
+  await $.session.start(start);
+  expect(env.CLAUDE_CODE_EXTRA_BODY).toBeUndefined();
+});
+
+test('an ungated non-routed launch leaves the caller body byte-identical', async ($, on) => {
+  const irregular = '{"caller_field":"keep" , "spaced": true}';
+  const {env} = setup(on, {
+    ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', UG_CLAUDE_LAUNCH_MODEL: 'claude-x',
+    CLAUDE_CODE_EXTRA_BODY: irregular,
+  });
+  await $.session.start(start);
+  expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(irregular);
+});
+
+test('the launch marker beats a switched session model', async ($, on) => {
+  // First-prompt routing switches the session before the mod reads it; the marker names
+  // the model the session would have used.
+  const {env} = setup(on, {
+    ...routed, UG_CLAUDE_SEND_DEFAULT_MODEL: '1',
+    UG_CLAUDE_LAUNCH_MODEL: 'system.ai.claude-opus-5-5',
+    CLAUDE_CODE_EXTRA_BODY: body,
+  });
+  on('session.model', () => ({ value: 'system.ai.claude-haiku-4-5' }));
+  await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
     caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
   });

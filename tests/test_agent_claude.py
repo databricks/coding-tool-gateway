@@ -3953,6 +3953,11 @@ class TestClaudeLaunch:
             f"tok:{WS}:test:False",
         )
         argv = next(call[1] for call in calls if call[0] == "popen")
+        # The relay forwards to the gateway, so the relayed launch carries the marker like
+        # any other: the model it launches with, empty when it pins none.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == (
+            options.user_pinned_model or options.launch_model or ""
+        )
         model_flags = [arg for arg in argv if arg == "--model"]
         assert len(model_flags) == (1 if model_args or "--model" in tool_args else 0)
         if model_args:

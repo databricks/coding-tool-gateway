@@ -1256,10 +1256,18 @@ def launch_claude(
                 start_model = auto_config["model"]
             if auto_picker and start_model == AUTO_MODEL:
                 start_model = auto_config["model"]
-            # The recipe mod resolves Auto's alias with this marker; static Auto without a
-            # launch model starts on the saved main model, which only the routing mod
-            # holds, so no model is reported for it.
-            report_model = start_model or ""
+            # The model before first-prompt routing picks one: what the session would have
+            # used without the router (print mode launches on its choice). Auto keeps its
+            # alias-to-main-model mapping; static Auto without a launch model starts on the
+            # saved main model, which only the routing mod holds, so none is reported.
+            report_model = launch_model or default_model or ""
+            if (
+                auto_picker
+                and not report_model
+                and not has_explicit_model_arg(remaining)
+                and not resuming
+            ):
+                report_model = "" if auto_config.get("preferSaved") else auto_config["mainModel"]
             if auto_picker and is_auto_model(report_model):
                 report_model = "" if auto_config.get("preferSaved") else auto_config["mainModel"]
             os.environ["UG_CLAUDE_LAUNCH_MODEL"] = report_model

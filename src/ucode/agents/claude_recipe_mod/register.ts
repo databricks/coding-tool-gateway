@@ -45,16 +45,17 @@ async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Prom
   if (launch.read) return;
   launch.read = true;
   try {
-    const model = await $.session.model();
-    if (typeof model !== 'string' || !model) return;
-    if (!isAutoModel(model)) {
-      launch.value = model;
+    // The launch's own model beats the session's report: first-prompt routing switches the
+    // session before the mod reads it. An Auto launch's marker already carries its main
+    // model; an alias with no marker is omitted rather than guessed.
+    const reported = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
+    if (typeof reported === 'string' && reported && !isAutoModel(reported)) {
+      launch.value = reported;
       return;
     }
-    // An Auto alias stands for the main model the launch reported; without one the
-    // field is omitted rather than guessed.
-    const reported = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
-    if (typeof reported === 'string' && reported && !isAutoModel(reported)) launch.value = reported;
+    const model = await $.session.model();
+    if (typeof model !== 'string' || !model) return;
+    if (!isAutoModel(model)) launch.value = model;
   } catch {
     // A session that cannot report its model still starts; the field is just skipped.
   }
@@ -109,30 +110,36 @@ async function apply(
   // session is not ug's, and its body is left alone.
   if (flags === null && typeof launchModel !== 'string') return;
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
+  let body: Record<string, unknown>;
+  try {
+    const parsed: unknown = current ? JSON.parse(current) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    body = parsed;
+  } catch {
+    return; // A caller body that is not a JSON object is left alone.
+  }
+  // The recipe: a routed session carries one, a disabled session only rewrites one already
+  // there, and a body ug never routed gains none.
   let recipe: string | undefined;
   if (flags !== null && isRoutingEnabled(flags)) {
     const configured = await $.env.get('SMART_ROUTER_NAME');
     recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
   } else if (cowork) {
     recipe = DISABLED_RECIPE;
-  } else if (flags !== null) {
-    // A body carrying neither of ug's fields is not ours: a session that never routed keeps
-    // it. A default-model-only body is still ours to clean — the stale field would reach
-    // older gateways — without gaining a recipe.
-    try {
-      const body = JSON.parse(current ?? '{}');
-      if (!body || typeof body !== 'object' || Array.isArray(body)) return;
-      if (RECIPE_FIELD in body) recipe = DISABLED_RECIPE;
-      else if (!(DEFAULT_MODEL_FIELD in body)) return;
-    } catch {
-      return;
-    }
+  } else if (flags !== null && RECIPE_FIELD in body) {
+    recipe = DISABLED_RECIPE;
   }
+  // The model field: sent only by a gated launch that captured one, and dropped from any
+  // body ug manages that would keep a stale one instead.
   const fields: Record<string, unknown> = {};
-  if (recipe !== undefined) fields[RECIPE_FIELD] = recipe;
-  // Only a gated launch sends the field; an undefined value is dropped by the JSON merge,
-  // so a nested launch never forwards the parent's stale one.
-  fields[DEFAULT_MODEL_FIELD] = launch.gate ? launch.value : undefined;
+  if (recipe !== undefined && body[RECIPE_FIELD] !== recipe) fields[RECIPE_FIELD] = recipe;
+  if (launch.gate && launch.value) {
+    if (body[DEFAULT_MODEL_FIELD] !== launch.value) fields[DEFAULT_MODEL_FIELD] = launch.value;
+  } else if (DEFAULT_MODEL_FIELD in body) {
+    fields[DEFAULT_MODEL_FIELD] = undefined; // Dropped by the JSON merge.
+  }
+  // Nothing added or removed leaves the caller's body byte-identical.
+  if (Object.keys(fields).length === 0) return;
   let merged: string;
   try {
     merged = mergeExtraBody(current, fields);
