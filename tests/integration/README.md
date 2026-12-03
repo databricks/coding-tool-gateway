@@ -1870,10 +1870,10 @@ See the named coverage and gaps matrix in
 
 The native v2 assignment journey requires Codex 0.171.0 or newer. It uses a bundled
 v2 catalog and a user-owned observer hook, without test-supplied native feature flags.
-It selects the routing-only `subagent_only_v1` preset so the exact-assignment scenario
-is not affected by orchestration instructions. It checks the exact multiline assignment
-at PreToolUse and the actual native recipient,
-and matches the router decision's SHA-256 digest and character count to that assignment.
+It selects the orchestration-enabled `subagent_orch_v0` preset. The requested multiline
+assignment must begin the PreToolUse message; an orchestration contract may follow. The test
+matches the full native message at the router and recipient, and matches the router decision's
+SHA-256 digest and character count to that message.
 The observer retains the caller's task name; the child path includes `__sr_on` for attribution.
 The launch/off/on journeys match audit digests against native assignment text;
 CUJ4 matches them against the recorded real router requests. The native journey also requires
