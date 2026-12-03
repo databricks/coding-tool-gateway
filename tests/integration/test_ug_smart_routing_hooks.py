@@ -597,6 +597,7 @@ def test_smart_router_claude_resumes_same_subagent_with_send_message(
 @pytest.mark.live
 @pytest.mark.claude
 @pytest.mark.managed_fixture
+@pytest.mark.soft_fail
 @CLAUDE_SMART_ROUTER_VERSIONS
 def test_smart_router_routes_claude_subagent_at_launch(
     live_session, workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
@@ -648,6 +649,7 @@ def test_smart_router_routes_claude_subagent_at_launch(
 @pytest.mark.live
 @pytest.mark.claude
 @pytest.mark.managed_fixture
+@pytest.mark.soft_fail
 @CLAUDE_SMART_ROUTER_VERSIONS
 def test_smart_router_skill_turns_claude_subagent_routing_off(
     live_session, workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
@@ -700,6 +702,7 @@ def test_smart_router_skill_turns_claude_subagent_routing_off(
 @pytest.mark.live
 @pytest.mark.claude
 @pytest.mark.managed_fixture
+@pytest.mark.soft_fail
 @CLAUDE_SMART_ROUTER_VERSIONS
 def test_smart_router_skill_turns_claude_subagent_routing_back_on(
     live_session, workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION

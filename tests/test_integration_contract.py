@@ -659,7 +659,7 @@ def test_managed_integration_ci_is_blocking():
     routing = _collect_integration_cases(_ci_marker_expression(smart, "codex"))
     assert not baseline & routing
     assert baseline | routing == _collect_integration_cases(
-        "(managed_fixture or workspace_switch) and codex"
+        "(managed_fixture or workspace_switch) and codex and not soft_fail"
     )
     equals_model_case = (
         "test_ug_codex_v2_routing.py::"
@@ -713,11 +713,12 @@ def test_managed_smart_runs_both_of_its_balanced_shards_at_once():
 
 
 WORKFLOW = Path(__file__).parent.parent / ".github/workflows/integration.yml"
+ADVISORY_WORKFLOW = Path(__file__).parent.parent / ".github/workflows/advisory.yml"
 LIVE_STEPS = Path(__file__).parent.parent / ".github/actions/live-steps/action.yml"
 # The text every live lane uses to run the shared steps, loaded from the workflow revision.
 LIVE_STEPS_USE = "- uses: ./.ug-ci-trusted/.github/actions/live-steps"
-# The Claude Smart Router toggle journeys that ran in the advisory soft-fail lane before
-# their promotion into the required Full and Managed config lanes.
+# The Claude Smart Router toggle journeys that keep the soft_fail marker: their
+# first-attempt pass rates sit below the required lanes' standard.
 CLAUDE_TOGGLE_TESTS = (
     "test_smart_router_routes_claude_subagent_at_launch",
     "test_smart_router_skill_turns_claude_subagent_routing_off",
@@ -725,11 +726,18 @@ CLAUDE_TOGGLE_TESTS = (
 )
 
 
+def _advisory_jobs():
+    workflow = ADVISORY_WORKFLOW.read_text()
+    body = workflow.split("\njobs:\n", 1)[1]
+    return dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", body))
+
+
 def _job_text(name):
-    """Return the job definition from the integration workflow."""
-    jobs = _integration_jobs()
-    assert name in jobs, f"no integration job named {name}"
-    return jobs[name]
+    """Return the job definition from whichever integration workflow holds it."""
+    for jobs in (_integration_jobs(), _advisory_jobs()):
+        if name in jobs:
+            return jobs[name]
+    raise AssertionError(f"no integration job named {name}")
 
 
 def _workflow_job(name, next_name):
@@ -810,21 +818,32 @@ def test_latest_harness_runs_the_newest_signed_chatgpt_app():
     }
 
 
-def test_soft_fail_quarantine_is_fully_removed():
-    # The quarantined Claude toggle journeys are back in the required lanes, so no
-    # advisory soft-fail lane, marker, or selector exclusion may remain: nothing can
-    # opt an integration case out of required CI that way again.
-    assert "soft-fail" not in _integration_jobs()
-    for path in (WORKFLOW, LIVE_STEPS):
-        assert "soft_fail" not in path.read_text()
-    ini = (Path(__file__).parent / "integration/pytest.ini").read_text()
-    assert "soft_fail" not in ini
+def test_soft_fail_stays_in_the_scheduled_advisory_workflow():
+    # The Claude Smart Router toggle journeys still fail too often to gate merges,
+    # so they keep the soft_fail marker: every required selector deselects them and
+    # only the six-hourly advisory workflow runs them.
+    marked = []
     for path in (Path(__file__).parent / "integration").glob("test_*.py"):
         for node in ast.parse(path.read_text()).body:
-            if isinstance(node, ast.FunctionDef):
-                assert "soft_fail" not in _markers(node.decorator_list), (path.name, node.name)
-    # The lanes that absorbed the journeys stay blocking.
+            if isinstance(node, ast.FunctionDef) and "soft_fail" in _markers(node.decorator_list):
+                marked.append((path.name, node.name))
+    assert marked == [("test_ug_smart_routing_hooks.py", name) for name in CLAUDE_TOGGLE_TESTS]
+    ini = (Path(__file__).parent / "integration/pytest.ini").read_text()
+    assert "soft_fail" in ini
     jobs = _integration_jobs()
+    for name in ("smoke", "full", "full-codex-windows", "managed", "managed-smart"):
+        assert "not soft_fail" in jobs[name], name
+    needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
+    assert needs is not None
+    assert "soft-fail" not in {name.strip() for name in needs.group(1).split(",")}
+    lane = _advisory_jobs()["soft-fail"]
+    assert "TEST_MARKER: live and ${{ matrix.agent }} and soft_fail" in lane
+    assert "os: [ubuntu-22.04, windows-latest]" in lane
+    assert "agent: [claude]" in lane
+    assert "needs: workspace" in lane
+    assert not re.search(r"(?m)^    continue-on-error:", lane)
+
+    # The required lanes stay blocking.
     diagnostic_steps = {
         "Record staging model usage",
         "Inspect staging provider rate limits",
@@ -837,24 +856,19 @@ def test_soft_fail_quarantine_is_fully_removed():
                 assert step.splitlines()[0].removeprefix("name: ") in diagnostic_steps
 
 
-def test_claude_toggle_journeys_run_in_the_required_claude_lanes():
+def test_claude_toggle_journeys_stay_out_of_the_required_claude_lanes():
     jobs = _integration_jobs()
-    promoted = {
+    quarantined = {
         f"test_ug_smart_routing_hooks.py::{toggle}[{variant}]"
         for toggle in CLAUDE_TOGGLE_TESTS
         for variant in ("subagent_orch_v0", "managed-default")
     }
-    for name in ("full", "managed"):
+    for name in ("smoke", "full", "managed"):
         cases = _collect_integration_cases(_ci_marker_expression(jobs[name], "claude"))
-        assert promoted <= cases, name
-    # Smoke journeys still exclude them: the Full lane runs those cases per OS.
-    assert not promoted & _collect_integration_cases(_ci_marker_expression(jobs["smoke"], "claude"))
-    # The Full lane shards Claude through the recorded full-claude weights, so the
-    # promoted cases ride the same shards as the file's other journeys on both OSes.
-    assert "LIVE_SHARD_LANE: full-${{ matrix.agent }}" in jobs["full"]
-    times = json.loads((Path(__file__).parent / "live_test_times.json").read_text())
-    for system in ("Linux", "Windows"):
-        assert "test_ug_smart_routing_hooks.py" in times["full-claude"][system]["files"]
+        assert not quarantined & cases, name
+    # Only the scheduled advisory lane selects them, exactly once per OS.
+    advisory = _advisory_jobs()["soft-fail"]
+    assert _collect_integration_cases(_ci_marker_expression(advisory, "claude")) == quarantined
 
 
 def _collect_integration_cases(expression):
@@ -948,7 +962,7 @@ def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
         )
         assert not selected & staging
         selected |= staging
-    assert selected == _collect_integration_cases(f"live and {agent}")
+    assert selected == _collect_integration_cases(f"live and {agent} and not soft_fail")
 
 
 def test_codex_relay_ci_uses_allowlisted_runner_and_blocks_gate():
@@ -1145,6 +1159,7 @@ def test_full_claude_lane_includes_both_desktop_journeys():
             True,
             "test_smart_router_skill_turns_codex_subagent_routing_back_on",
         ),
+        ("soft-fail", "claude", False, None),
     ],
 )
 def test_required_lane_selectors_preserve_coverage(job_name, agent, smart_routing, retained_test):
@@ -1152,7 +1167,15 @@ def test_required_lane_selectors_preserve_coverage(job_name, agent, smart_routin
     cases = _collect_integration_cases(
         _ci_marker_expression(job, agent, smart_routing=smart_routing)
     )
-    assert any(f"::{retained_test}" in case for case in cases), cases
+    if retained_test is not None:
+        assert any(f"::{retained_test}" in case for case in cases), cases
+        assert not any(f"::{toggle}[" in case for case in cases for toggle in CLAUDE_TOGGLE_TESTS)
+        return
+    assert cases == {
+        f"test_ug_smart_routing_hooks.py::{toggle}[{variant}]"
+        for toggle in CLAUDE_TOGGLE_TESTS
+        for variant in ("subagent_orch_v0", "managed-default")
+    }
 
 
 def _discover_cujs(root, output):
@@ -1476,6 +1499,7 @@ def test_fork_integration_runs_only_authorized_pr_heads():
     assert "group: fork-integration-${{ github.event.issue.number }}" in integration
     assert "uses: ./.github/workflows/integration.yml" in integration
     assert "ref: ${{ needs.authorize.outputs.sha }}" in integration
+    assert "advisory.yml" not in workflow
     # The one integration call runs every lane, so its own result (cancelled or
     # skipped included) is the whole reported status.
     assert "needs.authorize.result == 'success'" in report
@@ -3014,7 +3038,9 @@ def test_vscode_lane_pins_vscode_and_copilot_and_blocks_the_gate():
         in action
     )
     assert "runs-on: ${{ matrix.os }}" in job
-    assert "os: [ubuntu-22.04, windows-latest]" in job
+    # The Windows leg's pass rate keeps it in the advisory workflow, not here.
+    assert "os: [ubuntu-22.04]" in job
+    assert not re.search(r"(?m)^        os: .*windows-latest", job)
     assert not re.search(r"(?m)^    continue-on-error:", job)
     assert "AGENT: vscode" in job
     assert "TEST_MARKER: live and vscode" in job
@@ -3026,6 +3052,12 @@ def test_vscode_lane_pins_vscode_and_copilot_and_blocks_the_gate():
     ) in action
     gate_needs = re.search(r"(?m)^    needs: \[(.*)\]$", jobs["cujs"]).group(1)
     assert "vscode" in [need.strip() for need in gate_needs.split(",")]
+    windows = _advisory_jobs()["vscode-windows"]
+    assert "runs-on: windows-latest" in windows
+    assert "AGENT: vscode" in windows
+    assert "TEST_MARKER: live and vscode" in windows
+    assert "needs: workspace" in windows
+    assert not re.search(r"(?m)^    continue-on-error:", windows)
 
 
 def test_latest_harness_drives_the_newest_vscode_and_copilot():
@@ -3973,6 +4005,7 @@ def test_ci_runs_every_integration_lane_after_security_gate():
     assert "uses: ./.github/workflows/integration.yml" in required
     assert "needs: security-gate" in required
     assert "integration-advisory" not in workflow
+    assert "advisory.yml" not in workflow
     assert "needs: [security-gate, e2e, integration]" in jobs["required-e2e"]
 
 
@@ -4029,29 +4062,123 @@ def test_integration_suite_holds_exactly_its_lanes():
     assert {name.strip() for name in cujs_needs.group(1).split(",")} == expected - {"cujs"}
 
 
-def test_live_composite_action_is_checked_out_after_budget_clock_starts():
-    for name, job in _integration_jobs().items():
-        if LIVE_STEPS_USE not in job:
+def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
+    """The two flakiest lanes live outside the required suite entirely.
+
+    The advisory workflow runs the soft-fail Claude journeys and the VS Code
+    Windows leg on the default branch every six hours, never on PRs, and no
+    required workflow calls or needs it: a red advisory run costs nothing on a
+    PR while the failures stay visible on the schedule.
+    """
+    source = ADVISORY_WORKFLOW.read_text()
+    trigger = source.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+    assert "cron: '0 */6 * * *'" in trigger
+    assert "workflow_dispatch:" in trigger
+    assert "pull_request" not in trigger and "push:" not in trigger
+    advisory = _advisory_jobs()
+    assert set(advisory) == {"workspace", "soft-fail", "vscode-windows"}
+    for name, job in advisory.items():
+        assert LIVE_STEPS_USE in job or name == "workspace", name
+        assert "- *budget-check" in job or name == "workspace", name
+        assert not re.search(r"(?m)^    continue-on-error:", job), name
+    for other in ("ci.yml", "fork-integration.yml", "integration.yml"):
+        assert "uses: ./.github/workflows/advisory.yml" not in _workflow(other), other
+        assert "integration-advisory.yml" not in _workflow(other), other
+    jobs = _integration_jobs()
+    needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
+    assert needs is not None
+    required = {name.strip() for name in needs.group(1).split(",")}
+    assert not {"soft-fail", "vscode-windows"} & required
+
+
+def test_no_pr_triggered_workflow_selects_the_flaky_tail():
+    """The flaky tail never runs on PRs.
+
+    Every workflow with a pull_request, pull_request_target, merge_group or
+    issue_comment trigger, and everything those reach through local reusable
+    calls, must deselect soft_fail cases and run no Windows VS Code leg: only
+    the scheduled advisory workflow selects them.
+    """
+    workflows = {}
+    for path in (Path(__file__).parent.parent / ".github/workflows").glob("*.yml"):
+        source = path.read_text()
+        if "\non:\n" not in source:
+            # security-scan.yml reacts to finished CI runs; it runs no PR code.
             continue
-        assert (
-            job.index("- *budget-start")
-            < job.index("- uses: actions/checkout@")
-            < job.index(LIVE_STEPS_USE)
-        ), name
-        assert "ref: ${{ inputs.ref || github.sha }}" in job
-        assert "persist-credentials: false" in job
-        assert "fetch-depth: 0" in job
-        # A pinned fork ref must not supply the step definitions: the action is
-        # checked out from the workflow revision right before it runs.
-        before = job[: job.index(LIVE_STEPS_USE)].rstrip().rsplit("\n      - ", 1)[1]
-        assert before.startswith(("&live-steps-checkout", "*live-steps-checkout")), name
-    checkout = WORKFLOW.read_text().split("- &live-steps-checkout\n", 1)[1]
-    checkout = checkout.split("\n      - ", 1)[0]
-    assert "uses: actions/checkout@" in checkout
-    assert "ref: ${{ github.sha }}" in checkout
-    assert "path: .ug-ci-trusted" in checkout
-    assert "sparse-checkout: .github/actions" in checkout
-    assert "persist-credentials: false" in checkout
+        header = source.split("\njobs:\n", 1)[0]
+        trigger = header.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        workflows[path.name] = {
+            "pr": any(
+                event in trigger
+                for event in ("pull_request", "pull_request_target", "merge_group", "issue_comment")
+            ),
+            "calls": set(
+                re.findall(r"(?m)^    uses: \./\.github/workflows/([a-z0-9-]+\.yml)", source)
+            ),
+            "source": source,
+        }
+    assert workflows
+
+    # Forward closure: everything a PR-triggered workflow reaches through local
+    # reusable calls also runs on those PR events.
+    pr_reaching = {name for name, entry in workflows.items() if entry["pr"]}
+    queue = list(pr_reaching)
+    while queue:
+        for call in workflows[queue.pop()]["calls"]:
+            if call in workflows and call not in pr_reaching:
+                pr_reaching.add(call)
+                queue.append(call)
+    # The PR callers and everything they reach, including the integration suite.
+    assert {"ci.yml", "fork-integration.yml", "integration.yml"} <= pr_reaching
+    # The advisory workflow has no PR-ish trigger and no caller.
+    assert workflows["advisory.yml"]["pr"] is False
+    assert "advisory.yml" not in pr_reaching
+    for name in sorted(pr_reaching):
+        source = workflows[name]["source"]
+        for marker in re.findall(r"(?m)^      TEST_MARKER: (.+)$", source) + re.findall(
+            r"-- -m \"([^\"]+)\"", source
+        ):
+            assert "soft_fail" not in marker or "not soft_fail" in marker, (name, marker)
+        body = source.split("\njobs:\n", 1)[1]
+        jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", body))
+        for job_id, job in jobs.items():
+            if "AGENT: vscode" not in job and "live and vscode" not in job:
+                continue
+            # The name template may still compare against windows-latest; only a
+            # Windows runner or matrix entry would actually run the leg.
+            assert not re.search(r"(?m)^        os: .*windows-latest", job), (name, job_id)
+            assert not re.search(r"(?m)^    runs-on: windows-latest", job), (name, job_id)
+
+
+def test_live_composite_action_is_checked_out_after_budget_clock_starts():
+    for suite in (_integration_jobs(), _advisory_jobs()):
+        for name, job in suite.items():
+            if LIVE_STEPS_USE not in job:
+                continue
+            assert (
+                job.index("- *budget-start")
+                < job.index("- uses: actions/checkout@")
+                < job.index(LIVE_STEPS_USE)
+            ), name
+            # Reusable callers test a pinned ref; the scheduled advisory workflow
+            # always tests the default-branch head.
+            assert (
+                "ref: ${{ inputs.ref || github.sha }}" in job or "ref: ${{ github.sha }}" in job
+            ), name
+            assert "persist-credentials: false" in job
+            assert "fetch-depth: 0" in job
+            # A pinned fork ref must not supply the step definitions: the action is
+            # checked out from the workflow revision right before it runs.
+            before = job[: job.index(LIVE_STEPS_USE)].rstrip().rsplit("\n      - ", 1)[1]
+            assert before.startswith(("&live-steps-checkout", "*live-steps-checkout")), name
+    for path in (WORKFLOW, ADVISORY_WORKFLOW):
+        checkout = path.read_text().split("- &live-steps-checkout\n", 1)[1]
+        checkout = checkout.split("\n      - ", 1)[0]
+        assert "uses: actions/checkout@" in checkout
+        assert "ref: ${{ github.sha }}" in checkout
+        assert "path: .ug-ci-trusted" in checkout
+        assert "sparse-checkout: .github/actions" in checkout
+        assert "persist-credentials: false" in checkout
 
 
 def test_integration_dispatch_pins_every_tool_version():

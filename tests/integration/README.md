@@ -1614,9 +1614,11 @@ smart routing overrides individual routing env vars. The shared Claude fixtures 
 `test_smart_router_routes_claude_subagent_at_launch[subagent_only_v0-glm]` loads
 `claude_smart_routing_glm.json`, which offers only GLM, so that case's parent and routed child run
 on GLM; the off and back-on journeys keep their six cases.
-Claude's toggle variants run blocking in the Full journeys (Claude's time-balanced Linux
-and Windows shards) and the Managed config · Claude lane, like the Codex toggles in their
-own required lanes. Their assertions and local selection are unchanged.
+Claude's toggle variants run in the scheduled **advisory** workflow (`advisory.yml`, every
+six hours on `main`), not in required CI: their first-attempt pass rates on main were 88%
+(Linux) and 86% (Windows) between 2026-11-30 and 2026-12-03, below the required lanes'
+standard. Required Smoke, Full, and Managed config selectors deselect `soft_fail`.
+Their assertions and local selection are unchanged.
 Explicit-model selection, command forwarding, app-server initialization, and catalog fallback
 retain their original legacy flags and on/off coverage; preset-specific behavior there is not
 covered.
@@ -2130,9 +2132,9 @@ The full selections are disjoint within each agent and OS:
 
 | Agent lane | Marker |
 | --- | --- |
-| Claude | `live and claude and not smoke and not codex_smart_routing` |
-| Codex 0.156.0 | `live and codex and not smoke and not codex_smart_routing` |
-| Codex 0.171.0 | `live and codex and not smoke and codex_smart_routing` |
+| Claude | `live and claude and not soft_fail and not smoke and not codex_smart_routing` |
+| Codex 0.156.0 | `live and codex and not soft_fail and not smoke and not codex_smart_routing` |
+| Codex 0.171.0 | `live and codex and not soft_fail and not smoke and codex_smart_routing` |
 
 Managed Codex uses the same marker split on its managed workspace, retaining both-agent
 installation in each row. The catalog-fallback routing-off parameter, direct router-hook
@@ -2153,9 +2155,10 @@ A **Copilot** job (`live and copilot`, seventeen cases) runs on Linux and Window
 same way and is likewise part of `cujs`.
 A blocking **Antigravity** job (`live and antigravity`, eight cases) runs on Linux only with
 the pinned `ANTIGRAVITY_BUILD`; it is part of the `cujs` gate.
-A **VS Code** job (`live and vscode`, four cases) runs on Linux and Windows with the
-pinned `VSCODE_VERSION` and `COPILOT_VERSION`, installs `xvfb` first on Linux, and is part of
-`cujs`.
+A **VS Code** job (`live and vscode`, four cases) runs on Linux only with the
+pinned `VSCODE_VERSION` and `COPILOT_VERSION`, installs `xvfb` first, and is part of
+`cujs`; its Windows leg (86% first-attempt pass rate on main between 2026-11-30 and
+2026-12-03) runs in the scheduled **advisory** workflow instead.
 
 Each lane installs only the agent CLIs it needs (one, except the managed OpenCode lane's
 three), once, and runs all its configure, headless,
@@ -2190,7 +2193,45 @@ and installation subsets do not select managed tests and do not require them.
 The required `e2e` context waits for the whole integration workflow: every lane,
 including the former advisory ones, runs in the one gated call and gates `e2e`.
 Manual and authorized fork runs use the same single call. Full coverage
-on PRs needs no label or opt-in.
+on PRs needs no label or opt-in. The flaky tail (the soft-fail Claude journeys
+and the VS Code Windows leg) runs outside this gate, every six hours on `main`,
+in the **advisory** workflow (`advisory.yml`): schedule and manual dispatch only,
+no PR event triggers it, and a failure is a red scheduled run that no PR sees.
+
+### Soft-fail tests
+
+Use `@pytest.mark.soft_fail` to keep a flaky integration test's assertions while moving
+its cases out of required CI. Required Smoke, Full, and Managed config selectors
+exclude `soft_fail`; the scheduled advisory workflow selects `live and <agent> and
+soft_fail`. The marker is generic, not Smart Router-specific, and does not change local
+pytest outcomes: failures still fail.
+
+Only the three Claude Smart Router toggle tests (`test_smart_router_routes_claude_subagent_at_launch`,
+`test_smart_router_skill_turns_claude_subagent_routing_off` and
+`test_smart_router_skill_turns_claude_subagent_routing_back_on`) carry `soft_fail`: six
+variants after the config-version trim. The **Soft-fail journeys · claude · Linux/Windows (non-blocking)**
+jobs in `advisory.yml` run those cases unchanged, with the pinned Claude version and the
+existing e2e workspace/bearer, one OS at a time (`max-parallel: 1`) so they add little
+concurrent inference load. The workflow runs on a six-hour schedule (`0 */6 * * *`) plus
+manual dispatch; no PR event triggers it and no required job needs it, so failures cost
+nothing on a PR while staying visible as red scheduled runs. No skip, xfail, task retry,
+weaker assertion, or production routing change is involved. The separate harness-latest
+workflow still selects these cases too.
+
+Evidence: [the original Windows failure](https://github.com/databricks/unity-gateway/actions/runs/39822847395/job/119982066996)
+and [a matching Linux failure](https://github.com/databricks/unity-gateway/actions/runs/39736474661/job/119684849649)
+completed ordinary child work but never displayed a selected routing model. Child startup
+roughly 20 seconds after the Agent call suggests route-selection timeout followed by fallback;
+the router's exact error was not retained. This is a shared reliability issue, not an
+established Windows-specific defect. Between 2026-11-30 and 2026-12-03 the lane's
+first-attempt pass rate on main was 88% on Linux and 86% on Windows.
+
+Restore required coverage after route-selection outcome/error diagnostics identify the
+failure, the underlying routing/fallback issue is addressed, and repeated first-attempt
+advisory runs pass on both platforms: remove `soft_fail` from the recovered cases (they
+rejoin the Full journeys Claude shards and the Managed config · Claude lane, whose
+selectors stop excluding them), and add room back to those lanes' time budgets. Keep the
+marker, selectors, and the advisory workflow while other tests still use them.
 
 ### Opting into harness-latest
 
