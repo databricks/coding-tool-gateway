@@ -9,7 +9,8 @@ import shlex
 import sys
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Event, Thread
+from pathlib import Path
+from threading import Event, Thread, current_thread
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -20,7 +21,7 @@ from tests.integration.utils.request_recorder import TuiRequestRecorder
 from ucode import claude_answer_delivery, cli, config_io, managed_config, state
 from ucode import databricks as db
 from ucode.agents.desktop import claude as desktop
-from ucode.agents.desktop import cowork, cowork_routing
+from ucode.agents.desktop import claude_config, cowork, cowork_routing
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.smart_routing import orchestrator, route_validation, routing, session_log
 from ucode.workspace import activate_state, selector_headers, workspace_key
@@ -372,6 +373,196 @@ def test_stale_workspace_plugin_does_not_authenticate_or_send_assignment(
     assert session_log.read_decisions("cowork", "session") == []
 
 
+def test_session_toggles_preserve_other_sessions_and_workspace(configured, monkeypatch):
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "session"}
+    validations = []
+
+    def validate(*args, **kwargs):
+        validations.append(args)
+        return {"is_supported": True}, None
+
+    monkeypatch.setattr(route_validation, "_http_post_json", validate)
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        assert cowork_routing.hook_output(spawn(), configured)["model"] == SONNET
+        assert (
+            cowork_routing.hook_output({**control, "action": "off"}, configured)["enabled"] is False
+        )
+        requests.clear()
+        assert cowork_routing.hook_output(spawn(tool_use_id="off"), configured) == {}
+        assert not requests
+        for event in (prompt, {**prompt, "hook_event_name": "SessionStart", "source": "compact"}):
+            assert (
+                cowork_routing.hook_output(event, configured)["hookSpecificOutput"][
+                    "additionalContext"
+                ]
+                == orchestrator.DISABLED_CONTEXT
+            )
+        assert (
+            cowork_routing.hook_output({**control, "session_id": "another"}, configured)["enabled"]
+            is True
+        )
+        enabled = cowork_routing.hook_output({**control, "action": "on"}, configured)
+        assert enabled["enabled"] is True
+        assert json.loads(Path(enabled["controls_path"]).read_text()) == {
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"
+        }
+        assert (
+            cowork_routing.hook_output(spawn(tool_use_id="back-on"), configured)["model"] == SONNET
+        )
+        assert (
+            "Smart Router Orchestrator is on"
+            in cowork_routing.hook_output(prompt, configured)["hookSpecificOutput"][
+                "additionalContext"
+            ]
+        )
+    assert len(validations) == 2
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    assert {row["tool_use_id"] for row in session_log.read_decisions("cowork", "session")} == {
+        "spawn-1",
+        "back-on",
+    }
+
+
+def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch):
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *a: pytest.fail("off must not authenticate")
+    )
+    assert cowork_routing.hook_output({**control, "action": "off"}, configured)["enabled"] is False
+    assert cowork_routing.hook_output(control, configured)["enabled"] is False
+    assert (
+        cowork_routing.hook_output({**control, "agent_id": "child", "action": "on"}, configured)
+        == {}
+    )
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", lambda *a: "token")
+    monkeypatch.setattr(
+        route_validation, "_http_post_json", lambda *a, **k: ({"is_supported": False}, None)
+    )
+    assert cowork_routing.hook_output({**control, "action": "on"}, configured)["enabled"] is False
+    status = cowork_routing.hook_output(control, configured)
+    assert status["enabled"] is False
+    assert (
+        json.loads(Path(status["controls_path"]).read_text())["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"]
+        == "0"
+    )
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "{broken",
+        "null",
+        "[]",
+        "{}",
+        '{"ENABLE_SMART_ROUTING_SUBAGENT_ONLY":"yes"}',
+        '{"ENABLE_SMART_ROUTING_SUBAGENT_ONLY":true}',
+        "unreadable",
+    ],
+)
+def test_invalid_session_controls_disable_routing_until_explicit_on(
+    configured, monkeypatch, contents
+):
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    assert cowork_routing.hook_output(
+        {"hook_event_name": "SessionStart", "session_id": "session"}, configured
+    )
+    controls = Path(cowork_routing.hook_output(control, configured)["controls_path"])
+    controls.write_text(contents)
+    read_text = Path.read_text
+
+    def read_controls(path, *args, **kwargs):
+        if path == controls and contents == "unreadable":
+            raise PermissionError("Controls are unreadable")
+        return read_text(path, *args, **kwargs)
+
+    with monkeypatch.context() as guarded:
+        guarded.setattr(Path, "read_text", read_controls)
+        assert cowork_routing.hook_output(control, configured)["enabled"] is False
+        opener, requests = transport()
+        with patch.object(routing.urllib.request, "urlopen", opener):
+            assert cowork_routing.hook_output(spawn(), configured) == {}
+        assert not requests
+        prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "session"}
+        assert (
+            cowork_routing.hook_output(prompt, configured)["hookSpecificOutput"][
+                "additionalContext"
+            ]
+            == orchestrator.DISABLED_CONTEXT
+        )
+
+    assert cowork_routing.hook_output({**control, "action": "on"}, configured)["enabled"] is True
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        assert cowork_routing.hook_output(spawn(), configured)["model"] == SONNET
+    assert requests
+
+
+def test_cli_off_wins_over_delayed_status_initialization(cowork_cli, monkeypatch):
+    runner, root, _ = cowork_cli
+    assert runner.invoke(cli.app, ["cowork-smart-routing", "on"]).exit_code == 0
+    config = json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    controls = cowork_routing._controls_path(config, control)
+    writing_status = Event()
+    release_status = Event()
+    disable_waiting_or_finished = Event()
+    results = {}
+    write = config_io.atomic_write_json
+    acquire = claude_config.acquire_exclusive_file_lock
+    clear = cowork_routing.clear_session_cache
+
+    # Pause the real status write at the storage boundary while the CLI disables routing.
+    def delayed_write(path, payload, **kwargs):
+        if path == controls and current_thread().name == "status":
+            writing_status.set()
+            assert release_status.wait(5)
+        return write(path, payload, **kwargs)
+
+    def observe_acquire(handle, **kwargs):
+        if current_thread().name == "disable":
+            disable_waiting_or_finished.set()
+        return acquire(handle, **kwargs)
+
+    def observe_clear(*args, **kwargs):
+        clear(*args, **kwargs)
+        disable_waiting_or_finished.set()
+
+    monkeypatch.setattr(config_io, "atomic_write_json", delayed_write)
+    monkeypatch.setattr(claude_config, "acquire_exclusive_file_lock", observe_acquire)
+    monkeypatch.setattr(cowork_routing, "clear_session_cache", observe_clear)
+    status = Thread(
+        name="status",
+        target=lambda: results.update(status=cowork_routing.hook_output(control, config)),
+    )
+    disable = Thread(
+        name="disable",
+        target=lambda: results.update(
+            disable=runner.invoke(cli.app, ["cowork-smart-routing", "off"])
+        ),
+    )
+    status.start()
+    try:
+        assert writing_status.wait(5)
+        disable.start()
+        assert disable_waiting_or_finished.wait(5)
+    finally:
+        release_status.set()
+        status.join(10)
+        if disable.ident is not None:
+            disable.join(10)
+    assert not status.is_alive() and not disable.is_alive()
+    assert results["disable"].exit_code == 0, results["disable"].output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+    assert cowork_routing.hook_output(control, config)["enabled"] is False
+    assert json.loads(controls.read_text())["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        assert cowork_routing.hook_output(spawn(), config) == {}
+    assert not requests
+
+
 @pytest.mark.parametrize(
     "response, reason", [({"is_supported": False}, None), (None, "route validation timed out")]
 )
@@ -485,6 +676,40 @@ def test_pat_profile_is_resolved_as_a_profile_not_used_as_bearer(configured, mon
     with patch.object(routing.urllib.request, "urlopen", opener):
         assert cowork_routing.hook_output(spawn(), configured)
     assert requests[0][0].get_header("Authorization") == "Bearer fixture-pat"
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_validation_eviction_preserves_explicit_session_controls(configured, monkeypatch, enabled):
+    monkeypatch.setattr(cowork_routing, "MAX_VALIDATION_SESSIONS", 2)
+    control = {"hook_event_name": "NativeControl", "session_id": "open-task"}
+    assert cowork_routing.hook_output(
+        {"hook_event_name": "SessionStart", "session_id": "open-task"}, configured
+    )
+    result = cowork_routing.hook_output(
+        {**control, "action": "on" if enabled else "off"}, configured
+    )
+    controls = Path(result["controls_path"])
+    verdict = cowork_routing._validation_path(configured, control)
+    older = controls.stat().st_mtime - 1
+    for path in (controls, verdict):
+        os.utime(path, (older, older))
+
+    for index in range(4):
+        assert cowork_routing.hook_output(
+            {"hook_event_name": "SessionStart", "session_id": f"new-task-{index}"}, configured
+        )
+
+    assert not verdict.exists()
+    assert controls.is_file()
+    assert cowork_routing.hook_output(control, configured)["enabled"] is enabled
+    assert json.loads(controls.read_text()) == {
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1" if enabled else "0"
+    }
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        result = cowork_routing.hook_output(spawn(session_id="open-task"), configured)
+    assert bool(requests) is enabled
+    assert result.get("model") == (SONNET if enabled else None)
 
 
 def test_validation_cache_is_bounded_and_workspace_cleanup_is_scoped(configured, monkeypatch):
