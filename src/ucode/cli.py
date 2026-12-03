@@ -704,7 +704,7 @@ def configure_shared_state(
     else:
         state.pop("workspace_id", None)
     # After `load_state`, which selected the previous workspace.
-    if previous_key and previous_key != key:
+    if previous_key and normalize_workspace_url(previous_key) != normalize_workspace_url(key):
         seed_user_mcp_delivery(previous_key, state.get("managed_mcp_servers") or [])
     activate(workspace, workspace_id)
     if previous_key != key:
@@ -4096,7 +4096,7 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         else:
             persisted.pop(MANAGED_MCP_RETRY_KEY, None)
         save_state(persisted)
-    except (RuntimeError, OSError, ValueError, TypeError, KeyError) as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         print_warning(f"Registered workspace MCP servers, but could not save launch state: {exc}")
         return  # Reconciliation is idempotent, so the next launch can retry the state write.
     state["managed_mcp_servers"] = persisted.get("managed_mcp_servers", [])

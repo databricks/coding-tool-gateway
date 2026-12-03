@@ -2249,7 +2249,7 @@ def _batch_remove_stale_servers(
     and skipped so the switch still completes. Managed reconciliation fails closed so its pending
     ownership record remains available for the next retry."""
     removed: set[str] = set()
-    failures: list[Exception] = []
+    failures: list[tuple[str, Exception]] = []
     lock = threading.Lock()
 
     def remove_for(client: str, names: set[str]) -> None:
@@ -2258,7 +2258,7 @@ def _batch_remove_stale_servers(
         except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
             if fail_closed:
                 with lock:
-                    failures.append(exc)
+                    failures.append((client, exc))
             else:
                 print_warning(
                     f"Failed to remove stale MCP entries from {MCP_CLIENTS[client]['display']}: {exc}"
@@ -2275,7 +2275,11 @@ def _batch_remove_stale_servers(
             work[client] = [lambda c=client, n=names: remove_for(c, n)]
     _run_client_work(work)
     if failures:
-        raise RuntimeError(f"Failed to remove stale MCP entries: {failures[0]}") from failures[0]
+        details = "; ".join(
+            f"{MCP_CLIENTS[client]['display']}: {exc}"
+            for client, exc in sorted(failures, key=lambda failure: failure[0])
+        )
+        raise RuntimeError(f"Failed to remove stale MCP entries: {details}") from failures[0][1]
     return removed
 
 

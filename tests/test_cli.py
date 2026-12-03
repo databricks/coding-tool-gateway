@@ -9389,6 +9389,26 @@ class TestConfigureSharedStateSkipPreflight:
 
         assert seeded == [(old, [server])]
 
+    def test_same_workspace_legacy_key_does_not_seed_delivery(self, monkeypatch):
+        from ucode.ui import normalize_workspace_url
+
+        cli_mod, _ = self._stub(monkeypatch)
+        monkeypatch.setattr(cli_mod, "normalize_workspace_url", normalize_workspace_url)
+        server = {"name": "tool", "url": f"{self.WS}/mcp", "clients": ["claude"]}
+        monkeypatch.setattr(
+            cli_mod,
+            "load_state",
+            lambda: {"workspace": f"{self.WS}/", "managed_mcp_servers": [server]},
+        )
+        seeded = []
+        monkeypatch.setattr(cli_mod, "seed_user_mcp_delivery", lambda *a: seeded.append(a))
+
+        cli_mod.configure_shared_state(
+            self.WS, profile="DEFAULT", tools=["codex"], skip_preflight=True
+        )
+
+        assert seeded == []
+
     def test_resolves_profile_locally_when_missing(self, monkeypatch):
         cli_mod, _ = self._stub(monkeypatch)
         monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": self.WS})

@@ -4530,6 +4530,26 @@ class TestReconcileManagedMcpServers:
         assert pending and not completed
         assert "Claude config locked" in _unwrap(capsys.readouterr().out)
 
+    def test_failed_cleanup_names_every_client(self, monkeypatch):
+        monkeypatch.setattr(
+            mcp.claude,
+            "write_user_mcp_servers",
+            lambda *a: (_ for _ in ()).throw(RuntimeError("Claude config locked")),
+        )
+        monkeypatch.setattr(
+            mcp.codex,
+            "write_user_mcp_servers",
+            lambda *a: (_ for _ in ()).throw(RuntimeError("Codex config locked")),
+        )
+
+        with pytest.raises(RuntimeError) as excinfo:
+            mcp._batch_remove_stale_servers(
+                {"claude": {"tool"}, "codex": {"tool"}}, fail_closed=True
+            )
+
+        assert "Claude Code: Claude config locked" in str(excinfo.value)
+        assert "Codex: Codex config locked" in str(excinfo.value)
+
     def test_registers_for_enabled_mcp_clients(self, monkeypatch):
         # Both selector shapes reach reconcile the same way (resolution is unit-tested separately),
         # so a `names` config drives registration for every enabled MCP-client agent.
