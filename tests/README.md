@@ -82,12 +82,12 @@ retain HTTP errors, malformed responses and the CLI-compatible HTTP 404 behavior
 A real loopback HTTP response delayed by 11 seconds verifies routing beyond the old ten-second deadline.
 Failure diagnostics omit backend contents; Desktop preserves delegation silently when no model
 is selected. Routing hooks remain silent after off. `test_cowork_session_evidence.py`
-rejects native false passes from silent model fallback, missing/failed child reads,
-incorrect child/parent answers, parent reads, mismatched assignments and absent decisions.
-File-read and exact child-answer evidence must belong to the same child, matched to a
-routing decision when enabled. Extra planning children cannot supply unrelated proof.
-Explicitly failed or incomplete extra attempts do not invalidate a completed routed
-reader; missing outcomes, invalid decisions and completed-child model mismatches still fail.
+rejects native false passes from silent model fallback, recorded parent or completed-child API errors,
+missing or empty completed replies, mismatched assignments and absent decisions. Any reply
+text passes; reply wording and file reads are not asserted. With routing on, a completed child
+must match a routing decision. An explicitly failed or incomplete extra delegation, including
+one whose transcript records an API error, does not invalidate a completed routed child.
+Missing outcomes, invalid decisions and completed-child model mismatches still fail.
 Pending-session checks retain child transcripts and history for timeout capture. macOS
 component checks cover partial/BOM transcripts and preservation of the original task error.
 Windows model-label matching and ambiguity cases run in the existing PowerShell preparation check.

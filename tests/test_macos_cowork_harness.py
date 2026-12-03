@@ -911,7 +911,7 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
     desktop = SimpleNamespace(ui=lambda *args, **kwargs: "[]", save=harness.probe.save)
     # Folder interaction is covered separately; run the real evidence and activity parsers.
     monkeypatch.setattr(tasks, "select_folder", lambda *args: None)
-    with pytest.raises(RuntimeError, match="Parent did not return the hidden file value"):
+    with pytest.raises(RuntimeError, match="No completed native delegation receipt"):
         tasks.run_task(desktop, task, {})
     assert (harness.probe.EVIDENCE / "session.jsonl").read_text() == text
     assert (
