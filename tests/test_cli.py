@@ -9814,13 +9814,16 @@ class TestExplicitConfigureGatewayVerification:
         monkeypatch.setattr(cli_mod, "_configure_optional_setup", lambda *a, **k: None)
         monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda state, tool: True)
         monkeypatch.setattr(cli_mod, "configure_selected_tools", lambda state, tools, **k: state)
+        monkeypatch.setattr(
+            cli_mod, "_refresh_configured_policy", lambda state, previous: (None, False)
+        )
 
         result = runner.invoke(
             app,
             ["configure", "--agents", "claude", "--workspace", gateway.url, "--profile", "DEFAULT"],
         )
 
-        assert result.exit_code == 0, "".join(traceback.format_exception(*result.exc_info))
+        assert result.exit_code == 0, result.output
         assert len(gateway.probes()) == 1
 
 
