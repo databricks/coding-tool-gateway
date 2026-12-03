@@ -1041,7 +1041,22 @@ def _mdm_spec_upgrade_guidance(reason: str) -> str:
     )
 
 
-def _refresh_configured_policy(state: dict) -> ManagedConfigResult:
+def _restore_selection_after_incompatible_spec(
+    state: dict, previous_workspace: str | None
+) -> str | None:
+    """Return the selection to the installed policy, or the previous workspace if none exists."""
+    if installed := _keep_installed_workspace_selected(state):
+        return installed
+    selected = state_workspace_key(state) or state["workspace"]
+    if previous_workspace and previous_workspace != selected:
+        set_current_workspace(previous_workspace)
+        return previous_workspace
+    return None
+
+
+def _refresh_configured_policy(
+    state: dict, previous_workspace: str | None = None
+) -> ManagedConfigResult:
     """Read and install the workspace policy for an explicit configure.
 
     Configure saves the selected workspace before the policy step. When that step cannot switch the
@@ -1052,7 +1067,7 @@ def _refresh_configured_policy(state: dict) -> ManagedConfigResult:
         return refresh_managed_config(state, force_refresh=True, fail_on_incompatible_spec=True)
     except ManagedPolicySpecIncompatible as exc:
         reason = _mdm_spec_upgrade_guidance(str(exc)) if mdm_os_requested() else str(exc)
-        if installed := _keep_installed_workspace_selected(state):
+        if installed := _restore_selection_after_incompatible_spec(state, previous_workspace):
             raise ManagedPolicySpecIncompatible(
                 f"{reason} Your selection stays on {installed}."
             ) from exc
@@ -1075,7 +1090,9 @@ def _keep_installed_workspace_selected(state: dict) -> str | None:
     return installed
 
 
-def _read_policy_for_other_agent(state: dict) -> ManagedConfigResult:
+def _read_policy_for_other_agent(
+    state: dict, previous_workspace: str | None = None
+) -> ManagedConfigResult:
     """Read the policy for an agent other than Claude and Codex, which never installs it.
 
     Such a configure cannot switch the machine's workspace, so on a machine managed for another
@@ -1093,11 +1110,18 @@ def _read_policy_for_other_agent(state: dict) -> ManagedConfigResult:
     # compatibility check, so agent settings stay aligned with the machine policy. Explicit
     # configure must not report success with stale policy when the server's spec advances;
     # launches can still fall back to the installed cache until ug is upgraded.
-    return refresh_managed_config(
-        state,
-        force_refresh=config_scope() == "user",
-        fail_on_incompatible_spec=True,
-    )
+    try:
+        return refresh_managed_config(
+            state,
+            force_refresh=config_scope() == "user",
+            fail_on_incompatible_spec=True,
+        )
+    except ManagedPolicySpecIncompatible as exc:
+        if restored := _restore_selection_after_incompatible_spec(state, previous_workspace):
+            raise ManagedPolicySpecIncompatible(
+                f"{exc} Your selection stays on {restored}."
+            ) from exc
+        raise
 
 
 def _launch_workspace_state(workspace: str | None) -> dict:
@@ -1219,10 +1243,10 @@ def _setup_single_agent(
     live_expansions: dict[str, list[str]] | None = None
     if apply_managed and tool in _FRESH_POLICY_AGENTS:
         # Explicit configure always reads the workspace policy fresh, so it can install it.
-        managed, _ = _refresh_configured_policy(state)
+        managed, _ = _refresh_configured_policy(state, previous_workspace)
     elif apply_managed:
         # Other agents only read the policy; they never install it.
-        managed, _ = _read_policy_for_other_agent(state)
+        managed, _ = _read_policy_for_other_agent(state, previous_workspace)
     if apply_managed:
         refuse_user_scope_over_managed_config(state.get("workspace"), managed)
     if apply_managed and tool in MODEL_LOCATION_TOOLS:
@@ -1537,7 +1561,7 @@ def _configure_workspace_command(
     # A published managed config means the admin dictates the setup: apply it to every enabled agent
     # now rather than prompting the developer to pick. Configure always reads fresh so it never
     # applies a config the admin has since changed.
-    managed, _ = _refresh_configured_policy(state)
+    managed, _ = _refresh_configured_policy(state, previous_workspace)
     refuse_user_scope_over_managed_config(state.get("workspace"), managed)
     managed_tools = managed_enabled_tools(managed) if managed is not None else []
     if managed is not None and managed_tools:

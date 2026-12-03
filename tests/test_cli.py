@@ -6580,7 +6580,9 @@ class TestConfigureAgentsSelection:
         calls = []
         monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": "https://a.com"})
         monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
-        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda state: (None, None))
+        monkeypatch.setattr(
+            cli_mod, "_refresh_configured_policy", lambda state, *args: (None, None)
+        )
         monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_config", lambda *a: None)
         monkeypatch.setattr(cli_mod, "configure_single_tool", lambda *a, **k: state)
         monkeypatch.setattr(cli_mod, "_record_unmanaged_configured_agents", lambda s, t: s)
@@ -8392,7 +8394,9 @@ class TestConfigureSharedStateMcpCleanup:
         monkeypatch.setattr(state_mod, "APP_DIR", state_mod.STATE_PATH.parent)
         monkeypatch.setattr(state_mod, "build_agent_state", lambda state: {})
         monkeypatch.setattr(cli_mod, "save_state", mcp.save_state)
-        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda state: (None, None))
+        monkeypatch.setattr(
+            cli_mod, "_refresh_configured_policy", lambda state, *args: (None, None)
+        )
         monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_files", lambda tools: None)
         monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_config", lambda *args: None)
         monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda state, tool: True)
@@ -8989,6 +8993,36 @@ class TestDeniedMachineWorkspaceSwitch:
         assert load_managed_configuration(self.INSTALLED) == {
             "default_agent": "CODING_AGENT_CLAUDE_CODE"
         }
+
+    @pytest.mark.parametrize("other_agent", [False, True])
+    def test_incompatible_spec_restores_previous_selection_without_machine_policy(
+        self, monkeypatch, other_agent
+    ):
+        import ucode.managed_config as mc_mod
+        from ucode.state import load_state, save_state
+
+        save_state({"workspace": self.INSTALLED, "profile": None})
+        cli_mod.set_current_workspace(self.SELECTED)
+        monkeypatch.setattr(cli_mod, "managed_state_workspace", lambda: None)
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
+        monkeypatch.setattr(
+            mc_mod,
+            "get_managed_config",
+            lambda *_a: (None, "Unsupported spec_version 3. Run `ug upgrade`."),
+        )
+        selected = {"workspace": self.SELECTED, "profile": None}
+
+        with pytest.raises(
+            mc_mod.ManagedPolicySpecIncompatible,
+            match=f"Your selection stays on {self.INSTALLED}",
+        ):
+            if other_agent:
+                cli_mod._read_policy_for_other_agent(selected, self.INSTALLED)
+            else:
+                cli_mod._refresh_configured_policy(selected, self.INSTALLED)
+
+        assert load_state()["workspace"] == self.INSTALLED
 
     @pytest.mark.parametrize("mdm", [True, False])
     def test_global_configure_exits_nonzero_on_incompatible_spec(self, monkeypatch, mdm):

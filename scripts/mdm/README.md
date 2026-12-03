@@ -110,6 +110,8 @@ and `/etc/zshrc` exist. It installs any missing `curl`, `git`,
 
 ```bash
 sudo bash linux-provision.sh _ _ _ https://myws.cloud.databricks.com "$CLIENT_ID" "$CLIENT_SECRET"
+# To override the pinned version, pass UG_REF through sudo explicitly:
+sudo env UG_REF=v0.3.0 bash linux-provision.sh _ _ _ https://myws.cloud.databricks.com "$CLIENT_ID" "$CLIENT_SECRET"
 ```
 
 The client secret is visible to other local users in the process list while the script runs, as
