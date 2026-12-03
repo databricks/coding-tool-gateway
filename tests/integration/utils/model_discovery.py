@@ -15,7 +15,8 @@ _CLAUDE_NATIVE_PICKER_LABELS = {
 _CLAUDE_DEFAULT_PICKER_ROW = re.compile(
     r"^Default(?: \(recommended\))?[ \t]+Use the default model\b"
 )
-_CLAUDE_AUTO_PICKER_ROW = re.compile(r"^Auto[ \t]+Delivers frontier-model quality\b")
+# Claude marks the active row with a check mark between its name and description.
+_CLAUDE_AUTO_PICKER_ROW = re.compile(r"^Auto(?:[ \t]+✔)?[ \t]+Delivers frontier-model quality\b")
 _SYSTEM_AI_PREFIX = "system.ai."
 
 

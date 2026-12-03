@@ -298,3 +298,11 @@ def test_picker_inventory_rejects_an_unexpected_or_missing_claude_auto_row():
     screen, labels = _claude_screen(AUTO_ROW, AUTO_ROW)
     with pytest.raises(AssertionError):
         assert_picker_inventory(screen, "claude", labels, auto_row=True)
+
+
+def test_picker_inventory_accepts_the_selected_claude_auto_row():
+    selected = "Auto ✔                 Delivers frontier-model quality at lower cost through Smart Routing."
+    screen, labels = _claude_screen(selected)
+    assert_picker_inventory(screen, "claude", labels, auto_row=True)
+    with pytest.raises(AssertionError):
+        assert_picker_inventory(screen, "claude", labels)
