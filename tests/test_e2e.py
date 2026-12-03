@@ -96,7 +96,7 @@ def _safe_claude_launch_output(output: str | bytes | None, env: dict[str, str]) 
         value
         for key, value in env.items()
         if re.search(r"token|secret|password|bearer|api[_-]?key|authorization", key, re.I)
-        and value.strip()
+        and len(value.strip()) >= 8
     ]
     variants = {
         variant
