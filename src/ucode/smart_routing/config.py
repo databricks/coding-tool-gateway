@@ -318,6 +318,23 @@ def enabled_version_routes(env: Mapping[str, str] | None = None, *, agent: str) 
     return "1" in (preset[ENABLE_SMART_ROUTING_ENV_VAR], preset[ENABLE_SUBAGENT_ROUTING_ENV_VAR])
 
 
+def version_chosen() -> bool:
+    """Whether this launch selected a known version, including one already consumed into flags."""
+    return selected_version().strip() in _VERSIONS
+
+
+def with_default_version(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """A copy of the environment that selects ``DEFAULT_ENABLED_VERSION`` unless a known version is set.
+
+    For callers, such as ``ug configure``, that must see the version a managed-smart-routing launch
+    would apply without consuming the selector.
+    """
+    resolved = dict(os.environ if env is None else env)
+    if not known_version(resolved):
+        resolved[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = DEFAULT_ENABLED_VERSION
+    return resolved
+
+
 def apply_enabled_version(
     env: MutableMapping[str, str] | None = None, *, agent: str
 ) -> dict[str, str | None]:

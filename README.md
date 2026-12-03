@@ -609,7 +609,7 @@ the last 20 decisions, and `$smart-router logs --id <ID>` shows one.
 
 ### Auto in Claude Code
 
-Auto visibility is opt-in. Enable the new config version for configure and launch:
+A workspace with managed smart routing enabled for Claude uses `subagent_auto_v0` for both configure and launch unless `SMART_ROUTER_CONFIG_VERSION` names another known version. Otherwise Auto is opt-in. Select the config version for configure and launch:
 
 ```bash
 SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug configure --agent claude

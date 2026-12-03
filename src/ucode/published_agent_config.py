@@ -246,7 +246,7 @@ def build_claude(
         ug_values=ug_values,
         features=agent_features(manifest, "claude"),
     )
-    if not claude_agent.auto_configuration_enabled():
+    if not claude_agent.auto_configuration_enabled(manifest):
         from ucode.agents.claude_auto import remove_auto_configuration
 
         try:
