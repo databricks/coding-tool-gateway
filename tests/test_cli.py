@@ -13,7 +13,7 @@ import threading
 import time
 import tomllib
 import traceback
-from importlib import import_module, metadata
+from importlib import metadata
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -66,18 +66,17 @@ def _jwt(expires_at: float) -> str:
 
 @pytest.fixture(autouse=True)
 def no_state_writes(monkeypatch):
-    """Prevent CLI tests from persisting state unless they opt in."""
-    # Use the same undo stack as test-local patches so neither restores a stale mock.
+    """Prevent any test from writing to the real state file on disk."""
     for target in (
         "ucode.state.save_state",
         "ucode.cli.save_state",
+        "ucode.agents.save_state",
         "ucode.agents.codex.save_state",
         "ucode.agents.claude.save_state",
         "ucode.agents.gemini.save_state",
         "ucode.agents.opencode.save_state",
     ):
         monkeypatch.setattr(target, MagicMock())
-    monkeypatch.setattr(import_module("ucode.agents.__init__"), "save_state", MagicMock())
     monkeypatch.setattr("ucode.agents.claude._managed_settings_path", MagicMock(return_value=None))
 
 
