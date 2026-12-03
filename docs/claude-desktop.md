@@ -456,10 +456,12 @@ three decimal digits, with dots preserved between components. No version or chec
 is added; the numeric pattern is reserved for aliases. Canonical, legacy and numeric hosted
 IDs produce the same Desktop-safe ID.
 
-Custom service and provider routing IDs stay as supplied, including existing aliases.
-UG adds no numeric alias or context hint to those IDs. For example, `main.models.custom`
-and provider target `gpt-5` retain those exact names. Static allowlists preserve their selected
-models, order and duplicates. Backend discovery and Claude Code's model list stay unchanged.
+Custom services retain their existing behavior. Static `main.models.custom` uses its legacy
+`anthropic-aigw-42886d28-main.models.custom` alias when advertised by workspace or schema
+discovery; otherwise it stays `main.models.custom`. Discovered custom IDs and provider targets
+stay as supplied, including existing aliases. UG adds no numeric alias, context hint, or
+context preference to those routes. Static allowlists preserve their selected models, order
+and duplicates. Backend discovery and Claude Code's model list stay unchanged.
 
 For the hosted `system.ai` entries, Desktop reuses Claude Code's GPT context-hint rule before
 encoding: versioned GPT models gain `[1m]`, while GPT-OSS does not. The hint stays outside

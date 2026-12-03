@@ -42,6 +42,7 @@ from ucode.databricks import build_tool_base_url, get_databricks_token, list_ant
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
 from ucode.smart_routing.routing import (
     claude_desktop_model_id,
+    claude_discovery_model_id,
     unwrap_anthropic_gateway_model,
 )
 from ucode.state import (
@@ -223,13 +224,47 @@ def resolve_gateway_profile(
             raise RuntimeError(catalog.error_msg or "Gateway model discovery returned no models.")
         model_ids = catalog.model_ids
 
-    catalog_display_names = {
+    advertised_ids = set(catalog.model_ids)
+    catalog_display_names = dict(catalog.model_id_to_display_name)
+    hosted_display_names = {
         unwrap_anthropic_gateway_model(model): label
         for model, label in catalog.model_id_to_display_name.items()
     }
-    canonical_names = [unwrap_anthropic_gateway_model(model) for model in model_ids]
-    model_ids = [model if provider else claude_desktop_model_id(model) for model in model_ids]
-    entity_names = dict(zip(model_ids, canonical_names, strict=True))
+    queried_schemas: set[str] = set()
+    desktop_ids = []
+    desktop_names = {}
+    for model_id in model_ids:
+        entity_name = unwrap_anthropic_gateway_model(model_id)
+        if (
+            not provider
+            and entity_name.startswith(SYSTEM_AI_PREFIX)
+            and not entity_name.startswith(f"{SYSTEM_AI_PREFIX}claude-")
+        ):
+            desktop_id = claude_desktop_model_id(model_id)
+            desktop_ids.append(desktop_id)
+            desktop_names[desktop_id] = entity_name
+            label = hosted_display_names.get(entity_name)
+            if not label or unwrap_anthropic_gateway_model(label) == entity_name:
+                label = model_picker_label(claude_model_name(entity_name))
+            catalog_display_names[desktop_id] = label
+            continue
+        candidate = claude_discovery_model_id(model_id) if static_models else model_id
+        if candidate != model_id:
+            if candidate not in advertised_ids and is_valid_catalog_schema_name(model_id):
+                schema = model_id.rsplit(".", 1)[0]
+                if schema not in queried_schemas:
+                    queried_schemas.add(schema)
+                    scoped_catalog = list_anthropic_model_catalog(
+                        workspace, token, parent_schema=schema
+                    )
+                    advertised_ids.update(scoped_catalog.model_ids)
+                    catalog_display_names.update(scoped_catalog.model_id_to_display_name)
+            if candidate not in advertised_ids:
+                candidate = model_id
+        desktop_ids.append(candidate)
+    if not desktop_ids:
+        raise RuntimeError("No Claude models are available for Claude Desktop")
+    model_ids = desktop_ids
     # Desktop resolves effort levels from its own catalog, keyed by Anthropic model IDs, and
     # doesn't recognize gateway routing IDs. Taken from the ID, not the label, which can fall
     # back to the full ID when labels collide. A provider lists only its External Models
@@ -243,7 +278,8 @@ def resolve_gateway_profile(
 
     display_names = {}
     custom_service_ids = set()
-    for model_id, entity_name in entity_names.items():
+    for model_id in model_ids:
+        entity_name = unwrap_anthropic_gateway_model(model_id)
         if (
             not provider
             and is_valid_catalog_schema_name(entity_name)
@@ -252,13 +288,13 @@ def resolve_gateway_profile(
             display_names[model_id] = entity_name
             custom_service_ids.add(model_id)
             continue
-        label = catalog_display_names.get(entity_name)
-        if not label or unwrap_anthropic_gateway_model(label) == entity_name:
-            label = model_picker_label(claude_model_name(entity_name))
+        label = catalog_display_names.get(model_id)
+        if not label or label == model_id:
+            label = model_picker_label(claude_model_name(model_id))
         display_names[model_id] = label
     label_counts = Counter(display_names.values())
     display_names = {
-        model_id: entity_names[model_id]
+        model_id: desktop_names.get(model_id, model_id)
         if label_counts[label] > 1 and model_id not in custom_service_ids
         else label
         for model_id, label in display_names.items()

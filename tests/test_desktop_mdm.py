@@ -97,6 +97,32 @@ def _snapshot(device):
     }
 
 
+@pytest.mark.parametrize("advertised_alias", [False, True])
+def test_mdm_preserves_static_custom_alias_selection(device, monkeypatch, advertised_alias):
+    custom = "main.models.custom"
+    alias = "anthropic-aigw-42886d28-main.models.custom"
+    device.manifest["enabled_agents"][0]["config"]["models"] = {
+        "model_services": [custom, "system.ai.gpt-5"]
+    }
+    monkeypatch.setattr(
+        setup,
+        "list_anthropic_model_catalog",
+        lambda *a, **kw: AnthropicModelCatalog([alias] if advertised_alias else [], {}),
+    )
+
+    for _ in range(2):
+        mdm.configure(WORKSPACE, "admin")
+        policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
+        assert json.loads(policy["inferenceModels"]) == [
+            {"name": alias if advertised_alias else custom, "labelOverride": custom},
+            {
+                "name": "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
+                "labelOverride": "GPT 5",
+                "prefer1m": True,
+            },
+        ]
+
+
 def test_provision_without_account_has_no_admin_credentials_or_user_writes(device, tmp_path):
     shutil.rmtree(tmp_path / "Desktop")
     mdm.configure(WORKSPACE, "ADMIN_PROFILE")

@@ -431,6 +431,11 @@ class TestCujManagedConfiguration(BaseCujTest):
                         claude_desktop_model_id(option["model"].removesuffix("[1m]"))
                     ],
                     **({"prefer1m": True} if option["model"].endswith("[1m]") else {}),
+                    **(
+                        {"behavesAs": option["model"].removeprefix("system.ai.")}
+                        if option["model"].startswith("system.ai.claude-")
+                        else {}
+                    ),
                 }
                 for option in CLAUDE_PICKER_OPTIONS
             ],

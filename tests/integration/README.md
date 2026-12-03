@@ -127,7 +127,8 @@ journey retains its known-old-client fallback without an interactive prompt.
 Desktop-safe numeric alias component coverage is described in `../README.md`. It retains
 a fixed Desktop inventory with live discovery disabled, preserving Claude names and locally
 encoding only non-Claude `system.ai.*` IDs outside provider catalogs, without an alias-version
-header. Custom and provider IDs stay as supplied. GPT context hints on hosted models remain
+header. Static custom services retain advertised legacy aliases or their original raw-ID
+fallback. Discovery and provider IDs keep their existing behavior. GPT context hints on hosted models remain
 outside the numeric payload; GPT-OSS gains no inferred `[1m]`. Native context-window
 recognition still needs validation. CUJ1 requires `prefer1m: true` on its hinted GPT entries;
 component checks also require it in local profiles and MDM policy. Native verification that
@@ -1437,7 +1438,10 @@ custom entity labels alongside the existing metadata/reader MCP registrations. T
 exercises interactive location selection and reconfiguration.
 
 Model-source tests locally encode only non-Claude `system.ai.*` canonical and legacy IDs for
-GPT and OSS, while preserving Claude names and all custom/provider routing IDs. They check
+GPT and OSS, while preserving Claude names and existing custom/provider behavior. Static
+custom-service cases cover workspace/schema aliases and raw fallback; provider cases retain
+labels, duplicate-label fallback and context metadata. Both MDM writers cover repeated static
+custom-service configuration with and without advertised aliases. The checks cover
 inferred GPT `[1m]` hints outside the payload and exact routing for literal custom-service suffixes.
 Static allowlists preserve selection and never gain catalog models. Tests preserve
 ordering, duplicates, labels, input lists and disabled live discovery. No new header or server

@@ -13,7 +13,7 @@ from tests.integration.utils.evidence import (
     copilot_ref,
     copilot_selected_models,
 )
-from tests.integration.utils.model_discovery import assert_picker_inventory, claude_desktop_model_id
+from tests.integration.utils.model_discovery import assert_picker_inventory
 from tests.integration.utils.provider_catalog import (
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
     parse_anthropic_provider_page,
@@ -135,8 +135,7 @@ class TestCatalogDiscovery(BaseCujTest):
             config_library,
             workspace.url,
             models=[
-                {"name": claude_desktop_model_id(model), "labelOverride": desktop_labels[model]}
-                for model in parent_catalog
+                {"name": model, "labelOverride": desktop_labels[model]} for model in parent_catalog
             ],
             custom_headers={
                 "x-databricks-use-coding-agent-mode": "true",

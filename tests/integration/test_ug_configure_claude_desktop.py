@@ -20,7 +20,7 @@ from utils.desktop import (
     prepare_cowork_home,
 )
 from utils.harness import process_group_options, stop_process
-from utils.model_discovery import claude_desktop_model_id
+from utils.model_discovery import claude_desktop_model_id, claude_discovery_model_id
 from utils.provider_catalog import fetch_anthropic_parent_catalog
 from utils.terminal import ConfigureTerminal, TerminalProcess
 
@@ -296,7 +296,7 @@ def test_ug_configure_claude_desktop_custom_model(
         configure.submit(parent_schema)
         configure.finish(timeout=240)
     profile = _desktop_profile(session, config_library, workspace)
-    model = claude_desktop_model_id(claude_parent_model)
+    model = claude_discovery_model_id(claude_parent_model)
     assert {"name": model, "labelOverride": claude_parent_model} in profile["inferenceModels"]
     headers = {key.lower(): value for key, value in profile["inferenceCustomHeaders"].items()}
     assert headers["databricks-model-service-parent-schema"] == parent_schema
@@ -305,7 +305,7 @@ def test_ug_configure_claude_desktop_custom_model(
     token_matches = token == session.env["DATABRICKS_BEARER"].strip()
     assert token_matches, "Desktop helper must emit only the configured CI bearer"
     catalog = fetch_anthropic_parent_catalog(workspace, token, parent_schema)
-    assert model in {claude_desktop_model_id(entry) for entry in catalog.model_ids}, catalog
+    assert model in catalog.model_ids, catalog
     _assert_desktop_message(
         session, profile, model, {"Authorization": "Bearer " + token}, "desktop-custom-message.json"
     )
@@ -488,14 +488,12 @@ def test_ug_configure_claude_desktop_subscription_relay(
     assert credential_matches, (
         "Relay helper must return separate subscription and gateway credentials"
     )
-    assert claude_desktop_model_id(CLAUDE_RELAY_TEST_MODEL) in {
-        model["name"] for model in profile["inferenceModels"]
-    }
+    assert CLAUDE_RELAY_TEST_MODEL in {model["name"] for model in profile["inferenceModels"]}
 
     message = _assert_desktop_message(
         session,
         profile,
-        claude_desktop_model_id(CLAUDE_RELAY_TEST_MODEL),
+        CLAUDE_RELAY_TEST_MODEL,
         {**credential["headers"], "Authorization": "Bearer " + credential["token"]},
         "desktop-relay-message.json",
     )

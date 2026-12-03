@@ -399,12 +399,13 @@ metadata and context limits. Only non-Claude `system.ai.*` model IDs outside pro
 are encoded locally as `anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`.
 Encode each UTF-8 byte as three decimal digits, keeping dots between components. This numeric
 payload pattern is reserved for aliases; no version or checksum field is added. Canonical,
-legacy and numeric hosted-model inputs produce the same numeric IDs. All custom service and
-provider routing IDs stay as supplied, including existing aliases and literal bracket suffixes.
+legacy and numeric hosted-model inputs produce the same numeric IDs. Keep existing custom-service
+behavior: static models use a legacy alias only when advertised by workspace or schema discovery,
+otherwise retain the supplied ID. Discovered custom IDs and all provider targets stay as supplied.
 Reuse Claude Code's GPT `[1m]` helper only for the hosted models before encoding, excluding
 GPT-OSS. Keep context hints outside the numeric payload so the harness can read them. Hosted
 GPT entries carrying this hint also set `prefer1m: true` in profiles and MDM policy to show
-only the 1M option in Desktop. Existing Claude hints stay unchanged.
+only the 1M option in Desktop. Existing Claude and provider metadata stay unchanged.
 Static allowlists preserve their model selection, order, and duplicates; configuration does
 not add catalog models to an allowlist. Deploy the backend's dual-format decoder before
 upgrading the client; no alias-version header or advertisement flag is used. Shared discovery

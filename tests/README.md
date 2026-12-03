@@ -1013,10 +1013,10 @@ and revert. Inference requires HTTP 200 and nonempty assistant text; MCP calls u
 to find Databricks' official website without SQL compute. See
 [integration coverage](integration/README.md) for prerequisites and evidence.
 CUJ1/CUJ2 compare complete Desktop profile/metadata JSON for system.ai models and non-relay
-Anthropic MPS. CUJ1 excludes hosted GPT routes from Desktop while keeping them in Claude Code.
-The hosted lifecycle checks that Desktop lists only Claude models; component cases cover
-raw and aliased non-Claude hosted IDs in discovery/static lists and preserve existing files
-when no eligible models remain. CUJ3's existing picker journey checks Desktop exposes its scoped
+Anthropic MPS. CUJ1 includes hosted GPT routes with numeric Desktop aliases while Claude Code
+keeps its existing IDs. The hosted lifecycle checks the complete mixed inventory;
+component cases cover raw and aliased non-Claude hosted IDs in discovery/static lists.
+CUJ3's existing picker journey checks Desktop exposes its scoped
 `claude_haiku` and `claude_sonnet` routes, retains GPT/Kimi aliases, and preserves unrelated
 profiles. `test_ug_configure_claude_desktop_custom_model` configures an existing custom service
 without `claude-` in its ID and completes both ordinary and streamed Messages inference
@@ -1239,10 +1239,12 @@ agents; component checks cover both single-agent and selected-agent configure pa
 
 Model-source component tests cover numeric aliases only for non-Claude `system.ai.*` models
 outside provider catalogs, across static allowlists, schema discovery and simulated macOS,
-Windows and Linux. Custom service and provider IDs remain as supplied, including vendor names,
-legacy aliases and literal brackets. Repeated configure with no advertised aliases preserves
-raw custom/provider routes. Both MDM policy writers retain raw custom IDs alongside encoded
-hosted GPT entries. Claude names and existing context hints remain recognizable.
+Windows and Linux. Static custom services retain advertised workspace/schema legacy aliases,
+with the original raw-ID fallback; discovery and provider IDs retain their existing behavior.
+Repeated configure covers both advertised and absent aliases, duplicates and literal brackets.
+Both MDM policy writers retain that custom-service selection alongside encoded hosted GPT
+entries. Provider labels, duplicate-label fallback and context metadata remain unchanged.
+Claude names and existing context hints remain recognizable.
 The shared GPT rule adds an outer `[1m]` before hosted-model encoding, excluding GPT-OSS.
 Hinted hosted GPT entries set `prefer1m: true`; Claude and explicit `[200k]` hints retain their
 settings. Frozen wire vectors check hosted canonical/legacy/numeric normalization and
