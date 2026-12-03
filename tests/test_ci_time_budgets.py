@@ -494,11 +494,6 @@ def test_every_integration_matrix_variant_has_a_budget():
         for os in values(advisory_jobs, "anthropic-mps", "os")
     }
     expected["anthropic-mps"] = anthropic
-    expected["soft-fail"] = {
-        f"Soft-fail journeys · {agent} · {os_name(os)} (non-blocking)"
-        for agent in values(advisory_jobs, "soft-fail", "agent")
-        for os in values(advisory_jobs, "soft-fail", "os")
-    }
     for job, label in (
         ("opencode", "OpenCode"),
         ("copilot", "Copilot"),

@@ -269,42 +269,6 @@ jobs:
           ref: ${{ inputs.ref }}
       - *budget-check
 
-  # See tests/integration/README.md#soft-fail-tests for supported cases and restoration criteria.
-  soft-fail:
-    name: Soft-fail journeys · ${{ matrix.agent }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }} (non-blocking)
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
-    needs: workspace
-    continue-on-error: true
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 70
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        os: [ubuntu-22.04, windows-latest]
-        agent: [claude]
-    env:
-      BUDGET_WORKFLOW: integration
-      BUDGET_JOB_NAME: Soft-fail journeys · ${{ matrix.agent }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }} (non-blocking)
-      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-      DEPENDENCY: ${{ inputs.dependency }}
-      AGENT: ${{ matrix.agent }}
-      TEST_MARKER: live and ${{ matrix.agent }} and soft_fail
-      ARTIFACT_NAME: integration-soft-fail-${{ matrix.agent }}-${{ matrix.os }}
-    steps:
-      - *budget-start
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-          fetch-depth: 0
-      - *live-steps-checkout
-      - uses: ./.ug-ci-trusted/.github/actions/live-steps
-        with:
-          ref: ${{ inputs.ref }}
-      - *budget-check
-
   # Non-blocking: continue-on-error and absent from the cujs `needs` in
   # integration.yml, so a flaky OpenCode leg cannot block merges. Add it to the
   # gate there once the lane is stable.

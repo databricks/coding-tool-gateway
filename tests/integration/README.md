@@ -1614,9 +1614,9 @@ smart routing overrides individual routing env vars. The shared Claude fixtures 
 `test_smart_router_routes_claude_subagent_at_launch[subagent_only_v0-glm]` loads
 `claude_smart_routing_glm.json`, which offers only GLM, so that case's parent and routed child run
 on GLM; the off and back-on journeys keep their six cases.
-Claude's toggle variants are temporarily non-blocking on both CI platforms; see
-[Soft-fail tests](#soft-fail-tests). Their assertions and local
-selection are unchanged. Codex toggles and the direct hook journeys remain required.
+Claude's toggle variants run blocking in the Full journeys (Claude's time-balanced Linux
+and Windows shards) and the Managed config · Claude lane, like the Codex toggles in their
+own required lanes. Their assertions and local selection are unchanged.
 Explicit-model selection, command forwarding, app-server initialization, and catalog fallback
 retain their original legacy flags and on/off coverage; preset-specific behavior there is not
 covered.
@@ -2129,9 +2129,9 @@ The full selections are disjoint within each agent and OS:
 
 | Agent lane | Marker |
 | --- | --- |
-| Claude | `live and claude and not soft_fail and not smoke and not codex_smart_routing` |
-| Codex 0.156.0 | `live and codex and not soft_fail and not smoke and not codex_smart_routing` |
-| Codex 0.171.0 | `live and codex and not soft_fail and not smoke and codex_smart_routing` |
+| Claude | `live and claude and not smoke and not codex_smart_routing` |
+| Codex 0.156.0 | `live and codex and not smoke and not codex_smart_routing` |
+| Codex 0.171.0 | `live and codex and not smoke and codex_smart_routing` |
 
 Managed Codex uses the same marker split on its managed workspace, retaining both-agent
 installation in each row. The catalog-fallback routing-off parameter, direct router-hook
@@ -2190,42 +2190,6 @@ The required `e2e` context waits for the blocking integration jobs. Advisory job
 separate gated workflow call after the blocking call, so their checks remain visible without
 holding up `e2e`. Manual and authorized fork runs retain both sets in one call. Full coverage
 on PRs needs no label or opt-in.
-
-### Soft-fail tests
-
-Use `@pytest.mark.soft_fail` to move a flaky integration test out of required CI without
-changing its assertions. Smoke, Full, and Managed config selectors exclude `soft_fail`;
-the advisory lane selects `live and <agent> and soft_fail`. The marker is generic, not
-Smart Router-specific, and does not change local pytest outcomes: failures still fail.
-
-The advisory matrix currently supports live Claude cases on Linux and Windows using the
-existing e2e workspace/bearer. Before marking another agent's cases or tests requiring a
-different workspace/setup, extend the advisory lanes to run them. The marker alone does
-not provide that setup or affect unit tests, installation checks, or dedicated CUJs.
-
-Only the three Claude Smart Router toggle tests (`test_smart_router_routes_claude_subagent_at_launch`,
-`test_smart_router_skill_turns_claude_subagent_routing_off` and
-`test_smart_router_skill_turns_claude_subagent_routing_back_on`) carry `soft_fail`: six variants
-each, plus the launch test's `subagent_only_v0-glm` case. The **Soft-fail journeys · claude · Linux/Windows (non-blocking)** jobs run those cases
-unchanged, with the pinned Claude version and existing e2e workspace/bearer. They run after
-Full and Managed config finish, one OS at a time, to avoid adding concurrent inference load.
-They use `continue-on-error`, stay outside `All integration tests`, and upload separate
-`integration-soft-fail-claude-<os>` artifacts even when tests fail.
-No skip, xfail, task retry, weaker assertion, or production routing change is involved.
-The separate advisory harness-latest workflow still selects these cases too.
-
-Evidence: [the original Windows failure](https://github.com/databricks/unity-gateway/actions/runs/39822847395/job/119982066996)
-and [a matching Linux failure](https://github.com/databricks/unity-gateway/actions/runs/39736474661/job/119684849649)
-completed ordinary child work but never displayed a selected routing model. Child startup
-roughly 20 seconds after the Agent call suggests route-selection timeout followed by fallback;
-the router's exact error was not retained. This is a shared reliability issue, not an
-established Windows-specific defect.
-
-Restore required coverage after route-selection outcome/error diagnostics identify the
-failure, the underlying routing/fallback issue is addressed, and repeated first-attempt
-advisory runs pass on both platforms. Remove `soft_fail` from the recovered cases; keep
-all existing routing and child-completion assertions. Keep the shared marker/selectors
-and advisory lanes while other tests still use them.
 
 ### Opting into harness-latest
 

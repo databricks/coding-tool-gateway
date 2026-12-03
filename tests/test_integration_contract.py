@@ -660,7 +660,7 @@ def test_managed_integration_ci_is_blocking():
     routing = _collect_integration_cases(_ci_marker_expression(smart, "codex"))
     assert not baseline & routing
     assert baseline | routing == _collect_integration_cases(
-        "(managed_fixture or workspace_switch) and codex and not soft_fail"
+        "(managed_fixture or workspace_switch) and codex"
     )
     equals_model_case = (
         "test_ug_codex_v2_routing.py::"
@@ -718,7 +718,8 @@ ADVISORY_WORKFLOW = Path(__file__).parent.parent / ".github/workflows/integratio
 LIVE_STEPS = Path(__file__).parent.parent / ".github/actions/live-steps/action.yml"
 # The text every live lane uses to run the shared steps, loaded from the workflow revision.
 LIVE_STEPS_USE = "- uses: ./.ug-ci-trusted/.github/actions/live-steps"
-# The quarantined Claude Smart Router toggle journey, split into one test per toggle state.
+# The Claude Smart Router toggle journeys that ran in the advisory soft-fail lane before
+# their promotion into the required Full and Managed config lanes.
 CLAUDE_TOGGLE_TESTS = (
     "test_smart_router_routes_claude_subagent_at_launch",
     "test_smart_router_skill_turns_claude_subagent_routing_off",
@@ -818,24 +819,22 @@ def test_latest_harness_runs_the_newest_signed_chatgpt_app():
     }
 
 
-def test_soft_fail_ci_is_non_blocking_on_both_platforms():
-    # The soft-fail lane lives in the advisory workflow, like every non-blocking lane.
+def test_soft_fail_quarantine_is_fully_removed():
+    # The quarantined Claude toggle journeys are back in the required lanes, so no
+    # advisory soft-fail lane, marker, or selector exclusion may remain: nothing can
+    # opt an integration case out of required CI that way again.
+    for jobs in (_integration_jobs(), _advisory_jobs()):
+        assert "soft-fail" not in jobs
+    for path in (WORKFLOW, ADVISORY_WORKFLOW, LIVE_STEPS):
+        assert "soft_fail" not in path.read_text()
+    ini = (Path(__file__).parent / "integration/pytest.ini").read_text()
+    assert "soft_fail" not in ini
+    for path in (Path(__file__).parent / "integration").glob("test_*.py"):
+        for node in ast.parse(path.read_text()).body:
+            if isinstance(node, ast.FunctionDef):
+                assert "soft_fail" not in _markers(node.decorator_list), (path.name, node.name)
+    # The lanes that absorbed the journeys stay blocking.
     jobs = _integration_jobs()
-    job = _advisory_jobs()["soft-fail"]
-    assert "continue-on-error: true" in job
-    assert "os: [ubuntu-22.04, windows-latest]" in job
-    assert "runs-on: ${{ matrix.os }}" in job
-    assert "needs: workspace" in job
-    assert "!cancelled() && needs.workspace.result == 'success'" in job
-    assert "fail-fast: false" in job
-    assert "max-parallel: 1" in job
-    assert "agent: [claude]" in job
-    assert "AGENT: ${{ matrix.agent }}" in job
-    assert "ARTIFACT_NAME: integration-soft-fail-${{ matrix.agent }}-${{ matrix.os }}" in job
-    assert LIVE_STEPS_USE in job and "- *budget-check" in job
-    needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
-    assert needs is not None
-    assert "soft-fail" not in {name.strip() for name in needs.group(1).split(",")}
     diagnostic_steps = {
         "Record staging model usage",
         "Inspect staging provider rate limits",
@@ -846,16 +845,26 @@ def test_soft_fail_ci_is_non_blocking_on_both_platforms():
         for step in re.split(r"(?m)^      - ", jobs[name])[1:]:
             if "continue-on-error:" in step:
                 assert step.splitlines()[0].removeprefix("name: ") in diagnostic_steps
-        assert "and not soft_fail" in jobs[name]
 
 
-def test_soft_fail_marks_only_the_affected_claude_journey():
-    marked = []
-    for path in (Path(__file__).parent / "integration").glob("test_*.py"):
-        for node in ast.parse(path.read_text()).body:
-            if isinstance(node, ast.FunctionDef) and "soft_fail" in _markers(node.decorator_list):
-                marked.append((path.name, node.name))
-    assert marked == [("test_ug_smart_routing_hooks.py", name) for name in CLAUDE_TOGGLE_TESTS]
+def test_claude_toggle_journeys_run_in_the_required_claude_lanes():
+    jobs = _integration_jobs()
+    promoted = {
+        f"test_ug_smart_routing_hooks.py::{toggle}[{variant}]"
+        for toggle in CLAUDE_TOGGLE_TESTS
+        for variant in ("subagent_orch_v0", "managed-default")
+    }
+    for name in ("full", "managed"):
+        cases = _collect_integration_cases(_ci_marker_expression(jobs[name], "claude"))
+        assert promoted <= cases, name
+    # Smoke journeys still exclude them: the Full lane runs those cases per OS.
+    assert not promoted & _collect_integration_cases(_ci_marker_expression(jobs["smoke"], "claude"))
+    # The Full lane shards Claude through the recorded full-claude weights, so the
+    # promoted cases ride the same shards as the file's other journeys on both OSes.
+    assert "LIVE_SHARD_LANE: full-${{ matrix.agent }}" in jobs["full"]
+    times = json.loads((Path(__file__).parent / "live_test_times.json").read_text())
+    for system in ("Linux", "Windows"):
+        assert "test_ug_smart_routing_hooks.py" in times["full-claude"][system]["files"]
 
 
 def _collect_integration_cases(expression):
@@ -949,7 +958,7 @@ def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
         )
         assert not selected & staging
         selected |= staging
-    assert selected == _collect_integration_cases(f"live and {agent} and not soft_fail")
+    assert selected == _collect_integration_cases(f"live and {agent}")
 
 
 def test_codex_relay_ci_uses_allowlisted_runner_and_blocks_gate():
@@ -1145,23 +1154,14 @@ def test_full_claude_lane_includes_both_desktop_journeys():
             True,
             "test_smart_router_skill_turns_codex_subagent_routing_back_on",
         ),
-        ("soft-fail", "claude", False, None),
     ],
 )
-def test_soft_fail_ci_selectors_preserve_coverage(job_name, agent, smart_routing, retained_test):
+def test_required_lane_selectors_preserve_coverage(job_name, agent, smart_routing, retained_test):
     job = _job_text(job_name)
     cases = _collect_integration_cases(
         _ci_marker_expression(job, agent, smart_routing=smart_routing)
     )
-    if retained_test is not None:
-        assert any(f"::{retained_test}" in case for case in cases), cases
-        assert not any(f"::{toggle}[" in case for case in cases for toggle in CLAUDE_TOGGLE_TESTS)
-        return
-    assert cases == {
-        f"test_ug_smart_routing_hooks.py::{toggle}[{variant}]"
-        for toggle in CLAUDE_TOGGLE_TESTS
-        for variant in ("subagent_orch_v0", "managed-default")
-    }
+    assert any(f"::{retained_test}" in case for case in cases), cases
 
 
 def _discover_cujs(root, output):
@@ -1392,7 +1392,6 @@ SKIPPED_ON_FORK_PRS = {
     "headless-windows",
     "full",
     "full-codex-windows",
-    "soft-fail",
     "opencode",
     "copilot",
     "antigravity",
@@ -4035,7 +4034,7 @@ def test_integration_suites_hold_exactly_their_own_lanes():
     # workspace and anthropic-mps ran in both callers before the split and keep
     # doing so; every other lane belongs to exactly one workflow.
     shared = {"workspace", "anthropic-mps"}
-    advisory = {"soft-fail", "opencode", "copilot", "vscode", "managed-opencode"}
+    advisory = {"opencode", "copilot", "vscode", "managed-opencode"}
     integration = _integration_jobs()
     advisory_jobs = _advisory_jobs()
     assert set(integration) == blocking | shared | {"manual-advisory"}
