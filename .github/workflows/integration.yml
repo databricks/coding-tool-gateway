@@ -408,6 +408,29 @@ jobs:
               "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
             }
           }
+      - name: Assert Cowork Smart Routing on then off
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' }}
+        timeout-minutes: 20
+        shell: pwsh
+        env:
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
+          try {
+            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+              -Capability routing -RoutingParentModel system.ai.claude-sonnet-4-6 `
+              -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-on"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+              -Capability routing -RoutingDisabled -RoutingParentModel system.ai.claude-sonnet-4-6 `
+              -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-off"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
+              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - name: Revoke the Desktop PAT
         if: always()
         shell: pwsh
@@ -433,6 +456,8 @@ jobs:
             ${{ runner.temp }}/cowork-inference/file/
             ${{ runner.temp }}/cowork-inference/skill/
             ${{ runner.temp }}/cowork-inference/mcp/
+            ${{ runner.temp }}/cowork-inference/routing-on/
+            ${{ runner.temp }}/cowork-inference/routing-off/
           if-no-files-found: warn
       - *budget-check
 
@@ -642,6 +667,20 @@ jobs:
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp
+      - name: Assert Cowork Smart Routing on then off
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' && matrix.check == 'file' }}
+        timeout-minutes: 38
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          UG_COWORK_MODEL: system.ai.claude-sonnet-4-6
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-on
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-off
       - name: Stop desktop processes
         if: always()
         run: |

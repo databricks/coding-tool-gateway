@@ -320,8 +320,12 @@ def test_windows_setup_without_managed_config_discovers_models(
 
     policy = machine.registry.values
     assert policy["inferenceProvider"] == ("gateway", 1)
-    assert [model["name"] for model in json.loads(policy["inferenceModels"][0])] == [
-        "system.ai.claude-haiku-4-5"
+    assert json.loads(policy["inferenceModels"][0]) == [
+        {
+            "name": "system.ai.claude-haiku-4-5",
+            "labelOverride": "Claude Haiku 4.5",
+            "behavesAs": "claude-haiku-4-5",
+        }
     ]
     assert json.loads(policy["managedMcpServers"][0]) == []
     assert "otlpEndpoint" not in policy

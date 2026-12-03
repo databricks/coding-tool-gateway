@@ -403,6 +403,10 @@ Desktop's own acceptance rules.
 Shared discovery and Claude Code lists are unchanged.
 Custom UC services outside `system.ai` display their full entity names in `labelOverride`,
 with any gateway alias removed. Routing IDs in `name` remain unchanged.
+Databricks-hosted `system.ai` Claude IDs and External Models targets that name a Claude
+model also write `behavesAs` with that Claude model ID, taken from the ID rather than the
+label, so Desktop resolves effort levels; custom model services and targets that don't
+name a Claude model (for example Foundry deployment names) get none.
 When `claude_otel_tracing` is enabled, Desktop's reserved profile also owns
 `otlpEndpoint`, `otlpProtocol`, `otlpHeadersHelper`, and `otlpTracesEnabled`. A generated
 `.sh`/`.cmd` wrapper pins the configuring Python installation, workspace, and profile
@@ -418,6 +422,24 @@ updated plugin and native connectors; reconfigure retries the cleanup.
 Claude setup also installs a generated Cowork plugin containing the current workspace's
 managed and user-downloaded home-level skills, connector guidance, and hooks. It contains
 no MCP declarations; reconfigure removes legacy plugin MCP files.
+`ug cowork-smart-routing on|off|status` controls an explicit per-workspace
+`cowork_smart_routing_enabled` preference for routing and orchestration together. Without
+an override, Cowork inherits Claude's `smart_routing.enabled` from the saved managed config;
+without that policy it is off. Plugin generation, hooks and status share this resolution,
+and managed defaults are not persisted as explicit preferences. Enabled
+user plugins include the shared orchestration role agents, routing config with no bearer
+token, SessionStart validation, UserPromptSubmit context, and a native stream/spawn module.
+The module labels recorded activity with the selected model and task under server review;
+it preserves every other reviewed argument. Native spawning retains role instructions.
+Routing uses the validated Desktop profile inventory and preserves other specialized/resumed agents.
+Hook failures retain normal delegation; hooks check the saved preference before making requests.
+The runtime also checks the selected Desktop profile's workspace URL and selector headers
+before authentication, so a retained plugin cannot route another workspace's assignments.
+CLI controls do not authenticate routing or call the shared route validator. Desktop validates
+the candidate list at session start. Prompt and compaction hooks require a cached successful
+verdict before enabling orchestration. Missing or rejected verdicts return disabled context
+without validation requests; startup authentication or cache-write failures allow later routing retries.
+Routing needs no downloaded skills or connectors. This control does not enable CLI routing or MDM.
 Downloaded skill additions and removals resync the plugin; project-local,
 user-authored, and other-workspace skills are excluded. The user-scope source lives at
 `~/.ucode/claude-cowork-marketplace`. Default configure and `--user` both write only
