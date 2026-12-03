@@ -1,10 +1,6 @@
-# The flaky tail of the integration suite: journeys whose recent first-attempt pass
-# rates on main sit well below the required lanes' standard (the Claude Smart Router
-# toggle journeys and the VS Code Windows leg). They run unchanged here every six
-# hours on the default branch, with no continue-on-error so a failure is a red run,
-# and nothing gates on them: no PR event triggers this workflow and no required job
-# needs it. Promotion back into the required lanes follows the restoration criteria
-# in tests/integration/README.md#advisory-tests.
+# The flaky tail of the integration suite (the Claude Smart Router toggle journeys
+# and the VS Code Windows leg) runs here every six hours on the default branch,
+# never on PRs and never gating a merge; see tests/integration/README.md#advisory-tests.
 name: Integration advisory
 
 on:

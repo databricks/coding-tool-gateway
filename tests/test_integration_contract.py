@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.run_integration import select_marker
 from tests.integration.utils.harness import UserSession, clean_environment
 from tests.integration.utils.managed import assert_no_managed_config
 
@@ -780,11 +781,9 @@ def _ci_marker_expression(job, agent, *, smart_routing=False):
             "codex_smart_routing" if smart_routing else "not codex_smart_routing",
         )
     )
-    # The runner composes "and not advisory" into every marker that does not name
-    # the advisory marker itself, so the collection mirrors the runtime selection.
-    if not re.search(r"\badvisory\b", expression):
-        return f"{expression} and not advisory"
-    return expression
+    # Derive the effective marker from the runner's own rule, so the collection
+    # cannot drift from the runtime composition.
+    return select_marker(expression)
 
 
 def test_codex_desktop_macos_ci_is_blocking_and_installs_a_pinned_app():
@@ -860,11 +859,9 @@ def test_advisory_cases_stay_in_the_scheduled_advisory_workflow():
     assert "advisory" in ini
     # One central exclusion with no flag to set: the runner composes
     # "and not advisory" into every -m expression that does not name the marker
-    # (tests/test_integration_runner.py proves the composition), so no required
-    # selector may name it and no per-lane clause is needed.
-    for name, job in _integration_jobs().items():
-        for marker in re.findall(r"(?m)^      TEST_MARKER: (.+)$", job):
-            assert not re.search(r"\badvisory\b", marker), (name, marker)
+    # (tests/test_integration_runner.py proves the composition); no required
+    # selector names it (test_no_pr_triggered_workflow_selects_the_flaky_tail
+    # scans every PR-reachable workflow for exactly that).
     # Every lane that selects cases with -m goes through the runner, so none can
     # bypass the exclusion; the only direct pytest invocation runs CUJ files by
     # path, which never carry the marker.
@@ -1239,8 +1236,10 @@ def test_latest_harness_is_scheduled_and_opt_in():
     for package in ("@anthropic-ai/claude-code", "@openai/codex"):
         assert f"npm view {package}@latest version" in workflow
     assert "-m harness_latest" in workflow
-    assert "harness_latest and managed_fixture" in workflow
     assert "harness_latest and not managed_fixture" in workflow
+    # The managed suite names `advisory` so the quarantined Smart Router toggles
+    # stay in the latest-agent run.
+    assert "harness_latest and (managed_fixture or advisory)" in workflow
     assert '-m "$TEST_MARKER"' in workflow
     assert "-k " not in workflow
     assert "continue-on-error:" not in workflow

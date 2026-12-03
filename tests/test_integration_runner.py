@@ -257,6 +257,14 @@ def test_runner_excludes_advisory_cases_unless_selected():
         base + ["--", "-m", "live and claude and advisory_x"], environment=plain
     )
     assert args.pytest_args == ["-m", "live and claude and advisory_x and not advisory"]
+    # A top-level `or` is grouped so the exclusion covers the whole expression.
+    args = runner.arguments(base + ["--", "-m", "live or smoke"], environment=plain)
+    assert args.pytest_args == ["-m", "(live or smoke) and not advisory"]
+    # harness-latest names the marker to keep the quarantined toggles.
+    args = runner.arguments(
+        base + ["--", "-m", "harness_latest and (managed_fixture or advisory)"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "harness_latest and (managed_fixture or advisory)"]
 
 
 def test_copilot_headless_target_and_exact_version(tmp_path):

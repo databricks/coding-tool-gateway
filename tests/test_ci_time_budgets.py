@@ -557,10 +557,11 @@ def test_budget_steps_do_not_inherit_job_level_secrets():
     action = (ROOT / ".github/actions/live-steps/action.yml").read_text(encoding="utf-8")
     action_cleared = set(re.findall(r"(?m)^        ([A-Z_]+): ''$", action))
     assert action_cleared
-    for job_id, job in _workflow_jobs("integration.yml").items():
-        header = job.split("\n    steps:", 1)[0]
-        names = set(re.findall(r"(?m)^      ([A-Z_]+): .*secrets\.", header))
-        assert names <= action_cleared, (job_id, names - action_cleared)
+    for workflow_name in ("integration.yml", "integration-advisory.yml"):
+        for job_id, job in _workflow_jobs(workflow_name).items():
+            header = job.split("\n    steps:", 1)[0]
+            names = set(re.findall(r"(?m)^      ([A-Z_]+): .*secrets\.", header))
+            assert names <= action_cleared, (workflow_name, job_id, names - action_cleared)
 
 
 def test_trusted_user_journey_budget_fails_on_overrun(tmp_path):
