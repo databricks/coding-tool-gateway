@@ -12,6 +12,7 @@ import re
 import shutil
 import sys
 from collections import Counter
+from collections.abc import Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -203,6 +204,12 @@ def _configure_claude_desktop_user_level(state: dict, *, parent_schema: str | No
     print_success("Claude Desktop gateway profile configured. Quit and reopen Claude Desktop.")
 
 
+def _advertises_gateway_aliases(model_ids: Iterable[str]) -> bool:
+    return any(
+        unwrap_anthropic_gateway_model(model, hosted_only=False) != model for model in model_ids
+    )
+
+
 def resolve_gateway_profile(
     state: dict, *, parent_schema: str | None = None, token: str | None = None
 ) -> dict:
@@ -226,6 +233,7 @@ def resolve_gateway_profile(
         model_ids = catalog.model_ids
 
     advertised_ids = set(catalog.model_ids)
+    aliases_supported = _advertises_gateway_aliases(advertised_ids)
     catalog_display_names = dict(catalog.model_id_to_display_name)
     hosted_display_names = {
         unwrap_anthropic_gateway_model(model): label
@@ -260,6 +268,7 @@ def resolve_gateway_profile(
                         workspace, token, parent_schema=schema
                     )
                     advertised_ids.update(scoped_catalog.model_ids)
+                    aliases_supported |= _advertises_gateway_aliases(scoped_catalog.model_ids)
                     catalog_display_names.update(scoped_catalog.model_id_to_display_name)
             if candidate not in advertised_ids:
                 candidate = model_id
@@ -268,18 +277,11 @@ def resolve_gateway_profile(
             and is_valid_catalog_schema_name(entity_name)
             and not entity_name.startswith(SYSTEM_AI_PREFIX)
         ):
-            aliases_supported = any(
-                unwrap_anthropic_gateway_model(model, hosted_only=False) != model
-                for model in advertised_ids
-            )
             if not aliases_supported and not workspace_catalog_checked:
                 workspace_catalog_checked = True
                 workspace_catalog = list_anthropic_model_catalog(workspace, token)
                 advertised_ids.update(workspace_catalog.model_ids)
-                aliases_supported = any(
-                    unwrap_anthropic_gateway_model(model, hosted_only=False) != model
-                    for model in advertised_ids
-                )
+                aliases_supported = _advertises_gateway_aliases(workspace_catalog.model_ids)
             if aliases_supported or entity_name != model_id:
                 candidate = encode_anthropic_gateway_model(entity_name)
             desktop_names[candidate] = entity_name

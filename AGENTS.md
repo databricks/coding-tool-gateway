@@ -399,7 +399,8 @@ metadata and context limits. Non-Claude `system.ai.*` IDs and custom UC service 
 provider catalogs use `anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`.
 Encode each UTF-8 byte as three decimal digits, keeping dots. Custom services migrate only
 when workspace or schema discovery advertises an alias, or the supplied ID is already aliased;
-otherwise retain their previous raw IDs. A schema source can check the workspace catalog for
+otherwise retain their previous raw IDs. With support, raw/legacy Desktop `name` fields
+change to numeric IDs while `labelOverride` remains the full FQN. A schema source can check the workspace catalog for
 capability without adding those models to its list. Keep full decoded custom FQNs as labels,
 including literal brackets. Provider targets remain unchanged. Canonical, legacy and numeric
 custom inputs normalize to the same numeric ID. The numeric payload pattern is reserved.

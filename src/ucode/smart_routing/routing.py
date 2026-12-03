@@ -244,7 +244,10 @@ def encode_anthropic_gateway_model(model: str) -> str:
 
 
 def unwrap_anthropic_gateway_model(model: str, *, hosted_only: bool = True) -> str:
-    """Strip Claude's synthetic Anthropic gateway prefix from a model id."""
+    """Decode aliases; hosted_only=False also decodes numeric custom/provider IDs.
+
+    Outer context hints apply only to system.ai; custom brackets belong inside the payload.
+    """
     if match := _ANTHROPIC_AIGW_DESKTOP_MODEL_RE.fullmatch(model):
         payload, suffix = match.groups()
         parts = payload.split(".")
@@ -266,7 +269,9 @@ def unwrap_anthropic_gateway_model(model: str, *, hosted_only: bool = True) -> s
             or any(character.isspace() for character in original)
         ):
             return model
-        return original + (suffix or "") if original.startswith("system.ai.") else original
+        if original.startswith("system.ai."):
+            return original + (suffix or "")
+        return original
     if match := _ANTHROPIC_AIGW_MODEL_RE.fullmatch(model):
         return match.group(1)
     return model
