@@ -3894,8 +3894,6 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         RuntimeError,
         OSError,
         ValueError,
-        TypeError,
-        KeyError,
         subprocess.TimeoutExpired,
     ) as exc:
         if cross_workspace:

@@ -5571,6 +5571,23 @@ class TestAutoConfigureOnFirstRun:
         assert cli_mod.MANAGED_MCP_RECONCILE_KEY not in state
         assert str(error) in warning.call_args.args[0]
 
+    @pytest.mark.parametrize("error", [TypeError("bad client"), KeyError("missing key")])
+    def test_launch_mcp_programming_error_is_not_retried_as_network_failure(self, error):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        state = {"workspace": "https://ws.example.com"}
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=error),
+            patch("ucode.cli.save_state") as save,
+        ):
+            with pytest.raises(type(error)):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+        save.assert_not_called()
+
     def test_launch_mcp_state_save_failure_reports_registration_success(self):
         managed = {
             "enabled_agents": {"claude": {}},
