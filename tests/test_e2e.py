@@ -673,7 +673,10 @@ class TestClaudeLaunch:
 
         base_url = build_tool_base_url("claude", e2e_workspace)
         case_id = secrets.token_hex(12)
-        monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", json.dumps({"ug_ci_case": case_id}))
+        inherited_tags = request_tags.parse(os.environ) or {}
+        monkeypatch.setenv(
+            AI_GATEWAY_REQUEST_TAGS_ENV_VAR, json.dumps({**inherited_tags, "ug_ci_case": case_id})
+        )
 
         with pytest.MonkeyPatch().context() as mp:
             mp.setattr("ucode.state.save_state", lambda s: None)
