@@ -567,25 +567,28 @@ class TestRun:
         assert set(marker["agents"]) == {"claude", "codex"}
 
     @staticmethod
-    def _expansions(monkeypatch, expansions: dict[str, list[str]], **by_tool):
-        """Stub each agent's schema and provider catalogs; ``by_tool`` replaces ``expansions`` for one agent."""
+    def _expansions(monkeypatch, expansions: dict[str, list[str]], **by_tool) -> list[str]:
+        """Stub each agent's schema and provider catalogs and return the tokens they receive.
+
+        ``by_tool`` replaces ``expansions`` for one agent."""
+        tokens: list[str] = []
 
         def catalog(tool):
             known = by_tool.get(tool, expansions)
-            return lambda _workspace, _token, schema: (known.get(f"{schema}.*", []), None)
 
-        def provider_catalog(tool):
-            known = by_tool.get(tool, expansions)
-            return lambda _workspace, _token, service: (known.get(f"{service}.*", []), None)
+            def lookup(_workspace, token, name):
+                tokens.append(token)
+                return known.get(f"{name}.*", []), None
+
+            return lookup
 
         monkeypatch.setattr(
             model_sources_mod, "get_model_provider_service", lambda *_a, **_k: ({}, None)
         )
         for tool in ("claude", "codex"):
             monkeypatch.setitem(model_sources_mod.SCHEMA_MODEL_CATALOGS, tool, catalog(tool))
-            monkeypatch.setitem(
-                model_sources_mod.PROVIDER_MODEL_CATALOGS, tool, provider_catalog(tool)
-            )
+            monkeypatch.setitem(model_sources_mod.PROVIDER_MODEL_CATALOGS, tool, catalog(tool))
+        return tokens
 
     def test_wildcard_sources_are_written_as_concrete_models(self, monkeypatch, writes):
         written, saved = writes
@@ -678,7 +681,7 @@ class TestRun:
         )
         claude_models = ["system.ai.claude-a", "main.default.ks_ug_anthropic.claude-x"]
         codex_models = ["system.ai.gpt-a", "system.ai.gpt-b"]
-        self._expansions(
+        tokens = self._expansions(
             monkeypatch,
             {"system.ai.*": claude_models[:1], "main.default.ks_ug_anthropic.*": claude_models[1:]},
             codex={"system.ai.*": codex_models},
@@ -700,6 +703,7 @@ class TestRun:
         assert [model["slug"] for model in json.loads(catalog)["models"]] == codex_models
         assert "*" not in json.dumps(doc["availableModels"]) + catalog
         assert len(fetched) == (1 if token is None else 0)
+        assert set(tokens) == {token or "t"}
 
     def test_write_failure_is_exit_6(self, monkeypatch, writes):
         def fail(files, *, display):
