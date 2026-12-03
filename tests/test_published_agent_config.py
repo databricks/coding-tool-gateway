@@ -1472,6 +1472,8 @@ class TestOrdinaryCodexNativeConfig:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
 
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files_mod.OS.LINUX)
         monkeypatch.setattr(managed_files_mod, "_privileged_replace", replace)
         monkeypatch.setattr(
             managed_files_mod, "_privileged_remove", lambda path: path.unlink(missing_ok=True)
@@ -1898,9 +1900,19 @@ class TestOrdinaryCodexNativeConfig:
         assert parsed["approval_policy"] == "never"
         assert parsed["tui"] == {"show_tooltips": False, "animations": False}
         assert parsed["model_reasoning_effort"] == "low"
-        assert ["approval_policy"] not in state[machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY]
+        recorded_paths = [
+            entry[0] for entry in state[machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY]
+        ]
+        assert ["approval_policy"] not in recorded_paths
 
-        # Admin updates one key and drops another; dropped key is removed directly.
+        # User edits a UG-delivered default -> reconfigure and revert preserve the user edit.
+        user_config.write_text(
+            user_config.read_text().replace(
+                'model_reasoning_effort = "low"', 'model_reasoning_effort = "high"'
+            )
+        )
+
+        # Admin updates one key and drops the edited one; untouched key updates, edited key stays.
         updated = self.state(
             config={"tui": {"animations": True}},
             requirements={"allowed_sandbox_modes": ["read-only"]},
@@ -1911,13 +1923,20 @@ class TestOrdinaryCodexNativeConfig:
         updated = codex.write_tool_config(updated)
         parsed = tomllib.loads(user_config.read_text())
         assert parsed["tui"] == {"show_tooltips": False, "animations": True}
-        assert "model_reasoning_effort" not in parsed
+        assert parsed["model_reasoning_effort"] == "high"
         assert parsed["approval_policy"] == "never"
 
-        # `ug revert` strips UG-delivered entries and preserves user settings.
+        # `ug revert` strips untouched UG-delivered entries, preserves user edits, and clears state.
+        from ucode.state import load_state
+
         assert codex.revert_legacy_shared_config() is True
         parsed = tomllib.loads(user_config.read_text())
-        assert parsed == {"approval_policy": "never", "tui": {"show_tooltips": False}}
+        assert parsed == {
+            "approval_policy": "never",
+            "model_reasoning_effort": "high",
+            "tui": {"show_tooltips": False},
+        }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY not in load_state()
 
     def test_windows_global_configure_does_not_write_user_config_toml(self, monkeypatch, tmp_path):
         win_req = tmp_path / "ProgramData" / "OpenAI" / "Codex" / "requirements.toml"
@@ -2096,4 +2115,32 @@ class TestOrdinaryCodexNativeConfig:
         codex.write_tool_config({"workspace": "https://other.cloud.databricks.com"})
 
         assert managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text() == before
-        assert "ug configure --agents codex" in capsys.readouterr().err
+        assert "ug configure --agents codex" in " ".join(capsys.readouterr().err.split())
+
+    def test_user_scope_allows_requirements_toml_without_provider_lock(self, monkeypatch, tmp_path):
+        from ucode import agents as agents_mod
+
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        req_path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        req_path.parent.mkdir(parents=True, exist_ok=True)
+        req_path.write_text('allowed_sandbox_modes = ["read-only"]\n')
+        managed_files_mod.set_config_scope("user")
+        agents_mod.refuse_user_scope_over_managed_files(["codex"])
+
+    def test_claude_warns_when_legacy_agent_native_settings_ignored(self):
+        from ucode import managed_resolve
+
+        raw = _raw_config(
+            claude_config={
+                "agent_native_settings": {"foo": 1},
+                "claude_code": {"managed_settings": {"bar": 2}},
+            }
+        )
+        manifest = _manifest(raw)
+        [plan] = machine.plan_agents(manifest, WS, ["claude"], {}, None)
+        assert any("agent_native_settings" in warning for warning in plan.warnings)
+
+        overrides = managed_resolve.managed_state_overrides(manifest, "claude")
+        assert overrides.get("claude_legacy_native_settings_ignored") is True
+        assert overrides["claude_settings_passthrough"] == {"bar": 2}

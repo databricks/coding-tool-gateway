@@ -89,6 +89,13 @@ def claude_native_settings(entry: dict) -> dict | None:
     return legacy if isinstance(legacy, dict) else None
 
 
+def claude_legacy_settings_ignored(entry: dict) -> bool:
+    """True when ``agent_native_config.claude_code.managed_settings`` supersedes non-empty legacy ``agent_native_settings``."""
+    current = native_config_section(entry, "claude_code", "managed_settings")
+    legacy = entry.get("agent_native_settings")
+    return current is not None and isinstance(legacy, dict) and bool(legacy)
+
+
 def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
     """The state keys to layer over local state so ``tool``'s writer sees managed settings.
 
@@ -124,8 +131,12 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
         overrides[f"{tool}_otel_tracing"] = True
     if tool == "copilot" and _agent_entry(managed, tool).get("vscode_integration_enabled") is False:
         overrides["copilot_vscode_integration"] = False
-    if tool == "claude" and (settings := claude_native_settings(_agent_entry(managed, tool))):
-        overrides["claude_settings_passthrough"] = settings
+    if tool == "claude":
+        claude_entry = _agent_entry(managed, tool)
+        if settings := claude_native_settings(claude_entry):
+            overrides["claude_settings_passthrough"] = settings
+        if claude_legacy_settings_ignored(claude_entry):
+            overrides["claude_legacy_native_settings_ignored"] = True
     if tool == "codex":
         if isinstance(_agent_entry(managed, tool).get("codex"), dict):
             overrides["codex_native_config_manifest"] = managed

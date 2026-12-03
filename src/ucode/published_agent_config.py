@@ -49,6 +49,7 @@ from ucode.managed_files import (
     reconcile_privileged_files,
 )
 from ucode.managed_resolve import (
+    claude_legacy_settings_ignored,
     claude_native_settings,
     managed_claude_family_models,
     managed_default_model,
@@ -424,16 +425,26 @@ def codex_windows_requirements_passthrough(state: dict) -> managed_files.Setting
 
 
 CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY = "codex_user_native_config_paths"
+_NO_RECORDED_VALUE = object()
 
 
-def _recorded_user_config_paths(raw: object) -> list[list[str]]:
+def _recorded_user_config_entries(raw: object) -> list[tuple[list[str], object]]:
+    """Parse saved Windows user-default records: ``[path, value]`` or legacy bare ``path`` lists."""
     if not isinstance(raw, list):
         return []
-    return [
-        list(path)
-        for path in raw
-        if isinstance(path, list) and path and all(isinstance(part, str) for part in path)
-    ]
+    entries: list[tuple[list[str], object]] = []
+    for item in raw:
+        if (
+            isinstance(item, list)
+            and len(item) == 2
+            and isinstance(item[0], list)
+            and item[0]
+            and all(isinstance(part, str) for part in item[0])
+        ):
+            entries.append((list(item[0]), item[1]))
+        elif isinstance(item, list) and item and all(isinstance(part, str) for part in item):
+            entries.append((list(item), _NO_RECORDED_VALUE))
+    return entries
 
 
 def reconcile_codex_windows_user_config(state: dict) -> bool:
@@ -441,7 +452,7 @@ def reconcile_codex_windows_user_config(state: dict) -> bool:
 
     Codex has no machine-wide ``config.toml`` layer on Windows. Writing admin defaults into the
     user's ``~/.codex/config.toml`` lets them apply across bare ``codex``, Codex Desktop, and the
-    IDE extension while preserving any keys the user already configured.
+    IDE extension while preserving any keys the user already configured or later edited.
     """
     if (
         managed_files.current_os() is not managed_files.OS.WINDOWS
@@ -455,10 +466,10 @@ def reconcile_codex_windows_user_config(state: dict) -> bool:
         print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
     _prune_empty_dicts(config_doc)
     plan = managed_files.plan_settings_passthrough(config_doc, reserved_paths=[])
-    previous_paths = _recorded_user_config_paths(
+    previous_entries = _recorded_user_config_entries(
         state.get(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY)
     )
-    if not plan.leaves and not previous_paths:
+    if not plan.leaves and not previous_entries:
         return False
     try:
         doc = codex_agent._read_app_config()
@@ -466,21 +477,26 @@ def reconcile_codex_windows_user_config(state: dict) -> bool:
         print_warning(f"Could not apply managed Codex defaults: {exc}")
         return False
     before = tomlkit.dumps(doc)
-    written_paths: list[list[str]] = []
-    for path, value in plan.leaves:
-        if (
-            path not in previous_paths
-            and managed_files._path_value(doc, path) is not managed_files._MISSING
-        ):
-            # User already configured this key; defaults must not clobber user overrides.
-            continue
-        managed_files._set_path_value(doc, path, value)
-        written_paths.append(path)
-    for path in previous_paths:
+    previous_by_path = {tuple(path): value for path, value in previous_entries}
+    for path, previous_value in previous_entries:
         if path not in plan.paths:
-            managed_files._delete_path_value(doc, path)
-    if written_paths:
-        state[CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY] = written_paths
+            current_value = managed_files._path_value(doc, path)
+            if previous_value is _NO_RECORDED_VALUE or current_value == previous_value:
+                managed_files._delete_path_value(doc, path)
+    written_entries: list[list[object]] = []
+    for path, value in plan.leaves:
+        current_value = managed_files._path_value(doc, path)
+        if current_value is not managed_files._MISSING:
+            previous_value = previous_by_path.get(tuple(path), managed_files._MISSING)
+            if previous_value is managed_files._MISSING or (
+                previous_value is not _NO_RECORDED_VALUE and current_value != previous_value
+            ):
+                # User already configured or edited this key; defaults must not clobber user edits.
+                continue
+        managed_files._set_path_value(doc, path, value)
+        written_entries.append([path, value])
+    if written_entries:
+        state[CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY] = written_entries
     else:
         state.pop(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY, None)
     after = tomlkit.dumps(doc)
@@ -491,14 +507,17 @@ def reconcile_codex_windows_user_config(state: dict) -> bool:
 
 
 def revert_codex_windows_user_config() -> bool:
-    """Remove UG-delivered ``codex.config`` entries from ``~/.codex/config.toml`` on revert."""
-    from ucode.state import load_state
+    """Remove untouched UG-delivered ``codex.config`` entries from ``~/.codex/config.toml`` on revert."""
+    from ucode.state import load_state, save_state
 
-    paths = _recorded_user_config_paths(load_state().get(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY))
-    if not paths:
+    state = load_state()
+    entries = _recorded_user_config_entries(state.get(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY))
+    if not entries:
         return False
     config_path = codex_agent._legacy_config_path()
     if not config_path.exists():
+        state.pop(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY, None)
+        save_state(state)
         return False
     try:
         doc = codex_agent._read_app_config()
@@ -506,13 +525,17 @@ def revert_codex_windows_user_config() -> bool:
         print_warning(f"Could not revert managed Codex defaults: {exc}")
         return False
     before = tomlkit.dumps(doc)
-    for path in paths:
-        managed_files._delete_path_value(doc, path)
+    for path, previous_value in entries:
+        current_value = managed_files._path_value(doc, path)
+        if previous_value is _NO_RECORDED_VALUE or current_value == previous_value:
+            managed_files._delete_path_value(doc, path)
     after = tomlkit.dumps(doc)
-    if after == before:
-        return False
-    codex_agent.write_toml_file(config_path, doc)
-    return True
+    changed = after != before
+    if changed:
+        codex_agent.write_toml_file(config_path, doc)
+    state.pop(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY, None)
+    save_state(state)
+    return changed
 
 
 def reconcile_codex_native_config(
@@ -768,6 +791,11 @@ def plan_agents(
                 plan.files.update(claude_agent.managed_mod_files(mod_root))
             plan.files[path] = claude_agent._dump_managed_settings(composed.doc)
             plan.reports.append((path, composed))
+            if claude_legacy_settings_ignored(_agent_entry(manifest, "claude")):
+                plan.warnings.append(
+                    "Ignoring legacy agent_native_settings for Claude Code because "
+                    "agent_native_config.claude_code.managed_settings is set."
+                )
             tracing_paths = {
                 entry.dotted
                 for entry in ownership.load_table("claude").section("managed_settings")
