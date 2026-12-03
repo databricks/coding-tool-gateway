@@ -1,5 +1,5 @@
 # The live-lane step list shared by .github/workflows/integration.yml and
-# .github/workflows/advisory.yml: toolchain, the live run, and the evidence
+# .github/workflows/integration-advisory.yml: toolchain, the live run, and the evidence
 # upload. YAML anchors cannot cross files, and both workflows need this step
 # list, so they share this action. It deliberately stops before the Cowork
 # Desktop steps (their step-level timeouts are not valid in composite steps) and

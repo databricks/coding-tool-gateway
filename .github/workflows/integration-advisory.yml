@@ -5,7 +5,7 @@
 # and nothing gates on them: no PR event triggers this workflow and no required job
 # needs it. Promotion back into the required lanes follows the restoration criteria
 # in tests/integration/README.md#advisory-tests.
-name: advisory
+name: Integration advisory
 
 on:
   schedule:
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: advisory-${{ github.ref }}
+  group: integration-advisory-${{ github.ref }}
   cancel-in-progress: false
 
 env:

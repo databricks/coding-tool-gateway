@@ -40,7 +40,7 @@ on:
         default: 1.5.4-5037094733742080
         required: true
       vscode_version:
-        description: Exact VS Code version, which pins its bundled Copilot Chat (required Linux lane; Windows runs in advisory.yml)
+        description: Exact VS Code version, which pins its bundled Copilot Chat (required Linux lane; Windows runs in integration-advisory.yml)
         default: 1.147.0
         required: true
       dependency:
@@ -1503,7 +1503,7 @@ jobs:
       - *budget-check
 
   # On Linux the tests drive the VS Code window on a private Xvfb display. The
-  # Windows leg is the advisory.yml vscode-windows job: its pass rate on main
+  # Windows leg is the integration-advisory.yml vscode-windows job: its pass rate on main
   # sits well below the required lanes' standard.
   vscode:
     name: Full journeys · VS Code Copilot Chat · Linux

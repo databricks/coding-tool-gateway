@@ -1614,7 +1614,7 @@ smart routing overrides individual routing env vars. The shared Claude fixtures 
 `test_smart_router_routes_claude_subagent_at_launch[subagent_only_v0-glm]` loads
 `claude_smart_routing_glm.json`, which offers only GLM, so that case's parent and routed child run
 on GLM; the off and back-on journeys keep their six cases.
-Claude's toggle variants run in the scheduled **advisory** workflow (`advisory.yml`, every
+Claude's toggle variants run in the scheduled **advisory** workflow (`integration-advisory.yml`, every
 six hours on `main`), not in required CI: their first-attempt pass rates on main were 88%
 (Linux) and 86% (Windows) between 2026-11-30 and 2026-12-03, below the required lanes'
 standard. `scripts/run_integration.py` deselects the `advisory` marker centrally.
@@ -2199,7 +2199,7 @@ including the former advisory ones, runs in the one gated call and gates `e2e`.
 Manual and authorized fork runs use the same single call. Full coverage
 on PRs needs no label or opt-in. The flaky tail (the quarantined Claude Smart
 Router toggle journeys and the VS Code Windows leg) runs outside this gate, every six hours on `main`,
-in the **advisory** workflow (`advisory.yml`): schedule and manual dispatch only,
+in the **advisory** workflow (`integration-advisory.yml`): schedule and manual dispatch only,
 no PR event triggers it, and a failure is a red scheduled run that no PR sees.
 
 ### Advisory tests
@@ -2216,7 +2216,7 @@ Only the three Claude Smart Router toggle tests (`test_smart_router_routes_claud
 `test_smart_router_skill_turns_claude_subagent_routing_off` and
 `test_smart_router_skill_turns_claude_subagent_routing_back_on`) carry the `advisory`
 marker: six variants after the config-version trim. The **Claude Smart Router toggles · Linux/Windows (non-blocking)**
-jobs in `advisory.yml` run those cases unchanged, with the pinned Claude version and the
+jobs in `integration-advisory.yml` run those cases unchanged, with the pinned Claude version and the
 existing e2e workspace/bearer, one OS at a time (`max-parallel: 1`) so they add little
 concurrent inference load. The workflow runs on a six-hour schedule (`0 */6 * * *`) plus
 manual dispatch; no PR event triggers it and no required job needs it, so failures cost

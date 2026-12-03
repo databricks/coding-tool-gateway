@@ -714,7 +714,7 @@ def test_managed_smart_runs_both_of_its_balanced_shards_at_once():
 
 
 WORKFLOW = Path(__file__).parent.parent / ".github/workflows/integration.yml"
-ADVISORY_WORKFLOW = Path(__file__).parent.parent / ".github/workflows/advisory.yml"
+ADVISORY_WORKFLOW = Path(__file__).parent.parent / ".github/workflows/integration-advisory.yml"
 LIVE_STEPS = Path(__file__).parent.parent / ".github/actions/live-steps/action.yml"
 # The text every live lane uses to run the shared steps, loaded from the workflow revision.
 LIVE_STEPS_USE = "- uses: ./.ug-ci-trusted/.github/actions/live-steps"
@@ -739,7 +739,7 @@ def _integration_jobs():
 
 
 def _advisory_jobs():
-    return _jobs("advisory.yml")
+    return _jobs("integration-advisory.yml")
 
 
 def _job_key(job, key):
@@ -4148,9 +4148,15 @@ def test_no_pr_triggered_workflow_selects_the_flaky_tail():
                 queue.append(call)
     # The PR callers and everything they reach, including the integration suite.
     assert {"ci.yml", "fork-integration.yml", "integration.yml"} <= pr_reaching
-    # The advisory workflow has no PR-ish trigger and no caller.
-    assert workflows["advisory.yml"]["pr"] is False
-    assert "advisory.yml" not in pr_reaching
+    # The advisory workflow has no PR-ish trigger and no caller; main's ci.yml
+    # once called it, so its reusable call must not come back.
+    assert workflows["integration-advisory.yml"]["pr"] is False
+    assert "integration-advisory.yml" not in pr_reaching
+    for caller in ("ci.yml", "fork-integration.yml", "integration.yml"):
+        assert caller in workflows, caller
+        assert (
+            "uses: ./.github/workflows/integration-advisory.yml" not in workflows[caller]["source"]
+        ), caller
     # The advisory exclusion is central, not per-selector: the runner applies it
     # to every -m expression that does not name the marker, so no PR-reaching
     # workflow may select the quarantined cases by naming it (test_advisory_cases_

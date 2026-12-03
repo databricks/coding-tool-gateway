@@ -1666,7 +1666,7 @@ including while routing is off.
 The Claude launch journey adds a seventh, launch-only `subagent_only_v0-glm` case whose
 managed fixture (`claude_smart_routing_glm.json`) offers only GLM, so its parent and routed child
 run on GLM; the shared Claude routing fixtures leave GLM out.
-Claude's toggle variants run in the scheduled **advisory** workflow (`advisory.yml`,
+Claude's toggle variants run in the scheduled **advisory** workflow (`integration-advisory.yml`,
 every six hours on `main`): their first-attempt pass rates on main were 88% (Linux)
 and 86% (Windows) between 2026-11-30 and 2026-12-03. The Integration workflow
 deselects the `advisory` marker centrally (every `-m` expression that does not name
@@ -2045,7 +2045,7 @@ or skipped dependency fails the gate, and a running integration suite keeps it
 pending. The Windows installation and headless lanes are part of `All integration
 tests`. The descriptive jobs provide the actual coverage and diagnostics. The flaky tail
 — the quarantined Claude Smart Router toggle journeys and the VS Code Windows leg — runs in the scheduled
-**advisory** workflow (`advisory.yml`, every six hours on `main`) instead: no PR event
+**advisory** workflow (`integration-advisory.yml`, every six hours on `main`) instead: no PR event
 triggers it, so it never delays or blocks a merge, and its failures show as red
 scheduled runs.
 
