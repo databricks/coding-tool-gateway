@@ -1029,8 +1029,13 @@ overlap, ordinary discovery with process-cache reuse, and no listing for a skip-
 Codex-only launch. Controlled failure checks cover abandoning the listing after a failed
 probe and propagating listing exceptions without saving state. The `skip_preflight` checks
 remain separate. Cached verification component checks also cover continued authentication,
-custom OAuth client/scope/redirect/profile invalidation, and unchanged-scope reordering at a fake HTTP
-transport. This suite does not assert live request overlap, probe/listing timing, or launch-time savings.
+malformed cached records, custom OAuth client/scope/redirect/profile invalidation, and unchanged-scope
+reordering at a fake HTTP transport. This suite does not assert live request overlap, probe/listing timing, or launch-time savings.
+component tests in `../test_cli.py`: overlap, probe failure without waiting, listing
+errors, the `skip_model_discovery` and `skip_preflight` paths, and reuse of the process-local
+probe and listing caches. Cached verification component checks also cover continued authentication,
+malformed cached records, custom OAuth client/scope/redirect/profile invalidation, and unchanged-scope
+reordering at a fake HTTP transport. This suite does not assert live request overlap, probe/listing timing, or launch-time savings.
 
 `test_ug_configure_scope.py` runs, for Claude and Codex separately (Linux/macOS only), plain
 `ug configure`, `--user`, `UG_SKIP_OS_SETTINGS=1`, and `--global` over a user-owned

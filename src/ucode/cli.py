@@ -844,7 +844,9 @@ def configure_shared_state(
         or "copilot" in tools
         or "pi" in tools
     )
-    verification = state.get(GATEWAY_VERIFICATION_STATE_KEY) or {}
+    verification = state.get(GATEWAY_VERIFICATION_STATE_KEY)
+    if not isinstance(verification, dict):
+        verification = {}
     verified_at = verification.get("at")
     gateway_verified = (
         allow_cached_gateway_verification
@@ -856,11 +858,8 @@ def configure_shared_state(
         and verification.get("custom_oauth") == oauth_verification
         and not (skip_model_discovery and want_claude and not state.get("web_search_model"))
     )
-    with (
-        nullcontext()
-        if gateway_verified and cli_custom_oauth
-        else spinner("Authenticating..." if gateway_verified else "Verifying Unity Gateway...")
-    ):
+    spinner_label = "Authenticating..." if gateway_verified else "Verifying Unity Gateway..."
+    with nullcontext() if gateway_verified and cli_custom_oauth else spinner(spinner_label):
         if not cli_custom_oauth:
             token = get_databricks_token(workspace, profile)
         # A skip-discovery launch still needs the listing for Claude's web-search model.

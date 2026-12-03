@@ -9507,6 +9507,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         "verified",
         [
             None,
+            "invalid-record",
             {"age": cli_mod.GATEWAY_VERIFICATION_TTL_SECONDS + 60},
             {"version": "0.0.0-older"},
             {"age": -3600},
@@ -9515,6 +9516,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         ],
         ids=[
             "never",
+            "invalid-record",
             "expired",
             "ug-version-changed",
             "clock-jump",
@@ -9523,7 +9525,9 @@ class TestConfigureSharedStateCachedGatewayVerification:
         ],
     )
     def test_missing_expired_or_mismatched_verification_probes(self, monkeypatch, verified):
-        store = self._saved(verified=None if verified is None else self._record(**verified))
+        store = self._saved(
+            verified=self._record(**verified) if isinstance(verified, dict) else verified
+        )
         urls = self._install(
             monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
         )
@@ -9610,16 +9614,6 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert state["workspace_id"] == "99"
         assert state["gateway_verified"]["at"] > seeded["at"]
 
-    def test_explicit_configure_probes_despite_fresh_verification(self, monkeypatch):
-        store = self._saved(verified=self._record())
-        urls = self._install(
-            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
-        )
-
-        self._configure(skip_model_discovery=True)
-
-        assert len([url for url in urls if "parent=" not in url]) == 1
-
     def test_missing_web_search_model_probes_and_discovers(self, monkeypatch):
         store = self._saved(verified=self._record(), web_search_model=None)
         urls = self._install(
@@ -9645,12 +9639,13 @@ class TestConfigureSharedStateCachedGatewayVerification:
         self, monkeypatch, probe_pages, recorded
     ):
         store = self._saved(verified=self._record(age=3600))
-        self._install(
+        urls = self._install(
             monkeypatch, store, probe_pages=probe_pages, listing_pages=[self.LISTING_PAGE]
         )
 
         state = self._configure(skip_model_discovery=True)
 
+        assert any("parent=" not in url for url in urls)
         assert ("gateway_verified" in state) is recorded
         if recorded:
             assert time.time() - state["gateway_verified"]["at"] < 60
