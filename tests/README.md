@@ -679,7 +679,9 @@ live evidence uploads.
 `test_claude_answer_delivery.py` covers Claude answer selection, composition, ownership,
 failed tasks and resumed revisions using transcript inputs, plus real subprocess I/O,
 stream-input bypass and capability lifetime, and the startup metrics handoff at the
-Claude spawn. Text, JSON and streaming JSON results
+Claude spawn. Ug's own delivery failures (unparseable output, rejected selections)
+record `ug_cli_error` under the `claude_answer_delivery` operation, and Claude's own
+nonzero exits record none. Text, JSON and streaming JSON results
 stay on stdout when UG redirects its diagnostics to stderr. Live model/gateway
 selection and hook activation remain uncovered.
 

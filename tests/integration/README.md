@@ -347,7 +347,8 @@ component checks; live skill-download latency is unmeasured.
 Claude answer delivery has offline transcript and subprocess coverage in
 `../test_claude_answer_delivery.py`, including stdout preservation for text, JSON and
 streaming JSON when UG redirects diagnostics to stderr, and the startup metrics handoff
-at the Claude spawn. Live model/gateway selection
+at the Claude spawn. Ug's own delivery failures record `ug_cli_error` under the
+`claude_answer_delivery` operation; Claude's own nonzero exits record none. Live model/gateway selection
 and capability-hook activation are not covered here; interactive selection is unsupported.
 
 `../test_code_plugin.py` covers the Code-scoped UG connector plugin with real
