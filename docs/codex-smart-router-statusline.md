@@ -53,6 +53,8 @@ Prices refresh asynchronously using the launch's existing workspace token. Prici
 snapshot writes run outside native request forwarding and make no model calls.
 Prices expire after 24 hours. Missing prices, incomplete responses, unknown child routing,
 conflicting models, in-flight turns, and ambiguous compaction usage hide the estimate.
+Interrupted turns, native errors and automatic compaction leave that conversation's
+accounting incomplete. Its estimate stays hidden; start a new conversation for a fresh one.
 Known hosted GPT Responses models use the shared base cache-write rate, with writes
 subtracted from ordinary input. Other models' positive cache-write counts hide the
 estimate because Codex does not retain their billing TTL.
