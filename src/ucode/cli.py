@@ -131,6 +131,7 @@ from ucode.managed_config import (
     AGENT_ENUM_TO_TOOL,
     ManagedConfigResult,
     ManagedPolicyInstallDenied,
+    ManagedPolicySpecIncompatible,
     export_mdm_os,
     get_managed_config,
     get_model_recommendation,
@@ -1039,7 +1040,7 @@ def _refresh_configured_policy(state: dict) -> ManagedConfigResult:
     """
     try:
         return refresh_managed_config(state, force_refresh=True, fail_on_incompatible_spec=True)
-    except ManagedPolicyInstallDenied:
+    except (ManagedPolicyInstallDenied, ManagedPolicySpecIncompatible):
         _keep_installed_workspace_selected(state)
         raise
 

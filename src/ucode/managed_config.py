@@ -479,7 +479,7 @@ class ManagedPolicyInstallDenied(RuntimeError):
     """``ug configure`` could not install, replace, or remove the machine policy (e.g. no sudo)."""
 
 
-class ManagedPolicySpecIncompatible(ManagedPolicyInstallDenied):
+class ManagedPolicySpecIncompatible(RuntimeError):
     """The workspace policy requires a newer ug; no policy can be installed."""
 
 
