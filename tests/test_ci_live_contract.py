@@ -94,11 +94,12 @@ def test_converting_to_draft_cancels_the_prior_pull_request_run():
 
 def test_live_jobs_remain_behind_security_gate():
     shards = _job("e2e-shards")
-    assert "needs: security-gate" in shards
+    # Also waits for quarantine-list, which fetches the list the shards download.
+    assert re.search(r"needs: \[?security-gate\b", shards)
     condition = re.search(r"(?m)^    if: (.*)$", shards).group(1)
     # A status function removes GitHub's implicit success() guard on dependencies.
     assert not re.search(r"\b(?:always|cancelled|failure|success)\(", condition)
-    assert "needs: security-gate" in _job("integration")
+    assert re.search(r"needs: \[?security-gate\b", _job("integration"))
     assert not _condition("integration", "pull_request", False, "failure")
 
 
