@@ -1546,11 +1546,14 @@ def reconcile_managed_mcp_servers(
                 name = _server_name(server)
                 if name is None:
                     continue
+                user_entry_already_matches = previous_user_urls.get((name, agent)) == server.get(
+                    "url"
+                )
                 owned_by_managed_file = (
                     name in in_managed_file
                     and in_managed_file[name] == server.get("url")
                     and agent in _mcp_server_clients(server)
-                    and (published or previous_user_urls.get((name, agent)) != server.get("url"))
+                    and (published or not user_entry_already_matches)
                 )
                 if owned_by_managed_file:
                     delivered.add((name, agent))

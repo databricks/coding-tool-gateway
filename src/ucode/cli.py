@@ -4028,15 +4028,19 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
     try:
         with metrics.measure(
             metrics.MANAGED_MCP_RECONCILE_DURATION_MS,
-            operation=metrics.MANAGED_MCP_RECONCILE_OPERATION,
             workspace=workspace_key,
-            continued_with_fallback=bool(previous),
         ):
             with spinner("Registering workspace MCP servers..."):
                 reconcile_managed_mcp_servers(
                     managed or {}, ready_agents, user_only=True, launch_agent=tool
                 )
-    except ManagedMcpNativeConflict:
+    except ManagedMcpNativeConflict as exc:
+        metrics.failure(
+            metrics.MANAGED_MCP_RECONCILE_OPERATION,
+            exc,
+            workspace=workspace_key,
+            continued_with_fallback=False,
+        )
         raise
     except (
         RuntimeError,
@@ -4044,6 +4048,12 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         ValueError,
         subprocess.TimeoutExpired,
     ) as exc:
+        metrics.failure(
+            metrics.MANAGED_MCP_RECONCILE_OPERATION,
+            exc,
+            workspace=workspace_key,
+            continued_with_fallback=True,
+        )
         previous_failures = (
             retry.get("failures", 0)
             if isinstance(retry, dict) and retry.get("key") == reconcile_key
