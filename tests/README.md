@@ -4,7 +4,10 @@
 waiting: explicit native settings, interactive/off behavior, quiet tool deadlines,
 per-child progress, nested waiting, completion before a check, bounded inspection with native prompt provenance,
 healthy children after an automatic inspection cutoff and preserved caller cancellation,
-host failures and clear-time cleanup. These use native mod events with a controlled
+host failures and clear-time cleanup. Version cases preserve the native ceiling below
+2.1.325 and admit supported suffixed versions. Inspection cases count forwarded model
+steps, contain abort failures, and reject missing provenance even after a plugin append.
+These use native mod events with a controlled
 clock and provider boundary; they do not measure live model quality or latency.
 
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable

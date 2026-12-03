@@ -59,7 +59,7 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
       // Native wraps plugin prompts before turn.start. Bind the inspection to
       // its authenticated append, so copied text in a person's turn is untouched.
       state.inspectionAdmitted = Boolean(state.inspectionText && text.includes(state.inspectionText)
-        && e.origin.kind === 'plugin' && 'name' in e.origin && e.origin.name === 'ug-smart-router');
+        && e.origin?.kind === 'plugin' && 'name' in e.origin && e.origin.name === 'ug-smart-router');
     }
     return next(e);
   });

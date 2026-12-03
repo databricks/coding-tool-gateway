@@ -50,16 +50,19 @@ const MAX_INSPECTION_STEPS = 2;
 const NATIVE_DEFAULT_CEILING_MS = 600_000;
 
 async function* trackBackgroundStep<T extends { kind: string }, R>(
-  $: EngineInterface, state: WaitState, id: string | undefined, stream: AsyncGenerator<T, R>,
+  $: EngineInterface, state: WaitState, request: { agentId?: string; turnId: string; index: number }, stream: AsyncGenerator<T, R>,
 ): AsyncGenerator<T, R> {
   if (!state.active) return yield* stream;
+  const id = request.agentId;
   state.progress(id);
-  if (!id && state.inspection && state.active) {
-    if (++state.inspection.steps > MAX_INSPECTION_STEPS) {
-      await stopInspection($, state);
-    }
-  }
   try {
+    if (!id && state.inspection && ++state.inspection.steps > MAX_INSPECTION_STEPS) {
+      try { await stopInspection($, state); }
+      catch { state.reset(); }
+      // An absent result makes native skip this hook and forward the request.
+      // Finish the cancelled step explicitly without consuming its model stream.
+      return { turnId: request.turnId, index: request.index, answer: '', toolUses: [] } as R;
+    }
     while (true) {
       const result = await stream.next();
       if (result.done) return result.value;
@@ -79,7 +82,7 @@ async function startBackgroundWait($: EngineInterface, state: WaitState, interac
   if (!Number.isSafeInteger(timeout) || timeout < 1000) return;
   // An explicit native setting (including zero) is the caller's policy.
   if (await $.env.get('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS') !== undefined) return;
-  const [major = 0, minor = 0, patch = 0] = (await $.session.version()).version.split('.').map(Number);
+  const [major = 0, minor = 0, patch = 0] = (await $.session.version()).version.split('.').map(part => parseInt(part, 10));
   if (!(major > 2 || major === 2 && (minor > 1 || minor === 1 && patch >= 325))) return;
   if (epoch !== state.epoch) return;
   state.idleMs = timeout;
@@ -804,7 +807,7 @@ export function register(on: On, options: PluginOptions): void {
       }
       let completed = false;
       try {
-        const result = yield* trackBackgroundStep($, backgroundWait, request.agentId, forward(request));
+        const result = yield* trackBackgroundStep($, backgroundWait, request, forward(request));
         completed = true;
         try {
           const usage = (result as any)?.usage;

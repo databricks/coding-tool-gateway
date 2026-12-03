@@ -7,14 +7,14 @@ const child = (id: string, extra: Partial<AgentInfo> = {}): AgentInfo => ({
   id, description: id, type: 'worker', status: 'running', ...extra,
 });
 
-function setup(on: On, settings: Record<string, string | undefined> = {}) {
+function setup(on: On, settings: Record<string, string | undefined> = {}, version = '2.1.325') {
   const env = { [IDLE]: '3000', ...settings };
-  const state = { agents: [child('slow')], prompts: [] as string[], aborted: [] as string[], failList: false };
+  const state = { agents: [child('slow')], prompts: [] as string[], aborted: [] as string[], modelSteps: 0, failList: false, failAbort: false };
   const clock = mock.clock(on);
   on('env.get', (_, e) => ({ value: env[e.name] }));
   on('env.set', (_, e) => { env[e.name] = e.value; return { value: undefined }; });
   on('session.id', () => ({ value: 'wait-test' }));
-  on('session.version', () => ({ value: { version: '2.1.325' } }));
+  on('session.version', () => ({ value: { version } }));
   on('session.start', () => ({ cwd: '/work' }));
   on('session.end', () => ({ sessionId: 'wait-test' }));
   on('fs.exists', () => ({ value: false }));
@@ -26,9 +26,14 @@ function setup(on: On, settings: Record<string, string | undefined> = {}) {
   });
   on('turn.start', (_, e) => ({ turnId: e.turnId }));
   on('turn.complete', (_, e) => ({ text: e.answer }));
-  on('turn.abort', (_, e) => { state.aborted.push(e.turnId); return { value: undefined }; });
+  on('turn.abort', (_, e) => {
+    state.aborted.push(e.turnId);
+    if (state.failAbort) throw new Error('host abort unavailable');
+    return { value: undefined };
+  });
   on('prompt.submit', (_, e) => { state.prompts.push(e.text); return { text: e.text }; });
   on('turn.step', async function* (_, e) {
+    state.modelSteps++;
     yield { kind: 'text' as const, index: 0, text: 'progress' };
     return { turnId: e.turnId, index: e.index, answer: 'progress', toolUses: [] };
   });
@@ -41,20 +46,28 @@ async function start($: EngineInterface, interactive = false) {
 }
 
 async function step($: EngineInterface, agentId?: string) {
-  for await (const _ of $.turn.step({ turnId: 'turn', index: 0, messageCount: 1, model: 'claude-sonnet-4-6', agentId })) {}
+  const chunks = [];
+  for await (const chunk of $.turn.step({ turnId: 'turn', index: 0, messageCount: 1, model: 'claude-sonnet-4-6', agentId })) chunks.push(chunk);
+  return chunks;
 }
 
-async function inspection($: EngineInterface, text: string, origin: PromptOrigin = { kind: 'plugin', name: 'ug-smart-router' }) {
+async function appendInspection($: EngineInterface, text: string, origin: PromptOrigin | null) {
   const wrapped = `Native plugin attribution\n${text}\nNative delivery instructions`;
   try {
     await $.session.append({
-      door: 'prompt', origin, uuid: 'inspection-prompt',
+      // null exercises a host event that arrives without prompt provenance.
+      door: 'prompt', origin: (origin ?? undefined) as PromptOrigin, uuid: 'inspection-prompt',
       message: { type: 'user', content: [{ type: 'text', text: wrapped }] },
     });
   } catch (error) {
     // The component harness runs append hooks without a transcript sink.
     if (!String(error).includes('no implementation for session.append')) throw error;
   }
+  return wrapped;
+}
+
+async function inspection($: EngineInterface, text: string, origin: PromptOrigin | null = { kind: 'plugin', name: 'ug-smart-router' }) {
+  const wrapped = await appendInspection($, text, origin);
   await $.turn.start({ turnId: 'inspection', text: wrapped });
 }
 
@@ -71,6 +84,29 @@ for (const [name, settings, interactive] of [
     await clock.advance(10_000);
     expect(env[CEILING]).toBe(settings[CEILING]);
     expect(state.prompts).toEqual([]);
+  });
+}
+
+for (const [version, supported] of [
+  ['2.1.290', false],
+  ['2.1.324', false],
+  ['2.1.324-beta', false],
+  ['2.1.325', true],
+  ['2.1.330-beta', true],
+  ['2.2.0', true],
+  ['3.0.0', true],
+] as const) {
+  test(`background supervision respects host version ${version}`, async ($, on) => {
+    const { env, state, clock } = setup(on, {}, version);
+    await start($);
+    await clock.advance(5000);
+    if (supported) {
+      expect(Number(env[CEILING])).toBeGreaterThan(0);
+      expect(state.prompts.length).toBe(1);
+    } else {
+      expect(env[CEILING]).toBeUndefined();
+      expect(state.prompts).toEqual([]);
+    }
   });
 }
 
@@ -119,7 +155,7 @@ test('observed progress extends the watchdog beyond the native floor', async ($,
   expect(Number(env[CEILING])).toBeGreaterThan(first);
 });
 
-test('a waiting child is covered by its own active descendant, not unrelated work', async ($, on) => {
+test('a waiting child is covered by its own active descendant', async ($, on) => {
   const { state, clock } = setup(on);
   state.agents = [child('waiting', { status: 'waiting' }), child('worker', { parentId: 'waiting' })];
   await start($);
@@ -150,12 +186,42 @@ test('the automatic inspection cannot exceed two model steps or leak into a late
   await step($);
   await step($);
   expect(state.aborted).toEqual([]);
-  await step($);
+  expect(state.modelSteps).toBe(2);
+  expect(await step($)).toEqual([]);
   expect(state.aborted).toEqual(['inspection']);
+  expect(state.modelSteps).toBe(2);
   await $.turn.start({ turnId: 'normal', text: 'new work' });
   await step($);
   expect(state.aborted).toEqual(['inspection']);
+  expect(state.modelSteps).toBe(3);
 });
+
+for (const cutoff of ['step budget', 'wall clock'] as const) {
+  test(`an abort failure at the ${cutoff} keeps the watchdog finite without failing the step`, async ($, on) => {
+    const { env, state, clock } = setup(on);
+    await start($);
+    await clock.advance(5000);
+    await inspection($, state.prompts[0]);
+    await step($);
+    await step($);
+    state.failAbort = true;
+    if (cutoff === 'step budget') expect(await step($)).toEqual([]);
+    else await clock.advance(60_000);
+    expect(state.aborted).toEqual(['inspection']);
+    expect(state.modelSteps).toBe(2);
+    const ceiling = env[CEILING];
+    expect(Number(ceiling)).toBeGreaterThan(0);
+    await $.turn.complete({ answer: '', isAborted: true });
+    for (let i = 0; i < 12; i++) {
+      await step($, 'slow');
+      await clock.advance(60_000);
+    }
+    expect(env[CEILING]).toBe(ceiling);
+    expect(state.prompts.length).toBe(1);
+    await $.session.end({ reason: 'clear' });
+    expect(env[CEILING]).toBeUndefined();
+  });
+}
 
 test('a stalled inspection has a finite wall-clock bound', async ($, on) => {
   const { state, clock } = setup(on);
@@ -198,17 +264,25 @@ test('a caller cancellation still stops supervision', async ($, on) => {
   expect(state.prompts.length).toBe(1);
 });
 
-test('inspection text copied by a person never acquires the automatic turn limit', async ($, on) => {
-  const { state, clock } = setup(on);
-  await start($);
-  await clock.advance(5000);
-  await inspection($, state.prompts[0], { kind: 'person' });
-  await step($);
-  await step($);
-  await step($);
-  await clock.advance(60_000);
-  expect(state.aborted).toEqual([]);
-});
+for (const [name, origin] of [
+  ['copied by a person', { kind: 'person' }],
+  ['without an origin', null],
+] as const) {
+  test(`inspection text ${name} never acquires the automatic turn limit`, async ($, on) => {
+    const { state, clock } = setup(on);
+    await start($);
+    await clock.advance(5000);
+    // An earlier plugin append must not lend provenance to this later prompt.
+    await appendInspection($, state.prompts[0], { kind: 'plugin', name: 'ug-smart-router' });
+    await inspection($, state.prompts[0], origin);
+    await step($);
+    await step($);
+    await step($);
+    await clock.advance(60_000);
+    expect(state.aborted).toEqual([]);
+    expect(state.modelSteps).toBe(3);
+  });
+}
 
 test('host failures leave a finite watchdog and clear restores it', async ($, on) => {
   const { env, state, clock } = setup(on);
