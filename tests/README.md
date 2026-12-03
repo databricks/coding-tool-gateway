@@ -2522,10 +2522,11 @@ deduplication, routed/unrouted child attribution through both v2 activity and le
 collaboration receipts, disabled turns, first-prompt baselines,
 nested spawns, model changes while children run, extra cost, workspace/session isolation,
 absent child events, cold-resume suppression, malformed snapshots, recovery after
-footer write failures and queue overflow, delayed controls reads, and missing/expired
-rates. `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,
+collector startup failures, footer write failures and queue overflow, delayed controls
+reads, and missing/expired rates. `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,
 preserved native subscriptions, colliding server-request IDs, invalid startup requests
-and continued forwarding while accounting or its controls read stalls.
+and continued forwarding while accounting or its controls read stalls. Savings-off cases
+cover each native subscription once, since neither accounting stall applies while disabled.
 `test_codex_statusline.py` checks savings/extra-cost colors, amounts and percentages,
 including the main-model comparison label,
 warning priority, toggles, expiry, wrong-thread suppression and a validation update
@@ -2540,8 +2541,9 @@ to establish the result; this is not a fixed-dollar or full billing-reconciliati
 
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
-Launch tests check the reused token/model list, non-GPT aliases, workspace-scoped
-per-launch prices, exit cleanup and durable per-session totals. Late price/validation results cannot
+Launch tests check the reused token/model list, non-GPT aliases, dotted `system.ai`
+service names, workspace-scoped per-launch prices, exit cleanup and durable per-session totals.
+Late price/validation results cannot
 recreate removed launch files. Snapshot tests cover 30-day inactivity retention,
 workspace isolation and write/cleanup failures. Windows read-denial cases preserve
 the validation result reader's three-second deadline and persistent-failure signal.

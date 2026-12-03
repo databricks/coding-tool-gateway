@@ -578,7 +578,7 @@ def test_first_prompt_baseline_ends_on_manual_switch_and_old_work_stays_fixed(tm
         events.account.close()
 
 
-def test_unknown_and_expired_rates_hide_saved_totals(events, monkeypatch):
+def test_unknown_and_expired_rates_hide_saved_totals(events):
     events.spawn()
     events.child_turn()
     assert events.display()["savings"]
@@ -643,7 +643,13 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
             {"workspace": WORKSPACE},
             controls,
             "existing-token",
-            [MAIN, "system.ai.gpt-6-luna", "databricks-glm-5-3-flash", "catalog.schema.custom"],
+            [
+                MAIN,
+                "system.ai.gpt-6-luna",
+                "system.ai.gpt-6.1-sol",
+                "databricks-glm-5-3-flash",
+                "catalog.schema.custom",
+            ],
             interactive=interactive,
             file_writes=writes,
         ),
@@ -660,6 +666,7 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
             assert read_price_cache(cache) == {
                 MAIN: ModelPrice(input=Decimal(1)),
                 CHEAP: ModelPrice(input=Decimal(1)),
+                "gpt-6-1-sol": ModelPrice(input=Decimal(1)),
                 "glm-5-3-flash": ModelPrice(input=Decimal(1)),
                 "catalog-schema-custom": ModelPrice(input=Decimal(1)),
             }
@@ -670,6 +677,7 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
                     {
                         "system.ai.gpt-6-astra",
                         "system.ai.gpt-6-luna",
+                        "system.ai.gpt-6.1-sol",
                         "system.ai.glm-5-3-flash",
                         "catalog.schema.custom",
                     },
@@ -720,6 +728,27 @@ def wait_until(predicate):
     while not predicate():
         assert time.monotonic() < deadline, "Accounting did not finish"
         time.sleep(0.01)
+
+
+def test_collector_start_failure_hides_previous_savings(events, monkeypatch):
+    events.spawn()
+    events.child_turn()
+    assert events.display()["savings"]
+
+    def failed_accounting(*args):
+        raise RuntimeError("accounting unavailable")
+
+    monkeypatch.setattr(codex_savings, "Accounting", failed_accounting)
+    collector = codex_savings.Collector(events.controls, events.config, lambda _: None)
+    try:
+        wait_until(
+            lambda: (
+                json.loads(codex_savings.footer_path(events.controls).read_text())["savings"]
+                is None
+            )
+        )
+    finally:
+        collector.stop()
 
 
 def test_footer_write_failure_recovers_without_losing_valid_usage(events, monkeypatch):

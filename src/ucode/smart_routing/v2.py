@@ -488,6 +488,8 @@ def _savings_model_service(model: str) -> str | None:
         return "system.ai." + pricing.model_key(name)
     if name.startswith("databricks-"):
         return "system.ai." + name.removeprefix("databricks-")
+    if name.startswith("system.ai."):
+        return name
     return name if len(name.split(".")) == 3 else None
 
 
@@ -575,7 +577,10 @@ def _start_savings_price_refresh(
 
 @contextmanager
 def _codex_session_files(controls: Path, file_writes: SessionFileWrites):
-    """Retire session writers before removing launch files, including without savings."""
+    """Retire session writers before removing launch controls and temporary catalogs.
+
+    These files also belong to savings-off launches; durable usage is stored elsewhere.
+    """
     try:
         yield
     finally:

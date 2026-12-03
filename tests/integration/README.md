@@ -2815,7 +2815,8 @@ stalled-accounting/controls forwarding, native raw-event subscriptions, collidin
 server-request IDs, invalid startup requests, exact response usage, hosted GPT base
 cache-write pricing (including dotted native aliases), registered hook
 receipts, nested v2 and legacy spawns, absent child events, idle main-model switches,
-recovery after footer write failures and queue overflow, non-GPT price aliases,
+suppression after collector startup failures, recovery after footer write failures and
+queue overflow, non-GPT price aliases and dotted `system.ai` service names,
 delayed controls reads, failed saves during idle refresh, cold-resume suppression and warnings
 during validation updates. A real routed child, completed file task, correlated usage
 and native color recording are required for live savings evidence; the ordinary

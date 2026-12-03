@@ -621,7 +621,7 @@ class Collector:
         return json.loads(json.dumps(result))
 
     def _run(self, config: dict, log: Callable[[str], None]) -> None:
-        accounting = Accounting(self.controls, config)
+        accounting = None
         handled_overflow = 0
         refresh_at = 0.0
 
@@ -633,6 +633,7 @@ class Collector:
                 )
 
         try:
+            accounting = Accounting(self.controls, config)
             while not self.stopping.is_set() or not self.events.empty():
                 try:
                     kind, message, received_at, sequence = self.events.get(timeout=0.5)
@@ -662,8 +663,11 @@ class Collector:
                 except Exception as exc:  # noqa: BLE001 - retry publication without losing usage
                     unavailable(exc)
                 refresh_at = time.monotonic() + _DISPLAY_LIFETIME_SECONDS - 1
+        except Exception as exc:  # noqa: BLE001 - startup failures must hide stale estimates too
+            unavailable(exc)
         finally:
-            accounting.close()
+            if accounting is not None:
+                accounting.close()
 
     def stop(self) -> None:
         self.stopping.set()

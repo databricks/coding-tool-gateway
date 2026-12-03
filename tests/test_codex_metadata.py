@@ -295,9 +295,8 @@ def running_interposer(tmp_path, monkeypatch):
     return run
 
 
-@pytest.mark.parametrize("savings", [False, True])
+@pytest.mark.parametrize("savings,stall", [(False, None), (True, "controls"), (True, "accounting")])
 @pytest.mark.parametrize("native_raw", [False, True])
-@pytest.mark.parametrize("stall", ["controls", "accounting"])
 def test_native_usage_opt_in_and_forwarding_survive_stalled_accounting(
     running_interposer, monkeypatch, savings, native_raw, stall
 ):
@@ -311,7 +310,8 @@ def test_native_usage_opt_in_and_forwarding_survive_stalled_accounting(
         assert release.wait(5)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(owner, name, stalled)
+    if savings:
+        monkeypatch.setattr(owner, name, stalled)
 
     async def run():
         async with running_interposer(savings=savings) as (task, upstream, tui, _):
