@@ -1339,13 +1339,18 @@ These checks do not establish live login or launch-time savings.
 model-service listing starts on a daemon thread before the gateway probe returns, that a
 probe failure raises its own error while the listing is still blocked (with and without
 discovery skipped), that a listing error propagates without saving state, and that the
-overlap reuses the process-local probe and listing caches. The overlap and cache tests
-drive the real probe and listing against a loopback HTTP server through the pooled client
-(shared with `test_databricks.py`): a launch with Claude in scope overlaps its web-search
-listing GET with the probe GET from two threads on one pooled client, joins that single
-background call, and sends the bearer token and JSON Accept header on the wire; a launch
-without Claude in scope makes only the probe GET. The empty-UC-listing fallback to the
-legacy Codex endpoint listing is covered at the discovery-function boundary by
+overlap reuses the process-local probe and listing caches. Two of these drive the real
+probe and listing against a loopback HTTP server through the pooled client (shared with
+`test_databricks.py`): the skip-discovery overlap test, where a launch with Claude in scope
+overlaps its web-search listing GET with the probe GET from two threads on one pooled
+client, joins that single background call, and sends the bearer token and JSON Accept
+header on the wire; and the cache-composition test, whose second configure answers from the
+process caches without further requests. The others stub the calls under test:
+`test_listing_runs_while_probe_is_in_flight` stubs both the discovery and the probe, and
+`test_skip_model_discovery_without_claude_never_lists_models` stubs the HTTP transport and
+checks that a launch without Claude in scope makes only the probe GET. The
+empty-UC-listing fallback to the legacy Codex endpoint listing is covered at the
+discovery-function boundary by
 `TestConfigureSharedStateSkipDiscovery::test_fetches_web_search_model_without_replacing_agent_models`.
 The skip-preflight tests also reject starting a background worker. These component checks
 control the HTTP boundary with events; they do not establish live gateway timing, agent
