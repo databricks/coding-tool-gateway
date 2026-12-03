@@ -17,6 +17,7 @@ the machine-wide files alone.
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import subprocess
 import tomllib
@@ -823,15 +824,11 @@ def run(
 
     # The files hold concrete model ids: Claude Code and Codex take no wildcard in a model list.
     # The saved policy copy below keeps the raw sources, so per-user runs expand them as before.
+    get_token = functools.cache(lambda: token if token is not None else sign_in(host, profile))
     for agent in agents:
         if agent in enabled:
             try:
-                manifest, _live = expand_managed_model_sources(
-                    manifest,
-                    agent,
-                    host,
-                    lambda: token if token is not None else sign_in(host, profile),
-                )
+                manifest, _live = expand_managed_model_sources(manifest, agent, host, get_token)
             except RuntimeError as exc:
                 raise ManagedRunError(EXIT_FETCH, str(exc)) from exc
 
