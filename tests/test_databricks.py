@@ -2746,19 +2746,24 @@ class TestApplyPatEnvironment:
 
 
 class TestUgBinary:
-    @pytest.mark.parametrize("resolved", ["/tools with spaces/ug", r"C:\Tools with spaces\ug.exe"])
-    def test_resolves_canonical_command_even_when_invoked_as_ucode(self, monkeypatch, resolved):
+    @pytest.mark.parametrize("name", ["ug", "ucode"])
+    def test_prefers_the_running_launcher_over_another_path_install(
+        self, monkeypatch, tmp_path, name
+    ):
+        launcher = tmp_path / "venv" / "bin" / name
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("")
         requested = []
 
         def which(command):
             requested.append(command)
-            return resolved
+            return str(launcher) if command == name else "/other/install/ug"
 
         monkeypatch.setattr(db_mod.shutil, "which", which)
-        monkeypatch.setattr("sys.argv", ["ucode", "configure"])
+        monkeypatch.setattr("sys.argv", [name, "configure"])
 
-        assert db_mod.ug_binary() == resolved
-        assert requested == ["ug"]
+        assert db_mod.ug_binary() == str(launcher.absolute())
+        assert requested == [name]
 
     def test_falls_back_to_ug_without_path_entry(self, monkeypatch):
         monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)

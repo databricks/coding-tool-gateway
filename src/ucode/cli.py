@@ -13,7 +13,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, suppress
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from importlib import metadata
@@ -225,6 +225,7 @@ from ucode.smart_routing.claude_hooks import (
 )
 from ucode.smart_routing.session_env import (
     effective_environment,
+    router_token_path,
     session_env_path,
     set_session_environment,
 )
@@ -3598,16 +3599,27 @@ def _oauth_token_is_fresh(token: str, buffer_seconds: float = 120) -> bool:
     return time.time() < expires_at - buffer_seconds
 
 
-def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | None:
-    # The launch-time OAUTH_TOKEN is never refreshed, so a long session must not reuse it expired.
+def _router_hook_token(
+    host: str, profile: str | None, use_pat: bool, token_file: str | None = None
+) -> str | None:
+    # The launch token is never refreshed, so a long session must not reuse it expired.
     if use_pat and not ensure_pat_bearer(profile):
         return None
     token = os.environ.get("DATABRICKS_BEARER", "").strip()
     if token:
         return token
-    token = os.environ.get("OAUTH_TOKEN", "").strip()
-    if _oauth_token_is_fresh(token):
-        return token
+    launch_token = ""
+    controls = os.environ.get("UCODE_SESSION_ENV_FILE", "").strip()
+    if token_file is None and controls:
+        token_file = str(router_token_path(Path(controls)))
+    if token_file:
+        # New launches deliver the bearer by path; keep the legacy environment fallback below.
+        with suppress(OSError):
+            launch_token = Path(token_file).read_text(encoding="utf-8").strip()
+    if not launch_token:
+        launch_token = os.environ.get("OAUTH_TOKEN", "").strip()
+    if _oauth_token_is_fresh(launch_token):
+        return launch_token
     # Refresh through the same client the launch used, including CLI-backed custom OAuth.
     state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
     try:
@@ -3624,6 +3636,7 @@ def codex_router_hook_cmd(
     use_pat: Annotated[bool, typer.Option("--use-pat")] = False,
     model: Annotated[list[str] | None, typer.Option("--model")] = None,
     provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
+    token_file: Annotated[str | None, typer.Option("--token-file", hidden=True)] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
 ) -> None:
     """Run a Codex smart-routing lifecycle hook."""
@@ -3688,7 +3701,7 @@ def codex_router_hook_cmd(
     if enabled:
         if not host:
             return
-        token = _router_hook_token(host, profile, use_pat)
+        token = _router_hook_token(host, profile, use_pat, token_file)
         if token:
             output = route_pre_tool_use(
                 payload,
@@ -3812,6 +3825,7 @@ def claude_router_hook_cmd(
     model: Annotated[list[str] | None, typer.Option("--model")] = None,
     provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
     socket_path: Annotated[str | None, typer.Option("--socket")] = None,
+    token_file: Annotated[str | None, typer.Option("--token-file", hidden=True)] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
 ) -> None:
     """Run a Claude Code smart-routing lifecycle hook."""
@@ -3885,7 +3899,7 @@ def claude_router_hook_cmd(
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return
-    token = _router_hook_token(host, profile, use_pat)
+    token = _router_hook_token(host, profile, use_pat, token_file)
     if not token:
         return
     if event == ROUTE_VALIDATION_MOD_EVENT:

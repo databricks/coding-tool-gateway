@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -116,6 +117,33 @@ def test_smart_routed_session_installs_skill(tmp_path, monkeypatch, agent):
     assert session_path == Path(os.environ[session_env.SESSION_ENV_VAR])
     assert Path(os.environ[session_env.SESSION_ENV_VAR]).is_file()
     assert os.environ["UCODE_SMART_ROUTER_PYTHON"] == sys.executable
+
+
+def test_session_credentials_land_in_owner_only_files(monkeypatch):
+    monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)
+    controls = session_env.start_session()
+    token_file = session_env.router_token_path(controls)
+    secret_file = controls.with_suffix(".relay-secret")
+
+    session_env.write_session_secret(token_file, "workspace-bearer")
+    session_env.write_session_secret(secret_file, "relay-secret")
+
+    assert token_file.name == "env.token"
+    assert token_file.read_text(encoding="utf-8") == "workspace-bearer"
+    assert secret_file.read_text(encoding="utf-8") == "relay-secret"
+    if os.name != "nt":
+        # Credentials ride owner-only files, so other local users cannot read them.
+        assert token_file.stat().st_mode & 0o777 == 0o600
+        assert secret_file.stat().st_mode & 0o777 == 0o600
+    else:
+        # Windows has no owner-only mode mask; its boundary is that the session's
+        # credentials live inside the current user's private temp directory (the
+        # one that holds the session controls), under that user's own profile.
+        root = Path(tempfile.gettempdir())
+        home = Path.home().resolve()
+        for credential in (token_file, secret_file):
+            assert root in credential.parents
+            assert home in credential.resolve().parents
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Exercises the skill's POSIX shell commands")

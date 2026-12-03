@@ -81,6 +81,9 @@ def routing_hook_argv(state: dict, event: str) -> list[str]:
     if event not in MOD_EVENTS:
         return argv
     argv += ["--host", workspace, *workspace_id_args(workspace)]
+    token_file = state.get("_router_token_file")
+    if isinstance(token_file, str) and token_file:
+        argv += ["--token-file", token_file]
     profile = state.get("profile")
     if isinstance(profile, str) and profile:
         argv += ["--profile", profile]

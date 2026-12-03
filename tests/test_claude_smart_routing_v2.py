@@ -1341,6 +1341,7 @@ class TestV2Launch:
             controls = Path(captured["settings"]["env"][v2.SESSION_ENV_VAR])
             assert controls.parent == generated.parent
             assert controls.is_file()
+            assert controls.with_suffix(".token").read_text() == "token"
             if savings_enabled:
                 mod_options = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME][
                     "options"
@@ -1437,6 +1438,8 @@ class TestV2Launch:
             "https://example.com",
             "--workspace-id",
             "111",
+            "--token-file",
+            str(Path(os.environ[v2.SESSION_ENV_VAR]).with_suffix(".token")),
             "--model",
             "system.ai.claude-opus-4-8",
             "--model",
@@ -1638,6 +1641,8 @@ class TestV2Launch:
             "route-subagent-mod",
             "--host",
             "https://example.com",
+            "--token-file",
+            str(Path(os.environ[v2.SESSION_ENV_VAR]).with_suffix(".token")),
             "--model",
             "system.ai.claude-opus-4-8",
         ]

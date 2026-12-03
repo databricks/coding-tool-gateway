@@ -77,6 +77,27 @@ def auto_state_path(controls: Path) -> Path:
     return controls.with_suffix(".auto.json")
 
 
+def router_token_path(controls: Path) -> Path:
+    """The launch bearer for routing hooks, delivered by path instead of the environment."""
+    return controls.with_suffix(".token")
+
+
+def write_session_secret(path: Path, value: str) -> None:
+    """Write a credential beside the session controls with owner-only permissions.
+
+    The temp file keeps mkstemp's 0600 mode through the rename, so hooks and other
+    subprocesses can read the credential only by being told its path.
+    """
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(value)
+        os.replace(temporary, path)
+    except OSError:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
 def _validate(values: object) -> dict[str, str]:
     if not isinstance(values, dict) or any(
         key not in _ALLOWED_KEYS or not isinstance(value, str) for key, value in values.items()

@@ -141,6 +141,12 @@ OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
 protocol errors, and two real stdio providers using Python's `-P` flag.
 `test_codex_smart_routing_v2.py` also checks the footer's POSIX/Windows app-server
 registration, terminal selection, and preservation of unrelated MCP entries.
+It and `test_claude_smart_routing_v2.py` prove the launch bearer reaches routing
+hooks through an owner-only session file; Claude names it with `--token-file`, while
+Codex derives it from `UCODE_SESSION_ENV_FILE` so the hook command stays stable for
+Codex's trusted hash. This protects against accidental exposure through environment
+dumps and crash reports, not a same-user hook barrier: hooks can derive the token
+path and read same-user files.
 Native UI and credentialed gateway validation are separate, as described in the
 [validation guide](../docs/codex-smart-router-statusline.md).
 
