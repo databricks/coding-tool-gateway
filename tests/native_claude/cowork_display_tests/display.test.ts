@@ -35,11 +35,13 @@ test('native smart-router skill toggles this session without forwarding to infer
 
 test('logs use the local Cowork reader and native command output without inference', async ($, on) => {
   const runs: string[][] = [];
+  let response: any = {exitCode: 0, stderr: '', stdout: '| ID | Model |\n| --- | --- |\n| abcd1234 | sonnet |\n'};
   on('session.id', () => ({value: 'session-one'}));
   on('fs.read', () => ({value: '{"logsCommand":["/runtime/python","-m","ucode.cli","smart-router-logs","--harness","cowork"]}'}));
   on('process.run', ($, e) => {
     runs.push(e.argv);
-    return {value: {exitCode: 0, stderr: '', stdout: '| ID | Model |\n| --- | --- |\n| abcd1234 | sonnet |\n'}};
+    if (response instanceof Error) throw response;
+    return {value: response};
   });
   const list = await $.command.run({command: 'smart-router', args: 'logs'});
   expect(list.text).toBe('| ID | Model |\n| --- | --- |\n| abcd1234 | sonnet |');
@@ -50,6 +52,16 @@ test('logs use the local Cowork reader and native command output without inferen
   ]);
   expect((await $.command.run({command: 'smart-router', args: 'logs --id invalid; command'})).text).toContain('Usage:');
   expect(runs.length).toBe(2);
+  response = {exitCode: 1, stderr: '', stdout: 'error: decision not found\n'};
+  expect((await $.command.run({command: 'smart-router', args: 'logs --id ffff'})).text).toBe('error: decision not found');
+  for (const failure of [
+    {exitCode: 1, stderr: 'Reader crashed', stdout: ''},
+    {exitCode: 0, stderr: '', stdout: 'partial output', isStdoutTruncated: true},
+    new Error('Reader timed out'),
+  ]) {
+    response = failure;
+    expect((await $.command.run({command: 'smart-router', args: 'logs'})).text).toContain('Retry the command');
+  }
 });
 
 for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn']) {

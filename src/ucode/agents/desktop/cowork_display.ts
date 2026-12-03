@@ -28,7 +28,9 @@ async function logs($: any, decision?: string) {
   const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
   const result = await $.process.run([...config.logsCommand, '--session', await $.session.id(), '--format', 'markdown',
     ...(decision ? ['--decision', decision] : [])], {timeoutMs: 10000});
-  return {text: result.stdout.trimEnd()};
+  const text = result.stdout.trimEnd();
+  if (result.isStdoutTruncated || (result.exitCode !== 0 && !text)) throw new Error('Logs unavailable');
+  return {text};
 }
 async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
   const result = await hook($, {hook_event_name: 'NativeControl', action});

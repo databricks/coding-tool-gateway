@@ -17,8 +17,12 @@ Cowork logs reuse the local history reader with Markdown tables and detail field
 returned through native command output. CLI terminal tables keep their existing format.
 Component checks cover history after off, session isolation, decision prefixes, and
 invalid arguments, plus literal Markdown/HTML/math characters in recorded text and validation
-details without internal diagnostics. A native-process check verifies logs require no inference between
-toggle phases. Live list/detail rendering passed while routing was off and after
+details without internal diagnostics. Generated-reader arguments and authentication
+guards are checked in the existing component journeys. Native-host checks retain
+lookup errors and show retry guidance for failed, truncated or timed-out reads.
+A native-process check routes real child calls against controlled upstream responses
+and reads their populated list/detail output without inference across toggle phases.
+Live list/detail rendering passed while routing was off and after
 re-enabling it on Intel macOS / Desktop 7.37095.0 in
 [run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577),
 with no inference for either logs command.

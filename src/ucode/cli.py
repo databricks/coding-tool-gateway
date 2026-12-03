@@ -75,6 +75,7 @@ from ucode.constants import (
     AGENT_CODEX,
     AGENT_COPILOT,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
+    COWORK_HARNESS,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
     MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
@@ -3738,9 +3739,9 @@ def smart_router_logs_cmd(
             sys.stdout.write(json.dumps({"v": 1, "error": message}) + "\n")
         return typer.Exit(1)
 
-    if harness not in (AGENT_CLAUDE, AGENT_CODEX, "cowork"):
+    if harness not in (AGENT_CLAUDE, AGENT_CODEX, COWORK_HARNESS):
         raise fail(
-            f"unknown harness {harness!r}; expected {AGENT_CLAUDE}, {AGENT_CODEX}, or cowork"
+            f"unknown harness {harness!r}; expected {AGENT_CLAUDE}, {AGENT_CODEX}, or {COWORK_HARNESS}"
         )
     if output_format not in ("json", "table", "markdown"):
         raise fail(f"unknown format {output_format!r}; expected json, table, or markdown")

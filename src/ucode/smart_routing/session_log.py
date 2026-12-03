@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ucode.config_io import APP_DIR
+from ucode.constants import COWORK_HARNESS
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.smart_routing.routing import ROUTING_BOX_WIDTH, RoutingDecision, draw_box
 
@@ -182,7 +183,7 @@ def append_route_validation(harness: str, session_id: str, result: dict[str, Any
 
 
 def append_cowork_display(payload: dict[str, Any]) -> None:
-    path = session_log_path("cowork", payload.get("session_id"))
+    path = session_log_path(COWORK_HARNESS, payload.get("session_id"))
     tool = payload.get("tool_use_id")
     display = payload.get("display")
     if path is None or not isinstance(tool, str) or not 0 < len(tool) <= 128:
@@ -193,7 +194,7 @@ def append_cowork_display(payload: dict[str, Any]) -> None:
         "v": SCHEMA_VERSION,
         "type": "cowork_display",
         "at": time.time(),
-        "harness": "cowork",
+        "harness": COWORK_HARNESS,
         "session_id": payload["session_id"],
         "tool_use_id": tool,
     }

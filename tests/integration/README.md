@@ -16,8 +16,11 @@ The existing HTTP recorder now pairs routing requests/responses in the delayed-u
 component test; live Desktop traffic recording and downstream usage remain separate verification.
 
 Cowork logs have local reader and native command coverage for overview/detail, session
-isolation, history after off and rejected arguments. Native process checks require zero
-model turns for logs. The macOS session journey also requires visible list/detail output after each toggle,
+isolation, history after off and rejected arguments. Native process checks correlate
+populated list/detail output with recorded child decisions and require zero model
+turns for logs. Host checks cover reader errors, timeouts and truncated output;
+component checks exercise the generated reader argv. The macOS session journey also
+requires visible list/detail output after each toggle,
 with zero model turns. This journey passed on Intel macOS / Desktop 7.37095.0 in
 [run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577),
 including visible logs while off and after re-enabling routing.

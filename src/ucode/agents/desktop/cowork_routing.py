@@ -17,6 +17,7 @@ from ucode import claude_answer_delivery, config_io, metrics
 from ucode.agents.desktop import claude_config
 from ucode.agents.desktop.claude import active_gateway_profile
 from ucode.constants import (
+    COWORK_HARNESS,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
@@ -140,7 +141,7 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
                 "ucode.cli",
                 "smart-router-logs",
                 "--harness",
-                "cowork",
+                COWORK_HARNESS,
             ],
         },
     )
@@ -278,7 +279,7 @@ def _validated(config: dict, payload: dict, token: str) -> bool:
         config_io.atomic_write_json(path, verdict)
         _prune_cache(path.parent)
         if verdict.get("routing_disabled"):
-            session_log.append_route_validation("cowork", payload["session_id"], verdict)
+            session_log.append_route_validation(COWORK_HARNESS, payload["session_id"], verdict)
             controls = _controls_path(config, payload)
             if controls is not None:
                 config_io.atomic_write_json(controls, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
@@ -407,7 +408,7 @@ def hook_output(payload: object, config: dict) -> dict:
     display_model = (config.get("model_display_names") or {}).get(route.routed_model)
     display_model = display_model or routing.unwrap_anthropic_gateway_model(route.routed_model)
     session_log.append_decision(
-        "cowork",
+        COWORK_HARNESS,
         payload,
         route.task,
         route.decision,
