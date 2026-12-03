@@ -48,7 +48,7 @@ async function childStateKey($: EngineInterface, agentId: string): Promise<strin
   return `cowork:${await $.session.id()}:${agentId}`;
 }
 
-async function apply($: EngineInterface, flags?: Record<string, unknown> | null, cowork = false): Promise<void> {
+async function apply($: EngineInterface, flags?: Record<string, unknown> | null, recordDisabledRecipe = false): Promise<void> {
   if (flags === undefined) flags = await routingFlags($);
   if (flags === null) return;
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
@@ -56,7 +56,8 @@ async function apply($: EngineInterface, flags?: Record<string, unknown> | null,
   if (isRoutingEnabled(flags)) {
     const configured = await $.env.get('SMART_ROUTER_NAME');
     recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
-  } else if (cowork) {
+  } else if (recordDisabledRecipe) {
+    // Explicit task controls record off even when a settings reload dropped the recipe field.
     recipe = DISABLED_RECIPE;
   } else {
     // Only replace a recipe that is already there: a session that never routed keeps its body.
