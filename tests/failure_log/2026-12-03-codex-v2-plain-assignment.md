@@ -5,5 +5,5 @@
 
 The parent added an orchestration contract to the child assignment, despite the test's
 exact-message prompt. The test now explicitly enables orchestration, requires the requested
-text at the start of the native message, and checks the full message against routing,
-audit, and child execution evidence.
+text at the start of the native message, optionally enclosed by BEGIN and END lines, and
+checks the full message against routing, audit, and child execution evidence.

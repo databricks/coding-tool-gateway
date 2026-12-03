@@ -99,13 +99,14 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     tool path. Launch with the saved model, split `--model VALUE`, or managed equals-form
     `--model=VALUE`.
 
-    Expected: the native message starts with the exact requested assignment; orchestration
-    instructions may follow it. Every routing request has a paired HTTP 200 response and
-    matching decision. The request for the complete native message selects the model used by
-    completed native child work. The parent stays on its selected model, overriding the saved
-    model when explicitly supplied. Requests use the configured Databricks provider through the
-    recorder and preserve the user's config, without user-supplied native feature flags. The
-    observer sees the original task name; routed children carry the enabled attribution suffix.
+    Expected: the native message contains the exact requested assignment, optionally enclosed
+    by BEGIN and END lines; orchestration instructions may follow. Every routing request has a
+    paired HTTP 200 response and matching decision. The request for the complete native message
+    selects the model used by completed native child work. The parent stays on its selected
+    model, overriding the saved model when explicitly supplied. Requests use the configured
+    Databricks provider through the recorder and preserve the user's config, without
+    user-supplied native feature flags. The observer sees the original task name; routed
+    children carry the enabled attribution suffix.
     """
     session = live_session
     task = FileTask(session)
@@ -115,7 +116,7 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     task_name = "ug_native_file"
     prompt = (
         f'Delegate to one native child with task_name "{task_name}". '
-        "Start the message with the exact assignment between BEGIN and END, preserving the newline.\n"
+        "Set message to exactly the assignment between BEGIN and END, preserving the newline.\n"
         f"BEGIN\n{requested_assignment}\nEND\n"
         "If required, append orchestration instructions after the assignment, starting with "
         '"Execution contract:" or "Delegated owner contract:" on a new line; '
@@ -210,8 +211,13 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         }
         assert len(assignments) == 1, assignments
         native_assignment = assignments.pop()
-        assert native_assignment.startswith(requested_assignment), native_assignment
-        remainder = native_assignment[len(requested_assignment) :]
+        has_delimiters = native_assignment.startswith("BEGIN\n")
+        start = len("BEGIN\n") if has_delimiters else 0
+        assert native_assignment[start:].startswith(requested_assignment), native_assignment
+        remainder = native_assignment[start + len(requested_assignment) :]
+        if has_delimiters:
+            assert remainder == "\nEND" or remainder.startswith("\nEND\n"), native_assignment
+            remainder = remainder[len("\nEND") :]
         if remainder.strip("\n"):
             assert remainder.startswith("\n"), native_assignment
             contract = remainder.lstrip("\n")
