@@ -275,6 +275,34 @@ def workspace(machine, monkeypatch):
     return manifest, runtime
 
 
+@pytest.mark.parametrize("advertised_alias", [False, True])
+def test_windows_mdm_preserves_static_custom_alias_selection(
+    machine, workspace, monkeypatch, advertised_alias
+):
+    custom = "main.models.custom"
+    alias = "anthropic-aigw-42886d28-main.models.custom"
+    manifest, _ = workspace
+    manifest["enabled_agents"][0]["config"]["models"] = {
+        "model_services": [custom, "system.ai.gpt-5"]
+    }
+    monkeypatch.setattr(
+        setup,
+        "list_anthropic_model_catalog",
+        lambda *a, **kw: AnthropicModelCatalog([alias] if advertised_alias else [], {}),
+    )
+
+    for _ in range(2):
+        mdm.configure("https://workspace.example", "admin")
+        assert json.loads(machine.registry.values["inferenceModels"][0]) == [
+            {"name": alias if advertised_alias else custom, "labelOverride": custom},
+            {
+                "name": "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
+                "labelOverride": "GPT 5",
+                "prefer1m": True,
+            },
+        ]
+
+
 def test_windows_rendering_uses_consumer_auth_and_has_no_managed_skills(machine, workspace):
     _, runtime = workspace
     mdm.configure("https://workspace.example", "ADMIN_PROFILE")
@@ -315,13 +343,31 @@ def test_windows_setup_without_managed_config_discovers_models(
     )
     monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(setup, "machine_wide_only", lambda: True)
+    monkeypatch.setattr(
+        setup,
+        "list_anthropic_model_catalog",
+        lambda *a, **kw: AnthropicModelCatalog(
+            model_ids=["system.ai.claude-haiku-4-5", "system.ai.gpt-5", "main.models.custom"],
+            model_id_to_display_name={},
+        ),
+    )
 
     setup.configure_claude_desktop({"workspace": "https://workspace.example", "profile": "admin"})
 
     policy = machine.registry.values
     assert policy["inferenceProvider"] == ("gateway", 1)
-    assert [model["name"] for model in json.loads(policy["inferenceModels"][0])] == [
-        "system.ai.claude-haiku-4-5"
+    assert json.loads(policy["inferenceModels"][0]) == [
+        {
+            "name": "system.ai.claude-haiku-4-5",
+            "labelOverride": "Claude Haiku 4.5",
+            "behavesAs": "claude-haiku-4-5",
+        },
+        {
+            "name": "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
+            "labelOverride": "GPT 5",
+            "prefer1m": True,
+        },
+        {"name": "main.models.custom", "labelOverride": "main.models.custom"},
     ]
     assert json.loads(policy["managedMcpServers"][0]) == []
     assert "otlpEndpoint" not in policy

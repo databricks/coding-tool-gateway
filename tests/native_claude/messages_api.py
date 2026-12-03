@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -62,7 +62,7 @@ def _stream(reply: dict, model: str, index: int) -> bytes:
 
 
 @contextmanager
-def messages_api(replies: list[dict]) -> Iterator[tuple[str, list[dict]]]:
+def messages_api(replies: list[dict] | Callable[[dict], dict]) -> Iterator[tuple[str, list[dict]]]:
     requests: list[dict] = []
     lock = threading.Lock()
 
@@ -78,12 +78,33 @@ def messages_api(replies: list[dict]) -> Iterator[tuple[str, list[dict]]]:
             with lock:
                 index = len(requests)
                 requests.append(request)
-            if index >= len(replies):
-                self.send_error(500, "Unexpected model request")
-                return
-            body = _stream(replies[index], request["model"], index)
+            if isinstance(replies, list):
+                if index >= len(replies):
+                    self.send_error(500, "Unexpected model request")
+                    return
+                reply = replies[index]
+            else:
+                reply = replies(request)
+            stream = request.get("stream") is not False
+            body = (
+                _stream(reply, request["model"], index)
+                if stream
+                else json.dumps(
+                    {
+                        **reply,
+                        "id": f"msg_fixture_{index}",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": reply.get("model", request["model"]),
+                        "stop_reason": "tool_use"
+                        if any(block["type"] == "tool_use" for block in reply["content"])
+                        else "end_turn",
+                        "stop_sequence": None,
+                    }
+                ).encode()
+            )
             self.send_response(200)
-            self.send_header("content-type", "text/event-stream")
+            self.send_header("content-type", "text/event-stream" if stream else "application/json")
             self.send_header("content-length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)

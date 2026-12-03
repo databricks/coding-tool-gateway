@@ -115,6 +115,10 @@ def skill_version(*, agent: str) -> str | None:
     return None
 
 
+def role_names() -> tuple[str, ...]:
+    return tuple(sorted(path.stem for path in (skill_directory() / "agents").glob("*.md")))
+
+
 def add_claude_agents(plugin_dir: Path) -> None:
     """Load roles alongside the router's exact-model agents, only for this launch."""
     if feature_enabled(agent=AGENT_CLAUDE):
@@ -189,6 +193,34 @@ def _codex_owner_contract(workflow: str) -> str:
     )
 
 
+def active_context(agent: str, *, role_plugin: str | None = None, note: str = "") -> str | None:
+    from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
+
+    directory = skill_directory()
+    try:
+        entrypoint = skills.skill_entrypoint(directory, agent)
+        workflow = entrypoint.read_text(encoding="utf-8")
+        appendix = _codex_owner_contract(workflow) if agent == AGENT_CODEX else ""
+    except (OSError, UnicodeError, ValueError):
+        # An unreadable skill or corrupt owner-contract markers never activate a
+        # half-trusted workflow.
+        return None
+    if role_plugin:
+        workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
+    guidance = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
+    context = (
+        "Smart Router Orchestrator is on for this session. Apply the workflow below.\n"
+        f"{note}"
+        f"Skill directory: {directory}\n"
+        "If the workflow is truncated and not already in context, read "
+        f"{entrypoint.name} in that directory before proceeding.\n\n"
+        f"{guidance}{workflow}"
+    )
+    if appendix:
+        context = f"{context}\n\n{appendix}"
+    return context
+
+
 def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
@@ -199,25 +231,9 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         return None
     context = DISABLED_CONTEXT
     if enabled(agent=agent):
-        directory = skill_directory()
-        try:
-            entrypoint = skills.skill_entrypoint(directory, agent)
-            workflow = entrypoint.read_text(encoding="utf-8")
-            appendix = _codex_owner_contract(workflow) if agent == AGENT_CODEX else ""
-        except (OSError, UnicodeError, ValueError):
-            # An unreadable skill or corrupt owner-contract markers never activate a
-            # half-trusted workflow.
+        context = active_context(agent)
+        if context is None:
             return None
-        guidance = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
-        context = (
-            "Smart Router Orchestrator is on for this session. Apply the workflow below.\n"
-            f"Skill directory: {directory}\n"
-            "If the workflow is truncated and not already in context, read "
-            f"{entrypoint.name} in that directory before proceeding.\n\n"
-            f"{guidance}{workflow}"
-        )
-        if appendix:
-            context = f"{context}\n\n{appendix}"
         if agent == AGENT_CLAUDE:
             marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
             delivery = (

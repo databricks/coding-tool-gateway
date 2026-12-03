@@ -626,4 +626,5 @@ def test_status_waits_only_briefly_for_a_hung_app(app, monkeypatch):
     monkeypatch.setattr(copilot_app._AppConnection, "_next", next_message)
     copilot_app.status(copilot_app.desired_providers(WORKSPACE, CATALOG).app)
 
-    assert waits and max(waits) <= copilot_app._STATUS_TIMEOUT_S
+    # Deadline addition and monotonic subtraction can round a three-second budget slightly up.
+    assert waits and max(waits) <= copilot_app._STATUS_TIMEOUT_S + 1e-6

@@ -126,6 +126,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UCODE_WEB_SEARCH_MODEL",
         "UG_AUTO_UPGRADE_AGENT",
         "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH",
+        "UG_CODEX_CALLER_OWNS_APP_SERVER",
         "UG_CODEX_MODEL_PROVIDER_SERVICE",
         "UG_CODEX_MODEL_SERVICE_PARENT_SCHEMA",
         "UG_CODEX_REQUEST_TAGS",
@@ -326,8 +327,20 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         "PUBLISHED_AGENT_CONFIG_MARKER_PATH",
         tmp_path / "etc" / "agents-state.json",
     )
+    monkeypatch.setattr(
+        managed_files_mod,
+        "CODEX_SYSTEM_REQUIREMENTS_PATH",
+        tmp_path / "etc" / "codex" / "requirements.toml",
+    )
+    monkeypatch.setattr(
+        managed_files_mod,
+        "CODEX_SYSTEM_CONFIG_PATH",
+        tmp_path / "etc" / "codex" / "config.toml",
+    )
 
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
+    monkeypatch.setattr(codex_mod, "_explicit_configure", False)
+    monkeypatch.setattr(codex_mod, "_warned_published_agent_config_headers", False)
     monkeypatch.setattr(claude_mod, "_managed_settings_path", lambda: None)
     # Launch seeds Claude's feature cache in `.claude.json`; never touch the developer's copy.
     monkeypatch.setattr(claude_mod, "CLAUDE_CODE_CONFIG_PATH", tmp_path / ".claude.json")
