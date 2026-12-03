@@ -126,6 +126,12 @@ def pytest_runtest_makereport(item, call):
     report = result.get_result()
     if not report.failed:
         return
+    # Scope to the e2e launch suite so other failing tests keep their raw
+    # reports; UG_E2E_DIAGNOSTICS opts in this plugin's subprocess tests.
+    if (
+        getattr(item, "path", None) is None or item.path.name != "test_e2e.py"
+    ) and not os.environ.get("UG_E2E_DIAGNOSTICS"):
+        return
     env = dict(os.environ)
     token = item.funcargs.get("e2e_token", "")
     extra = (token,) if isinstance(token, str) else ()

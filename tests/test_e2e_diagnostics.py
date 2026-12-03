@@ -115,6 +115,7 @@ def test_launch_pi_per_model(_launch_case_tag):
             "DATABRICKS_BEARER": "secret-value",
             "MARKER": str(tmp_path / "marker"),
             "FIRST_TAG_FILE": str(tmp_path / "first-tag"),
+            "UG_E2E_DIAGNOSTICS": "1",
         },
         capture_output=True,
         text=True,
@@ -161,7 +162,7 @@ def test_launch_pi_per_model():
             "--rerun-show-tracebacks",
         ],
         cwd=root,
-        env={**os.environ, "DATABRICKS_BEARER": "secret-value"},
+        env={**os.environ, "DATABRICKS_BEARER": "secret-value", "UG_E2E_DIAGNOSTICS": "1"},
         capture_output=True,
         text=True,
         timeout=30,
@@ -171,3 +172,39 @@ def test_launch_pi_per_model():
     assert "RERUN" not in output
     assert "1 failed" in output
     assert "secret-value" not in output, output
+
+
+def test_non_e2e_failure_report_left_unredacted(tmp_path):
+    script = tmp_path / "test_other.py"
+    script.write_text(
+        """def test_other():
+    print("captured-out secret-value", flush=True)
+    raise AssertionError("boom secret-value")
+""",
+        encoding="utf-8",
+    )
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-c",
+            os.devnull,
+            "-p",
+            "tests.e2e_diagnostics",
+            str(script),
+            "-v",
+        ],
+        cwd=root,
+        env={**os.environ, "DATABRICKS_BEARER": "secret-value"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    # The plugin is loaded but scoped out: outside the e2e suite (and without
+    # the opt-in) reports stay raw.
+    assert "boom secret-value" in output
+    assert "captured-out secret-value" in output
