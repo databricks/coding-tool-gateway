@@ -829,6 +829,13 @@
         "total": 230
       }
     },
+    "mdm-provision-windows": {
+      "MDM provisioning · Windows SYSTEM to standard user": {
+        "setup": 20,
+        "run": 830,
+        "total": 850
+      }
+    },
     "managed-smart": {
       "Managed config · Codex · Smart routing": {
         "setup": 35,
@@ -2908,6 +2915,20 @@
           "total": 136.0
         },
         "limited_sample": false,
+        "total_only": 0
+      },
+      "integration/mdm-provision-windows/MDM provisioning · Windows SYSTEM to standard user": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C53",
+        "run_ids": [46724021022, 46951780338, 46959960092],
+        "excluded_run_ids": [43975079900, 46701128790, 46940688541],
+        "excluded_reason": "Those runs failed the job (the timeout-readiness self-test, the Claude helper path check, and a stalled agent install), so they do not measure a passing run",
+        "p50": { "setup": 6, "run": 345, "total": 351 },
+        "p95": { "setup": 8, "run": 415, "total": 423 },
+        "p99": { "setup": 8, "run": 415, "total": 423 },
+        "observed_max": { "setup": 8, "run": 415, "total": 423 },
+        "limited_sample": true,
         "total_only": 0
       },
       "integration/opencode/Full journeys · OpenCode · Linux": {

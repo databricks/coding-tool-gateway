@@ -1,5 +1,11 @@
 # Integration tests
 
+Windows MDM provisioning has a separate destructive-on-disposable-host harness in
+[`../e2e_mdm_windows`](../e2e_mdm_windows/README.md), not in this per-user pytest suite.
+It runs the checked-out provisioning script as SYSTEM and requires both PowerShell aliases to
+complete real headless inference as a fresh standard user without changing protected machine
+files. It does not exercise browser sign-in, interactive agent TUIs, or Intune package delivery.
+
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;
 policy refresh and explicit workspace overrides are checked. Configure-switch regressions
