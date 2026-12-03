@@ -641,7 +641,6 @@ def test_smart_router_routes_claude_subagent_at_launch(
                 task,
                 routed=True,
                 launch_recipe=None,
-                orchestration_enabled=True,
             )
             transcript = _assert_claude_session_finished(session, tui)
     _assert_claude_not_wrapped(session, transcript)
@@ -694,7 +693,6 @@ def test_smart_router_skill_turns_claude_subagent_routing_off(
                 task,
                 routed=False,
                 launch_recipe=None,
-                orchestration_enabled=True,
             )
             assert recipe == "DISABLED", recipe
             transcript = _assert_claude_session_finished(session, tui)
@@ -750,7 +748,6 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
                 launch_task,
                 routed=True,
                 launch_recipe=None,
-                orchestration_enabled=True,
             )
             _toggle_with_skill(
                 tui,
@@ -768,7 +765,6 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
                 off_task,
                 routed=False,
                 launch_recipe=None,
-                orchestration_enabled=True,
             )
             assert recipe == "DISABLED", recipe
             validation_checkpoint = recorder.checkpoint()
@@ -788,7 +784,6 @@ def test_smart_router_skill_turns_claude_subagent_routing_back_on(
                 task,
                 routed=True,
                 launch_recipe=launch_recipe,
-                orchestration_enabled=True,
             )
             transcript = _assert_claude_session_finished(session, tui)
     _assert_claude_not_wrapped(session, transcript)
