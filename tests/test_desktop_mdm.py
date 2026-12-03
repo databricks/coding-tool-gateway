@@ -103,7 +103,11 @@ def test_provision_without_account_has_no_admin_credentials_or_user_writes(devic
     assert all(isinstance(value, str) for value in policy.values())
     assert policy["inferenceGatewayBaseUrl"] == f"{WORKSPACE}/ai-gateway/anthropic"
     assert json.loads(policy["inferenceModels"]) == [
-        {"name": "system.ai.claude-sonnet-4-6", "labelOverride": "Claude Sonnet 4.6"},
+        {
+            "name": "system.ai.claude-sonnet-4-6",
+            "labelOverride": "Claude Sonnet 4.6",
+            "behavesAs": "claude-sonnet-4-6",
+        },
     ]
     assert policy["modelDiscoveryEnabled"] == "false"
     assert policy["toolSearchEnabled"] == "true"
@@ -222,7 +226,11 @@ def test_provision_without_managed_config(device, monkeypatch, reason):
     mdm.configure(WORKSPACE, "admin")
     policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
     assert json.loads(policy["inferenceModels"]) == [
-        {"name": "system.ai.claude-sonnet-4-6", "labelOverride": "Claude Sonnet 4.6"},
+        {
+            "name": "system.ai.claude-sonnet-4-6",
+            "labelOverride": "Claude Sonnet 4.6",
+            "behavesAs": "claude-sonnet-4-6",
+        },
     ]
     assert not (device.source / ".mcp.json").exists()
 
@@ -639,7 +647,9 @@ def test_global_preserves_existing_auth_flow(device, monkeypatch, agent, externa
     monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
     if external_auth:
         monkeypatch.setenv(external_auth, "external-credential-input")
-    monkeypatch.setattr(cli, "_parse_profile_option", lambda value: [(WORKSPACE, value)])
+    monkeypatch.setattr(
+        cli, "list_profile_entries", lambda **kw: [{"name": "PROVISIONING", "host": WORKSPACE}]
+    )
     monkeypatch.setattr(cli, "install_databricks_cli", lambda: None)
     # The merge path; managed runs are covered in test_published_agent_config.py.
     monkeypatch.setattr(published_agent_config, "sign_in", lambda *a, **kw: "token")

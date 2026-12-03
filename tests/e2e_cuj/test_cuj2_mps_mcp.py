@@ -273,7 +273,11 @@ class TestCuj2Configuration(_Cuj2Base):
         assert sorted(model["name"] for model in desktop_models) == sorted(
             target.model for target in claude_targets
         ), desktop_models
-        assert {"name": claude_model, "labelOverride": "Claude Haiku 5.5"} in desktop_models
+        assert {
+            "name": claude_model,
+            "labelOverride": "Claude Haiku 5.5",
+            "behavesAs": "claude-haiku-5-5",
+        } in desktop_models
         assert_claude_desktop_profile(
             session,
             config_library,
