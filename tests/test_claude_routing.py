@@ -47,6 +47,14 @@ def test_claude_discovery_model_id(model, expected):
         ),
         ("system.ai.claude-sonnet-5", "system.ai.claude-sonnet-5"),
         ("system.ai.claude-opus-5[1m]", "system.ai.claude-opus-5[1m]"),
+        (
+            "anthropic-aigw-413de6c6-system.ai.claude-sonnet-5",
+            "anthropic-aigw-413de6c6-system.ai.claude-sonnet-5",
+        ),
+        (
+            "system.ai.模型",
+            "anthropic-aigw-115121115116101109.097105.230168161229158139",
+        ),
         ("main.models.claude_haiku", "main.models.claude_haiku"),
         ("us.anthropic.claude-sonnet-4-5-v1:0", "us.anthropic.claude-sonnet-4-5-v1:0"),
         (
@@ -73,7 +81,6 @@ def test_desktop_model_id_matches_backend_wire_format(model, expected):
     [
         ("system.ai.gpt-5", "system.ai.gpt-5[1m]"),
         ("system.ai.glm-5-2", "system.ai.glm-5-2"),
-        ("system.ai.claude-sonnet-5", "system.ai.claude-sonnet-5"),
     ],
 )
 def test_desktop_model_id_encodes_canonical_legacy_and_numeric_ids_once(model, expected_model):
@@ -156,6 +163,12 @@ def test_gateway_desktop_alias_matches_backend_wire_format(suffix):
         "anthropic-aigw-115.097.103.",
         "anthropic-aigw-.115.097.103",
         "anthropic-aigw-115.abc.103",
+        "anthropic-aigw-000",
+        "anthropic-aigw-010013",
+        "anthropic-aigw-109097105110.109111100101108115.099117115116111109",
+        "anthropic-aigw-115121115116101109.097105.103010",
+        "anthropic-aigw-115121115116101109.097105.103032112",
+        "anthropic-aigw-115121115116101109.097105.103[foo]",
     ],
 )
 def test_gateway_desktop_alias_preserves_malformed_ids(alias):

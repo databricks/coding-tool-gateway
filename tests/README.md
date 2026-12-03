@@ -1251,16 +1251,21 @@ settings. Frozen wire vectors check hosted canonical/legacy/numeric normalizatio
 custom/provider preservation in the independent native-runner helper too.
 Tests preserve static selection, ordering, duplicates, labels, input lists and disabled live
 discovery. The decoder and existing workspace alias flag are prerequisites for newly encoded
-hosted models. Shared decoder tests reject malformed byte groups and invalid UTF-8.
+hosted models. Shared decoder tests reject malformed byte groups, invalid UTF-8, control
+bytes, whitespace, other namespaces, and unknown outer hints. Literal hosted Unicode
+vectors check the UTF-8 contract; existing Claude hash aliases remain unchanged.
 These checks do not establish native inference, native context-window recognition,
 or prove which model backs a service.
 `test_cowork_session_evidence.py` also rejects missing or mismatched response model IDs for
 explicit-model native file/skill tasks, including successful tasks that silently used Claude.
-It recognizes the provider's dotted numeric versions, such as `glm-5.3-flash`, while rejecting
-different versions and variants. Synthetic recovery records do not count as inference;
+It recognizes dated Claude response IDs and the provider's dotted numeric versions, such as
+`glm-5.3-flash`, while rejecting different versions and variants. Every real response must
+match, even when another response in the same task matches. Synthetic recovery records do not count as inference;
 missing or wrong real model identities still fail. MCP task results retain the same verified
 identity ledger. Native runner model lookups encode hosted names through the independent
 evidence helper and retain provider targets unchanged.
+All native CI jobs enable expected-model checks. Additional macOS file-task legs select
+hosted GPT and OSS numeric aliases and require correlated inference and file-read evidence.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
 decoded model identity and order/duplicates, and readable fallback labels for missing/empty names

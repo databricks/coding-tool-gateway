@@ -536,6 +536,17 @@ def test_canonical_model_selects_its_desktop_wire_id(
     profile = {"inferenceModels": [{"name": target_id, "labelOverride": "Requested model"}]}
 
     assert harness.probe.configured_model_label(profile) == "Requested model"
+
+
+@pytest.mark.parametrize(
+    ("model", "wire_id"),
+    [
+        ("system.ai.gpt-5", "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"),
+        ("main.models.custom", "main.models.custom"),
+        ("claude-haiku-4-5", "claude-haiku-4-5"),
+    ],
+)
+def test_desktop_model_id_helper_entrypoint(model, wire_id):
     converted = subprocess.run(
         [
             sys.executable,

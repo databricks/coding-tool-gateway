@@ -4185,7 +4185,10 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         assert "timeout-minutes: 19" in step
     assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 1
     assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" in job
-    assert "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}\n" in job
+    assert (
+        "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}\n"
+        in job
+    )
 
 
 def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
@@ -4433,3 +4436,18 @@ def test_staging_cowork_onboards_each_leg_without_repeating_inference():
     assert "Test-CoworkVmReady" in full_inference
     assert "if ($report.responseAsserted -and $report.vmReady) { break }" in full_inference
     assert "if (-not $report.vmReady) { throw" in full_inference
+
+
+def test_cowork_tasks_enable_expected_response_model_checks():
+    jobs = _integration_jobs()
+    for name in ("cowork-inference-windows", "cowork-inference-macos"):
+        assert "UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}" in jobs[name]
+        routing = jobs[name].split("      - name: Assert Cowork Smart Routing on then off\n", 1)[1]
+        assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in routing
+    assert "UG_COWORK_VERIFY_MODEL: claude-haiku-4-5-20251001" in jobs["cowork-inference-staging"]
+    macos = jobs["cowork-inference-macos"]
+    for model in ("system.ai.gpt-6-luna", "system.ai.glm-5-3-flash"):
+        entry = (
+            macos[: macos.index("    env:")].split("model: " + model)[0].rsplit("- check: ", 1)[1]
+        )
+        assert entry.startswith("file\n")

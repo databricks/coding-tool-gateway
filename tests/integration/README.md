@@ -1452,6 +1452,10 @@ Desktop IDs rather than requiring Claude IDs to be aliases. Native Windows and m
 runners translate canonical requested names using the independent evidence helper. Model
 evidence ignores synthetic recovery records, rejects missing or mismatched real response
 identities, and includes the verified models in file, skill and MCP results.
+Dated Claude IDs normalize to the same undated version. All native CI jobs enable this
+check; extra macOS file-task legs use hosted GPT and OSS aliases. The custom-service
+journey takes its expected ID from the live parent catalog, retaining the advertised alias
+or raw ID instead of constructing an alias unconditionally.
 
 Model-label component tests require custom UC services outside `system.ai` to use their
 full entity names without gateway alias prefixes, including static lists and services

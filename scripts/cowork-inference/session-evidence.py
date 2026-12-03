@@ -133,7 +133,10 @@ def matches_task_prompt(records, task):
 def response_model_identity(model):
     if not isinstance(model, str) or not model:
         return None
-    return re.sub(r"(?<=\d)\.(?=\d)", "-", model.removeprefix("system.ai."))
+    model = model.removeprefix("system.ai.")
+    if model.startswith("claude-"):
+        model = re.sub(r"-\d{8}$", "", model)
+    return re.sub(r"(?<=\d)\.(?=\d)", "-", model)
 
 
 def evaluate(records, task):

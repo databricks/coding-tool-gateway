@@ -1,6 +1,5 @@
 """Configure-only orchestration with real temporary Desktop profile files."""
 
-import hashlib
 import json
 import os
 import stat
@@ -72,12 +71,6 @@ def configured_profile(directory):
     return json.loads((directory / f"{metadata['appliedId']}.json").read_text())
 
 
-def numeric_alias(model):
-    return "anthropic-aigw-" + ".".join(
-        "".join(f"{byte:03d}" for byte in part.encode("utf-8")) for part in model.split(".")
-    )
-
-
 @pytest.mark.parametrize("source", ["static", "discovery", "schema", "provider"])
 def test_desktop_migrates_only_hosted_non_claude_models(desktop, monkeypatch, source):
     models = [
@@ -109,7 +102,19 @@ def test_desktop_migrates_only_hosted_non_claude_models(desktop, monkeypatch, so
     ]
     for _ in range(2):
         desktop_setup.configure_claude_desktop(state)
-        inventory = configured_profile(desktop)["inferenceModels"]
+        profile = configured_profile(desktop)
+        inventory = profile["inferenceModels"]
+        assert profile["modelDiscoveryEnabled"] is False
+        if source == "schema":
+            assert (
+                profile["inferenceCustomHeaders"][MODEL_SERVICE_PARENT_SCHEMA_HEADER]
+                == "main.models"
+            )
+        elif source == "provider":
+            assert (
+                profile["inferenceCustomHeaders"][MODEL_PROVIDER_SERVICE_HEADER]
+                == "main.models.provider"
+            )
         assert [model["name"] for model in inventory] == expected
         assert all("prefer1m" not in model for model in inventory[1:])
     assert models[0] == "system.ai.gpt-5"
@@ -185,53 +190,6 @@ def test_provider_model_metadata_is_preserved(desktop, monkeypatch, duplicate_la
         }
         for model, label in zip(models, labels, strict=True)
     ]
-
-
-@pytest.mark.parametrize("wire_format", ["canonical", "legacy", "numeric"])
-@pytest.mark.parametrize("source", ["discovery", "static", "schema", "provider"])
-def test_desktop_safe_models_preserve_configured_source(desktop, monkeypatch, source, wire_format):
-    models = ["system.ai.gpt-5", "system.ai.glm-5-2", "gpt_catalog.models.custom"]
-    aliases = [numeric_alias(model) for model in models]
-    wire_ids = {
-        "canonical": models,
-        "legacy": [
-            f"anthropic-aigw-{hashlib.sha256(model.encode()).hexdigest()[:8]}-{model}"
-            for model in models
-        ],
-        "numeric": aliases,
-    }[wire_format]
-    calls = []
-
-    def catalog(workspace, token, **kwargs):
-        calls.append(kwargs)
-        return AnthropicModelCatalog(wire_ids, dict(zip(wire_ids, models, strict=True)))
-
-    monkeypatch.setattr(desktop_setup, "list_anthropic_model_catalog", catalog)
-    state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
-    if source == "static":
-        state["claude_static_models"] = models[:2]
-    elif source == "schema":
-        state["model_locations"] = {"claude": "main.models"}
-    elif source == "provider":
-        state["provider_services"] = {"claude": "main.models.provider"}
-
-    desktop_setup.configure_claude_desktop(state)
-
-    profile = configured_profile(desktop)
-    selected = models[:2] if source == "static" else wire_ids
-    expected = selected if source == "provider" else [desktop_alias(model) for model in selected]
-    assert [model["name"] for model in profile["inferenceModels"]] == expected
-    assert profile["modelDiscoveryEnabled"] is False
-    assert all("alias_version" not in call for call in calls)
-    if source == "schema":
-        assert (
-            profile["inferenceCustomHeaders"][MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.models"
-        )
-    elif source == "provider":
-        assert (
-            profile["inferenceCustomHeaders"][MODEL_PROVIDER_SERVICE_HEADER]
-            == "main.models.provider"
-        )
 
 
 @pytest.mark.parametrize("wire_format", ["legacy", "numeric"])

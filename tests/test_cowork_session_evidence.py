@@ -413,12 +413,13 @@ def evidence():
         ("system.ai.gpt-6-luna", None, "failed"),
         ("system.ai.gpt-6-luna", "claude-haiku-4-5", "failed"),
         ("system.ai.gpt-6-luna", "system.ai.glm-5-2", "failed"),
+        ("system.ai.claude-haiku-4-5", "claude-haiku-4-5-20251001", "passed"),
+        ("system.ai.claude-haiku-4-5", "claude-haiku-4-6-20251001", "failed"),
+        ("system.ai.claude-haiku-4-5", "claude-haiku-4-5-20251002", "passed"),
         ("system.ai.glm-5-3-flash", "glm-5.3-flash", "passed"),
         ("system.ai.glm-5-3-flash", "system.ai.glm-5-3-flash", "passed"),
         ("system.ai.glm-5-3-flash", "glm-5.3", "failed"),
         ("system.ai.glm-5-3-flash", "glm-5.2-flash", "failed"),
-        ("system.ai.glm-5-3-flash", "claude-haiku-4-5", "failed"),
-        ("system.ai.glm-5-3-flash", None, "failed"),
     ],
 )
 def test_completed_tool_task_requires_requested_response_model(
@@ -432,6 +433,24 @@ def test_completed_tool_task_requires_requested_response_model(
     result = evaluate(records, task)
     assert result["status"] == status
     assert result["assistantModels"] == [model, model]
+
+
+@pytest.mark.parametrize("other_model", ["claude-haiku-4-5", None])
+@pytest.mark.parametrize("wrong_index", [0, 1])
+def test_every_real_response_must_match_requested_model(evidence, other_model, wrong_index):
+    records, task = evidence
+    task["expectedModel"] = "system.ai.gpt-6-luna"
+    assistant = [
+        record["message"] for record in records if record["message"]["role"] == "assistant"
+    ]
+    for message in assistant:
+        message["model"] = "gpt-6-luna"
+    assistant[wrong_index]["model"] = other_model
+
+    result = evaluate(records, task)
+
+    assert result["status"] == "failed"
+    assert result["assistantModels"][wrong_index] == other_model
 
 
 @pytest.mark.parametrize("real_model", ["gpt-6-luna", "claude-haiku-4-5", None, "<synthetic>"])

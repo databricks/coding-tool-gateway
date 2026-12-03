@@ -14,12 +14,11 @@ from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
-from ucode.databricks import maybe_add_gpt_1m_suffix
 from ucode.os_compatibility.file_lock_cross_os import (
     acquire_exclusive_file_lock,
     release_file_lock,
 )
-from ucode.smart_routing.routing import claude_desktop_model_id, unwrap_anthropic_gateway_model
+from ucode.smart_routing.routing import claude_desktop_model
 
 META_FILENAME = "_meta.json"
 PROFILE_NAME = "Unity Gateway"
@@ -80,15 +79,8 @@ def render_profile(
     models = []
     for model_id in model_ids:
         model: dict[str, str | bool] = {"name": model_id}
-        canonical_model = unwrap_anthropic_gateway_model(model_id)
-        if (
-            not uses_provider
-            and canonical_model.startswith("system.ai.")
-            and canonical_model.endswith("[1m]")
-            and maybe_add_gpt_1m_suffix(canonical_model.removesuffix("[1m]")) == canonical_model
-            and model_id != canonical_model
-            and model_id == claude_desktop_model_id(canonical_model)
-        ):
+        desktop_id, prefers_1m = claude_desktop_model(model_id)
+        if not uses_provider and desktop_id == model_id and prefers_1m:
             model["prefer1m"] = True
         if label := display_names.get(model_id):
             model["labelOverride"] = label

@@ -27,7 +27,7 @@ def claude_discovery_model_id(model_id: str) -> str:
 
 
 def claude_desktop_model_id(model_id: str) -> str:
-    """Expected Desktop wire ID for hosted system.ai entries outside a provider catalog."""
+    """Independent wire contract so a product-encoder bug cannot validate itself."""
     supplied_id = model_id
     numeric = re.fullmatch(r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[(?:1m|200k)\])?", model_id)
     if numeric:
@@ -41,15 +41,13 @@ def claude_desktop_model_id(model_id: str) -> str:
             ) + (numeric.group(2) or "")
         except ValueError:
             return supplied_id
-    if match := _CLAUDE_GATEWAY_ALIAS.fullmatch(model_id):
-        original = match.group("model")
-        assert claude_discovery_model_id(original) == model_id, model_id
-        model_id = original
+    if match := re.fullmatch(r"anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)", model_id):
+        model_id = match.group(1)
     if not model_id.startswith(_SYSTEM_AI_PREFIX):
         return supplied_id
     name = re.split(r"\.(?!\d)", model_id)[-1].lower().removeprefix("databricks-")
     if name.startswith(("claude-", "claude_")):
-        return model_id
+        return supplied_id
     gpt = r"(?:system\.ai\.)?(?:databricks-)?gpt-\d[a-z0-9.-]*"
     if re.fullmatch(gpt, model_id):
         model_id += "[1m]"

@@ -44,7 +44,9 @@ SUBAGENT_ROUTING_DISCLAIMER = (
 )
 ROUTING_BOX_WIDTH = 73
 _ANTHROPIC_AIGW_MODEL_RE = re.compile(r"^anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)$")
-_ANTHROPIC_AIGW_DESKTOP_MODEL_RE = re.compile(r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[[^\]]*\])?")
+_ANTHROPIC_AIGW_DESKTOP_MODEL_RE = re.compile(
+    r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[(?:1m|200k)\])?"
+)
 _FERNET_TOKEN_RE = re.compile(r"^gAAAAA[A-Za-z0-9_-]+={0,2}$")
 _EXPLANATION_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,159}")
 
@@ -211,14 +213,19 @@ def claude_discovery_model_id(model_id: str) -> str:
 
 def claude_desktop_model_id(model_id: str) -> str:
     """Encode non-Claude system.ai IDs for Desktop, preserving all other routing IDs."""
+    return claude_desktop_model(model_id)[0]
+
+
+def claude_desktop_model(model_id: str) -> tuple[str, bool]:
+    """Return the Desktop ID and its GPT context preference together."""
     from ucode.databricks import maybe_add_gpt_1m_suffix
 
     original = unwrap_anthropic_gateway_model(model_id)
     if not original.startswith("system.ai."):
-        return model_id
+        return model_id, False
     name = unqualified_model_name(original).lower().removeprefix("databricks-")
     if name.startswith(("claude-", "claude_")):
-        return original
+        return model_id, False
 
     model = maybe_add_gpt_1m_suffix(original)
     hint = re.search(r"\[(?:1m|200k)\]$", model)
@@ -228,7 +235,8 @@ def claude_desktop_model_id(model_id: str) -> str:
     encoded_parts = (
         "".join(f"{byte:03d}" for byte in part.encode("utf-8")) for part in model.split(".")
     )
-    return "anthropic-aigw-" + ".".join(encoded_parts) + suffix
+    prefers_1m = suffix == "[1m]" and maybe_add_gpt_1m_suffix(model) == model + suffix
+    return "anthropic-aigw-" + ".".join(encoded_parts) + suffix, prefers_1m
 
 
 def unwrap_anthropic_gateway_model(model: str) -> str:
@@ -246,6 +254,13 @@ def unwrap_anthropic_gateway_model(model: str) -> str:
                 for part in parts
             )
         except ValueError:
+            return model
+        if (
+            not original.startswith("system.ai.")
+            or not original.removeprefix("system.ai.")
+            or not original.isprintable()
+            or any(character.isspace() for character in original)
+        ):
             return model
         return original + (suffix or "")
     if match := _ANTHROPIC_AIGW_MODEL_RE.fullmatch(model):
