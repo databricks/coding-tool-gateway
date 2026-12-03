@@ -4527,6 +4527,16 @@ def _launch_tool(
         # auto-configures it if unseen), so `ug claude --provider ... --workspace ...`
         # works without a prior `ug configure`.
         existing = _launch_workspace_state(workspace_url)
+        # Remove the previous workspace's user tools before configuration can restore a
+        # same-named server owned by this workspace. Also runs when preflight is skipped.
+        if tool in MCP_CLIENTS:
+            try:
+                clear_previous_workspace_user_mcp_servers(existing)
+            except (RuntimeError, OSError, ValueError, TypeError, KeyError) as exc:
+                raise RuntimeError(
+                    "Could not remove MCP servers from the previous workspace; "
+                    "refusing to launch with another workspace's tools."
+                ) from exc
         # Workspaces configured with --use-pat export the profile's PAT as
         # DATABRICKS_BEARER up front so every auth check below (and the
         # launched agent itself) uses the static token instead of OAuth.
@@ -5074,16 +5084,6 @@ def _launch_tool(
             )
         if recommendation is not None:
             _print_budget_panel(recommendation, tool, managed)
-        # Workspace selection can change even when preflight is skipped or this agent is
-        # self-managed. Remove the previous workspace's user tools locally before launch.
-        if tool in MCP_CLIENTS:
-            try:
-                clear_previous_workspace_user_mcp_servers(state)
-            except (RuntimeError, OSError, ValueError, TypeError, KeyError) as exc:
-                raise RuntimeError(
-                    "Could not remove MCP servers from the previous workspace; "
-                    "refusing to launch with another workspace's tools."
-                ) from exc
         # MDM can install native HTTP MCP entries, but Claude's proxy entries need the developer's
         # user config. Reconcile after sign-in when the workspace policy or agent set changes;
         # a failed attempt is retried on the next launch. Never rewrite MDM-owned files.

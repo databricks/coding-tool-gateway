@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import cast
+from typing import NamedTuple, cast
 
 from ucode.config_io import APP_DIR, atomic_write_json, is_dry_run
 from ucode.constants import MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY
@@ -56,6 +56,11 @@ DATABRICKS_CLI_KEY = "databricks_cli_path"
 MANAGED_OVERLAY_KEY = "_managed_overlay"
 AUTH_COMMAND_TIMEOUT_MS = 5000
 AUTH_REFRESH_INTERVAL_MS = 900_000
+
+
+class UserMcpDelivery(NamedTuple):
+    workspace: str | None
+    servers: list[dict]
 
 
 def load_full_state() -> dict:
@@ -141,15 +146,15 @@ def set_user_mcp_reconcile_pending(pending: bool) -> None:
         raise RuntimeError(f"Failed to write state file: {STATE_PATH}") from exc
 
 
-def load_user_mcp_delivery() -> tuple[str | None, list[dict]]:
+def load_user_mcp_delivery() -> UserMcpDelivery:
     """The last managed MCP fallback actually written to shared user agent settings."""
     record = load_full_state().get(USER_MCP_DELIVERY_KEY)
     if not isinstance(record, dict) or not isinstance(record.get("workspace"), str):
-        return None, []
+        return UserMcpDelivery(None, [])
     servers = record.get("servers")
     if not isinstance(servers, list) or not all(isinstance(item, dict) for item in servers):
-        return None, []
-    return record["workspace"], servers
+        return UserMcpDelivery(None, [])
+    return UserMcpDelivery(record["workspace"], servers)
 
 
 def save_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
@@ -166,7 +171,7 @@ def save_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
 
 def seed_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
     """Remember a pre-marker user's last delivery before changing their workspace."""
-    if load_user_mcp_delivery()[0] is None:
+    if load_user_mcp_delivery().workspace is None:
         save_user_mcp_delivery(workspace, servers)
 
 

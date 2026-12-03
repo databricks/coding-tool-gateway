@@ -5490,6 +5490,23 @@ class TestAutoConfigureOnFirstRun:
         register.assert_called_once_with(calls["state"], managed, "claude")
         calls["launch"].assert_called_once()
 
+    def test_workspace_mcp_cleanup_precedes_destination_restore(self):
+        events = []
+        with (
+            _launch_policy_patches(None) as calls,
+            patch(
+                "ucode.cli.clear_previous_workspace_user_mcp_servers",
+                side_effect=lambda state: events.append("remove old"),
+            ),
+            patch("ucode.cli._reconcile_managed_mcp_on_launch"),
+        ):
+            calls["shared"].side_effect = lambda *args, **kwargs: (
+                events.append("configure destination") or calls["state"]
+            )
+            result = runner.invoke(app, ["claude"])
+        assert result.exit_code == 0, result.output
+        assert events == ["remove old", "configure destination"]
+
     def test_self_managed_launch_preserves_managed_mcp_registrations(self):
         managed = {
             "enabled_agents": {"claude": {}},
