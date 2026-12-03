@@ -3972,6 +3972,10 @@ MANAGED_MCP_RECONCILE_KEY = "managed_mcp_reconcile_key"
 MANAGED_MCP_RETRY_KEY = "managed_mcp_retry"
 MANAGED_MCP_RETRY_SECONDS = 60
 MANAGED_MCP_MAX_RETRY_SECONDS = 3600
+# First count whose exponential delay reaches or exceeds the maximum.
+MANAGED_MCP_MAX_RETRY_FAILURES = (
+    (MANAGED_MCP_MAX_RETRY_SECONDS - 1) // MANAGED_MCP_RETRY_SECONDS
+).bit_length() + 1
 
 
 def _next_mcp_retry(retry: object, key: str, *, partial_conflict: bool = False) -> dict:
@@ -3984,7 +3988,7 @@ def _next_mcp_retry(retry: object, key: str, *, partial_conflict: bool = False) 
     )
     if type(previous_failures) is not int or previous_failures < 0:
         previous_failures = 0
-    failures = min(previous_failures + 1, 7)
+    failures = min(previous_failures + 1, MANAGED_MCP_MAX_RETRY_FAILURES)
     delay = min(MANAGED_MCP_RETRY_SECONDS * 2 ** (failures - 1), MANAGED_MCP_MAX_RETRY_SECONDS)
     result = {"key": key, "after": time.time() + delay, "failures": failures}
     if partial_conflict:
