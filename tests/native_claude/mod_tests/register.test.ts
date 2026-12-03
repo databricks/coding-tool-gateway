@@ -389,7 +389,7 @@ for (const mode of ['direct', 'omni']) {
   });
 }
 
-test('--feedback-collected is accepted only after off', { options: ROUTED }, async ($, on) => {
+test('the legacy marker is accepted only after off and does not change the toggle', { options: ROUTED }, async ($, on) => {
   const { env, writes, runs } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' });
   const initial = { ...env };
   for (const args of [

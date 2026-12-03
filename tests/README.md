@@ -1667,10 +1667,11 @@ A session without that tool runs the exact CLI toggle instead, with no added arg
 Disabling routing sets every registered flag to `0`.
 Launcher lifecycle checks isolate the developer machine's optional managed catalog. Existing CLI commands
 remain compatible. A denied CLI control-file read/write leaves saved controls unchanged.
-The shared CLI and native `/smart-router off` commands disable routing immediately,
-including with Isaac's feedback flag enabled and in Omnigent. They do not inspect a
-task, ask for a reason, or upload feedback. Legacy reason and collected-marker CLI
-arguments remain accepted but are unnecessary. CLI cases cover both harnesses and
+The shared CLI and native `/smart-router off` commands require no feedback,
+including with Isaac's feedback flag enabled. They do not inspect a task, ask for a
+reason, or upload feedback. The CLI warns for the deprecated reason argument.
+Codex's Omnigent CLI still requires its menu-state marker independently of the
+feedback flag; native Codex and Claude toggles do not use that guard. CLI cases cover both harnesses and
 Omni, direct, empty, and unset launch modes. Native Codex cases verify the off tool
 never calls the question or Isaac subprocess boundaries, including when Isaac is
 unavailable, and that a failed controls write leaves routing on.
@@ -1690,7 +1691,7 @@ Slash-command authorization still requires explicit native skill metadata for th
 matching off turn, once; plain prompts and quoted/appended commands cannot start it.
 `test_codex_metadata.py` checks native request/response transport, unrelated-tool
 forwarding, locally consumed feedback replies (including stale replies), native
-prompt cancellation on interrupt, completed turn, or disconnect, responsive
+Auto feedback cancellation on interrupt or disconnect, completed-turn state cleanup, responsive
 interrupts during preparation, and completion/failure notices
 after the originating turn ends, without another model turn. Overlapping pending
 deliveries retain each process and completion notice while the response transport stalls.
@@ -1707,7 +1708,9 @@ run the CLI toggle. `mod_tests/register.test.ts` checks that Claude disables rou
 without opening a form or invoking Isaac, even with feedback enabled in direct and
 Omnigent launches; failed writes preserve routing. The legacy `off --feedback-collected`
 syntax remains accepted; invalid command arguments retain the usage reply.
-`native_claude/test_mod.py` runs the marked off through Claude, the mod and the real CLI.
+`native_claude/test_mod.py` runs plain off in direct and Omnigent modes plus the
+legacy marked off through real Claude, the mod and the real CLI, with feedback
+enabled. Each case requires both live routing flags and persisted controls to be off.
 
 `test_integration_evidence.py` checks that the Codex approval driver accepts only the
 exact local command. Other commands or environments are rejected, and an incomplete

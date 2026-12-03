@@ -799,7 +799,10 @@ Codex's native `/smart-router off` has component coverage in
 `../test_smart_router_feedback.py` and `../test_codex_metadata.py`: native tool binding,
 explicit-command authorization, immediate disable with feedback enabled, no question
 or Isaac subprocess, and preservation of routing when the controls write fails.
-The model picker's separate Auto-off feedback flow still has component coverage.
+The model picker's separate Auto-off feedback flow still has component coverage,
+including cancellation, interrupts, disconnects, error rollback and stale input
+replies. Plain Claude off in direct/Omnigent modes and legacy marked off are
+covered by real native-process tests with feedback enabled.
 Transport component cases also verify caller-owned same-name tool calls and replies
 pass through on thread start/resume while UG-owned controls continue working.
 

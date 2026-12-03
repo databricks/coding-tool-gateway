@@ -70,6 +70,8 @@ from ucode.constants import (
     AGENT_COPILOT,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
     COWORK_HARNESS,
+    ISAAC_LAUNCH_MODE_ENV_VAR,
+    ISAAC_OMNI_LAUNCH_MODE,
     MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
     SMART_ROUTING_ENV_KEYS,
     UG_HEADERS_ENV_VAR,
@@ -3983,6 +3985,10 @@ def _toggle_current_smart_routing_session(
         return False
     from ucode.smart_routing.session_env import session_routing_enabled
 
+    if reason is not None:
+        print_warning(
+            "--smart-router-feedback is deprecated and ignored; session toggles no longer require a reason."
+        )
     state = "on" if enabled else "off"
     try:
         unchanged = session_routing_enabled(controls) == enabled
@@ -3991,6 +3997,18 @@ def _toggle_current_smart_routing_session(
     if unchanged:
         print_success(_SMART_ROUTER_UNCHANGED_REPLY.format(state=state))
         return True
+    # Omnigent's model menu owns the toggle; the marker confirms it updated that state.
+    if (
+        agent == AGENT_CODEX
+        and not enabled
+        and not feedback_collected
+        and os.environ.get(ISAAC_LAUNCH_MODE_ENV_VAR) == ISAAC_OMNI_LAUNCH_MODE
+    ):
+        print_err(
+            "Smart Router is still on. To turn it off, open Omnigent's model menu in this "
+            "session's message composer and switch off Smart Routing."
+        )
+        raise typer.Exit(2)
     try:
         set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if not enabled else {})
     except RuntimeError as exc:

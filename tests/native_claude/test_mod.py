@@ -757,21 +757,33 @@ def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path
         shutil.rmtree(controls.parent)
 
 
-def test_marked_omni_off_turns_routing_off_without_the_feedback_form(native_binary, tmp_path):
-    """Scenario: Omnigent's Web UI already asked for the reason, then typed the marked off."""
+@pytest.mark.parametrize(
+    "mode,command",
+    [
+        ("direct", "/smart-router off"),
+        ("omni", "/smart-router off"),
+        ("omni", "/smart-router off --feedback-collected"),
+    ],
+)
+def test_off_turns_routing_off_without_the_feedback_form(native_binary, tmp_path, mode, command):
+    """Scenario: Run off in real Claude with Isaac feedback enabled.
+
+    Expected: Plain and legacy marked off disable routing without a feedback form.
+    """
     env = {
         "ENABLE_SMART_ROUTING_V2": "0",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
-        "ISAAC_LAUNCH_MODE": "omni",
+        "ISAAC_LAUNCH_MODE": mode,
         "ISAAC_SMART_ROUTER_FEEDBACK": "1",
         "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
     }
     controls = session_env.start_session(env)
     try:
-        with Session(native_binary, tmp_path / "omni", env) as session:
-            result = session.send("/smart-router off --feedback-collected")["result"]
+        with Session(native_binary, tmp_path / mode, env) as session:
+            result = session.send(command)["result"]
             assert "Smart Router is off" in result
             assert json.loads(controls.read_text())["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+            assert session.observe()["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
     finally:
         shutil.rmtree(controls.parent)
 

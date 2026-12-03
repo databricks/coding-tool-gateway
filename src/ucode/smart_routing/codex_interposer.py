@@ -376,10 +376,7 @@ async def _handle_tui(
             assert smart_router is not None
             params = message["params"]
 
-            async def ask(question: dict):
-                return await feedback_input.ask(params["threadId"], params["turnId"], question)
-
-            response = await smart_router.call(params, ask)
+            response = await smart_router.call(params)
             result = json.loads(response["contentItems"][0]["text"]) if response["success"] else {}
             report_id = result.get("feedback_id", "")
             process = (

@@ -230,9 +230,11 @@ native component tests stub the process calls.
 `/smart-router off` turns routing off immediately without asking for a reason,
 opening a feedback form, inspecting a task, or submitting feedback. This also applies
 when `ISAAC_SMART_ROUTER_FEEDBACK` is enabled and in Omnigent launches. The hidden
-`--smart-router-feedback` and `--feedback-collected` CLI arguments remain accepted
-for compatibility but are unnecessary for a toggle. Leaving Auto through the native
-model picker retains its separate feedback flow.
+`--smart-router-feedback` CLI argument is deprecated and warns without submitting
+feedback. Codex's Omnigent CLI still requires `--feedback-collected` after its model
+menu updates the selected state; this protects menu synchronization independently
+of feedback. Leaving Auto through `/model` retains its separate feedback flow and
+requires at least 16 characters after trimming whitespace when Isaac feedback is enabled.
 
 In sessions with `ISAAC_SMART_ROUTER_FEEDBACK` enabled, `/isaac-feedback` uses a native
 form, capture, and background uploader. It remains available
@@ -273,8 +275,10 @@ Claude's mod compiler requires engine API calls to stay in the file that receive
 environment values, and resolved session overrides use the same check on their
 respective values.
 
-Validate the optional feedback form in Isaac, including exact text submission,
-cancellation and submission success/failure. A live evidence upload is not covered
+Validate `/isaac-feedback` in Isaac, including exact text submission, cancellation
+and submission success/failure. Also check that leaving Auto through `/model`
+rejects reasons shorter than 16 trimmed characters, Cancel keeps Auto enabled,
+and a valid reason submits feedback and selects the manual model. A live evidence upload is not covered
 by the automated suite.
 
 The existing Claude skill-toggle integration journey checks recorded inference
