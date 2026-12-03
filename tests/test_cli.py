@@ -9388,6 +9388,147 @@ class TestConfigureSharedStateSkipDiscovery:
         assert "codex_models" not in state
 
 
+class TestConfigureSharedStateCachedGatewayVerification:
+    """A warm launch trusts a recent successful probe; every other path still probes."""
+
+    WS = "https://warm.databricks.com"
+
+    @classmethod
+    def _run(
+        cls,
+        monkeypatch,
+        *,
+        verified=None,
+        probe=MODEL_SERVICE_PROBE,
+        web_search_model="system.ai.gpt-5",
+        **kwargs,
+    ):
+        import ucode.cli as cli_mod
+
+        saved_state = {
+            "workspace": cls.WS,
+            "profile": "DEFAULT",
+            "claude_models": {"opus": "system.ai.claude-opus-4-8"},
+        }
+        if web_search_model:
+            saved_state["web_search_model"] = web_search_model
+        if verified is not None:
+            saved_state["gateway_verified"] = verified
+        calls = {"probe": 0, "discover": 0}
+
+        def fake_probe(workspace, token):
+            calls["probe"] += 1
+            return probe
+
+        def fake_discover(workspace, token):
+            calls["discover"] += 1
+            return {"opus": "system.ai.claude-opus-4-8"}, ["system.ai.gpt-5"], [], [], None
+
+        monkeypatch.setattr(cli_mod, "normalize_workspace_url", lambda w: w)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: dict(saved_state))
+        monkeypatch.setattr(cli_mod, "save_state", lambda s: None)
+        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda w, p=None: None)
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
+        monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
+        monkeypatch.setattr(cli_mod, "probe_unity_gateway_capabilities", fake_probe)
+        monkeypatch.setattr(cli_mod, "discover_model_services", fake_discover)
+        state = cli_mod.configure_shared_state(
+            cls.WS, profile="DEFAULT", tools=["claude"], **kwargs
+        )
+        return state, calls
+
+    @classmethod
+    def _verified(cls, age=60.0, profile="DEFAULT", auth="cli", version=None):
+        return {
+            "at": time.time() - age,
+            "profile": profile,
+            "auth": auth,
+            "version": version or cli_mod.ug_version(),
+        }
+
+    @pytest.mark.parametrize(("skip_model_discovery", "expected_discover"), [(True, 0), (False, 1)])
+    def test_fresh_verification_skips_probe_and_unneeded_discovery(
+        self, monkeypatch, skip_model_discovery, expected_discover
+    ):
+        state, calls = self._run(
+            monkeypatch,
+            verified=self._verified(),
+            allow_cached_gateway_verification=True,
+            skip_model_discovery=skip_model_discovery,
+        )
+
+        assert calls == {"probe": 0, "discover": expected_discover}
+        assert state["web_search_model"] == "system.ai.gpt-5"
+
+    @pytest.mark.parametrize(
+        "verified",
+        [
+            None,
+            {"age": 7 * 24 * 60 * 60 + 60},
+            {"version": "0.0.0-older"},
+            {"age": -3600},
+            {"profile": "other"},
+            {"auth": "pat"},
+        ],
+        ids=[
+            "never",
+            "expired",
+            "ug-version-changed",
+            "clock-jump",
+            "profile-changed",
+            "auth-mode-changed",
+        ],
+    )
+    def test_missing_expired_or_mismatched_verification_probes(self, monkeypatch, verified):
+        state, calls = self._run(
+            monkeypatch,
+            verified=None if verified is None else self._verified(**verified),
+            allow_cached_gateway_verification=True,
+            skip_model_discovery=True,
+        )
+
+        assert calls["probe"] == 1
+        assert state["gateway_verified"]["profile"] == "DEFAULT"
+
+    def test_explicit_configure_probes_despite_fresh_verification(self, monkeypatch):
+        _, calls = self._run(monkeypatch, verified=self._verified(), skip_model_discovery=True)
+
+        assert calls["probe"] == 1
+
+    def test_missing_web_search_model_probes_and_discovers(self, monkeypatch):
+        state, calls = self._run(
+            monkeypatch,
+            web_search_model=None,
+            verified=self._verified(),
+            allow_cached_gateway_verification=True,
+            skip_model_discovery=True,
+        )
+
+        assert calls == {"probe": 1, "discover": 1}
+        assert state["web_search_model"] == "system.ai.gpt-5"
+
+    @pytest.mark.parametrize(
+        ("probe", "recorded"),
+        [
+            (MODEL_SERVICE_PROBE, True),
+            (GatewayProbe(True, "no accessible model service", False), False),
+            (GatewayProbe(False, "inconclusive", False, False), False),
+        ],
+        ids=["available", "empty", "inconclusive"],
+    )
+    def test_only_an_available_probe_refreshes_verification(self, monkeypatch, probe, recorded):
+        state, _ = self._run(
+            monkeypatch,
+            verified=self._verified(age=3600),
+            probe=probe,
+            skip_model_discovery=True,
+        )
+
+        assert ("gateway_verified" in state) is recorded
+        if recorded:
+            assert time.time() - state["gateway_verified"]["at"] < 60
+
+
 class TestConfigureSharedStateCopilotCatalog:
     """Copilot's catalog comes from the same listings as the other agents' models."""
 
