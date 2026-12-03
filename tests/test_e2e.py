@@ -14,6 +14,7 @@ import atexit
 import dataclasses
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -27,7 +28,9 @@ from urllib import request as urllib_request
 import pytest
 
 from tests.conftest import e2e_state_for
-from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
+from tests.integration.utils.harness import redact_text
+from ucode.agents.request_tags import request_tags_header_value
+from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
     build_shared_base_urls,
     build_tool_base_url,
@@ -86,6 +89,33 @@ def _timeout_output(output: str | bytes | None) -> str:
     if isinstance(output, bytes):
         return output.decode("utf-8", errors="replace")
     return output or ""
+
+
+def _safe_claude_launch_output(output: str | bytes | None, env: dict[str, str]) -> str:
+    text = _timeout_output(output)
+    values = [
+        value
+        for key, value in env.items()
+        if re.search(r"token|secret|password|bearer|api[_-]?key|authorization", key, re.I)
+        and len(value.strip()) >= 8
+    ]
+    variants = {
+        variant
+        for value in values
+        for variant in (value, json.dumps(value)[1:-1], repr(value)[1:-1])
+    }
+    for value in sorted(variants, key=len, reverse=True):
+        text = text.replace(value, "<redacted>")
+    text = redact_text(text, env)
+    text = re.sub(
+        r"(?i)(\b(?:authorization|[\w-]*(?:token|secret|password|api[_-]?key))[\"']?\s*[:=]\s*[\"']?)(?:bearer\s+)?[^\s,\"'}]+",
+        r"\1<redacted>",
+        text,
+    )
+    text = re.sub(r"(?i)\bBearer\s+[^\s,\"'}]+", "Bearer <redacted>", text)
+    if len(text) > 4000:
+        return text[:2000] + " ... " + text[-2000:]
+    return text
 
 
 def _codex_home_outside_tmp() -> Path:
@@ -643,6 +673,11 @@ class TestClaudeLaunch:
         monkeypatch.setattr(claude, "CLAUDE_BACKUP_PATH", tmp_path / "claude-settings.backup.json")
 
         base_url = build_tool_base_url("claude", e2e_workspace)
+        case_id = secrets.token_hex(12)
+        inherited_tags = json.loads(request_tags_header_value(os.environ) or "{}")
+        monkeypatch.setenv(
+            AI_GATEWAY_REQUEST_TAGS_ENV_VAR, json.dumps({**inherited_tags, "ug_ci_case": case_id})
+        )
 
         with pytest.MonkeyPatch().context() as mp:
             mp.setattr("ucode.state.save_state", lambda s: None)
@@ -658,12 +693,22 @@ class TestClaudeLaunch:
         # Keep repository instructions out of the greeting smoke test.
         monkeypatch.chdir(tmp_path)
         cmd = claude.validate_cmd("claude")
-        result = _run_agent(cmd, env=env, timeout=90)
+        try:
+            result = _run_agent(cmd, env=env, timeout=90)
+        except subprocess.TimeoutExpired as exc:
+            pytest.fail(
+                f"Claude launch failure: family={family} model={model_id} ug_ci_case={case_id} "
+                f"TimeoutExpired after 90s stdout={_safe_claude_launch_output(exc.stdout, env)!r} "
+                f"stderr={_safe_claude_launch_output(exc.stderr, env)!r}",
+                pytrace=False,
+            )
         combined = (result.stdout + result.stderr).strip()
         if result.returncode != 0 or not combined:
             pytest.fail(
                 f"Claude launch failure: family={family} model={model_id} rc={result.returncode} "
-                f"stdout={result.stdout[:300]!r} stderr={result.stderr[:300]!r}"
+                f"ug_ci_case={case_id} stdout={_safe_claude_launch_output(result.stdout, env)!r} "
+                f"stderr={_safe_claude_launch_output(result.stderr, env)!r}",
+                pytrace=False,
             )
 
 

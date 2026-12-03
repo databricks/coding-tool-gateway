@@ -133,7 +133,9 @@ PowerShell 7 on `PATH`, as do the existing Windows UIA helper contracts; missing
 fail rather than silently dropping cross-platform coverage.
 
 `test_integration_contract.py::test_claude_launch_smoke_does_not_inherit_repo_instructions`
-checks the smoke probe's working-directory isolation with a real child process. It does not
+checks the smoke probe's working-directory isolation with a real child process.
+`test_claude_launch_diagnostics.py` checks that the Claude smoke probe adds a fresh case tag,
+retains valid inherited tags, and ignores malformed values. These component checks do not
 exercise Claude or gateway inference.
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
