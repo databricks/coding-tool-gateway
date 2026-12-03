@@ -567,10 +567,13 @@ class TestRun:
         assert set(marker["agents"]) == {"claude", "codex"}
 
     @staticmethod
-    def _expansions(monkeypatch, expansions: dict[str, list[str]], **by_tool) -> list[str]:
+    def _expansions(
+        monkeypatch, expansions: dict[str, list[str] | str | Exception], **by_tool
+    ) -> list[str]:
         """Stub each agent's schema and provider catalogs and return the tokens they receive.
 
-        ``by_tool`` replaces ``expansions`` for one agent."""
+        ``by_tool`` replaces ``expansions`` for one agent. A string is a listing's failure reason
+        and an exception is raised by the listing."""
         tokens: list[str] = []
 
         def catalog(tool):
@@ -578,7 +581,10 @@ class TestRun:
 
             def lookup(_workspace, token, name):
                 tokens.append(token)
-                return known.get(f"{name}.*", []), None
+                found = known.get(f"{name}.*", [])
+                if isinstance(found, Exception):
+                    raise found
+                return ([], found) if isinstance(found, str) else (found, None)
 
             return lookup
 
@@ -704,6 +710,48 @@ class TestRun:
         assert "*" not in json.dumps(doc["availableModels"]) + catalog
         assert len(fetched) == (1 if token is None else 0)
         assert set(tokens) == {token or "t"}
+
+    @pytest.mark.parametrize(
+        "failure",
+        ["HTTP 403 forbidden", RuntimeError("network error")],
+        ids=["reason", "exception"],
+    )
+    def test_a_wildcard_that_cannot_be_fetched_stops_the_run(self, monkeypatch, writes, failure):
+        written, _saved = writes
+        self._expansions(
+            monkeypatch, {"system.ai.*": ["system.ai.claude-a"], "main.default.down.*": failure}
+        )
+        raw = _raw_config(
+            claude_config={"models": {"sources": ["system.ai.*", "main.default.down.*"]}}
+        )
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw, agents=["claude"])
+        assert exc.value.code == machine.EXIT_FETCH
+        assert "main.default.down.*" in str(exc.value)
+        assert written == {}
+
+    def test_codex_provider_with_no_codex_models_is_left_out(self, monkeypatch, writes):
+        written, _saved = writes
+        self._expansions(monkeypatch, {"system.ai.*": ["system.ai.gpt-a"]})
+        monkeypatch.setitem(
+            model_sources_mod.PROVIDER_MODEL_CATALOGS,
+            "codex",
+            databricks_mod.list_codex_provider_models,
+        )
+
+        def empty(*_a, **_k):
+            raise databricks_mod.CodexModelCatalogEmpty("no Codex models")
+
+        monkeypatch.setattr(databricks_mod, "_fetch_codex_model_catalog", empty)
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda binary, names, **kwargs: {"models": [{"slug": name} for name in names]},
+        )
+        sources = ["system.ai.*", "main.default.ks_ug_anthropic.*"]
+        _run(_raw_config(codex_config={"models": {"sources": sources}}), agents=["codex"])
+        catalog = written[machine.CODEX_MANAGED_CATALOG_PATH]
+        assert [model["slug"] for model in json.loads(catalog)["models"]] == ["system.ai.gpt-a"]
 
     def test_write_failure_is_exit_6(self, monkeypatch, writes):
         def fail(files, *, display):

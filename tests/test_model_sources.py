@@ -59,3 +59,47 @@ class TestProviderWildcardCatalogSelection:
         qualified = [f"{service}.{name}" for name in expected]
         assert models == qualified
         assert live == ({source: qualified} if qualified else {})
+
+
+class TestSchemaWildcardOutcomes:
+    @pytest.fixture
+    def listing(self, monkeypatch):
+        monkeypatch.setattr(
+            db_mod, "_get_anthropic_models_json", lambda *_a, **_k: ({"data": []}, None)
+        )
+
+        def codex_empty(*_a, **_k):
+            raise db_mod.CodexModelCatalogEmpty("no Codex models")
+
+        monkeypatch.setattr(model_sources, "_fetch_codex_model_catalog", codex_empty)
+
+    @pytest.mark.parametrize("tool", ["claude", "codex"])
+    def test_a_schema_with_no_models_is_empty_not_an_error(self, listing, tool):
+        assert model_sources.SCHEMA_MODEL_CATALOGS[tool](WS, "token", "main.default") == ([], None)
+
+    @pytest.fixture
+    def failing(self, monkeypatch):
+        def fail(*_a, **_k):
+            raise RuntimeError("network error")
+
+        monkeypatch.setattr(model_sources, "_fetch_codex_model_catalog", fail)
+
+    def test_an_error_only_warns_unless_strict(self, failing):
+        sources = ["system.ai.claude-x", "main.default.*"]
+        assert model_sources.resolve_model_sources(sources, "codex", WS, "token") == (
+            ["system.ai.claude-x"],
+            {},
+        )
+        with pytest.raises(RuntimeError, match=r"main\.default\.\*"):
+            model_sources.resolve_model_sources(sources, "codex", WS, "token", strict=True)
+
+    def test_strict_uses_a_fallback_for_an_error(self, failing):
+        models, _live = model_sources.resolve_model_sources(
+            ["main.default.*"],
+            "codex",
+            WS,
+            "token",
+            fallbacks={"main.default.*": ["main.default.gpt-a"]},
+            strict=True,
+        )
+        assert models == ["main.default.gpt-a"]

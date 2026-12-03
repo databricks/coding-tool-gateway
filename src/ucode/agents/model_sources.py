@@ -5,7 +5,9 @@ from collections.abc import Callable
 from ucode.agents.copilot import build_copilot_catalog
 from ucode.codex_config import catalog_slugs
 from ucode.databricks import (
+    _NO_ANTHROPIC_MODEL_IDS,
     CodexCatalogSource,
+    CodexModelCatalogEmpty,
     _fetch_codex_model_catalog,
     get_model_provider_service,
     list_anthropic_model_catalog,
@@ -19,13 +21,19 @@ from ucode.ui import print_warning
 
 def _claude_schema_models(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
     catalog = list_anthropic_model_catalog(workspace, token, parent_schema=schema)
-    return catalog.model_ids, catalog.error_msg
+    return (
+        catalog.model_ids,
+        None if catalog.error_msg == _NO_ANTHROPIC_MODEL_IDS else catalog.error_msg,
+    )
 
 
 def _codex_schema_models(workspace: str, token: str, schema: str) -> tuple[list[str], str | None]:
-    catalog = _fetch_codex_model_catalog(
-        workspace, token, source=CodexCatalogSource.PARENT_SCHEMA, identifier=schema
-    )
+    try:
+        catalog = _fetch_codex_model_catalog(
+            workspace, token, source=CodexCatalogSource.PARENT_SCHEMA, identifier=schema
+        )
+    except CodexModelCatalogEmpty:
+        return [], None
     return catalog_slugs(catalog), None
 
 
@@ -84,8 +92,10 @@ def resolve_model_sources(
     token: str,
     *,
     fallbacks: dict[str, list[str]] | None = None,
+    strict: bool = False,
 ) -> tuple[list[str], dict[str, list[str]]]:
     expanded: list[str] = []
+    errors: list[str] = []
     lookups: dict[str, list[str]] = {}
     live: dict[str, list[str]] = {}
     for source in sources:
@@ -110,6 +120,10 @@ def resolve_model_sources(
                     print_warning(
                         prefix + "check service access and compatible models, then retry."
                     )
+                    if strict and reason:
+                        errors.append(f"{source}: {reason}")
             lookups[source] = targets
         expanded.extend(lookups[source])
+    if errors:
+        raise RuntimeError(f"Could not expand managed model sources ({'; '.join(errors)}).")
     return list(dict.fromkeys(expanded)), live

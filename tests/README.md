@@ -2409,8 +2409,8 @@ context hints. Shared unwrapping checks leave malformed aliases unchanged. Nativ
 is not covered by these component checks.
 Machine-wide runs from a published configuration write the expanded models into Claude's
 `availableModels`, picker rows and family pins and into Codex's catalog. They leave out a
-wildcard that expands to nothing and fail closed when the sources expand to nothing
-(`test_published_agent_config.py`). Launch fallback,
+wildcard with no models for an agent and fail closed when a wildcard can't be fetched or the
+sources expand to nothing (`test_published_agent_config.py`). Launch fallback,
 workspace-cache isolation, and per-user wildcard configure failures lack dedicated
 component coverage. CUJ9 collects 14 installed-agent cases for mixed sources and qualified MPS
 inference, with smart routing only for Claude Code. The workspace directly publishes

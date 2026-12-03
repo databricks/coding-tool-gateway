@@ -828,7 +828,9 @@ def run(
     for agent in agents:
         if agent in enabled:
             try:
-                manifest, _live = expand_managed_model_sources(manifest, agent, host, get_token)
+                manifest, _live = expand_managed_model_sources(
+                    manifest, agent, host, get_token, strict=True
+                )
             except RuntimeError as exc:
                 raise ManagedRunError(EXIT_FETCH, str(exc)) from exc
 

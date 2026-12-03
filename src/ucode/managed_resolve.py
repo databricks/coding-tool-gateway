@@ -266,13 +266,14 @@ def expand_managed_model_sources(
     get_token: Callable[[], str],
     *,
     fallbacks: dict[str, list[str]] | None = None,
+    strict: bool = False,
 ) -> tuple[dict, dict[str, list[str]]]:
     sources = managed_static_models(managed, tool) or []
     wildcards = [source for source in sources if is_model_source_wildcard(source)]
     if tool not in SCHEMA_MODEL_CATALOGS or not wildcards:
         return managed, {}
     expanded, live_expansions = resolve_model_sources(
-        sources, tool, workspace, get_token(), fallbacks=fallbacks
+        sources, tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
     )
     if not expanded:
         # Every wildcard failed to expand. An empty static list reads as unset, which would
