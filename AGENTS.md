@@ -133,13 +133,15 @@ Usage and routing instrumentation uses these constants (all in `metrics`):
 | Constant | Where and how to use it |
 | --- | --- |
 | `UG_USAGE_DURATION_MS` | `timed()` around `usage_cmd()`, from Databricks CLI setup through workspace/token lookup, budget retrieval, and report rendering, with `show_all` reflecting `--all`. |
-| `ROUTING_DECISION_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around one `select_route()` call, including request construction, the HTTP request, response decoding, and selection validation, with `routing_trigger` set to `first_prompt` or `subagent` and `http_status_code` when a response is available. |
+| `ROUTING_DECISION_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around one `select_route()` call, including request construction, all HTTP attempts and backoff sleeps, response decoding, and selection validation, with `routing_trigger` set to `first_prompt` or `subagent` and `http_status_code` when a response is available. |
 | `ROUTE_VALIDATION_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around the startup and `/smart-router on` `routes:validate` calls, including the HTTP request and its 10 s deadline. An HTTP 404 leaves routing on; any other failure, a missed deadline, or an unsupported list turns it off at startup and on `/smart-router on`. Choosing Codex Auto after a failed check turns routing on while a background rerun decides. Its HTTP attempt uses `api_operation="routes_validate"`. |
 
 All three durations are recorded on success and failure. Use `subagent_routing()` around
 subagent route selection so its trigger is scoped to that decision. Each routing HTTP
 attempt also uses `HTTP_REQUEST_DURATION_MS` with `api_operation="routes_select"`,
-`http_method="POST"`, `attempt=1`, and `http_status_code` when a response is available.
+`http_method="POST"`, a 1-based `attempt`, and `http_status_code` when a response is available.
+`HTTP_RETRY_COUNT` is recorded before each retry with the same workspace and operation.
+Rate limits retry at most twice within the existing routing timeout budget.
 
 Proxy instrumentation uses these constants (all in `metrics`):
 

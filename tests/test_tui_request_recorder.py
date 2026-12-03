@@ -421,6 +421,7 @@ def _protocol_upstream(responses, release=None):
     "attempts, recovered",
     [
         ([(429, "task"), (200, "task")], True),
+        ([(429, "task"), (429, "task"), (200, "task")], True),
         ([(429, "task"), (429, "task")], False),
         ([(429, "task"), (200, "other task")], False),
         ([(200, "task"), (429, "task")], False),
@@ -436,9 +437,9 @@ def test_routing_selections_require_later_identical_recovery(attempts, recovered
             )
         if recovered:
             [selection] = recorder.routing_requests_after(0)
-            assert selection.sequence == 2
+            assert selection.sequence == len(attempts)
             assert recorder.response_for(selection).status_code == 200
-            assert len(recorder.requests_after(0)) == 2
+            assert len(recorder.requests_after(0)) == len(attempts)
             assert recorder.routing_requests_after(recorder.checkpoint()) == ()
         else:
             with pytest.raises(AssertionError, match="never recovered"):

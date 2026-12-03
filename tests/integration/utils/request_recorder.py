@@ -215,6 +215,7 @@ class TuiRequestRecorder:
     ) -> tuple[RecordedRequest, ...]:
         """Return selections, requiring every rate limit to recover on the identical request."""
         selections = []
+        # shortcut: recovery is per payload; add operation IDs before testing concurrent identical assignments.
         pending = set()
         for request in self.requests_after(checkpoint):
             if request.method != "POST" or request.path != "/ai-gateway/routing/v1/routes:select":
