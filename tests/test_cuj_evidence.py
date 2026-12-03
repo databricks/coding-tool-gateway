@@ -115,6 +115,7 @@ def test_recorder_retargets_machine_mcp_urls_with_session(tmp_path, monkeypatch)
         assert f'url = "{recorder.url}/mcp"' in managed.read_text()
         assert upstream not in managed.read_text()
         assert snapshot.read_text() == managed.read_text()
+        assert snapshot.read_bytes() == managed.read_bytes()
         assert json.loads(manifest_path.read_text())["files"]["codex"]["last_applied_sha256"] == (
             hashlib.sha256(managed.read_bytes()).hexdigest()
         )

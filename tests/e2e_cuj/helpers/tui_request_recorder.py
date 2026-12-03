@@ -128,7 +128,8 @@ class TuiRequestRecorder(RequestRecorder):
             assert snapshot_path.read_text(encoding="utf-8") == original
             updated = original.replace(upstream, self.url)
             snapshot_path.write_text(updated, encoding="utf-8")
-            entry["last_applied_sha256"] = hashlib.sha256(updated.encode("utf-8")).hexdigest()
+            # Text writes translate newlines on Windows; hash the bytes that revert will read.
+            entry["last_applied_sha256"] = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
             records = workspaces[self.url].get("managed_file_fingerprints")
             if isinstance(records, dict):
                 for record in records.values():
