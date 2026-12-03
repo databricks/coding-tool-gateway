@@ -8357,7 +8357,8 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
         assert state["claude_models"] == {"opus": "system.ai.claude-opus-4-8"}
         assert state["codex_models"] == ["system.ai.gpt-5"]
 
-    def test_probe_failure_raises_without_waiting_for_listing(self, monkeypatch):
+    @pytest.mark.parametrize("skip_discovery", [False, True], ids=["discovery", "skip-discovery"])
+    def test_probe_failure_raises_without_waiting_for_listing(self, monkeypatch, skip_discovery):
         cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
         listing_started = threading.Event()
         release_listing = threading.Event()
@@ -8383,7 +8384,12 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
 
         try:
             with pytest.raises(RuntimeError, match="not enabled"):
-                cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=["claude"])
+                cli_mod.configure_shared_state(
+                    self.WS,
+                    profile="DEFAULT",
+                    tools=["claude"],
+                    skip_model_discovery=skip_discovery,
+                )
             # The listing is still blocked, so the probe's error did not wait for it.
             assert not listing_finished.is_set()
             # Interpreter exit does not wait for a daemon thread either.
@@ -8409,52 +8415,105 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
 
     def test_skip_model_discovery_overlaps_web_search_listing_with_probe(self, monkeypatch):
         cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
+        monkeypatch.setattr(cli_mod, "discover_model_services", db_mod.discover_model_services)
+        monkeypatch.setattr(
+            cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
+        )
         listing_started = threading.Event()
-        listings: list[str] = []
+        requests: list[str] = []
+        listing_page = {"model_services": [{"name": "model-services/system.ai.gpt-5"}]}
 
-        def discover(workspace, token):
-            assert (workspace, token) == (self.WS, "token")
-            listings.append(workspace)
-            listing_started.set()
-            return {}, ["system.ai.gpt-5"], [], [], None
-
-        def probe(workspace, token):
-            # Returns only once the listing has started, so a sequential implementation fails.
+        def fake_get(url, token, **kwargs):
+            assert token == "token"
+            requests.append(url)
+            if "parent=" in url:
+                listing_started.set()
+                return listing_page, None
             assert listing_started.wait(self.WAIT_SECONDS), "listing did not overlap the probe"
-            return MODEL_SERVICE_PROBE
+            return {"model_services": [{"name": "model-services/system.ai.gpt-5"}]}, None
 
-        monkeypatch.setattr(cli_mod, "discover_model_services", discover)
-        monkeypatch.setattr(cli_mod, "probe_unity_gateway_capabilities", probe)
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
 
         state = cli_mod.configure_shared_state(
             self.WS, profile="DEFAULT", tools=["claude"], skip_model_discovery=True
         )
 
-        # One listing, started before the probe returned: the web-search fetch joins the
-        # overlapped background call instead of making a second, serial one.
-        assert listings == [self.WS]
         assert state["web_search_model"] == "system.ai.gpt-5"
         # Provider mode keeps the saved model lists untouched.
         assert "claude_models" not in state
+        assert "codex_models" not in state
+        # One probe GET and one listing GET: the web-search fetch joins the overlapped
+        # background call instead of making a second, serial one.
+        assert len(requests) == 2
+        assert sum("parent=" in url for url in requests) == 1
 
     def test_skip_model_discovery_without_claude_never_lists_models(self, monkeypatch):
         cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
-        listings: list[str] = []
-        starts: list[object] = []
         monkeypatch.setattr(
-            cli_mod,
-            "discover_model_services",
-            lambda w, t: listings.append(w) or ({}, ["system.ai.gpt-5"], [], [], None),
+            cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
         )
-        monkeypatch.setattr(cli_mod, "_start_in_background", lambda fn, *args: starts.append(fn))
+        requests: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            requests.append(url)
+            return {"model_services": [{"name": "model-services/system.ai.gpt-5"}]}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
 
         state = cli_mod.configure_shared_state(
             self.WS, profile="DEFAULT", tools=["codex"], skip_model_discovery=True
         )
 
-        assert listings == []
-        assert starts == []
+        # Only the probe GET: no discovery, web-search, or legacy listing.
+        assert len(requests) == 1
+        assert "parent=" not in requests[0]
+        assert "serving-endpoints" not in requests[0]
         assert "web_search_model" not in state
+
+    def test_skip_model_discovery_empty_listing_falls_back_to_codex_models(self, monkeypatch):
+        cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
+        monkeypatch.setattr(cli_mod, "discover_model_services", db_mod.discover_model_services)
+        monkeypatch.setattr(cli_mod, "discover_codex_models", db_mod.discover_codex_models)
+        monkeypatch.setattr(
+            cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
+        )
+        requests: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            requests.append(url)
+            if "serving-endpoints" in url:
+                return {
+                    "endpoints": [
+                        {
+                            "name": "databricks-gpt-5",
+                            "config": {
+                                "served_entities": [
+                                    {
+                                        "foundation_model": {
+                                            "ai_gateway_v2_supported": True,
+                                            "api_types": [db_mod.API_OPENAI_RESPONSES],
+                                        }
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }, None
+            # An empty UC listing: the web-search lookup falls back to the legacy one.
+            if "parent=" in url:
+                return {"model_services": []}, None
+            return {"model_services": [{"name": "model-services/system.ai.gpt-5"}]}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        state = cli_mod.configure_shared_state(
+            self.WS, profile="DEFAULT", tools=["claude"], skip_model_discovery=True
+        )
+
+        assert state["web_search_model"] == "databricks-gpt-5"
+        # The probe, the empty UC listing, and the legacy fallback each made one GET.
+        assert len(requests) == 3
+        assert any("serving-endpoints" in url for url in requests)
 
     def test_overlapped_listing_composes_with_process_caches(self, monkeypatch):
         cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)

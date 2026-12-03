@@ -1337,14 +1337,16 @@ These checks do not establish live login or launch-time savings.
 
 `TestConfigureSharedStateOverlapsProbeAndListing` in `test_cli.py` checks that the
 model-service listing starts on a daemon thread before the gateway probe returns, that a
-probe failure raises its own error while the listing is still blocked, that a listing error
-propagates without saving state, that a `skip_model_discovery` launch with Claude in scope
-overlaps its web-search listing with the probe and joins that single background call, that a
-`skip_model_discovery` launch without Claude never lists models, and that the overlap reuses
-the process-local probe and listing
-caches. The skip-preflight tests also reject starting a background worker. These component
-checks control the HTTP boundary with events; they do not establish live gateway timing,
-agent launch, or launch-time savings.
+probe failure raises its own error while the listing is still blocked (with and without
+discovery skipped), that a listing error propagates without saving state, and that the
+overlap reuses the process-local probe and listing caches. The `skip_model_discovery`
+cases drive the real probe and listing against a faked HTTP transport: a launch with Claude
+in scope overlaps its web-search listing GET with the probe GET, joins that single
+background call, and persists the web-search model without clobbering saved model lists;
+an empty UC listing falls back to the legacy Codex endpoint listing; and a launch without
+Claude in scope makes only the probe GET. The skip-preflight tests also reject starting a
+background worker. These component checks control the HTTP boundary with events; they do
+not establish live gateway timing, agent launch, or launch-time savings.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled
 HTTP and authentication boundaries. It covers concurrent results and catalog requests,
