@@ -4527,7 +4527,7 @@ class TestReconcileManagedMcpServers:
         saved: dict = {}
         setup_calls: list = []
         captured: dict = {}
-        removed: list = []
+        removed: list[tuple[str, dict, set[str]]] = []
         self._wire(
             monkeypatch,
             state=state,
@@ -4540,16 +4540,22 @@ class TestReconcileManagedMcpServers:
         self._wire_managed_file(
             monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured
         )
+        for client in ("claude", "codex"):
+            monkeypatch.setattr(
+                getattr(mcp, client),
+                "write_user_mcp_servers",
+                lambda add, names, c=client: removed.append((c, add, names)) or set(names),
+            )
         monkeypatch.setattr(
             mcp,
             "remove_client_mcp_server",
-            lambda client, name: removed.append((client, name)) or [],
+            lambda *args: pytest.fail("managed migration must not remove project MCP entries"),
         )
         mcp.reconcile_managed_mcp_servers(
             {"mcp_servers": {"names": ["system.ai.github"]}}, {"claude", "codex"}
         )
-        assert ("claude", "sg") in removed
-        assert ("codex", "sg") in removed
+        assert ("claude", {}, {"sg"}) in removed
+        assert ("codex", {}, {"sg"}) in removed
 
     def test_migration_preserves_a_developer_owned_same_name_server(self, monkeypatch):
         # A server the developer also added themselves shares the one user-scope entry, so migrating
@@ -4579,14 +4585,14 @@ class TestReconcileManagedMcpServers:
             monkeypatch, claude_eligible=True, codex_eligible=False, captured=captured
         )
         monkeypatch.setattr(
-            mcp,
-            "remove_client_mcp_server",
-            lambda client, name: removed.append((client, name)) or [],
+            mcp.claude,
+            "write_user_mcp_servers",
+            lambda add, names: removed.append((add, names)) or set(names),
         )
         mcp.reconcile_managed_mcp_servers(
             {"mcp_servers": {"names": ["system.ai.shared"]}}, {"claude"}
         )
-        assert ("claude", "shared") not in removed
+        assert removed == []
 
     def test_switch_to_unmanaged_clears_managed_files(self, monkeypatch):
         # A switch to an unmanaged workspace clears both managed files even when the fallback state is
