@@ -2809,6 +2809,8 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 The live Claude cost-line UI is not covered by this suite. It requires a native
 recording with a compatible status-line command to establish live UI behavior.
+The component fixtures cover successive late background steps and renewed
+introductions after OFF/ON; those checks do not establish live UI behavior.
 
 See the [component and native coverage](../README.md#smart-routing-savings).
 

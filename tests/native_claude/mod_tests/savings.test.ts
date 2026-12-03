@@ -10,6 +10,7 @@ const options = {
   orchestratorInstructions: 'Delegate using Agent.',
   savings_pricer: ['/python', '-m', 'ucode.smart_routing.savings'],
   savings_usage_dir: '/session/usage',
+  savings_publication_ttl_ms: 3000,
   routeCommand: ['/router'],
   recipe: 'task_v3',
   unset: [],
@@ -234,7 +235,10 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
   return { state, clock, row, env, files };
 }
 
-const costLineOptions = { ...options, savings_statusline_receipt: '/session/env.savings-rendered.json' };
+const costLineOptions = {
+  ...options, savings_statusline_receipt: '/session/env.savings-rendered.json',
+  savings_publication_ttl_ms: 2500,
+};
 
 test('ordinary tool-loop steps save and price only at the turn boundary', { options }, async ($, on) => {
   const { state, clock } = await savingsRow($, on);
@@ -271,7 +275,7 @@ test('the savings introduction collapses after the cost line accepts the same se
   expect(segment.saved).toBe(true);
   expect(segment.compact).toBe(false);
   expect(segment.expires_at).toBeGreaterThan(clock.now());
-  expect(segment.expires_at).toBeLessThanOrEqual(clock.now() + 3000);
+  expect(segment.expires_at).toBeLessThanOrEqual(clock.now() + costLineOptions.savings_publication_ttl_ms);
   files.set(costLineOptions.savings_statusline_receipt, JSON.stringify({ session_id: 'another-session' }));
   await $.prompt.submit({ text: 'next' });
   await clock.advance(1000);
@@ -354,8 +358,9 @@ for (const visitOtherSession of [false, true]) {
   });
 }
 
-for (const background of [false, true]) {
-  test(background ? 'a late background completion refreshes the compact cost line' : 'a running cost line stays compact across a long request', { options: costLineOptions }, async ($, on) => {
+for (const timing of ['foreground', 'before completion', 'after completion']) {
+  const background = timing !== 'foreground';
+  test(background ? `background steps starting ${timing} refresh the compact cost line` : 'a running cost line stays compact across a long request', { options: costLineOptions }, async ($, on) => {
     const { state, clock, row, env, files } = await savingsRow($, on, { launchOptions: costLineOptions });
     await $.prompt.submit({ text: 'next' });
     const read = () => {
@@ -369,6 +374,9 @@ for (const background of [false, true]) {
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
     state.routeModel = 'claude-sonnet-4-6';
     const child = background ? await spawnChild($, 'background-child', state.selectedModel) : undefined;
+    if (timing === 'after completion') {
+      await $.turn.complete({ answer: 'parent finished before the child request', isAborted: false });
+    }
     let release!: () => void;
     state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
     const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
@@ -382,7 +390,7 @@ for (const background of [false, true]) {
         await clock.advance(2000);
         read();
         expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
-        if (elapsed === 2000) {
+        if (elapsed === 2000 && timing !== 'after completion') {
           // Another turn may finish and save while a background request is pending.
           await $.turn.complete({ answer: 'other turn finished', isAborted: false });
           await clock.advance(1);
@@ -400,10 +408,51 @@ for (const background of [false, true]) {
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
     expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).amount).toBe('$0.18');
     expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).pending).toBe(false);
+    if (child) {
+      state.stepBarrier = null;
+      await $.turn.step({ turnId: 'long-request', index: 1, messageCount: 2,
+        model: state.routeModel, agentId: child.agentId,
+      }).next();
+      await clock.advance(1);
+      expect(state.usage.entries.find((entry: any) => entry.agent === child.agentId).usage.output_tokens).toBe(2);
+      expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).pending).toBe(false);
+    }
     await clock.advance(6000);
     expect(JSON.stringify(await row.drawn())).toContain('$0.18');
   });
 }
+
+test('a quick off/on needs a new introduction and reader receipt', { options: costLineOptions }, async ($, on) => {
+  const { clock, row, env, files } = await savingsRow($, on, { launchOptions: costLineOptions });
+  await $.prompt.submit({ text: 'next' });
+  await clock.advance(1000);
+  const previous = costLineReceipt(env, clock.now());
+  files.set(costLineOptions.savings_statusline_receipt, previous);
+  await clock.advance(1000);
+  expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+  await $.command.run({ command: 'smart-router', args: 'off' });
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  await clock.advance(1);
+  expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).compact).toBe(false);
+  await $.prompt.submit({ text: 'continue after enabling' });
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1000);
+  // Even the still-fresh receipt from before OFF cannot hide this introduction.
+  expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+  await $.prompt.submit({ text: 'next after the introduction' });
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1000);
+  expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+  files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now()));
+  await clock.advance(1000);
+  expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+  // An already-enabled ON is not another activation.
+  const activation = JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).activation;
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  await clock.advance(1);
+  expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).activation).toBe(activation);
+  expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).compact).toBe(true);
+});
 
 test('off then on restores the banner when the compact reader has stopped', { options: costLineOptions }, async ($, on) => {
   const { state, clock, row, env, files } = await savingsRow($, on, { launchOptions: costLineOptions });
@@ -451,6 +500,7 @@ for (const interruption of ['off', 'missing estimate']) {
     await $.turn.complete({ answer: 'done', isAborted: false });
     await clock.advance(1);
     expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+    if (interruption === 'off') await $.prompt.submit({ text: 'next after enabling' });
     files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now()));
     await clock.advance(1000);
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');

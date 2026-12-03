@@ -2516,12 +2516,14 @@ stdin/stdout command. Native mod fixtures cover the one-time introduction, reade
 acknowledgement renewal, fallback after reader loss, fresh receipts after same-session
 or cross-session resume, and suppression after failed saves or clear. During pending
 requests the compact amount is hidden while reader acknowledgements continue; the
-fallback banner retains the last completed estimate. A background response finishing
-after the parent turn refreshes the cost line without another prompt. Recovery from OFF
-or a missing estimate shows the full banner until a fresh reader acknowledgement permits
-collapse. Redraws reuse the cached reader
+fallback banner retains the last completed estimate. Background steps starting before
+or after the parent finishes refresh the cost line without another prompt, including
+successive steps. OFF/ON requires a new introduction and reader acknowledgement even
+when the previous receipt has not expired. Recovery from a missing estimate shows the
+full banner until a fresh reader acknowledgement permits collapse. Redraws reuse the cached reader
 state without filesystem reads. Ordinary tool-loop steps save and price once at the turn
-boundary; only requests still pending at that boundary trigger a later flush.
+boundary; background completions can trigger later saves until the next main turn.
+The publisher uses the reader's expiry limit passed through native plugin options.
 A native subprocess check brackets the real Python reader's receipt timestamp with
 Claude's own clock, covering timestamp units and clock compatibility. These are component
 checks with controlled responses; the live native cost-line UI is unverified here.

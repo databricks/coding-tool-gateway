@@ -624,6 +624,7 @@ export function register(on: On, options: PluginOptions): void {
         // Keep selection history while accounting is off. A request may override its
         // model without changing the user's selection for later main/child work.
         if (state) {
+          if (agent === null) state.turnCompleted = false;
           // Restored accounting does not change the model native resumes a child on.
           routed ||= agent !== null && state.routedAgents.has(agent);
           // OFF responses are excluded from totals but must not erase routing identity.
@@ -693,8 +694,7 @@ export function register(on: On, options: PluginOptions): void {
           pendingState.pendingSteps -= 1;
           pendingState.dirty = true;
           // A background step can finish after the parent's last turn.complete.
-          const turnFinished = pendingState.flushAfterPending && pendingState.pendingSteps === 0;
-          if (turnFinished) pendingState.flushAfterPending = false;
+          const turnFinished = pendingState.turnCompleted && pendingState.pendingSteps === 0;
           if (turnFinished || epoch !== sessionEpoch
             || pendingState !== sessionUsage || !savingsSessionActive) void flush($);
         }
@@ -1279,8 +1279,8 @@ const num = (value: unknown): number =>
 const str = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 
 // Set from the launch's plugin options by register.
-const SAVINGS_PUBLICATION_TTL_MS = 3000;
 const SAVINGS_READER_TTL_MS = 5000;
+let savingsPublicationTtlMs = 0;
 let pricer: string[] = [];
 let usageDirectory: string | null = null;
 let savingsStatuslineReceipt: string | null = null;
@@ -1318,7 +1318,8 @@ type SessionUsage = {
   // Later totals cannot recover an unmetered response's possibly billed usage.
   incompleteUsage: boolean;
   pendingSteps: number;
-  flushAfterPending: boolean;
+  // Remains true through later background steps until the next main turn starts.
+  turnCompleted: boolean;
   seeding?: Promise<void>;
   // A failed load must never replace an existing snapshot with partial totals.
   canPersist: boolean;
@@ -1501,7 +1502,11 @@ async function readSavingsState($: EngineInterface, snapshot?: Environment): Pro
 function setSavingsActive($: EngineInterface, active: boolean): void {
   if (savingsActive !== active) {
     savingsActive = active;
-    if (!active) savingsCompact = false;
+    savingsCompact = false;
+    if (active) {
+      savingsIntroSubmitted = false;
+      savingsActivation = crypto.randomUUID();
+    }
     void publishSavingsStatusline($);
     $.ui.invalidate('ui.render');
   }
@@ -1541,7 +1546,7 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
           sessionId, usagePath: `${usageDirectory}/${encodeURIComponent(sessionId)}.json`,
           entries: new Map(), routedAgents: new Set(), startModel: null, firstPromptSeen: false,
           lastMainModel: null, firstMainModel: null, userSwitched: false,
-          incompleteUsage: false, pendingSteps: 0, flushAfterPending: false,
+          incompleteUsage: false, pendingSteps: 0, turnCompleted: false,
           canPersist: false, dirty: false, writeRevision: 0,
         };
       }
@@ -1567,7 +1572,9 @@ async function savingsPromptSubmit($: EngineInterface, e: any, auto?: AutoPicker
     }
     await ready($);
     const state = sessionUsage;
-    if (!savingsSessionActive || !state?.canPersist || state.firstPromptSeen) return;
+    if (!savingsSessionActive || !state?.canPersist) return;
+    state.turnCompleted = false;
+    if (state.firstPromptSeen) return;
     // Capture selection history while OFF too, before the PTY router handles this prompt.
     const selected = await savingsMainModel($, auto);
     if (state !== sessionUsage || !savingsSessionActive) return;
@@ -1698,14 +1705,14 @@ function publishSavingsStatusline($: EngineInterface): Promise<void> {
       try {
         const now = await savingsNow($);
         const state = sessionUsage;
-        const value = savingsDisplayable() && estimate && state
+        const value = savingsDisplayable() && estimate && state && savingsPublicationTtlMs > 0
           && now !== undefined && now < estimate.expiresAt
           ? JSON.stringify({
             version: 1, session_id: state.sessionId, activation: savingsActivation, receipt: savingsStatuslineReceipt,
             saved: estimate.saved, amount: estimate.amount, compact: savingsIntroSubmitted,
             // Keep the reader alive without showing old totals beside a current cost.
             pending: state.dirty || state.pendingSteps > 0 || estimate.revision !== state.writeRevision,
-            expires_at: Math.min(estimate.expiresAt, now + SAVINGS_PUBLICATION_TTL_MS),
+            expires_at: Math.min(estimate.expiresAt, now + savingsPublicationTtlMs),
           }) : undefined;
         const result = await $.env.set('UCODE_CLAUDE_SAVINGS', value);
         if (result?.deny) throw new Error('Savings status-line publication denied');
@@ -1846,6 +1853,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       : [];
   usageDirectory = str(raw.savings_usage_dir);
   savingsStatuslineReceipt = str(raw.savings_statusline_receipt);
+  savingsPublicationTtlMs = num(raw.savings_publication_ttl_ms);
   savingsConfigured = pricer.length > 0 && usageDirectory !== null;
   version = str(raw.orchestrator_version);
 
@@ -1864,7 +1872,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   on('turn.complete', { isAborted: [false, true] }, async ($, e, next) => {
     const result = await next(e);
     await ready($);
-    if (sessionUsage) sessionUsage.flushAfterPending = sessionUsage.pendingSteps > 0;
+    if (sessionUsage && !e.agentId) sessionUsage.turnCompleted = true;
     if (sessionUsage?.dirty || endedUsage.size) void flush($);
     return result;
   });

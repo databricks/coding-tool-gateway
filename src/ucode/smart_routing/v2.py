@@ -135,10 +135,11 @@ CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
 CLAUDE_ROUTING_PLUGIN_NAME = "ug-smart-router"
 # Native plugin options for the savings mod, at the values Claude fills in for a launch that omits
 # them: no pricer (the estimate is off) and no orchestrator skill version to show.
-CLAUDE_SAVINGS_OPTION_DEFAULTS: dict[str, str | list[str]] = {
+CLAUDE_SAVINGS_OPTION_DEFAULTS: dict[str, str | int | list[str]] = {
     "savings_pricer": [],
     "savings_usage_dir": "",
     "savings_statusline_receipt": "",
+    "savings_publication_ttl_ms": claude_statusline.PUBLICATION_TTL_MS,
     "orchestrator_version": "",
 }
 CLAUDE_ROUTED_AGENT_PROMPT = (
@@ -455,7 +456,7 @@ def savings_enabled(env: Mapping[str, str] | None = None) -> bool:
 
 def _claude_savings_launch_options(
     usage_dir: Path, *, price_cache: Path, baseline_session_start: bool
-) -> dict[str, str | list[str]]:
+) -> dict[str, str | int | list[str]]:
     """The pricer, durable session directory, and active orchestrator skill version."""
     options = dict(CLAUDE_SAVINGS_OPTION_DEFAULTS)
     if not savings_enabled():
@@ -659,6 +660,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["savings_statusline_receipt"],
                     "title": "Savings status-line receipt",
                     "description": "Launch-local acknowledgement from a compatible status line",
+                },
+                "savings_publication_ttl_ms": {
+                    "type": "number",
+                    "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["savings_publication_ttl_ms"],
+                    "title": "Savings publication lifetime",
+                    "description": "Maximum estimate age accepted by the status-line reader, in milliseconds",
                 },
                 "orchestrator_version": {
                     "type": "string",
