@@ -769,10 +769,11 @@ def arguments(
     marker = selected.m or "live"
     if args.installation_only:
         marker = f"installation and ({selected.m})" if selected.m else "installation"
-    # Integration CI deselects advisory-marked cases in this one place instead of
-    # per-lane selector clauses; the env is set only by .github/workflows/integration.yml,
-    # so local pytest runs and the advisory lanes keep the marker's documented meaning.
-    if environment.get("UG_EXCLUDE_ADVISORY") and "not advisory" not in marker:
+    # The runner deselects advisory-marked cases in this one place unless the
+    # expression selects them by name: required CI's lanes never name the marker,
+    # so they exclude the quarantined cases, while the scheduled advisory
+    # workflow's lanes name it and select them. Local pytest runs are unaffected.
+    if not re.search(r"\badvisory\b", marker):
         marker = f"{marker} and not advisory"
     args.pytest_args = []
     for flag, value in (("-k", selected.k), ("-m", marker), ("--maxfail", selected.maxfail)):

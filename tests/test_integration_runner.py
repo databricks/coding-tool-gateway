@@ -227,29 +227,36 @@ def test_headless_only_selects_exact_nodes_for_requested_agents(tmp_path):
     ]
 
 
-def test_ci_excludes_advisory_centrally_in_the_composed_marker():
+def test_runner_excludes_advisory_cases_unless_selected():
     base = ["--claude-version", "2.1.290"]
-    # The integration workflow's env composes the exclusion into every -m.
     plain = {
         "UCODE_TEST_WORKSPACE": "https://example.invalid",
         "DATABRICKS_BEARER": "bearer",
     }
-    excluded = {**plain, "UG_EXCLUDE_ADVISORY": "1"}
-    args = runner.arguments(base + ["--", "-m", "live and claude"], environment=excluded)
+    # Lane markers and the -m-less default gain the exclusion; no env is involved.
+    args = runner.arguments(base + ["--", "-m", "live and claude"], environment=plain)
     assert args.pytest_args == ["-m", "live and claude and not advisory"]
-    # An explicit clause is never duplicated.
-    args = runner.arguments(
-        base + ["--", "-m", "live and claude and not advisory"], environment=excluded
-    )
-    assert args.pytest_args == ["-m", "live and claude and not advisory"]
+    args = runner.arguments(base, environment=plain)
+    assert args.pytest_args == ["-m", "live and not advisory"]
     # The installation composition keeps its grouping.
     args = runner.arguments(
-        base + ["--installation-only", "--", "-m", "installation"], environment=excluded
+        base + ["--installation-only", "--", "-m", "installation"], environment=plain
     )
     assert args.pytest_args == ["-m", "installation and (installation) and not advisory"]
-    # Without the env — local runs and the advisory lanes — the marker selects as-is.
-    args = runner.arguments(base + ["--", "-m", "live and claude"], environment=plain)
-    assert args.pytest_args == ["-m", "live and claude"]
+    # An expression that names the marker — whole words only — selects as-is.
+    args = runner.arguments(base + ["--", "-m", "live and claude and advisory"], environment=plain)
+    assert args.pytest_args == ["-m", "live and claude and advisory"]
+    args = runner.arguments(base + ["--", "-m", "advisory"], environment=plain)
+    assert args.pytest_args == ["-m", "advisory"]
+    args = runner.arguments(
+        base + ["--", "-m", "live and claude and not advisory"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "live and claude and not advisory"]
+    # Marker-like names do not count as selecting it.
+    args = runner.arguments(
+        base + ["--", "-m", "live and claude and advisory_x"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "live and claude and advisory_x and not advisory"]
 
 
 def test_copilot_headless_target_and_exact_version(tmp_path):
@@ -655,7 +662,7 @@ def test_headless_only_is_allowed_on_windows_with_live_workspace_and_auth():
 
     assert args.headless_only is True
     assert args.installation_only is False
-    assert args.pytest_args == ["-m", "live"]
+    assert args.pytest_args == ["-m", "live and not advisory"]
 
 
 def test_windows_policy_paths_match_pinned_agent_locations():

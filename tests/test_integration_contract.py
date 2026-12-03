@@ -768,7 +768,7 @@ def _workflow_job(name, next_name):
     return workflow.split(f"\n  {name}:\n", 1)[1].split(f"\n  {next_name}:\n", 1)[0]
 
 
-def _ci_marker_expression(job, agent, *, smart_routing=False, exclude_advisory=True):
+def _ci_marker_expression(job, agent, *, smart_routing=False):
     marker = re.search(r"(?m)^      TEST_MARKER: (.+)$", job) or re.search(r'-- -m "([^"]+)"', job)
     assert marker is not None
     expression = (
@@ -780,9 +780,9 @@ def _ci_marker_expression(job, agent, *, smart_routing=False, exclude_advisory=T
             "codex_smart_routing" if smart_routing else "not codex_smart_routing",
         )
     )
-    # A required lane's runner composes this clause from UG_EXCLUDE_ADVISORY at run
-    # time; the advisory lanes select advisory-marked cases and opt out here.
-    if exclude_advisory:
+    # The runner composes "and not advisory" into every marker that does not name
+    # the advisory marker itself, so the collection mirrors the runtime selection.
+    if not re.search(r"\badvisory\b", expression):
         return f"{expression} and not advisory"
     return expression
 
@@ -858,12 +858,13 @@ def test_advisory_cases_stay_in_the_scheduled_advisory_workflow():
     assert marked == [("test_ug_smart_routing_hooks.py", name) for name in CLAUDE_TOGGLE_TESTS]
     ini = (Path(__file__).parent / "integration/pytest.ini").read_text()
     assert "advisory" in ini
-    # One central exclusion: the workflow env flags it and the runner composes
-    # "not advisory" into every -m expression (tests/test_integration_runner.py
-    # proves the composition), so no per-lane selector clause is needed.
-    assert "  UG_EXCLUDE_ADVISORY: '1'\n" in WORKFLOW.read_text().split("\njobs:\n", 1)[0]
-    assert "UG_EXCLUDE_ADVISORY" not in ADVISORY_WORKFLOW.read_text()
-    assert "UG_EXCLUDE_ADVISORY" not in LIVE_STEPS.read_text()
+    # One central exclusion with no flag to set: the runner composes
+    # "and not advisory" into every -m expression that does not name the marker
+    # (tests/test_integration_runner.py proves the composition), so no required
+    # selector may name it and no per-lane clause is needed.
+    for name, job in _integration_jobs().items():
+        for marker in re.findall(r"(?m)^      TEST_MARKER: (.+)$", job):
+            assert not re.search(r"\badvisory\b", marker), (name, marker)
     # Every lane that selects cases with -m goes through the runner, so none can
     # bypass the exclusion; the only direct pytest invocation runs CUJ files by
     # path, which never carry the marker.
@@ -1181,11 +1182,9 @@ def test_full_claude_lane_includes_both_desktop_journeys():
 def test_required_lane_selectors_preserve_coverage(job_name, agent, smart_routing, retained_test):
     job = _job_text(job_name)
     # Required lanes get the runner's central advisory exclusion; the advisory
-    # row selects exactly the quarantined cases instead.
+    # row's expression names the marker and selects exactly the quarantined cases.
     cases = _collect_integration_cases(
-        _ci_marker_expression(
-            job, agent, smart_routing=smart_routing, exclude_advisory=retained_test is not None
-        )
+        _ci_marker_expression(job, agent, smart_routing=smart_routing)
     )
     if retained_test is not None:
         assert any(f"::{retained_test}" in case for case in cases), cases
@@ -4152,15 +4151,16 @@ def test_no_pr_triggered_workflow_selects_the_flaky_tail():
     # The advisory workflow has no PR-ish trigger and no caller.
     assert workflows["advisory.yml"]["pr"] is False
     assert "advisory.yml" not in pr_reaching
-    # The advisory exclusion is central, not per-selector: its flag lives in
-    # exactly one workflow, at the required suite's workflow level. The runner
-    # applies it to every -m expression (test_advisory_cases_stay_in_the_
-    # scheduled_advisory_workflow proves the composition and that no lane bypasses it).
-    flagged = sorted(
-        name for name, entry in workflows.items() if "UG_EXCLUDE_ADVISORY" in entry["source"]
-    )
-    assert flagged == ["integration.yml"]
-    assert "  UG_EXCLUDE_ADVISORY: '1'\n" in workflows["integration.yml"]["source"]
+    # The advisory exclusion is central, not per-selector: the runner applies it
+    # to every -m expression that does not name the marker, so no PR-reaching
+    # workflow may select the quarantined cases by naming it (test_advisory_cases_
+    # stay_in_the_scheduled_advisory_workflow proves the composition).
+    for name in sorted(pr_reaching):
+        source = workflows[name]["source"]
+        for marker in re.findall(r"(?m)^      TEST_MARKER: (.+)$", source) + re.findall(
+            r"-- -m \"([^\"]+)\"", source
+        ):
+            assert not re.search(r"\badvisory\b", marker), (name, marker)
     for name in sorted(pr_reaching):
         for job_id, job in _jobs(name).items():
             if "AGENT: vscode" not in job and "live and vscode" not in job:

@@ -1669,9 +1669,10 @@ run on GLM; the shared Claude routing fixtures leave GLM out.
 Claude's toggle variants run in the scheduled **advisory** workflow (`advisory.yml`,
 every six hours on `main`): their first-attempt pass rates on main were 88% (Linux)
 and 86% (Windows) between 2026-11-30 and 2026-12-03. The Integration workflow
-deselects the `advisory` marker centrally through its `UG_EXCLUDE_ADVISORY` env.
-Direct routing hooks, CUJ4, and routing component tests remain required. See [the
-advisory marker, evidence, and restoration criteria](integration/README.md#advisory-tests).
+deselects the `advisory` marker centrally (every `-m` expression that does not name
+the marker gains `and not advisory`). Direct routing hooks, CUJ4, and routing
+component tests remain required. See [the advisory marker, evidence, and restoration
+criteria](integration/README.md#advisory-tests).
 The managed-fixture banner journeys separately cover the selector unset (managed default) and
 `first_prompt_and_subagent_no_orch_v0` for real first-prompt tasks.
 Preset parameterization augments only routing hooks, skill toggles, and first-prompt routing;

@@ -1617,9 +1617,8 @@ on GLM; the off and back-on journeys keep their six cases.
 Claude's toggle variants run in the scheduled **advisory** workflow (`advisory.yml`, every
 six hours on `main`), not in required CI: their first-attempt pass rates on main were 88%
 (Linux) and 86% (Windows) between 2026-11-30 and 2026-12-03, below the required lanes'
-standard. The Integration workflow deselects the `advisory` marker centrally
-through its `UG_EXCLUDE_ADVISORY` env. Their assertions and local selection are
-unchanged.
+standard. `scripts/run_integration.py` deselects the `advisory` marker centrally.
+Their assertions are unchanged.
 Explicit-model selection, command forwarding, app-server initialization, and catalog fallback
 retain their original legacy flags and on/off coverage; preset-specific behavior there is not
 covered.
@@ -2130,10 +2129,10 @@ which run separately on the same OS. Codex 0.156.0 remains the default for insta
 full/managed journeys, and dedicated CUJs. Routing cases run in separate required
 matrix rows with Codex 0.171.0; dedicated CUJ4 and CUJ7 runners use that newer pin too.
 The full selections are disjoint within each agent and OS. Every lane of the
-Integration workflow deselects `advisory`-marked cases in one place: its
-`UG_EXCLUDE_ADVISORY` env makes `scripts/run_integration.py` append
-`and not advisory` to the `-m` expression, so the per-lane markers below never
-repeat the clause (the scheduled advisory workflow selects those cases instead):
+Integration workflow deselects `advisory`-marked cases in one place:
+`scripts/run_integration.py` appends `and not advisory` to every `-m` expression
+that does not name the marker, so the per-lane markers below never repeat the
+clause (the scheduled advisory workflow names it and selects those cases instead):
 
 | Agent lane | Marker |
 | --- | --- |
@@ -2206,10 +2205,12 @@ no PR event triggers it, and a failure is a red scheduled run that no PR sees.
 ### Advisory tests
 
 Use `@pytest.mark.advisory` to keep a flaky integration test's assertions while moving
-its cases out of required CI. The Integration workflow deselects the marker centrally
-(`UG_EXCLUDE_ADVISORY`, applied by `scripts/run_integration.py`); the scheduled
-advisory workflow selects `live and <agent> and advisory`. The marker is generic, not
-Smart Router-specific, and does not change local pytest outcomes: failures still fail.
+its cases out of required CI. `scripts/run_integration.py` deselects the marker from
+every `-m` expression that does not name it; the scheduled advisory workflow selects
+`live and <agent> and advisory`. The marker is generic, not Smart Router-specific, and
+does not change local pytest outcomes: failures still fail. Local runner invocations
+without an advisory-naming `-m` now also exclude these cases; to run them locally,
+pass `-m 'live and claude and advisory'` or run pytest directly.
 
 Only the three Claude Smart Router toggle tests (`test_smart_router_routes_claude_subagent_at_launch`,
 `test_smart_router_skill_turns_claude_subagent_routing_off` and
