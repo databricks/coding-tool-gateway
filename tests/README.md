@@ -1480,9 +1480,11 @@ probe and model-services listing served by a fake at the `_http_get_json` transp
 a warm launch within 7 days by the same ug version makes no workspace call when model discovery is
 skipped (keeping the saved web-search model and not refreshing the record) while authentication
 and token lookup still run. A warm launch with full model discovery still runs both the probe and
-the listing. Only an available probe records verification. Explicit configure, a malformed, expired or
-future-dated record, a changed ug version, profile or auth mode, external bearer, custom OAuth client,
+the listing. Only an available CLI or custom OAuth probe records verification. Explicit configure, a malformed, expired or
+future-dated record, a changed ug version, profile or auth mode, custom OAuth client,
 scopes, redirect URL or profile, a workspace switch, and a missing saved web-search model still probe.
+PAT and external-bearer launches always probe live, even with a fresh matching record, and never write
+or overwrite the record, because their auth validation does not call the workspace.
 Reordered OAuth scopes reuse the record. Empty and inconclusive probes durably clear the same workspace's
 record before later discovery can fail. A raised probe also clears it; a failed workspace switch leaves
 disk state unchanged.

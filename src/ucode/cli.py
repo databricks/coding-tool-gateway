@@ -673,6 +673,8 @@ def configure_shared_state(
     a successful Unity Gateway probe recorded within ``GATEWAY_VERIFICATION_TTL_SECONDS`` by
     the same ug version for the same workspace, profile and auth configuration skips the probe
     and the web-search model lookup when one is already saved. Auth validation still runs.
+    Only CLI and custom OAuth launches use the cache: PAT and external-bearer launches always
+    probe live, because their auth validation never calls the workspace.
     """
     workspace = normalize_workspace_url(workspace)
     if not split_workspace_key(workspace)[1]:
@@ -857,6 +859,7 @@ def configure_shared_state(
     verified_at = verification.get("at")
     gateway_verified = (
         allow_cached_gateway_verification
+        and auth_mode in ("cli", "custom_oauth")
         and skip_model_discovery
         and previous_key == key
         and isinstance(verified_at, int | float)
@@ -881,13 +884,14 @@ def configure_shared_state(
             raise
         if model_service_probe.resource_available:
             print_success("Unity Gateway connected")
-            state[GATEWAY_VERIFICATION_STATE_KEY] = {
-                "at": time.time(),
-                "profile": profile,
-                "auth": auth_mode,
-                "custom_oauth": oauth_verification,
-                "version": ug_version(),
-            }
+            if auth_mode in ("cli", "custom_oauth"):
+                state[GATEWAY_VERIFICATION_STATE_KEY] = {
+                    "at": time.time(),
+                    "profile": profile,
+                    "auth": auth_mode,
+                    "custom_oauth": oauth_verification,
+                    "version": ug_version(),
+                }
         else:
             clear_saved_gateway_verification()
             print_warning(f"Model service: {model_service_probe.detail}")

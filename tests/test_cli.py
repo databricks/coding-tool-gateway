@@ -9521,7 +9521,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
             {"version": "0.0.0-older"},
             {"age": -3600},
             {"profile": "other"},
-            {"auth": "pat"},
+            {"auth": "custom_oauth"},
         ],
         ids=[
             "never",
@@ -9549,22 +9549,30 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert state["gateway_verified"]["profile"] == "DEFAULT"
         assert state["gateway_verified"]["version"] == cli_mod.ug_version()
 
-    @pytest.mark.parametrize("env_var", ["DATABRICKS_BEARER", "DATABRICKS_BEARER_COMMAND"])
-    def test_external_bearer_change_reprobes(self, monkeypatch, env_var):
-        store = self._saved(verified=self._record())
+    @pytest.mark.parametrize("auth", ["pat", "external_bearer"])
+    def test_pat_and_external_bearer_always_probe_live(self, monkeypatch, auth):
+        """Their auth validation never calls the workspace, so a fresh record is not trusted."""
+        record = self._record(auth=auth)
+        store = self._saved(verified=record)
         urls = self._install(
             monkeypatch,
             store,
             probe_pages=[self.PROBE_PAGE] * 2,
             listing_pages=[self.LISTING_PAGE] * 2,
         )
-        monkeypatch.setenv(env_var, "configured")
-        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
-        assert state["gateway_verified"]["auth"] == "external_bearer"
-        monkeypatch.delenv(env_var)
-        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
-        assert state["gateway_verified"]["auth"] == "cli"
+        kwargs = {"allow_cached_gateway_verification": True, "skip_model_discovery": True}
+        if auth == "pat":
+            monkeypatch.setattr(cli_mod, "resolve_pat_token", lambda profile: "pat")
+            monkeypatch.setattr(cli_mod, "ensure_pat_bearer", lambda profile, pat: None)
+            kwargs["use_pat"] = True
+        else:
+            monkeypatch.setenv("DATABRICKS_BEARER", "configured")
+
+        for _ in range(2):
+            state = self._configure(**kwargs)
+
         assert len([url for url in urls if "parent=" not in url]) == 2
+        assert state["gateway_verified"] == record
 
     def test_custom_oauth_change_reprobes(self, monkeypatch):
         store = self._saved()
@@ -9600,11 +9608,8 @@ class TestConfigureSharedStateCachedGatewayVerification:
             assert len([url for url in urls if "parent=" not in url]) == index
         monkeypatch.setenv("DATABRICKS_BEARER", "configured")
         state = self._configure(custom_oauth=oauth, **kwargs)
-        assert state["gateway_verified"]["auth"] == "external_bearer"
-        monkeypatch.delenv("DATABRICKS_BEARER")
-        state = self._configure(custom_oauth=oauth, **kwargs)
         assert state["gateway_verified"]["auth"] == "custom_oauth"
-        assert len([url for url in urls if "parent=" not in url]) == len(changes) + 3
+        assert len([url for url in urls if "parent=" not in url]) == len(changes) + 2
 
     def test_workspace_switch_probes_despite_fresh_verification(self, monkeypatch):
         seeded = self._record()

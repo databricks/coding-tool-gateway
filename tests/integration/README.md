@@ -1034,7 +1034,8 @@ reordering at a fake HTTP transport. This suite does not assert live request ove
 component tests in `../test_cli.py`: overlap, probe failure without waiting, listing
 errors, the `skip_model_discovery` and `skip_preflight` paths, and reuse of the process-local
 probe and listing caches. Cached verification component checks also cover continued authentication,
-malformed cached records, external bearer and custom OAuth client/scope/redirect/profile changes,
+malformed cached records, custom OAuth client/scope/redirect/profile changes, PAT and external-bearer
+launches that always probe live,
 and unchanged-scope reordering; the cache applies only to launches that skip model discovery, and a
 full-discovery launch still probes. Empty, inconclusive and raised probes durably invalidate
 same-workspace records even when discovery later fails; failed workspace switches leave state
