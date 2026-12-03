@@ -8501,18 +8501,26 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
             cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
         )
         requests: list[str] = []
+        discover_calls: list[tuple] = []
 
         def fake_get(url, token, **kwargs):
             requests.append(url)
             return {"model_services": [{"name": "model-services/system.ai.gpt-5"}]}, None
 
+        def record_discover(workspace, token):
+            # A stubbed listing would hide an unwanted background start, so record the call.
+            discover_calls.append((workspace, token))
+            return {}, [], [], [], None
+
         monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        monkeypatch.setattr(cli_mod, "discover_model_services", record_discover)
 
         state = cli_mod.configure_shared_state(
             self.WS, profile="DEFAULT", tools=["codex"], skip_model_discovery=True
         )
 
         # Only the probe GET: no discovery, web-search, or legacy listing.
+        assert discover_calls == []
         assert len(requests) == 1
         assert "parent=" not in requests[0]
         assert "web_search_model" not in state
