@@ -406,7 +406,7 @@ try {
             $report.desktopLogs = $logs.Count
         } catch { $report.logCaptureError = $_.Exception.Message }
     }
-    if ($timedOut) {
+    if ($timedOut -and $report.submitted) {
         $progressStderr = Join-Path $env:RUNNER_TEMP ("session-progress-" + [Guid]::NewGuid().ToString('N') + '.stderr')
         try {
             $progressArgs = @('--task', $taskPath, '--sessions-root', (Join-Path $env:LOCALAPPDATA 'Claude-3p/local-agent-mode-sessions'),
