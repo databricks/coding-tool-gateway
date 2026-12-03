@@ -1,7 +1,7 @@
 - date: 2026-12-03
 - test: `tests/test_desktop_setup.py::test_discovery_and_native_headers_use_same_source`
 - kind: change detector
-- PR: pending (AIGTWY-5758 custom-service follow-up)
+- PR: #2051
 
 Custom-service Desktop IDs intentionally migrate to numeric aliases when discovery
 advertises support. Updated expected profile IDs (or the capability lookup) while

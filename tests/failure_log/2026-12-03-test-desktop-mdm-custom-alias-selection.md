@@ -1,7 +1,7 @@
 - date: 2026-12-03
 - test: `tests/test_desktop_mdm.py::test_mdm_preserves_static_custom_alias_selection`
 - kind: change detector
-- PR: pending (AIGTWY-5758 custom-service follow-up)
+- PR: #2051
 
 MDM intentionally follows the Desktop-only custom-service migration. Expected numeric
 IDs when alias support is advertised, full FQN labels, and unchanged raw IDs otherwise.
