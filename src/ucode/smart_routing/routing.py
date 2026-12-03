@@ -38,6 +38,8 @@ ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
 VALIDATION_PATH = "/ai-gateway/routing/v1/routes:validate"
 MAX_ROUTE_OPTIONS = 128
 REQUEST_TIMEOUT_S = 30.0
+# Capped 1/2/4/5-second backoff can use the 30-second budget without an unbounded retry loop.
+MAX_ROUTING_ATTEMPTS = 8
 SUBAGENT_ROUTING_DISCLAIMER = (
     "Spawned subagents are routed independently based on their own complexity."
 )
@@ -504,7 +506,7 @@ def select_route(
     from ucode.databricks import http_retry_delay
 
     deadline = time.monotonic() + timeout
-    for attempt in range(3):
+    for attempt in range(MAX_ROUTING_ATTEMPTS):
         remaining = timeout if attempt == 0 else deadline - time.monotonic()
         if remaining <= 0:
             return None, "router request timed out"
@@ -535,7 +537,7 @@ def select_route(
             reason = f"router returned HTTP {exc.code}"
             if detail:
                 reason = f"{reason}: {detail[:300]}"
-            if exc.code != 429 or attempt == 2:
+            if exc.code != 429 or attempt + 1 == MAX_ROUTING_ATTEMPTS:
                 return None, reason
             # Reuse gateway backoff without extending the caller's routing budget.
             retry_after = exc.headers.get("Retry-After") if exc.headers is not None else None

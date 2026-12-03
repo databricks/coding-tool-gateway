@@ -3,7 +3,7 @@
 Routing assertions count completed selections. A recorded HTTP 429 is accepted only
 when a later request with the identical body receives HTTP 200; raw attempts remain
 in the recorder. Exhausted rate limits still fail, and model/child correlation checks
-apply to every completed selection. The routing client retries at most twice within
+apply to every completed selection. The routing client retries at most seven times within
 its existing timeout budget. Offline checks in `../test_routing_retry.py` cover
 recovery, exhaustion, non-retryable failures, budget limits, and attempt metrics.
 

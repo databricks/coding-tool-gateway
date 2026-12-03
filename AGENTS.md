@@ -141,7 +141,7 @@ subagent route selection so its trigger is scoped to that decision. Each routing
 attempt also uses `HTTP_REQUEST_DURATION_MS` with `api_operation="routes_select"`,
 `http_method="POST"`, a 1-based `attempt`, and `http_status_code` when a response is available.
 `HTTP_RETRY_COUNT` is recorded before each retry with the same workspace and operation.
-Rate limits retry at most twice within the existing routing timeout budget.
+Rate limits retry at most seven times within the existing routing timeout budget.
 
 Proxy instrumentation uses these constants (all in `metrics`):
 

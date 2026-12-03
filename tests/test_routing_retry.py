@@ -52,34 +52,36 @@ def select(*, timeout=30):
     )
 
 
+@pytest.mark.parametrize("rate_limits", [2, 4, 7])
 def test_rate_limit_recovery_preserves_request_and_records_each_attempt(
-    monkeypatch, clock, metrics_recorder
+    monkeypatch, clock, metrics_recorder, rate_limits
 ):
     response = SimpleNamespace(
         status=200,
         read=lambda: json.dumps({"route_selection": [{"route_option": {"model": MODEL}}]}).encode(),
     )
-    errors = [error(), error()]
+    errors = [error() for _ in range(rate_limits)]
     transport = Mock(side_effect=[*errors, nullcontext(response)])
     monkeypatch.setattr(routing.urllib.request, "urlopen", transport)
 
     decision, reason = select()
 
     assert reason is None and decision.model == MODEL
-    assert clock.sleeps == [2, 2]
+    assert clock.sleeps == [2] * rate_limits
     assert all(exc.fp.closed for exc in errors)
     calls = transport.call_args_list
     assert all(call.args[0] is calls[0].args[0] for call in calls)
-    assert [call.kwargs["timeout"] for call in calls] == [30, 28, 26]
+    assert [call.kwargs["timeout"] for call in calls] == [
+        30 - 2 * attempt for attempt in range(rate_limits + 1)
+    ]
     attempts = metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)
     assert [(labels["attempt"], labels["http_status_code"]) for _, labels in attempts] == [
-        (1, 429),
-        (2, 429),
-        (3, 200),
+        *((attempt + 1, 429) for attempt in range(rate_limits)),
+        (rate_limits + 1, 200),
     ]
     assert (
         sum(count for count, _ in metric_observations(metrics_recorder, metrics.HTTP_RETRY_COUNT))
-        == 2
+        == rate_limits
     )
     assert all(
         workspace == WORKSPACE and labels["api_operation"] == "routes_select"
@@ -88,15 +90,15 @@ def test_rate_limit_recovery_preserves_request_and_records_each_attempt(
     )
 
 
-def test_persistent_rate_limit_falls_back_after_three_attempts(monkeypatch, clock):
-    transport = Mock(side_effect=[error(), error(), error()])
+def test_persistent_rate_limit_falls_back_after_eight_attempts(monkeypatch, clock):
+    transport = Mock(side_effect=[error() for _ in range(8)])
     monkeypatch.setattr(routing.urllib.request, "urlopen", transport)
 
     decision, reason = select()
 
     assert decision is None and "HTTP 429" in reason
-    assert transport.call_count == 3
-    assert clock.sleeps == [2, 2]
+    assert transport.call_count == 8
+    assert clock.sleeps == [2] * 7
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 500, 503])
@@ -118,6 +120,17 @@ def test_backoff_cannot_extend_the_routing_budget(monkeypatch, clock):
 
     assert decision is None and "HTTP 429" in reason
     assert transport.call_count == 1 and clock.sleeps == []
+
+
+def test_persistent_rate_limit_stops_when_default_backoff_would_outlive_budget(monkeypatch, clock):
+    transport = Mock(side_effect=[error(retry_after=None) for _ in range(8)])
+    monkeypatch.setattr(routing.urllib.request, "urlopen", transport)
+
+    decision, reason = select(timeout=10)
+
+    assert decision is None and "HTTP 429" in reason
+    assert clock.sleeps == [1, 2, 4]
+    assert [call.kwargs["timeout"] for call in transport.call_args_list] == [10, 9, 7, 3]
 
 
 def test_no_request_is_sent_if_scheduling_consumes_remaining_budget(monkeypatch, clock):
