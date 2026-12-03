@@ -15,6 +15,7 @@ def test_codex_dotted_minor_version_maps_only_to_known_uc_model():
     smart = {"system.ai.gpt-6-1-sol"}
     desktop = {"system.ai.gpt-5-6-sol"}
     assert ledger.canonical_model("gpt-6.1-sol", smart | desktop) == "system.ai.gpt-6-1-sol"
+    assert ledger.canonical_model("gpt-5.5", {"system.ai.gpt-5-5"}) == "system.ai.gpt-5-5"
     assert ledger.canonical_model("gpt-6.2-sol", smart | desktop) is None
     result = ledger.native_usage(
         {
