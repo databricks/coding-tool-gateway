@@ -1456,10 +1456,10 @@ These checks do not establish live login or launch-time savings.
 
 `TestConfigureSharedStateOverlapsProbeAndListing` in `test_cli.py` uses a loopback HTTP
 server and the real pooled client for three paths: a skip-discovery Claude launch overlaps
-its web-search listing with the probe and saves the selected model; ordinary discovery
+its web-search listing with the probe and returns the selected model; ordinary discovery
 overlaps the calls and reuses both process caches on a second configure; and a skip-discovery
 Codex-only launch sends only the probe. The overlap check also asserts the bearer token,
-JSON Accept header, and a single listing GET on the wire. A transport-level fake holds the
+JSON Accept header, and a single listing GET on the wire. A fake of `_http_get_json` holds the
 listing open while a failed probe abandons a skip-discovery launch. A separate exception
 injection checks that a listing error propagates without saving state. The shared pooled-client
 fixtures remain covered by the transport tests in `test_databricks.py`.
