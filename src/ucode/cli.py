@@ -834,13 +834,12 @@ def configure_shared_state(
     with spinner("Verifying Unity Gateway..."):
         if not cli_custom_oauth:
             token = get_databricks_token(workspace, profile)
-        # The listing is independent of the probe, so overlap the two round trips. The probe still
-        # gates the launch; its failure abandons the listing rather than waiting for it. A launch
-        # that skips discovery still needs the listing for Claude's web-search model, so overlap
-        # that fetch too instead of running it serially after the probe.
+        # The probe gates the launch and abandons the listing on failure; a launch that skips
+        # discovery still needs the listing for Claude's web-search model.
+        needs_model_listing = not skip_model_discovery or want_claude
         model_services_discovery = (
             _start_in_background(discover_model_services, workspace, token)
-            if not skip_model_discovery or want_claude
+            if needs_model_listing
             else None
         )
         model_service_probe = probe_unity_gateway_capabilities(workspace, token)
