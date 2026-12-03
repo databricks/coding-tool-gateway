@@ -3403,7 +3403,9 @@ def test_unit_test_times_accepts_a_complete_shard_run(tmp_path, retry):
     assert sorted(times) == ["Linux", "Windows"]
     for system in ("Linux", "Windows"):
         assert sorted(times[system]["files"]) == files
-        assert times[system]["slow"][f"{files[0]}::TestRebuild::test_slow"] == slow
+        assert times[system]["slow"][f"{files[0]}::TestRebuild::test_slow"] == slow * (
+            2 if retry else 1
+        )
 
 
 @pytest.mark.parametrize(
@@ -3940,7 +3942,7 @@ def test_live_shard_times_counts_an_integration_retry_once(tmp_path):
     result = _run_live_shard_times(shards, tmp_path / "recorded.json")
     assert result.returncode == 0, result.stdout + result.stderr
     recorded = json.loads((tmp_path / "recorded.json").read_text())
-    assert recorded["full-claude"]["Windows"]["slow"]["test_x.py::c1"] == 3.0
+    assert recorded["full-claude"]["Windows"]["slow"]["test_x.py::c1"] == 6.0
     # The same case in a different shard still fails coverage.
     junit = shards / "full-claude-Windows-shard2" / "junit.xml"
     junit.write_text(JUNIT_CASE.format(count=1, cases=case))
@@ -3996,7 +3998,10 @@ def test_live_shard_times_counts_a_rerun_once_but_not_a_case_in_two_shards(tmp_p
     result = _run_live_shard_times("--launch", tmp_path, recorded)
     assert result.returncode == 0, result.stdout + result.stderr
     slow = json.loads(recorded.read_text())[lane][system]["slow"]
-    assert slow == {f"tests/test_e2e.py::T::c{index}": 5.0 for index in range(1, total + 1)}
+    assert slow == {
+        f"tests/test_e2e.py::T::c{index}": 10.0 if index == 1 else 5.0
+        for index in range(1, total + 1)
+    }
     # The second shard running the first shard's case still fails the proof.
     junit = tmp_path / f"{lane}-shard2" / "junit.xml"
     junit.write_text(

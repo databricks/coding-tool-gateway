@@ -40,13 +40,11 @@ def main() -> None:
         units[system].update(tuple(unit) for unit in report["units"])
         collected[system].update(report["collected"])
         # Retries within a shard count once; cases repeated across shards still fail.
-        cases = {
-            nodeid(case): case
-            for case in ElementTree.parse(artifact / "junit.xml").iter("testcase")
-        }
-        for test, case in cases.items():
+        cases = collections.Counter()
+        for case in ElementTree.parse(artifact / "junit.xml").iter("testcase"):
+            cases[nodeid(case)] += float(case.get("time", 0))
+        for test, seconds in cases.items():
             path = shard.file_of(test)
-            seconds = float(case.get("time", 0))
             ran[system][path] += 1
             runs[system][test] += 1
             by_file[system][path][0] += seconds

@@ -84,12 +84,14 @@ def main() -> None:
             owned_by_file = report["expected"]
             ran = Counter()
             # Retries within a shard count once; cases repeated across shards still fail.
-            attempts = {live_shard.junit_nodeid(case, report["files"]): case for case in cases}
-            for test, case in attempts.items():
+            attempts = Counter()
+            for case in cases:
+                test = live_shard.junit_nodeid(case, report["files"])
+                attempts[test] += float(case.get("time", 0))
+            for test, seconds in attempts.items():
                 path = shard.file_of(test)
                 ran[path] += 1
                 by_case[test] += 1
-                seconds = float(case.get("time", 0))
                 by_case_seconds[test] = by_case_seconds.get(test, 0.0) + seconds
                 entry = by_file.setdefault(path, [0.0, 0])
                 entry[0] += seconds
