@@ -2317,13 +2317,14 @@ serve the managed-config GET from a real loopback HTTP server (machine policy an
 paths, custom-OAuth and workspace profiles, asserting the `Authorization: Bearer` token on the
 wire and that the next launch replays the recorded outcome without another token or HTTP call),
 the re-auth cases fake the GET at the HTTP transport boundary over a CLI whose `auth token` fails
-until `auth login --no-browser` signs in (bare `ug`, explicit configure, and the spec check
-re-authenticate; `ug <agent>` launches never do, and a cold unauthenticated machine degrades to
-"no policy" reporting only a recovered `ug_cli_error`), and the read's fetch is timed once even
-when a later timed fetch reuses the token. `test_cli.py` runs a real bare `ug` launch against
-the loopback server and the recovery CLI, asserting the sign-in and the re-authenticated bearer
-on the wire. These are component checks of the subprocess and HTTP boundaries; they do not
-establish live sign-in or gateway latency.
+until `auth login --no-browser` signs in (bare `ug`, explicit configure, the spec check, and the
+`ug agents add/remove/list` commands re-authenticate; `ug <agent>` launches never do, and a cold
+unauthenticated machine degrades to "no policy" reporting only a recovered `ug_cli_error`), and
+the read's fetch is timed once even when a later timed fetch reuses the token. `test_cli.py`
+runs a real bare `ug` launch against the loopback server and the recovery CLI, asserting the
+sign-in and the re-authenticated bearer on the wire, and `test_agents_commands.py` does the same
+for the agents commands. These are component checks of the subprocess and HTTP boundaries; they
+do not establish live sign-in or gateway latency.
 Pending-change regressions cover one warning across rechecks, distinct-change warnings,
 retrieval/key-order stability, removal, and clearing after remote/MDM/configure reconciliation.
 Workspace-lock regressions in `test_managed_config.py` and `test_cli.py` refuse foreign workspaces
