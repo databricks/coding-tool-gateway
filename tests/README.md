@@ -69,8 +69,9 @@ Windows and Apple Silicon validation of this session-control path remain pending
 auth and HTTP transport: Agent/Task × Haiku/Sonnet selection, preserved assignments, immediate off,
 specialized/resumed/encrypted-task exclusions, UTF-8 assignments through Windows stdin,
 validation failures, source/workspace headers, plugin installation and cleanup.
-Generated static/schema profiles retain numeric custom Claude aliases as routing candidates,
-exclude custom GPT services, and keep encoded IDs in router requests and hook results.
+Generated static/schema profiles keep every model in the profile as a routing candidate,
+including numeric custom Claude and GPT aliases, and keep encoded IDs in router requests and
+hook results.
 Public on/repeated-on/status/off controls cover custom-only and mixed custom/hosted profiles.
 These are component checks; native Desktop routing through custom services remains unverified.
 One CLI journey covers on/repeated-on/status/off without downloaded skills, connectors,

@@ -1117,14 +1117,26 @@ def test_configure_switch_keeps_workspace_routing_preferences(
         assert (key in workspaces[destination_key]) is (destination_override is not None)
 
 
+@pytest.mark.parametrize(
+    "models",
+    [
+        [f"system.ai.claude-sonnet-{i}" for i in range(routing.MAX_ROUTE_OPTIONS + 1)],
+        [
+            *[f"system.ai.claude-sonnet-{i}" for i in range(routing.MAX_ROUTE_OPTIONS - 1)],
+            "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash",
+            routing.claude_desktop_model_id("system.ai.gpt-6-luna"),
+        ],
+    ],
+    ids=["claude-only", "mixed-family"],
+)
 def test_unsupported_routing_inventory_keeps_workspace_skill_sync(
-    configured, tmp_path, monkeypatch
+    configured, tmp_path, monkeypatch, models
 ):
     directory = tmp_path / "desktop/configLibrary"
     directory.mkdir(parents=True)
     monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
     desktop.configure_claude_desktop(
-        model_ids=[f"system.ai.claude-sonnet-{i}" for i in range(routing.MAX_ROUTE_OPTIONS + 1)],
+        model_ids=models,
         base_url=WORKSPACE + "/ai-gateway/anthropic",
         helper_command="/absolute/python",
         helper_args=["helper"],
@@ -1148,6 +1160,29 @@ def test_unsupported_routing_inventory_keeps_workspace_skill_sync(
     assert not (root / cowork_routing.CONFIG_FILENAME).exists()
     with pytest.raises(RuntimeError, match="Cowork routing needs"):
         cowork.configure_cowork(state.load_state(), [], require_routing=True)
+
+
+def test_routing_inventory_at_the_candidate_limit_routes_mixed_families(configured):
+    glm_alias = "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash"
+    gpt_alias = routing.claude_desktop_model_id("system.ai.gpt-6-luna")
+    profile = {
+        "inferenceModels": [
+            *[
+                {"name": f"system.ai.claude-sonnet-{i}"}
+                for i in range(routing.MAX_ROUTE_OPTIONS - 2)
+            ],
+            {"name": glm_alias},
+            {"name": gpt_alias},
+        ]
+    }
+    config = cowork_routing.configuration(state.load_state(), profile)
+    assert len(config["models"]) == routing.MAX_ROUTE_OPTIONS
+    assert glm_alias in config["models"] and gpt_alias in config["models"]
+    opener, requests = transport(glm_alias)
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        result = cowork_routing.hook_output(spawn(), config)
+    assert result["model"] == glm_alias
+    assert len(json.loads(requests[0][0].data)["route_options"]) == routing.MAX_ROUTE_OPTIONS
 
 
 def test_hook_cli_outputs_only_json_on_invalid_input(tmp_path):

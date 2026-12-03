@@ -158,10 +158,44 @@ def matches_task_prompt(records, task):
     )
 
 
+_NUMERIC_ALIAS_BYTES = re.compile(r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[(?:1m|200k)\])?$")
+_CHECKSUM_ALIAS = re.compile(r"anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)$")
+
+
+def gateway_alias_model(model):
+    """Decode Desktop's anthropic-aigw aliases; other ids are returned unchanged.
+
+    Numeric dotted aliases carry each id segment as three-digit UTF-8 bytes; the
+    checksum form embeds the id literally. Both may carry a context hint suffix.
+    """
+    if not isinstance(model, str) or not model.startswith("anthropic-aigw-"):
+        return model
+    hint = ""
+    if bracket := re.search(r"\[(?:1m|200k)\]$", model):
+        model, hint = model[: bracket.start()], bracket.group()
+    if checksum := _CHECKSUM_ALIAS.fullmatch(model):
+        return checksum.group(1) + hint
+    numeric = _NUMERIC_ALIAS_BYTES.fullmatch(model)
+    if numeric is None or any(len(segment) % 3 for segment in numeric.group(1).split(".")):
+        return model
+    try:
+        decoded = ".".join(
+            bytes(int(segment[index : index + 3]) for index in range(0, len(segment), 3)).decode(
+                "utf-8"
+            )
+            for segment in numeric.group(1).split(".")
+        )
+    except (ValueError, UnicodeDecodeError):
+        return model
+    return decoded + hint
+
+
 def response_model_identity(model):
     if not isinstance(model, str) or not model:
         return None
-    model = model.removeprefix("system.ai.")
+    model = gateway_alias_model(model).removeprefix("system.ai.")
+    # Context hints and deployment spellings differ from the offered id, not the model.
+    model = model.removesuffix("[1m]").removesuffix("[200k]")
     if model.startswith("claude-"):
         model = re.sub(r"-\d{8}$", "", model)
     model = re.sub(r"(?<=\d)\.(?=\d)", "-", model)
@@ -412,7 +446,11 @@ def evaluate_routing(records, children, decisions, task):
             receipt.get("resolvedModel"),
         )
         assistant = model_replies(row.get("message", {}) for row in rows)
-        if not assistant or any(message.get("model") != expected_model for message in assistant):
+        # Routed non-Claude children report their deployment id, not the offered alias.
+        if not assistant or any(
+            response_model_identity(message.get("model")) != response_model_identity(expected_model)
+            for message in assistant
+        ):
             return {**failure, "error": "Child transcript differs from resolved model"}
         if not completed_reply(assistant):
             return {**failure, "error": "Child has no completed non-empty assistant reply"}

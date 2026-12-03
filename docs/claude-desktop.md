@@ -376,7 +376,9 @@ routing is off. It selects a model for each fresh general-purpose
 subagent using the existing Unity Gateway router; the parent keeps its selected
 model. Candidates use every entry from the configured Desktop profile, preserving its model
 source and allowlist, so GPT/OSS models route under their Desktop aliases exactly as the
-CLI's Smart Router offers them. Specialized and resumed agents keep their existing behavior.
+CLI's Smart Router offers them. A profile larger than the router's 128-candidate limit
+disables Cowork routing for that workspace until the profile list shrinks. Specialized and
+resumed agents keep their existing behavior.
 Before authenticating, each hook checks that Desktop still selects the matching Gateway
 profile and workspace ID. A stale plugin left behind by a failed workspace refresh stays inactive.
 
