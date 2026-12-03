@@ -1524,6 +1524,7 @@ def reconcile_managed_mcp_servers(
         if _server_name(server)
         for client in (server.get("clients") or [])
     }
+    user_removals: dict[str, set[str]] = {agent: set() for agent in _MANAGED_FILE_AGENTS}
     for server in previous:
         name = _server_name(server)
         if not name:
@@ -1531,13 +1532,17 @@ def reconcile_managed_mcp_servers(
         for client in server.get("clients") or []:
             if (name, client) not in delivered or (name, client) in developer_owned:
                 continue
-            try:
-                remove_client_mcp_server(client, name)
-            except RuntimeError as exc:
-                print_warning(
-                    f"Failed to unregister managed `{name}` from "
-                    f"{MCP_CLIENTS[client]['display']}: {exc}"
-                )
+            user_removals[client].add(name)
+    for client, names in user_removals.items():
+        if not names:
+            continue
+        try:
+            _MCP_CLIENT_MODULES[client].write_user_mcp_servers({}, names)
+        except RuntimeError as exc:
+            print_warning(
+                f"Failed to unregister managed {', '.join(sorted(names))} from "
+                f"{MCP_CLIENTS[client]['display']}: {exc}"
+            )
 
     # User-scope path for what the managed files don't deliver, diffed so drops apply. Removals key on
     # each server's own clients, so a client that is no longer configured is still unregistered.

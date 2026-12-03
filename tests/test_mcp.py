@@ -4089,46 +4089,52 @@ class TestReconcileManagedMcpServers:
         assert [entry["name"] for entry in applied["working"]] == expected
         assert [entry["name"] for entry in saved["managed_mcp_servers"]] == expected
 
+    @pytest.mark.parametrize("client", ["claude", "codex"])
     @pytest.mark.parametrize("published", [True, False], ids=["published_config", "first_launch"])
     @pytest.mark.parametrize("same_url", [True, False])
-    def test_codex_fallback_moves_to_managed_file_only_for_matching_url(
-        self, monkeypatch, same_url, published
+    def test_user_fallback_moves_to_managed_file_only_for_matching_url(
+        self, monkeypatch, same_url, published, client
     ):
         url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
-        previous = {"name": "system-ai-github", "url": url, "clients": ["codex"]}
+        previous = {"name": "system-ai-github", "url": url, "clients": [client]}
         state = {"workspace": WS, "profile": None, "managed_mcp_servers": [previous]}
         applied: dict = {}
         saved: dict = {}
         self._wire(
             monkeypatch,
             state=state,
-            configured=["codex"],
+            configured=[client],
             resolved=[{"name": "system-ai-github", "url": url}],
             applied=applied,
             saved=saved,
             setup_calls=[],
         )
-        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *_a: {})
         monkeypatch.setattr(mcp, "published_agent_config_used", lambda: published)
-        monkeypatch.setattr(mcp.codex, "managed_mcp_uses_managed_file", lambda: False)
-        monkeypatch.setattr(mcp.codex, "reconcile_managed_mcp", lambda *a, **kw: False)
+        module = getattr(mcp, client)
+        monkeypatch.setattr(module, "managed_mcp_uses_managed_file", lambda *a, **kw: False)
+        monkeypatch.setattr(module, "reconcile_managed_mcp", lambda *a, **kw: False)
         monkeypatch.setattr(
-            mcp.codex,
+            module,
             "read_managed_mcp_urls",
             lambda *_a: {"system-ai-github": url if same_url else f"{WS}/other"},
         )
-        removed = []
+        removed: list[tuple[dict, set[str]]] = []
         monkeypatch.setattr(
-            mcp, "remove_client_mcp_server", lambda client, name: removed.append((client, name))
+            module, "write_user_mcp_servers", lambda add, names: removed.append((add, names))
+        )
+        monkeypatch.setattr(
+            mcp,
+            "remove_client_mcp_server",
+            lambda *args: pytest.fail("managed cleanup must not remove project MCP entries"),
         )
 
         mcp.reconcile_managed_mcp_servers(
             {"mcp_servers": {"names": ["system.ai.github"]}},
-            {"codex"},
+            {client},
             user_only=not published,
         )
 
-        assert removed == ([("codex", "system-ai-github")] if same_url else [])
+        assert removed == ([({}, {"system-ai-github"})] if same_url else [])
         expected = [] if same_url else [previous]
         assert applied["working"] == expected
         assert saved["managed_mcp_servers"] == expected

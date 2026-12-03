@@ -5628,7 +5628,7 @@ class TestWriteUserMcpServers:
         assert path.read_text() == "{ this is not valid json"
         assert ("stdio1", {"type": "stdio", "command": "ug", "args": []}) in added
         assert ("http1", "u") in added
-        assert removed  # `old` removed via the CLI across cleanup scopes
+        assert removed == [("old", "user")]
 
     def test_always_load_entry_shape(self):
         entry = claude.user_stdio_mcp_entry(["ug", "mcp-proxy", "u"], always_load=True)
