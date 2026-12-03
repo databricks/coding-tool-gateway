@@ -3996,11 +3996,22 @@ def _next_mcp_retry(retry: object, key: str, *, partial_conflict: bool = False) 
     return result
 
 
+def _save_mcp_retry(state: dict, retry: dict) -> None:
+    state[MANAGED_MCP_RETRY_KEY] = retry
+    try:
+        persisted = load_state()
+        persisted[MANAGED_MCP_RETRY_KEY] = retry
+        save_state(persisted)
+    except (RuntimeError, OSError, ValueError):
+        pass  # A failed bookkeeping write must not mask reconciliation's result.
+
+
 def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: str) -> None:
-    """Keep user MCP entries current without touching machine files or blocking launch.
+    """Keep user MCP entries current without touching machine files.
 
     Only a confirmed policy removal may clear previous entries. Failed attempts back off, or
-    retry immediately when the policy, workspace, or agent set changes.
+    retry immediately when the policy, workspace, or agent set changes. A known Codex machine
+    conflict blocks Codex until reconciliation verifies it is safe to launch.
     """
     if tool not in MCP_CLIENTS:
         return
@@ -4057,6 +4068,7 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
                     managed or {}, ready_agents, user_only=True, launch_agent=tool
                 )
     except ManagedMcpNativeConflict as exc:
+        _save_mcp_retry(state, _next_mcp_retry(retry, reconcile_key, partial_conflict=True))
         metrics.failure(
             metrics.MANAGED_MCP_RECONCILE_OPERATION,
             exc,
@@ -4070,20 +4082,23 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         ValueError,
         subprocess.TimeoutExpired,
     ) as exc:
+        known_conflict = isinstance(retry, dict) and bool(retry.get("partial_conflict"))
+        block_codex = tool == AGENT_CODEX and known_conflict
         metrics.failure(
             metrics.MANAGED_MCP_RECONCILE_OPERATION,
             exc,
             workspace=workspace_key,
-            continued_with_fallback=True,
+            continued_with_fallback=not block_codex,
         )
-        retry = _next_mcp_retry(retry, reconcile_key)
-        state[MANAGED_MCP_RETRY_KEY] = retry
-        try:
-            persisted = load_state()
-            persisted[MANAGED_MCP_RETRY_KEY] = retry
-            save_state(persisted)
-        except (RuntimeError, OSError, ValueError):
-            pass  # A failed bookkeeping write must not block the agent launch.
+        _save_mcp_retry(
+            state,
+            _next_mcp_retry(retry, reconcile_key, partial_conflict=known_conflict),
+        )
+        if block_codex:
+            raise ManagedMcpNativeConflict(
+                "Cannot verify that Codex's machine MCP conflict is resolved: "
+                f"{exc}. Retry when MCP discovery is available."
+            ) from exc
         print_warning(f"Could not register your workspace's MCP servers: {exc}")
         return
 

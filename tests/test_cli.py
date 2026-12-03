@@ -5453,14 +5453,27 @@ class TestAutoConfigureOnFirstRun:
         with (
             patch("ucode.cli.available_mcp_clients", return_value=["codex"]),
             patch("ucode.cli.configured_mcp_clients", return_value=["codex"]),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.save_state"),
             patch(
                 "ucode.cli.reconcile_managed_mcp_servers",
-                side_effect=ManagedMcpNativeConflict("Run `ug configure`"),
-            ),
+                side_effect=[
+                    ManagedMcpNativeConflict("Run `ug configure`"),
+                    RuntimeError("discovery unavailable"),
+                    RuntimeError("discovery unavailable after policy update"),
+                ],
+            ) as reconcile,
         ):
             with pytest.raises(ManagedMcpNativeConflict, match="Run `ug configure`"):
                 cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
-        assert cli_mod.MANAGED_MCP_RETRY_KEY not in state
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["partial_conflict"] is True
+            with pytest.raises(ManagedMcpNativeConflict, match="discovery unavailable"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            managed["update_time"] = "new policy"
+            with pytest.raises(ManagedMcpNativeConflict, match="policy update"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["partial_conflict"] is True
+            assert reconcile.call_count == 3
 
     def test_partial_machine_conflict_backs_off_other_agents_but_rechecks_codex(self):
         from ucode.mcp import ManagedMcpNativeConflict
@@ -5476,9 +5489,10 @@ class TestAutoConfigureOnFirstRun:
             patch("ucode.cli.available_mcp_clients", return_value=["claude", "codex"]),
             patch("ucode.cli.configured_mcp_clients", return_value=["claude", "codex"]),
             patch("ucode.cli.load_user_mcp_delivery", return_value=(None, [])),
-            patch("ucode.cli.user_mcp_delivery_pending", return_value=True),
+            patch("ucode.cli.user_mcp_delivery_pending", return_value=True) as pending,
             patch("ucode.cli.load_state", return_value=state),
             patch("ucode.cli.save_state"),
+            patch("ucode.cli.metrics.failure") as failure,
             patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
         ):
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
@@ -5493,6 +5507,27 @@ class TestAutoConfigureOnFirstRun:
             with pytest.raises(ManagedMcpNativeConflict, match="machine entry still conflicts"):
                 cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
             assert reconcile.call_count == 3
+            reconcile.side_effect = RuntimeError("discovery unavailable")
+            with pytest.raises(ManagedMcpNativeConflict, match="discovery unavailable"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["partial_conflict"] is True
+            assert failure.call_args.kwargs["continued_with_fallback"] is False
+            assert reconcile.call_count == 4
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            assert reconcile.call_count == 4
+            now[0] = state[cli_mod.MANAGED_MCP_RETRY_KEY]["after"] + 1
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["partial_conflict"] is True
+            assert failure.call_args.kwargs["continued_with_fallback"] is True
+            assert reconcile.call_count == 5
+            with pytest.raises(ManagedMcpNativeConflict, match="discovery unavailable"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert reconcile.call_count == 6
+            reconcile.side_effect = None
+            pending.return_value = False
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert cli_mod.MANAGED_MCP_RETRY_KEY not in state
+            assert reconcile.call_count == 7
 
     def test_newly_installed_managed_agent_gets_mcp_on_next_launch(self):
         managed = {
