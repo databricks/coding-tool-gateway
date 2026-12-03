@@ -2999,5 +2999,9 @@ reuse and explicit configure refresh, matching Claude’s saved-result lifetime.
 CLI component coverage checks that signed-out list/default launches and configure warn about
 manual login and keep workspace authentication. Interactive and exec launches retain the model
 list and configured default without invoking browser login. Explicit relay selection retains
-native login and stops on login failure/timeout. Browser consent and live gateway fallback remain
-separate checks.
+native login and stops on login failure/timeout. Restart-after-login component tests exercise
+ordinary, explicit-model and exec launches with the same managed files. They verify migration of
+unchanged ug-created auth while retaining the catalog, default model and MCP settings. Policy
+checks preserve original, externally modified or published auth, incomplete ownership records,
+and independent requirements. Browser consent, live privileged migration and gateway fallback
+remain separate checks.

@@ -5709,6 +5709,58 @@ class TestAutoConfigureOnFirstRun:
             assert [m["slug"] for m in catalog["models"] if m["visibility"] == "list"] == listed
         assert set(calls["launch"].call_args.args[1]["available_tools"]) == {"claude", "codex"}
 
+    @pytest.mark.parametrize("args", [[], ["--model", "main.team.seat"], ["--", "exec", "hello"]])
+    def test_codex_restart_after_login_migrates_ug_auth(self, codex_first_run, args):
+        policy, calls = codex_first_run
+        codex = cli_mod.codex_agent
+        policy.write_text('[mcp_servers.admin]\nurl = "https://admin.example/mcp"\n')
+        models = ["system.ai.gpt-5-5", "main.team.seat"]
+        managed = {
+            "enabled_agents": {
+                "codex": {
+                    "model_config": {
+                        "model_services": models,
+                        "default_model": models[0],
+                    }
+                }
+            }
+        }
+        with (
+            patch("ucode.cli._fetch_managed_config", return_value=(managed, False)),
+            patch.object(
+                db_mod, "codex_model_service_relay_lookup", return_value=db_mod.RelayLookup.RELAYED
+            ),
+            patch.object(codex, "_has_chatgpt_login", return_value=False) as logged_in,
+            patch.object(codex, "_ensure_chatgpt_login") as login,
+            patch("ucode.cli.redirect_output_to_stderr"),
+            patch("ucode.gateway_proxy.start_relay_proxy") as proxy,
+            patch.object(codex, "_run_codex") as run_codex,
+        ):
+            calls["launch"].side_effect = agents.launch
+            signed_out = runner.invoke(app, ["codex", "--disable-smart-routing"])
+            assert signed_out.exit_code == 0, signed_out.output
+            assert not proxy.called
+            login.assert_not_called()
+            before = tomllib.loads(policy.read_text())
+            assert "auth" in before["model_providers"]["Databricks"]
+            catalog = Path(before["model_catalog_json"])
+            catalog_before = catalog.read_bytes()
+
+            logged_in.return_value = True
+            restarted = runner.invoke(app, ["codex", "--disable-smart-routing", *args])
+            assert restarted.exit_code == 0, restarted.output
+            proxy.assert_called_once()
+            assert run_codex.call_count == 2
+            assert calls["configure"].call_args.kwargs["relayed"]
+            after = tomllib.loads(policy.read_text())
+            assert "model_provider" not in after
+            assert "auth" not in after["model_providers"]["Databricks"]
+            assert "base_url" not in after["model_providers"]["Databricks"]
+            assert after["model"] == before["model"] == models[0]
+            assert after["mcp_servers"] == before["mcp_servers"]
+            assert after["model_catalog_json"] == str(catalog)
+            assert catalog.read_bytes() == catalog_before
+
     @pytest.mark.parametrize(
         "error",
         [subprocess.CalledProcessError(1, "codex"), subprocess.TimeoutExpired("codex", 300)],
