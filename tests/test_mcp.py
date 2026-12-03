@@ -3339,6 +3339,36 @@ class TestPrintSkillsSummary:
 
 
 class TestRevertMcpConfigs:
+    def test_revert_removes_delivery_from_prior_workspace(self, tmp_path, monkeypatch):
+        from ucode import state as state_mod
+
+        server = {"name": "prior-tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state_mod.save_user_mcp_delivery(WS, [server])
+        path = tmp_path / "claude.json"
+        path.write_text(json.dumps({"mcpServers": {"prior-tool": {"command": "ug"}}}))
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+
+        result = mcp.revert_mcp_configs({"workspace": "https://other.example.com"})
+
+        assert not result.get("_pending_failed")
+        assert json.loads(path.read_text())["mcpServers"] == {}
+
+    def test_revert_keeps_prior_workspace_delivery_if_cleanup_fails(self, monkeypatch):
+        from ucode import state as state_mod
+
+        server = {"name": "prior-tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state_mod.save_user_mcp_delivery(WS, [server])
+        monkeypatch.setattr(
+            mcp,
+            "_batch_remove_stale_servers",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("locked")),
+        )
+
+        result = mcp.revert_mcp_configs({"workspace": "https://other.example.com"})
+
+        assert result["_pending_failed"]
+        assert state_mod.load_user_mcp_delivery() == (WS, [server])
+
     def test_revert_removes_entries_from_pending_partial_delivery(self, tmp_path, monkeypatch):
         from ucode import state as state_mod
 

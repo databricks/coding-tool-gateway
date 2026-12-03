@@ -551,19 +551,22 @@ def remove_client_mcp_server(client: str, name: str) -> list[str]:
 
 def revert_mcp_configs(state: dict) -> dict[str, bool]:
     results: dict[str, bool] = {}
-    if user_mcp_delivery_pending():
-        # A failed reconcile may have written entries not yet present in workspace state.
-        pending: dict[str, set[str]] = {}
-        for server in load_user_mcp_delivery().servers:
+    delivery = load_user_mcp_delivery()
+    if user_mcp_delivery_pending() or (
+        delivery.workspace is not None and delivery.workspace != state_workspace_key(state)
+    ):
+        # A partial write or failed workspace switch may leave entries outside current state.
+        stale: dict[str, set[str]] = {}
+        for server in delivery.servers:
             name = _server_name(server)
             if name:
                 for client in _mcp_server_clients(server):
                     if client in _MCP_CLIENT_MODULES:
-                        pending.setdefault(client, set()).add(name)
+                        stale.setdefault(client, set()).add(name)
         try:
-            _batch_remove_stale_servers(pending, fail_closed=True)
+            _batch_remove_stale_servers(stale, fail_closed=True)
         except RuntimeError as exc:
-            print_warning(f"Could not remove pending MCP entries: {exc}")
+            print_warning(f"Could not remove prior MCP entries: {exc}")
             results["_pending_failed"] = True
     # Both the developer's own servers and any registered from the workspace's managed config, so a
     # revert leaves no ucode-added MCP server behind in an agent's config.

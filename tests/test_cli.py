@@ -5469,7 +5469,9 @@ class TestAutoConfigureOnFirstRun:
             "enabled_agents": {"claude": {}, "codex": {}},
             "mcp_servers": {"names": ["system.ai.github"]},
         }
+        now = [1000.0]
         with (
+            patch("ucode.cli.time.time", side_effect=lambda: now[0]),
             patch("ucode.cli.available_mcp_clients", return_value=["claude", "codex"]),
             patch("ucode.cli.configured_mcp_clients", return_value=["claude", "codex"]),
             patch("ucode.cli.load_user_mcp_delivery", return_value=(None, [])),
@@ -5479,12 +5481,17 @@ class TestAutoConfigureOnFirstRun:
             patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
         ):
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["after"] == 1060.0
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
             assert reconcile.call_count == 1
+            now[0] = 1061.0
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["after"] == 1181.0
+            assert reconcile.call_count == 2
             reconcile.side_effect = ManagedMcpNativeConflict("machine entry still conflicts")
             with pytest.raises(ManagedMcpNativeConflict, match="machine entry still conflicts"):
                 cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
-            assert reconcile.call_count == 2
+            assert reconcile.call_count == 3
 
     def test_newly_installed_managed_agent_gets_mcp_on_next_launch(self):
         managed = {

@@ -4081,10 +4081,23 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         # repeating discovery on every launch, but always recheck before launching Codex.
         pending_conflict = user_mcp_delivery_pending()
         if pending_conflict:
+            previous_failures = (
+                retry.get("failures", 0)
+                if isinstance(retry, dict)
+                and retry.get("key") == reconcile_key
+                and retry.get("partial_conflict")
+                else 0
+            )
+            if type(previous_failures) is not int or previous_failures < 0:
+                previous_failures = 0
+            failures = min(previous_failures + 1, 7)
+            delay = min(
+                MANAGED_MCP_RETRY_SECONDS * 2 ** (failures - 1), MANAGED_MCP_MAX_RETRY_SECONDS
+            )
             persisted[MANAGED_MCP_RETRY_KEY] = {
                 "key": reconcile_key,
-                "after": time.time() + MANAGED_MCP_RETRY_SECONDS,
-                "failures": 0,
+                "after": time.time() + delay,
+                "failures": failures,
                 "partial_conflict": True,
             }
         else:
