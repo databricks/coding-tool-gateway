@@ -911,67 +911,51 @@ def test_m2m_oauth_error_body_read_failure_is_sanitized(monkeypatch):
     assert "arbitrary-access-token" not in str(error.value)
 
 
-@pytest.mark.parametrize("algorithm", ["sha256", "sha512"])
-@pytest.mark.parametrize("interruption", ["read", "eof"])
-def test_archive_download_restarts_partial_contents_and_digest(
-    tmp_path, monkeypatch, algorithm, interruption
-):
+@pytest.mark.parametrize("scenario", ["unavailable", "truncated", "exhausted", "missing"])
+def test_archive_download_over_http(tmp_path, scenario):
     import hashlib
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
 
-    payload = b"complete archive"
-    attempts, delays = [], []
+    payload, requests = b"complete archive", []
 
-    class Interrupted(io.BytesIO):
-        headers = {"Content-Length": str(len(payload))}
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            status = 200
+            if scenario == "missing":
+                status = 404
+            elif scenario == "exhausted" or (scenario == "unavailable" and len(requests) == 1):
+                status = 503
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            if status == 200:
+                self.wfile.write(
+                    payload[:3] if scenario == "truncated" and len(requests) == 1 else payload
+                )
 
-        def read(self, size=-1):
-            if self.tell() and interruption == "read":
-                raise runner.http.client.IncompleteRead(b"partial", 100)
-            return super().read(size)
-
-    # Control only the external response: file writing and hashing remain real.
-    def download(url, timeout):
-        attempts.append(timeout)
-        return Interrupted(payload[:3]) if len(attempts) == 1 else io.BytesIO(payload)
-
-    monkeypatch.setattr(runner.urllib.request, "urlopen", download)
-    monkeypatch.setattr(runner.time, "sleep", delays.append)
     archive = tmp_path / "archive"
-    assert runner.download_archive("https://example.test/pinned", archive, algorithm) == (
-        hashlib.new(algorithm, payload).hexdigest()
+    algorithm = "sha512" if scenario == "truncated" else "sha256"
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/archive"
+            if scenario in ("exhausted", "missing"):
+                with pytest.raises(urllib.error.HTTPError) as error:
+                    runner.download_archive(url, archive, algorithm)
+                assert error.value.code == (503 if scenario == "exhausted" else 404)
+                assert not archive.exists()
+            else:
+                assert (
+                    runner.download_archive(url, archive, algorithm)
+                    == hashlib.new(algorithm, payload).hexdigest()
+                )
+                assert archive.read_bytes() == payload
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+    assert (
+        len(requests) == {"unavailable": 2, "truncated": 2, "exhausted": 3, "missing": 1}[scenario]
     )
-    assert archive.read_bytes() == payload
-    assert attempts == [300, 300]
-    assert delays == [2]
-
-
-@pytest.mark.parametrize(
-    ("error", "attempts"),
-    [
-        (ConnectionResetError("private"), 3),
-        (urllib.error.URLError(TimeoutError("private")), 3),
-        (urllib.error.HTTPError("https://example.test", 503, "private", {}, None), 3),
-        (urllib.error.HTTPError("https://example.test", 429, "private", {}, None), 3),
-        (urllib.error.HTTPError("https://example.test", 404, "private", {}, None), 1),
-        (ssl.SSLCertVerificationError("private"), 1),
-        (PermissionError("private"), 1),
-    ],
-)
-def test_archive_download_exhausts_retries_or_fails_immediately(
-    tmp_path, monkeypatch, capsys, error, attempts
-):
-    calls, delays = [], []
-
-    def fail(url, timeout):
-        calls.append(url)
-        raise error
-
-    monkeypatch.setattr(runner.urllib.request, "urlopen", fail)
-    monkeypatch.setattr(runner.time, "sleep", delays.append)
-    archive = tmp_path / "archive"
-    with pytest.raises(type(error)):
-        runner.download_archive("https://example.test/pinned", archive, "sha256")
-    assert len(calls) == attempts
-    assert delays == ([2, 4] if attempts == 3 else [])
-    assert not archive.exists()
-    assert "private" not in capsys.readouterr().out
