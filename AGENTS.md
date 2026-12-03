@@ -24,6 +24,7 @@ Tests live in `tests/`.
 - Keep changes scoped to the requested behavior.
 - Follow the existing module boundaries: CLI orchestration in `cli.py`, CLI-agent behavior in `agents/<name>.py`, desktop-app adapters in `agents/desktop/` with CLI setup/cleanup orchestration in `agents/desktop/setup.py`, shared agent dispatch in `agents/__init__.py`, Databricks calls in `databricks.py`, skill download (UC fetch client + on-disk writer + download orchestration) in `skills_download.py`, MCP-connection state glue in `mcp.py`, and presentation helpers in `ui.py`. Skill download persists no disk state — it writes files to `--path` (or the home dir) and registers only the schema-less skills MCP connection. `ug configure skills` with no `--location` (or `--mcp` with no `--location`) registers that schema-less connection without downloading anything.
 - Prefer existing helpers for config file writes, state persistence, UI messages, and Databricks authentication.
+- Do not add local gateway proxies, relays, or forwarding listeners in front of AI Gateway unless no other option exists. They make ug much heavier, harder to debug and work with, and harder for customers to onboard. Prefer existing proxy-free mechanisms such as agent base URL and header configuration, hooks, launch-time route selection, and gateway-side features. If a proxy is unavoidable, explain in the PR why every proxy-free option fails and obtain explicit maintainer sign-off.
 - Use `ucode.os_compatibility.subprocess_cross_os.run` / `ucode.os_compatibility.subprocess_cross_os.popen` for subprocesses; they resolve Windows npm wrappers automatically and default text streams to UTF-8 with replacement for invalid bytes. Keep commands as argument lists. Do not repeat these encoding defaults at callsites; explicit encoding/error overrides and binary mode remain supported. Ruff rejects direct `subprocess.run` / `subprocess.Popen` calls outside `os_compatibility/subprocess_cross_os.py` and tests.
 - Use `acquire_exclusive_file_lock` / `release_file_lock` from `ucode.os_compatibility.file_lock_cross_os` instead of calling `fcntl.flock`, `fcntl.lockf`, or `msvcrt.locking` directly. Ruff enforces this outside the compatibility module and tests.
 - Use `is_admin`, `windows_program_files_dir`, `windows_program_data_dir`, and `windows_system32_dir` from `ucode.os_compatibility.system_cross_os` instead of calling `IsUserAnAdmin` or reading `ProgramFiles`/`ProgramData`/`SystemRoot` directly.
@@ -402,6 +403,10 @@ Desktop's own acceptance rules.
 Shared discovery and Claude Code lists are unchanged.
 Custom UC services outside `system.ai` display their full entity names in `labelOverride`,
 with any gateway alias removed. Routing IDs in `name` remain unchanged.
+Databricks-hosted `system.ai` Claude IDs and External Models targets that name a Claude
+model also write `behavesAs` with that Claude model ID, taken from the ID rather than the
+label, so Desktop resolves effort levels; custom model services and targets that don't
+name a Claude model (for example Foundry deployment names) get none.
 When `claude_otel_tracing` is enabled, Desktop's reserved profile also owns
 `otlpEndpoint`, `otlpProtocol`, `otlpHeadersHelper`, and `otlpTracesEnabled`. A generated
 `.sh`/`.cmd` wrapper pins the configuring Python installation, workspace, and profile
@@ -417,6 +422,24 @@ updated plugin and native connectors; reconfigure retries the cleanup.
 Claude setup also installs a generated Cowork plugin containing the current workspace's
 managed and user-downloaded home-level skills, connector guidance, and hooks. It contains
 no MCP declarations; reconfigure removes legacy plugin MCP files.
+`ug cowork-smart-routing on|off|status` controls an explicit per-workspace
+`cowork_smart_routing_enabled` preference for routing and orchestration together. Without
+an override, Cowork inherits Claude's `smart_routing.enabled` from the saved managed config;
+without that policy it is off. Plugin generation, hooks and status share this resolution,
+and managed defaults are not persisted as explicit preferences. Enabled
+user plugins include the shared orchestration role agents, routing config with no bearer
+token, SessionStart validation, UserPromptSubmit context, and a native stream/spawn module.
+The module labels recorded activity with the selected model and task under server review;
+it preserves every other reviewed argument. Native spawning retains role instructions.
+Routing uses the validated Desktop profile inventory and preserves other specialized/resumed agents.
+Hook failures retain normal delegation; hooks check the saved preference before making requests.
+The runtime also checks the selected Desktop profile's workspace URL and selector headers
+before authentication, so a retained plugin cannot route another workspace's assignments.
+CLI controls do not authenticate routing or call the shared route validator. Desktop validates
+the candidate list at session start. Prompt and compaction hooks require a cached successful
+verdict before enabling orchestration. Missing or rejected verdicts return disabled context
+without validation requests; startup authentication or cache-write failures allow later routing retries.
+Routing needs no downloaded skills or connectors. This control does not enable CLI routing or MDM.
 Downloaded skill additions and removals resync the plugin; project-local,
 user-authored, and other-workspace skills are excluded. The user-scope source lives at
 `~/.ucode/claude-cowork-marketplace`. Default configure and `--user` both write only

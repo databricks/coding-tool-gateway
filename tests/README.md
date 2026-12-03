@@ -1,5 +1,66 @@
 # Test suites and user journeys
 
+Cowork inherits Claude's saved managed Smart Routing default without a separate enable
+command. The component journey in `test_cowork_routing.py` checks real plugin generation,
+child routing, status, policy refresh, agent/workspace isolation and explicit on/off
+precedence. Configure-switch round trips preserve each workspace's override or absence,
+including separate workspace IDs on one host. They exercise real state persistence and
+effective routing status; they do not establish a new live Desktop or workspace run.
+The configure journey also generates the real routing plugin from a saved managed policy.
+Retained-hook cases cover changed hosts, workspace IDs, selected profiles and missing profiles,
+plus failed MCP/skill refreshes, requiring no authentication for stale bindings. Startup
+auth/cache failures suppress orchestration until successful validation and still permit retries.
+The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
+HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.
+
+Cowork native stream display has component coverage for independent child labels,
+parent-context fallback after a confirmed child launch, local display traces,
+permission-review guards, denied calls, failed selections and unchanged assignments.
+The server-review header expectation requires task and model only, with no routing reason.
+Native alias coverage preserves the routed ID while showing its profile label. The macOS
+oracle matches each decision to its recorded description and requires enough distinct button
+rows, rejecting one card reused for two children or model text outside a card.
+The oracle waits up to 30 seconds for native cards to render and saves fresh snapshots.
+Configure component fixtures resolve their MCP executable independently of the caller's PATH.
+The macOS probe requires each selected model in a routed activity label, accepting
+the shortened model name without `system.ai.` and requiring no reason. This is additional to
+strict child-model, hidden-file and disabled-control assertions. Native display
+validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
+[run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
+Desktop 7.37095.0 / agent 2.1.331 on Intel verified routing and the disabled
+control in [run 46667318836](https://github.com/databricks/unity-gateway/actions/runs/46667318836),
+but failed the visible model/reason assertion. Windows and Apple Silicon validation
+of this native-module path remain pending.
+
+`test_cowork_routing.py` covers the real Cowork hook/generator with controlled external
+auth and HTTP transport: Agent/Task × Haiku/Sonnet selection, preserved assignments, immediate off,
+specialized/resumed/encrypted-task exclusions, UTF-8 assignments through Windows stdin,
+validation failures, source/workspace headers, plugin installation and cleanup.
+One CLI journey covers on/repeated-on/status/off without downloaded skills, connectors,
+routing authentication or validation, for single and multiple candidates whose eligibility
+is left to Desktop. Session checks cover
+unsupported models and validation timeouts disabling both routing and subsequent prompt/
+compaction orchestration, while another valid session stays active. Shared validator tests
+retain HTTP errors, malformed responses and the CLI-compatible HTTP 404 behavior.
+A real loopback HTTP response delayed by 11 seconds verifies routing beyond the old ten-second deadline.
+Failure diagnostics omit backend contents; Desktop preserves delegation silently when no model
+is selected. Routing hooks remain silent after off. `test_cowork_session_evidence.py`
+rejects native false passes from silent model fallback, missing/failed child reads,
+incorrect child/parent answers, parent reads, mismatched assignments and absent decisions.
+File-read and exact child-answer evidence must belong to the same child, matched to a
+routing decision when enabled. Extra planning children cannot supply unrelated proof.
+Explicitly failed or incomplete extra attempts do not invalidate a completed routed
+reader; missing outcomes, invalid decisions and completed-child model mismatches still fail.
+Pending-session checks retain child transcripts and history for timeout capture. macOS
+component checks cover partial/BOM transcripts and preservation of the original task error.
+Windows model-label matching and ambiguity cases run in the existing PowerShell preparation check.
+These component tests do not establish native execution.
+Windows Desktop and the macOS hosted-model file leg run one routing-on then routing-off
+journey with hidden-file tasks requiring actual classifier decisions, completed child Read
+calls and model identity. Desktop restarts between phases; each keeps its own evidence.
+The macOS task harness uses installed CLI controls and retains parent/child transcripts
+and decision logs; component checks cover preparation failures and evidence isolation.
+
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks
 verify subscription credential precedence, user-scope exclusion, MCP forwarding,
@@ -155,6 +216,10 @@ It covers shared Node/npm reuse and installation, checksum rejection, configure'
 npm prefix, credential cleanup before alias setup, single-agent workspaces, configure failures,
 and idempotent aliases.
 It does not install real packages, contact Databricks, or establish a macOS/Jamf integration pass.
+`test_linux_provision.py` does the same for `scripts/mdm/linux-provision.sh` on Linux. It also
+covers Node older than 22, http workspace URLs, non-root runs and missing arguments, unsupported CPU
+architectures, an alias block with no END line, and token parsing that ignores modules in the
+working directory. It does not establish a Linux MDM integration pass.
 
 `test_security_scan_request.py` verifies the default-branch Security Scan's request
 validation, GitHub-sourced policy metadata, main policy checkout and isolated hosted scan.
@@ -926,7 +991,8 @@ including relocated/default Windows Local AppData, missing apps, invalid paths, 
 failures, and parent-metadata preservation.
 
 Rendering tests cover the exact profile fields (manual import enabled, no `_comment`),
-complete model IDs, order/duplicates, literal helper arguments, and copied headers. Omitted optional fields
+complete model IDs, order/duplicates, literal helper arguments, copied headers, and
+per-model `behavesAs` mapped from the resolved model list. Omitted optional fields
 are removed on replacement. Shared managed-header parsing retains its pre-Desktop behavior;
 the extra header-validation tests were removed with that out-of-scope parser change.
 The default-model warning assertion was removed because that limitation is documented
@@ -1181,7 +1247,12 @@ routing IDs and order/duplicates, and readable fallback labels for missing/empty
 or display names that echo the routing ID.
 Cases include Anthropic release IDs, Bedrock regional/global IDs, Mantle-style IDs,
 and Databricks/UC names. Distinct IDs with colliding labels show full IDs, including
-collisions between catalog and fallback labels. Static managed lists retain their model
+collisions between catalog and fallback labels. Databricks-hosted `system.ai` Claude
+IDs and External Models targets naming a Claude model — Anthropic native, dated and
+regional Bedrock, Vertex `@`-dated, and legacy `databricks-` spellings — get `behavesAs`
+with their Claude model ID, including gateway-alias spellings and rows whose colliding
+labels show full IDs; custom model services and targets that don't name a Claude model
+get none. Machine-wide MDM policies carry the same field. Static managed lists retain their model
 selection and get fallback labels even when discovery fails. Repeat configure refreshes
 catalog labels or restores fallback labels. Source lists/maps remain unchanged.
 These checks use temporary files on simulated platforms, not the native model picker.
@@ -1992,10 +2063,13 @@ its separate hosted job statically scans the PR using policy from the workflow's
 no bootstrap pass when the trusted workflow is missing.
 
 CI checks, unit shards, Windows provisioning, VS Code extension tests and live suites all wait
-for `Security Gate`, as do publisher tests. The gate finds the PR's CI request and requires a
-successful `workflow_run` scan for that run ID. A same-named PR-authored
-scan cannot satisfy it. All ordinary PR gates use hosted runners and the public API; authorized
-comment runs use main's gate on the allowlisted pool. The gate polls every 10 seconds for two
+for `Security Gate`, as do publisher tests. Trusted PR authors (OWNER/MEMBER/COLLABORATOR or
+same-repo Dependabot with the Bot type) pass immediately using the PR event's metadata.
+Everyone else, including commit-label waivers and authorized comments, waits while the gate
+finds the PR's CI request and requires a successful `workflow_run` scan for that run ID.
+A same-named PR-authored scan cannot satisfy it. All ordinary PR gates use hosted runners;
+polling uses the public API. Authorized comment runs use main's gate on the allowlisted pool.
+The gate polls every 10 seconds for two
 minutes, every 30 seconds for three minutes, then after one minute and every two minutes, for at
 most 27 polls and 20 minutes of total sleep. API latency is additional; the job timeout is 25
 minutes. A rate limit leaves the scan pending: `Retry-After` takes precedence, otherwise an
@@ -2010,8 +2084,11 @@ responses still fail closed.
 provenance; separate cases cover authentication and mismatched request/comment identities.
 Rate-limit and server-error cases cover recovery and persistent failures; the API-error cases
 cover access errors and network timeouts.
-The workflow-expression tests verify runner/token selection. These component tests do not
-establish live event delivery, organization runner restrictions or ruleset enforcement.
+The workflow-expression tests verify runner/token selection and PR author-field wiring.
+`test_security_gate_skips_only_trusted_pr_authors` checks zero API calls/sleeps for trusted PRs
+and continued waiting for untrusted authors, label waivers and comments. These component tests
+do not establish live event delivery, private-membership classification, event/API freshness,
+organization runner restrictions or ruleset enforcement.
 
 Organization rules must require `security-gate.yml` from protected main and restrict runner
 access; PR workflow definitions alone cannot enforce those controls.

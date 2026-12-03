@@ -45,7 +45,6 @@ from .helpers.constants import (
     MANAGED_PATHS,
     PROVIDER_HEADER,
     RUN_HEADER,
-    SKILL_FIXTURE_SKIP_REASON,
     UC_MODEL_LOCATION_FIXTURE,
     CodingAgent,
 )
@@ -609,9 +608,6 @@ class TestCujRepeatedConfig(BaseCujTest):
     def test_phase_a_repeat_configure_changes_nothing(self, phase_a):
         assert phase_a.second == phase_a.first
 
-    # TODO(AIGTWY-5741): re-enable once the ug-e2e-uc-skills AWS role is fixed.
-    # https://databricks.atlassian.net/browse/AIGTWY-5741
-    @pytest.mark.skip(reason=SKILL_FIXTURE_SKIP_REASON)
     def test_phase_a_downloads_the_managed_skill_once(self, phase_a):
         files = phase_a.second
         for root in SKILL_ROOTS:

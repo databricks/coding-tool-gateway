@@ -264,7 +264,9 @@ def test_global_keeps_cli_configuration_for_unsupported_desktop_options(
     monkeypatch.setattr(workspace, "host_type", lambda host: "unified")
     if "--use-pat" in options:
         desktop_configuration["use_pat"] = True
-        monkeypatch.setattr(cli, "_parse_profile_option", lambda *args: [(WORKSPACE, "PAT")])
+        monkeypatch.setattr(
+            cli, "list_profile_entries", lambda **kw: [{"name": "PAT", "host": WORKSPACE}]
+        )
     elif "--client-id" in options:
         desktop_configuration["custom_oauth"] = {"client_id": "custom-client"}
     else:
