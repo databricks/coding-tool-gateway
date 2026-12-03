@@ -8,6 +8,15 @@ and keys that Unity Gateway owns. For why it works this way, see
 
 The supported agents are Claude Code and Codex.
 
+`ug configure` (without `--global`) also applies agent native settings pass-through
+(`agent_native_config`), requesting sudo on Linux/macOS or administrator rights on Windows when
+updating machine-wide files. It merges into existing settings, tracks the values it owns for
+removal and `ug revert`, and on Windows delivers Codex's `config` defaults into
+`~/.codex/config.toml` while preserving user-configured keys. For Claude Code,
+`agent_native_config.claude_code.managed_settings` takes over completely when set and ignores
+legacy `agent_native_settings`. `--global` continues to rebuild the complete managed files and
+leaves a marker that makes subsequent runs without `--global` leave those files unchanged.
+
 ## Files
 
 | Agent | File | Developers can override |
@@ -73,9 +82,9 @@ the agent, such as `claude_code` or `codex`. This page shortens the paths, for e
 ```
 
 The server doesn't check what the native fields contain: `ug` decides what is written, from the
-ownership tables below. A Claude Code entry may set both `agent_native_settings` and
-`agent_native_config.claude_code.managed_settings`. `ug` merges them, and
-`claude_code.managed_settings` wins on a key both set.
+ownership tables below. When a Claude Code entry sets
+`agent_native_config.claude_code.managed_settings`, it takes over completely and legacy
+`agent_native_settings` is ignored.
 
 Each field is a JSON object. Codex fields have the same structure as the TOML file. Values are
 written as given, including `null` for Claude Code. Codex drops `null` values, because TOML has no
@@ -108,7 +117,7 @@ machine-wide files when the workspace publishes no agent configuration.
 | 0 | Written, already current, or removed | Updated |
 | 2 | Usage or setup error, such as a `ug` installation that other users can't run, or a model provider service that relays a subscription | Unchanged |
 | 3 | Not root, `sudo -n` fails, and no terminal can approve a sudo prompt | Unchanged |
-| 4 | The agent configuration, or its MCP servers couldn't be read. Before the first managed run, a failed read of the configuration warns and merges instead | Unchanged |
+| 4 | The agent configuration or its MCP servers couldn't be read, including an unsupported `spec_version`. Before the first managed run, a transient read failure warns and merges instead; an unsupported spec fails | Unchanged |
 | 5 | No agent configuration is published, or coding agent configs are off, on a machine with the marker file | Unchanged |
 | 6 | A write failed, or another process changed a file during the write | Each file is replaced atomically. After a failed write, the run restores every file it changed. A file that another process changed is left as that process wrote it |
 

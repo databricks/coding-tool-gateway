@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -13,7 +14,7 @@ import threading
 import time
 import urllib.request
 from collections.abc import Callable, Mapping, MutableMapping
-from contextlib import closing, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -74,6 +75,7 @@ from ucode.skills import (
 from ucode.smart_routing import (
     claude_routing,
     codex_routing,
+    codex_savings,
     codex_statusline,
     orchestrator,
     route_validation,
@@ -445,9 +447,9 @@ def _claude_mod_launch_options(
     }
 
 
-def savings_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Whether a routed Claude launch explicitly enables the savings feature."""
-    source = resolve_environment(env, agent=AGENT_CLAUDE)
+def savings_enabled(env: Mapping[str, str] | None = None, *, agent: str = AGENT_CLAUDE) -> bool:
+    """Whether a routed launch explicitly enables the savings feature."""
+    source = resolve_environment(env, agent=agent)
     return source.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1"
 
 
@@ -479,6 +481,18 @@ _MAIN_MODEL_ENV_KEYS = (
 )
 
 
+def _savings_model_service(model: str) -> str | None:
+    """Resolve native model aliases to endpoint-rate service names."""
+    name = _unwrapped_claude_model_id(model.strip()).removesuffix("[1m]")
+    if re.match(r"(?:databricks-)?gpt-\d", name):
+        return "system.ai." + pricing.model_key(name)
+    if name.startswith("databricks-"):
+        return "system.ai." + name.removeprefix("databricks-")
+    if name.startswith("system.ai."):
+        return name
+    return name if len(name.split(".")) == 3 else None
+
+
 def _savings_model_services(models: list[str | None], settings: dict) -> list[str]:
     """The ``system.ai`` model services a session's responses can be priced against.
 
@@ -492,9 +506,8 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     for model in candidates:
         if not isinstance(model, str) or not model:
             continue
-        name = _canonical_claude_model_id(_unwrapped_claude_model_id(model.strip()))
-        name = name.removesuffix("[1m]")
-        if name.startswith("system.ai."):
+        name = _savings_model_service(model)
+        if name and name.startswith("system.ai."):
             services.add(name)
     return sorted(services)
 
@@ -545,7 +558,7 @@ def _start_savings_price_refresh(
     price_cache: Path,
     file_writes: SessionFileWrites | None = None,
 ) -> None:
-    """Refresh prices off the launch path so a slow rates API never delays Claude's startup."""
+    """Refresh prices off the launch path so a slow rates API never delays agent startup."""
     try:
         threading.Thread(
             target=_refresh_savings_prices,
@@ -560,6 +573,62 @@ def _start_savings_price_refresh(
             continued_with_fallback=True,
             workspace=workspace,
         )
+
+
+@contextmanager
+def _codex_session_files(controls: Path, file_writes: SessionFileWrites):
+    """Retire session writers before removing launch controls and temporary catalogs.
+
+    These files also belong to savings-off launches; durable usage is stored elsewhere.
+    """
+    try:
+        yield
+    finally:
+        file_writes.close()
+        shutil.rmtree(controls.parent, ignore_errors=True)
+
+
+@contextmanager
+def _codex_savings_launch(
+    state: dict,
+    controls: Path,
+    token: str,
+    models: list[str],
+    *,
+    interactive: bool,
+    file_writes: SessionFileWrites,
+):
+    """Optional per-launch rates and accounting configuration for the native footer."""
+    if not interactive or not savings_enabled(agent=AGENT_CODEX):
+        yield
+        return
+    workspace = state_workspace_key(state) or state["workspace"]
+    price_cache = pricing.price_cache_path(controls.parent, workspace)
+    try:
+        (controls.parent / "savings-spawns").mkdir(exist_ok=True)
+        config_io.atomic_write_json(
+            codex_savings.config_path(controls),
+            {
+                "usage_directory": str(
+                    savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
+                ),
+                "price_cache": str(price_cache),
+                "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
+            },
+            create_parent=False,
+        )
+        services = {service for model in models if (service := _savings_model_service(model))}
+        _start_savings_price_refresh(
+            workspace, token, sorted(services), price_cache, file_writes=file_writes
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        metrics.failure(
+            metrics.SAVINGS_SETUP_OPERATION,
+            exc,
+            continued_with_fallback=True,
+            workspace=workspace,
+        )
+    yield
 
 
 def _claude_mod_launch_args(options: Mapping[str, object]) -> list[str]:
@@ -1463,6 +1532,7 @@ def launch_codex(
             f"Could not enable plaintext Codex task routing: {exc} "
             "Encrypted subagent assignments will keep their requested model."
         )
+    session_file_writes = SessionFileWrites()
     startup_verdict = None
     # On POSIX an app-server launch execs Codex in place of ug, which ends the background check.
     if route_validation.is_route_validation_enabled(os.environ) and not (
@@ -1477,6 +1547,7 @@ def launch_codex(
             codex_routing.codex_route_options(available_models),
             router_name=routing.configured_router_name(),
             session_controls=session_env_path,
+            file_writes=session_file_writes,
             provider=state.get("_codex_launch_provider"),
             available_harness=AGENT_CODEX,
         )
@@ -1488,97 +1559,108 @@ def launch_codex(
     ]
     statusline_config = codex_statusline.launch_config(session_env_path)
     config_io.deep_merge_dict(overlay, statusline_config)
-    config_args = codex_config_args(overlay)
-    if app_server_launch:
-        # The caller owns this app-server's address, model and clients, so run its
-        # command as is.
-        exec_or_spawn([binary, *config_args, *tool_args])
-    first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
-    app_port = _free_port()
-    app_server_url = _loopback_websocket_url(app_port)
+    with (
+        _codex_session_files(session_env_path, session_file_writes),
+        _codex_savings_launch(
+            state,
+            session_env_path,
+            token,
+            [*available_models, start_model],
+            interactive=not app_server_launch,
+            file_writes=session_file_writes,
+        ),
+    ):
+        config_args = codex_config_args(overlay)
+        if app_server_launch:
+            # The caller owns this app-server's address, model and clients, so run its
+            # command as is.
+            exec_or_spawn([binary, *config_args, *tool_args])
+        first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
+        app_port = _free_port()
+        app_server_url = _loopback_websocket_url(app_port)
 
-    # Codex-only, and pulls in `websockets`; keep it off the Claude launch path.
-    from ucode.smart_routing import codex_interposer
+        # Codex-only, and pulls in `websockets`; keep it off the Claude launch path.
+        from ucode.smart_routing import codex_interposer
 
-    # Preserve the user's normal CODEX_HOME (including MCP servers, skills, and
-    # preferences) and layer only ucode's gateway settings at CLI precedence.
-    metrics.agent_handoff()
-    app_server = subprocess_cross_os.popen(
-        [binary, "app-server", *config_args, "--listen", app_server_url],
-        env=os.environ.copy(),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    stop_interposer = None
-    try:
-        if not _wait_for_app_server(app_port, timeout=APP_SERVER_READY_TIMEOUT_SECONDS):
-            raise RuntimeError(
-                "Codex app-server did not become ready for smart routing; check workspace auth."
-            )
-        tui_port, stop_interposer = codex_interposer.start_interposer_thread(
-            LOOPBACK_HOST,
-            app_server_url,
-            available_models=available_models,
-            workspace=workspace if first_prompt else None,
-            token_provider=(lambda: launch_token(state, workspace)) if first_prompt else None,
-            switch_message_fn=format_routing_notice,
-            log_path=CODEX_INTERPOSER_LOG,
-            session_controls=session_env_path,
-            **({"auto_picker": True} if auto_picker else {}),
-            startup_verdict=startup_verdict,
-            validate_model_list=(
-                (
-                    lambda: codex_routing.validate_codex_model_list(
-                        workspace,
-                        launch_token(state, workspace),
-                        available_models,
-                        provider=state.get("_codex_launch_provider"),
-                    )
+        # Preserve the user's normal CODEX_HOME (including MCP servers, skills, and
+        # preferences) and layer only ucode's gateway settings at CLI precedence.
+        metrics.agent_handoff()
+        app_server = subprocess_cross_os.popen(
+            [binary, "app-server", *config_args, "--listen", app_server_url],
+            env=os.environ.copy(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        stop_interposer = None
+        try:
+            if not _wait_for_app_server(app_port, timeout=APP_SERVER_READY_TIMEOUT_SECONDS):
+                raise RuntimeError(
+                    "Codex app-server did not become ready for smart routing; check workspace auth."
                 )
-                if route_validation.is_route_validation_enabled(os.environ)
-                else None
-            ),
-            **(
-                {"provider": state["_codex_launch_provider"]}
-                if state.get("_codex_launch_provider")
-                else {}
-            ),
-        )
-        tui_url = _loopback_websocket_url(tui_port)
-        provider_args = []
-        if os.name == "nt":
-            # Windows has no machine-wide Codex config for the remote TUI to inherit.
-            provider_args = codex_config_args(
-                {
-                    key: overlay[key]
-                    for key in ("model_provider", "model_providers")
-                    if key in overlay
-                }
+            tui_port, stop_interposer = codex_interposer.start_interposer_thread(
+                LOOPBACK_HOST,
+                app_server_url,
+                available_models=available_models,
+                workspace=workspace if first_prompt else None,
+                token_provider=(lambda: launch_token(state, workspace)) if first_prompt else None,
+                switch_message_fn=format_routing_notice,
+                log_path=CODEX_INTERPOSER_LOG,
+                session_controls=session_env_path,
+                **({"auto_picker": True} if auto_picker else {}),
+                startup_verdict=startup_verdict,
+                validate_model_list=(
+                    (
+                        lambda: codex_routing.validate_codex_model_list(
+                            workspace,
+                            launch_token(state, workspace),
+                            available_models,
+                            provider=state.get("_codex_launch_provider"),
+                        )
+                    )
+                    if route_validation.is_route_validation_enabled(os.environ)
+                    else None
+                ),
+                **(
+                    {"provider": state["_codex_launch_provider"]}
+                    if state.get("_codex_launch_provider")
+                    else {}
+                ),
             )
-        model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
-        tui = subprocess_cross_os.popen(
-            [
-                binary,
-                *provider_args,
-                *codex_config_args(codex_statusline.tui_config(overlay)),
-                "--remote",
-                tui_url,
-                *model_args,
-                *tool_args,
-            ]
-        )
-        try:
-            returncode = tui.wait()
-        except KeyboardInterrupt:
-            tui.send_signal(signal.SIGINT)
-            returncode = tui.wait()
-    finally:
-        if stop_interposer is not None:
-            stop_interposer()
-        app_server.terminate()
-        try:
-            app_server.wait(timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
-        except Exception:  # noqa: BLE001
-            app_server.kill()
-    sys.exit(returncode)
+            tui_url = _loopback_websocket_url(tui_port)
+            provider_args = []
+            if os.name == "nt":
+                # Windows has no machine-wide Codex config for the remote TUI to inherit.
+                provider_args = codex_config_args(
+                    {
+                        key: overlay[key]
+                        for key in ("model_provider", "model_providers")
+                        if key in overlay
+                    }
+                )
+            model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
+            tui = subprocess_cross_os.popen(
+                [
+                    binary,
+                    *provider_args,
+                    *codex_config_args(codex_statusline.tui_config(overlay)),
+                    "--remote",
+                    tui_url,
+                    *model_args,
+                    *tool_args,
+                ]
+            )
+            try:
+                returncode = tui.wait()
+            except KeyboardInterrupt:
+                tui.send_signal(signal.SIGINT)
+                returncode = tui.wait()
+        finally:
+            if stop_interposer is not None:
+                stop_interposer()
+            app_server.terminate()
+            try:
+                app_server.wait(timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
+            except Exception:  # noqa: BLE001
+                app_server.kill()
+        sys.exit(returncode)

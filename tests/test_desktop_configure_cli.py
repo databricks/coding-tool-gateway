@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 from typer.testing import CliRunner
 
+from tests.integration.utils.model_discovery import claude_desktop_model_id
 from ucode import cli, config_io, managed_config, managed_files, state
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, cowork_routing
@@ -236,7 +237,12 @@ def test_custom_model_location_replaces_default_desktop_inventory(
     )
 
     profile = json.loads((directory / f"{desktop.PROFILE_ID}.json").read_text())
-    assert profile["inferenceModels"] == [{"name": model, "labelOverride": "main.default.leelly"}]
+    assert profile["inferenceModels"] == [
+        {
+            "name": claude_desktop_model_id(model, custom_services=True),
+            "labelOverride": "main.default.leelly",
+        }
+    ]
     assert profile["inferenceCustomHeaders"][MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.default"
     assert configuration["model_locations"]["claude"] == "main.default"
 

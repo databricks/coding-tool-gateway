@@ -5,6 +5,65 @@ const spawn = (id: string) => ({tool_use_id: id, prompt: input.prompt, descripti
   subagentType: input.subagent_type, parentModel: 'parent-model', provider: {plugin: 'engine', tier: 'core' as const},
   background: false, fork: false, name: 'native-name', permissionMode: 'default' as const, cwd: '/workspace'});
 
+test('native smart-router skill toggles this session without forwarding to inference', async ($, on) => {
+  let enabled = true;
+  const actions: string[] = [];
+  const env: Record<string, string> = {};
+  on('session.id', () => ({value: 'session-one'}));
+  on('fs.read', () => ({value: '{"routeCommand":["/runtime/python","-m","ucode.cli","cowork-router-hook"]}'}));
+  on('env.set', ($, e) => {env[e.name] = e.value; return {value: undefined};});
+  on('process.run', ($, e) => {
+    const payload = JSON.parse(e.init.stdin);
+    expect(payload.hook_event_name).toBe('NativeControl');
+    expect(payload.session_id).toBe('session-one');
+    actions.push(payload.action);
+    if (payload.action !== 'status') enabled = payload.action === 'on';
+    return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({enabled,
+      controls_path: '/session/one.cowork.json', router_name: 'task_v3', text: `Smart Router is ${enabled ? 'on' : 'off'}`})}};
+  });
+  for (const action of ['off', 'on', 'off']) {
+    const result = await $.command.run({command: 'smart-router', args: action});
+    expect(result.text).toBe(`Smart Router is ${action}`);
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(action === 'on' ? '1' : '0');
+    expect(env.UCODE_SESSION_ENV_FILE).toBe('/session/one.cowork.json');
+    expect(env.SMART_ROUTER_NAME).toBe('task_v3');
+  }
+  expect((await $.command.run({command: 'smart-router', args: 'off because reasons'})).text).toContain('Usage:');
+  expect(actions).toEqual(['off', 'on', 'off']);
+  expect(env.CLAUDE_CODE_EXTRA_BODY).toBeUndefined();
+});
+
+test('logs use the local Cowork reader and native command output without inference', async ($, on) => {
+  const runs: string[][] = [];
+  let response: any = {exitCode: 0, stderr: '', stdout: '| ID | Model |\n| --- | --- |\n| abcd1234 | sonnet |\n'};
+  on('session.id', () => ({value: 'session-one'}));
+  on('fs.read', () => ({value: '{"logsCommand":["/runtime/python","-m","ucode.cli","smart-router-logs","--harness","cowork"]}'}));
+  on('process.run', ($, e) => {
+    runs.push(e.argv);
+    if (response instanceof Error) throw response;
+    return {value: response};
+  });
+  const list = await $.command.run({command: 'smart-router', args: 'logs'});
+  expect(list.text).toBe('| ID | Model |\n| --- | --- |\n| abcd1234 | sonnet |');
+  await $.command.run({command: 'smart-router', args: 'logs --id abcd1234'});
+  expect(runs).toEqual([
+    ['/runtime/python', '-m', 'ucode.cli', 'smart-router-logs', '--harness', 'cowork', '--session', 'session-one', '--format', 'markdown'],
+    ['/runtime/python', '-m', 'ucode.cli', 'smart-router-logs', '--harness', 'cowork', '--session', 'session-one', '--format', 'markdown', '--decision', 'abcd1234'],
+  ]);
+  expect((await $.command.run({command: 'smart-router', args: 'logs --id invalid; command'})).text).toContain('Usage:');
+  expect(runs.length).toBe(2);
+  response = {exitCode: 1, stderr: '', stdout: 'error: decision not found\n'};
+  expect((await $.command.run({command: 'smart-router', args: 'logs --id ffff'})).text).toBe('error: decision not found');
+  for (const failure of [
+    {exitCode: 1, stderr: 'Reader crashed', stdout: ''},
+    {exitCode: 0, stderr: '', stdout: 'partial output', isStdoutTruncated: true},
+    new Error('Reader timed out'),
+  ]) {
+    response = failure;
+    expect((await $.command.run({command: 'smart-router', args: 'logs'})).text).toContain('Retry the command');
+  }
+});
+
 for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn']) {
   test(`native stream selection and permission preservation: ${mode}`, async ($, on) => {
     const host = $;
@@ -18,9 +77,11 @@ for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 
       || (mode === 'fallback-off' && e.name === 'DISABLE_TELEMETRY') ? '1' : undefined}));
     on('fs.read', () => ({value: '{"routeCommand":["/runtime/python","-m","ucode.cli","cowork-router-hook"]}'}));
     on('session.id', () => ({value: 'session-one'}));
+    on('env.set', () => ({value: undefined}));
     // Only the external router process and native host are controlled; run the real module.
     on('process.run', ($, e) => {
       const payload = JSON.parse(e.init.stdin);
+      if (payload.hook_event_name === 'NativeControl') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
       if (payload.hook_event_name === 'NativeDisplay') {
         traces.push(payload); return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
       }
@@ -95,3 +156,35 @@ for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 
     if (mode === 'denied') expect(spawns).toEqual([]);
   });
 }
+
+test('off discards a selection still returning from the router process', async ($, on) => {
+  let started!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  const selected = new Promise<void>(resolve => { release = resolve; });
+  const launched: any[] = [];
+  on('session.id', () => ({value: 'session-one'}));
+  on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"]}'}));
+  on('env.set', () => ({value: undefined}));
+  on('process.run', async ($, e) => {
+    const payload = JSON.parse(e.init.stdin);
+    if (payload.hook_event_name === 'NativeRoute') {
+      started();
+      await selected;
+      return {value: {exitCode: 0, stderr: '', stdout: '{"model":"system.ai.claude-haiku-5-5","rationale":"Simple task"}'}};
+    }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":false,"text":"Smart Router is off"}'}};
+  });
+  const host = $;
+  on('tool.call', async ($, e) => {
+    await host.agent.spawn(spawn(e.tool_use_id));
+    return {result: 'Started'};
+  });
+  on('agent.spawn', ($, e) => {launched.push(e); return {agentId: 'child', model: e.model ?? e.parentModel};});
+  const call = $.tool.call({tool: 'Agent', tool_use_id: 'one', ...input});
+  await waiting;
+  await $.command.run({command: 'smart-router', args: 'off'});
+  release();
+  await call;
+  expect(launched).toEqual([spawn('one')]);
+});
