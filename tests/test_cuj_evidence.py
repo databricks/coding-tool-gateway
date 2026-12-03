@@ -1,6 +1,7 @@
 """Offline negative controls for the live CUJ's native-session evidence reader."""
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -63,11 +64,44 @@ def test_recorder_retargets_only_current_workspace_mcp_delivery(
 
 def test_recorder_retargets_machine_mcp_urls_with_session(tmp_path, monkeypatch):
     upstream = "https://ws.example.com"
+    managed = tmp_path / "managed_config.toml"
+    original = f'[mcp_servers.fixture]\nurl = "{upstream}/mcp"\n'
+    managed.write_text(original)
     state_path = tmp_path / ".ucode" / "state.json"
     state_path.parent.mkdir(exist_ok=True)
-    state_path.write_text(json.dumps({"current_workspace": upstream, "workspaces": {upstream: {}}}))
-    managed = tmp_path / "managed_config.toml"
-    managed.write_text(f'[mcp_servers.fixture]\nurl = "{upstream}/mcp"\n')
+    state_path.write_text(
+        json.dumps(
+            {
+                "current_workspace": upstream,
+                "workspaces": {
+                    upstream: {
+                        "managed_file_fingerprints": {
+                            "codex": {"path": str(managed), "fingerprint": {"exists": False}}
+                        }
+                    }
+                },
+            }
+        )
+    )
+    backup_dir = state_path.parent / "managed-backups"
+    backup_dir.mkdir()
+    snapshot = backup_dir / "codex.last-applied.toml"
+    snapshot.write_text(original)
+    manifest_path = backup_dir / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "files": {
+                    "codex": {
+                        "path": str(managed),
+                        "last_applied_file": snapshot.name,
+                        "last_applied_sha256": hashlib.sha256(original.encode()).hexdigest(),
+                    }
+                },
+            }
+        )
+    )
     monkeypatch.setattr(tui_request_recorder, "WORKSPACE_POLICY_PATH", tmp_path / "no-policy")
     monkeypatch.setattr(tui_request_recorder, "MANAGED_PATHS", (managed,))
 
@@ -80,6 +114,13 @@ def test_recorder_retargets_machine_mcp_urls_with_session(tmp_path, monkeypatch)
         recorder.retarget_session(tmp_path)
         assert f'url = "{recorder.url}/mcp"' in managed.read_text()
         assert upstream not in managed.read_text()
+        assert snapshot.read_text() == managed.read_text()
+        assert json.loads(manifest_path.read_text())["files"]["codex"]["last_applied_sha256"] == (
+            hashlib.sha256(managed.read_bytes()).hexdigest()
+        )
+        assert json.loads(state_path.read_text())["workspaces"][recorder.url][
+            "managed_file_fingerprints"
+        ]["codex"]["fingerprint"]["exists"]
 
 
 @pytest.mark.parametrize("enabled, first_prompt", [(True, True), (True, False), (False, False)])

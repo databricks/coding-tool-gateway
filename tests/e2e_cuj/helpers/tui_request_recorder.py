@@ -1,5 +1,6 @@
 """CUJ configuration glue for the shared real-workspace request recorder."""
 
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -93,6 +94,9 @@ class TuiRequestRecorder(RequestRecorder):
                 subprocess.run(["sudo", "cp", staged.name, str(WORKSPACE_POLICY_PATH)], check=True)
         # The recorder aliases the same workspace. Keep machine MCP URLs aligned with the
         # retargeted user state, or launch correctly rejects them as another workspace's tools.
+        backup_dir = home / ".ucode" / "managed-backups"
+        manifest_path = backup_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else None
         for path in MANAGED_PATHS:
             if not path.is_file():
                 continue
@@ -107,5 +111,31 @@ class TuiRequestRecorder(RequestRecorder):
                 subprocess.run(["sudo", "cp", staged.name, str(path)], check=True)
             finally:
                 Path(staged.name).unlink(missing_ok=True)
+            # Revert uses the last-applied snapshot to distinguish ug's content from a later
+            # administrator edit. This alias is part of the CUJ setup, so retarget that snapshot.
+            entries = manifest.get("files") if isinstance(manifest, dict) else None
+            assert isinstance(entries, dict), f"No managed backup for recorder-retargeted {path}"
+            matching = [
+                entry
+                for entry in entries.values()
+                if isinstance(entry, dict) and entry.get("path") == str(path)
+            ]
+            assert len(matching) == 1, f"No managed backup for recorder-retargeted {path}"
+            entry = matching[0]
+            snapshot_name = entry.get("last_applied_file")
+            assert isinstance(snapshot_name, str) and Path(snapshot_name).name == snapshot_name
+            snapshot_path = backup_dir / snapshot_name
+            assert snapshot_path.read_text(encoding="utf-8") == original
+            updated = original.replace(upstream, self.url)
+            snapshot_path.write_text(updated, encoding="utf-8")
+            entry["last_applied_sha256"] = hashlib.sha256(updated.encode("utf-8")).hexdigest()
+            records = workspaces[self.url].get("managed_file_fingerprints")
+            if isinstance(records, dict):
+                for record in records.values():
+                    if isinstance(record, dict) and record.get("path") == str(path):
+                        record["fingerprint"] = managed_file_fingerprint(path)
+        if manifest is not None:
+            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+            state_path.write_text(json.dumps(state, indent=2) + "\n")
         self._session_home = home
         self.prepare_launch()
