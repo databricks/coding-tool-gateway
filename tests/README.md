@@ -1479,9 +1479,11 @@ checks, not live gateway timing, agent launch, or launch-time savings evidence.
 probe and model-services listing served by a fake at the `_http_get_json` transport boundary, that
 a warm launch within 7 days by the same ug version makes no workspace call when model discovery is
 skipped (keeping the saved web-search model and not refreshing the record) while authentication
-and token lookup still run. Discovery still makes the listing call. On a warm launch, failed discovery
-and fallbacks preserve saved Claude, Codex, Gemini and OSS models on disk and for a later skip-preflight
-launch; a fresh probe retains the existing discovery behavior. An explicit configure, a malformed,
+and token lookup still run. Discovery still makes the listing call. On a warm launch, transient discovery
+and fallback failures preserve saved Claude, Codex, Gemini, OSS and derived OpenCode/Kilo models on
+disk and for a later skip-preflight launch, including their default model. Definitive 401, 403 and 404
+failures clear verification and force a new probe; a fresh probe retains existing discovery behavior.
+Mixed transient/definitive failures do not retain stale models. An explicit configure, a malformed,
 expired or future-dated record, a changed ug version, profile or auth mode, a custom OAuth client, scopes,
 redirect URL or profile change, a workspace switch, and a missing saved web-search model still probe.
 Reordered OAuth scopes reuse the record. Only a probe with an available model service records the

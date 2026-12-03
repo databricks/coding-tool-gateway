@@ -9509,13 +9509,48 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert state["claude_models"] == {"opus": "system.ai.claude-opus-4-8"}
         assert state["codex_models"] == ["system.ai.gpt-5"]
 
-    @pytest.mark.parametrize("cached", [True, False], ids=["warm", "probe-required"])
-    def test_failed_full_discovery_preserves_models_only_on_warm_launch(self, monkeypatch, cached):
+    @pytest.mark.parametrize(
+        ("cached", "listing_reason", "fallback_reason", "preserved", "probe_error"),
+        [
+            (True, "HTTP 503 unavailable", "HTTP 503 unavailable", True, None),
+            (True, "network error: timed out", "network error: timed out", True, None),
+            (
+                True,
+                "HTTP 401 unauthorized",
+                "HTTP 401 unauthorized",
+                False,
+                "HTTP 401 unauthorized",
+            ),
+            (True, "HTTP 403 forbidden", "HTTP 403 forbidden", False, "HTTP 403 forbidden"),
+            (True, "HTTP 404 not found", "HTTP 404 not found", False, "HTTP 404 not found"),
+            (True, "HTTP 403 forbidden", "HTTP 503 unavailable", False, "HTTP 403 forbidden"),
+            (True, "HTTP 503 unavailable", "HTTP 403 forbidden", False, "HTTP 403 forbidden"),
+            (False, "HTTP 503 unavailable", "HTTP 503 unavailable", False, None),
+        ],
+        ids=[
+            "warm-503",
+            "warm-timeout",
+            "warm-401",
+            "warm-403",
+            "warm-404",
+            "uc-403",
+            "fallback-403",
+            "probe-required",
+        ],
+    )
+    def test_failed_full_discovery_preserves_models_only_on_warm_launch(
+        self, monkeypatch, cached, listing_reason, fallback_reason, preserved, probe_error
+    ):
         saved_models = {
             "claude_models": {"opus": "system.ai.claude-opus-4-8"},
             "codex_models": ["system.ai.gpt-5"],
             "gemini_models": ["system.ai.gemini-3"],
             "oss_models": ["system.ai.glm-5"],
+            "opencode_models": {
+                "anthropic": ["system.ai.claude-opus-4-8"],
+                "gemini": ["system.ai.gemini-3"],
+                "oss": ["system.ai.glm-5"],
+            },
         }
         real_save_state({**self._saved(verified=self._record()), **saved_models})
         self._install(monkeypatch, None)
@@ -9524,9 +9559,11 @@ class TestConfigureSharedStateCachedGatewayVerification:
         def failed_listing(url, token, **kwargs):
             urls.append(url)
             assert token == "token"
-            if url.startswith(f"{self.WS}{self.ENDPOINT}?") and "parent=" not in url:
-                return self.PROBE_PAGE, None
-            return None, "HTTP 503 unavailable"
+            if url.startswith(f"{self.WS}{self.ENDPOINT}?"):
+                if "parent=" in url:
+                    return None, listing_reason
+                return (None, probe_error) if probe_error else (self.PROBE_PAGE, None)
+            return None, fallback_reason
 
         monkeypatch.setattr(db_mod, "_http_get_json", failed_listing)
         db_mod.clear_gateway_probe_cache()
@@ -9540,10 +9577,13 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
         saved = json.loads(state_mod.STATE_PATH.read_text())["workspaces"][self.WS]
         expected = (
-            saved_models if cached else {key: type(value)() for key, value in saved_models.items()}
+            saved_models
+            if preserved
+            else {key: type(value)() for key, value in saved_models.items()}
         )
         assert {key: state[key] for key in saved_models} == expected
         assert {key: saved[key] for key in saved_models} == expected
+        assert ("gateway_verified" in saved) is (probe_error is None)
         probe_urls = [
             url
             for url in urls
@@ -9554,14 +9594,21 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert any(db_mod.ANTHROPIC_MODELS_PATH in url for url in urls)
         assert any("/api/2.0/serving-endpoints:foundation-models" in url for url in urls)
         assert all(
-            state["_discovery_reasons"][family] == "HTTP 503 unavailable"
+            state["_discovery_reasons"][family] == fallback_reason
             for family in ("claude", "gemini", "codex")
         )
-        if cached:
-            after_discovery = list(urls)
+        after_discovery = list(urls)
+        if preserved:
             skipped = self._configure(skip_preflight=True)
             assert {key: skipped[key] for key in saved_models} == saved_models
+            for tool in ("opencode", "kilo"):
+                assert agents.check_gateway_endpoint(skipped, tool)
+                assert agents.default_model_for_tool(tool, skipped) == "system.ai.claude-opus-4-8"
             assert urls == after_discovery
+        elif probe_error:
+            with pytest.raises(RuntimeError, match=probe_error):
+                self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
+            assert any("parent=" not in url for url in urls[len(after_discovery) :])
 
     @pytest.mark.parametrize(
         "verified",
@@ -9740,7 +9787,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert len([url for url in urls if "parent=" not in url]) == 2
         assert state["gateway_verified"]["profile"] == "DEFAULT"
 
-    def test_launches_wire_the_cache_flag_and_first_setup_does_not(self, monkeypatch):
+    def test_launches_wire_the_cache_flag_and_first_setup_does_not(self):
         with _launch_policy_patches(None) as calls:
             result = runner.invoke(app, ["claude"])
 

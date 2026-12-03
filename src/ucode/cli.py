@@ -86,6 +86,9 @@ from ucode.databricks import (
     SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION,
     AnthropicModelCatalog,
     DatabricksLoginRequiredError,
+    _is_not_found_reason,
+    _looks_like_permission_failure,
+    _looks_like_transient_failure,
     apply_pat_environment,
     build_shared_base_urls,
     cached_model_service_entries,
@@ -961,6 +964,47 @@ def configure_shared_state(
                     list_anthropic_model_catalog(workspace, token),
                 )
                 copilot_reason = ms_reason or claude_reason or codex_reason
+        if gateway_verified:
+            definitive_failure = any(
+                reason
+                and (
+                    looks_like_definitive_auth_failure(reason)
+                    or _looks_like_permission_failure(reason)
+                    or _is_not_found_reason(reason)
+                )
+                for reason in (ms_reason, claude_reason, gemini_reason, codex_reason)
+            )
+            if definitive_failure:
+                state.pop(GATEWAY_VERIFICATION_STATE_KEY, None)
+            else:
+                if (
+                    not claude_models
+                    and claude_reason
+                    and _looks_like_transient_failure(claude_reason)
+                    and isinstance(state.get("claude_models"), dict)
+                ):
+                    claude_models = state["claude_models"]
+                if (
+                    not gemini_models
+                    and gemini_reason
+                    and _looks_like_transient_failure(gemini_reason)
+                    and isinstance(state.get("gemini_models"), list)
+                ):
+                    gemini_models = state["gemini_models"]
+                if (
+                    not codex_models
+                    and codex_reason
+                    and _looks_like_transient_failure(codex_reason)
+                    and isinstance(state.get("codex_models"), list)
+                ):
+                    codex_models = state["codex_models"]
+                if (
+                    not oss_models
+                    and ms_reason
+                    and _looks_like_transient_failure(ms_reason)
+                    and isinstance(state.get("oss_models"), list)
+                ):
+                    oss_models = state["oss_models"]
         if claude_models:
             opencode_models["anthropic"] = list(claude_models.values())
         if gemini_models:
@@ -975,21 +1019,13 @@ def configure_shared_state(
         if web_search_model:
             state["web_search_model"] = web_search_model
     else:
-        if want_claude and not (
-            gateway_verified and not claude_models and claude_reason and state.get("claude_models")
-        ):
+        if want_claude:
             state["claude_models"] = claude_models
-        if want_gemini and not (
-            gateway_verified and not gemini_models and gemini_reason and state.get("gemini_models")
-        ):
+        if want_gemini:
             state["gemini_models"] = gemini_models
-        if want_codex and not (
-            gateway_verified and not codex_models and codex_reason and state.get("codex_models")
-        ):
+        if want_codex:
             state["codex_models"] = codex_models
-        if want_oss and not (
-            gateway_verified and not oss_models and ms_reason and state.get("oss_models")
-        ):
+        if want_oss:
             state["oss_models"] = oss_models
         if want_copilot and copilot_models is not None:
             state[copilot_agent.CATALOG_STATE_KEY] = copilot_agent.catalog_state(copilot_models)
