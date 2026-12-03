@@ -183,27 +183,52 @@ def api_error_row(status):
     return row
 
 
-@pytest.mark.parametrize("status", [400, 429, 500, None])
+@pytest.mark.parametrize("marker", ["all", "flag", "status", "text"])
 @pytest.mark.parametrize("where", ["parent", "child"])
-def test_native_routing_fails_on_a_recorded_inference_error(routed_evidence, status, where):
+def test_native_routing_fails_on_each_recorded_inference_error_marker(
+    routed_evidence, marker, where
+):
     parent, children, decisions, task = routed_evidence
+    row = api_error_row(400)
+    if marker != "all":
+        # Keep only one marker so each is proven independently of the others.
+        if marker != "flag":
+            del row["isApiErrorMessage"]
+        if marker != "status":
+            del row["apiErrorStatus"]
+        if marker != "text":
+            row["message"].update(model="system.ai.other", content="Request rejected")
     rows = parent if where == "parent" else children["child"]
-    rows.insert(1, api_error_row(status))
+    rows.insert(1, row)
     result = evaluate_routing(parent, children, decisions, task)
     assert result["status"] == "failed"
     prefix = "Parent" if where == "parent" else "Child child"
     assert result["error"].startswith(f"{prefix} inference call failed: ")
-    assert f"API Error: {status} request failed" in result["error"]
-    if status is not None:
-        assert f"HTTP {status}" in result["error"]
+    assert ("HTTP 400" in result["error"]) == (marker in {"all", "status"})
 
 
-def test_native_routing_fails_on_synthetic_api_error_text_without_the_flag(routed_evidence):
+def test_native_routing_fails_on_an_api_error_in_a_failed_extra_child(routed_evidence):
+    # Any failed inference call fails the journey, even one native recovery worked around.
     parent, children, decisions, task = routed_evidence
-    row = api_error_row(None)
-    del row["isApiErrorMessage"]
-    parent.insert(1, row)
-    assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
+    extra_call = copy.deepcopy(parent[0]["message"]["content"][0])
+    extra_call["id"] = "extra"
+    parent[0]["message"]["content"].append(extra_call)
+    extra_receipt = copy.deepcopy(parent[1])
+    extra_receipt["message"]["content"][0]["tool_use_id"] = "extra"
+    extra_receipt["toolUseResult"].update(agentId="failed", status="failed")
+    parent.insert(1, extra_receipt)
+    children["failed"] = [api_error_row(400)]
+    result = evaluate_routing(parent, children, decisions, task)
+    assert result["status"] == "failed"
+    assert result["error"].startswith("Child failed inference call failed: HTTP 400")
+
+
+def test_native_routing_allows_the_parent_to_read_the_file(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    parent[0]["message"]["content"].append(
+        copy.deepcopy(children["child"][0]["message"]["content"][0])
+    )
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "passed"
 
 
 def test_native_routing_fails_when_the_parent_reply_is_an_api_error(routed_evidence):
