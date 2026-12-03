@@ -26,6 +26,7 @@ from ucode.state import (
     mark_tool_managed,
     remove_self_managed_agent,
     save_config_scope,
+    save_pending_user_mcp_delivery,
     save_state,
     save_user_mcp_delivery,
     seed_user_mcp_delivery,
@@ -34,6 +35,7 @@ from ucode.state import (
     set_current_workspace,
     set_model_location,
     set_provider_service,
+    user_mcp_delivery_pending,
     workspace_self_managed_agents,
 )
 
@@ -118,6 +120,17 @@ def test_user_mcp_delivery_survives_workspace_state_writes():
     assert load_user_mcp_delivery() == (FAKE_WS, [server])
     save_user_mcp_delivery(other, [])
     assert load_user_mcp_delivery() == (other, [])
+
+
+def test_pending_user_mcp_delivery_is_replaced_only_after_success():
+    server = {"name": "shared", "url": f"{FAKE_WS}/mcp", "clients": ["claude"]}
+    save_pending_user_mcp_delivery(FAKE_WS, [server])
+    assert load_user_mcp_delivery() == (FAKE_WS, [server])
+    assert user_mcp_delivery_pending()
+    save_state({"workspace": FAKE_WS})
+    assert user_mcp_delivery_pending()
+    save_user_mcp_delivery(FAKE_WS, [server])
+    assert not user_mcp_delivery_pending()
 
 
 def test_seed_user_mcp_delivery_only_for_a_pre_marker_state():

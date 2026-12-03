@@ -3996,6 +3996,87 @@ class TestResolveManagedMcpServers:
 
 
 class TestReconcileManagedMcpServers:
+    def test_partial_user_write_is_removed_on_workspace_switch(self, tmp_path, monkeypatch):
+        from ucode import state as state_mod
+
+        old, new = "https://old.example.com", "https://new.example.com"
+        path = tmp_path / "claude.json"
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+        monkeypatch.setattr(mcp, "load_state", lambda: {"workspace": old, "profile": None})
+        monkeypatch.setattr(mcp, "save_state", lambda state: None)
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
+        monkeypatch.setattr(mcp, "configured_mcp_clients", lambda *args: ["claude", "codex"])
+        monkeypatch.setattr(
+            mcp,
+            "setup_mcp_clients",
+            lambda *args, **kwargs: (old, None, ["claude", "codex"]),
+        )
+        monkeypatch.setattr(
+            mcp,
+            "_resolve_managed_mcp_servers",
+            lambda *args: [
+                {"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude", "codex"]}
+            ],
+        )
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *args: {})
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mcp, "machine_wide_only", lambda: False)
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *args: {})
+
+        def codex_write(adds, removes):
+            if adds:
+                raise OSError("Codex write failed")
+            return removes
+
+        monkeypatch.setattr(mcp.codex, "write_user_mcp_servers", codex_write)
+        with pytest.raises(OSError, match="Codex write failed"):
+            mcp.reconcile_managed_mcp_servers(
+                {"mcp_servers": {"names": ["old-tool"]}},
+                {"claude", "codex"},
+                user_only=True,
+            )
+
+        assert "old-tool" in json.loads(path.read_text())["mcpServers"]
+        assert state_mod.user_mcp_delivery_pending()
+        assert state_mod.load_user_mcp_delivery().workspace == old
+        mcp.clear_previous_workspace_user_mcp_servers({"workspace": new})
+        assert json.loads(path.read_text())["mcpServers"] == {}
+        assert state_mod.load_user_mcp_delivery() == (new, [])
+        assert not state_mod.user_mcp_delivery_pending()
+
+    def test_pending_same_workspace_reapplies_after_partial_write(self, monkeypatch):
+        from ucode import state as state_mod
+
+        server = {"name": "tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state_mod.save_pending_user_mcp_delivery(WS, [server])
+        monkeypatch.setattr(mcp, "load_state", lambda: {"workspace": WS, "profile": None})
+        monkeypatch.setattr(mcp, "save_state", lambda state: None)
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude"])
+        monkeypatch.setattr(mcp, "configured_mcp_clients", lambda *args: ["claude"])
+        monkeypatch.setattr(
+            mcp, "setup_mcp_clients", lambda *args, **kwargs: (WS, None, ["claude"])
+        )
+        monkeypatch.setattr(mcp, "_resolve_managed_mcp_servers", lambda *args: [server])
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *args: {})
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mcp, "machine_wide_only", lambda: False)
+        applied = []
+        monkeypatch.setattr(
+            mcp,
+            "apply_mcp_server_changes",
+            lambda *args, **kwargs: applied.append(kwargs["force_reapply"]),
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["tool"]}}, {"claude"}, user_only=True
+        )
+
+        assert applied == [True]
+        assert state_mod.load_user_mcp_delivery() == (WS, [server])
+        assert not state_mod.user_mcp_delivery_pending()
+
     def test_cross_workspace_launch_removes_user_entries_without_discovery(
         self, tmp_path, monkeypatch
     ):

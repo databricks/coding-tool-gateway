@@ -68,8 +68,10 @@ from ucode.state import (
     load_full_state,
     load_state,
     load_user_mcp_delivery,
+    save_pending_user_mcp_delivery,
     save_state,
     save_user_mcp_delivery,
+    user_mcp_delivery_pending,
 )
 from ucode.ui import (
     _BACK,
@@ -1396,6 +1398,7 @@ def reconcile_managed_mcp_servers(
     selector = selector if isinstance(selector, dict) else {}
     state = load_state()
     delivery_workspace, shared_previous = load_user_mcp_delivery()
+    retry_pending = user_mcp_delivery_pending()
     previous = (
         shared_previous
         if delivery_workspace is not None
@@ -1573,8 +1576,6 @@ def reconcile_managed_mcp_servers(
             if (name, client) not in delivered or (name, client) in developer_owned:
                 continue
             user_removals[client].add(name)
-    _batch_remove_stale_servers(user_removals)
-
     # User-scope path for what the managed files don't deliver, diffed so drops apply. Removals key on
     # each server's own clients, so a client that is no longer configured is still unregistered.
     previous_fallback = _servers_without_clients(previous, delivered)
@@ -1595,6 +1596,22 @@ def reconcile_managed_mcp_servers(
                 "Codex's machine-wide MCP settings conflict with this workspace for "
                 f"{', '.join(conflicts)}. Run `ug configure` to update them before launching Codex."
             )
+    # A client write may succeed before another client fails. Record all names and clients that
+    # could exist on disk before the first write, so a workspace switch can remove either set.
+    pending_by_name: dict[str, dict] = {}
+    for server in (*previous, *working_fallback):
+        name = _server_name(server)
+        if not name:
+            continue
+        if name not in pending_by_name:
+            pending_by_name[name] = dict(server)
+            pending_by_name[name]["clients"] = []
+        clients_for_name = pending_by_name[name]["clients"]
+        for client in _mcp_server_clients(server):
+            if client not in clients_for_name:
+                clients_for_name.append(client)
+    save_pending_user_mcp_delivery(delivery_key, list(pending_by_name.values()))
+    _batch_remove_stale_servers(user_removals, fail_closed=True)
     # A managed-file agent stays a fallback target only while it still has an undelivered server here
     # (e.g. a non-mcp-services Claude server on the proxy); a fully-delivered agent drops out.
     fallback_agents = {
@@ -1624,7 +1641,8 @@ def reconcile_managed_mcp_servers(
         batch_agents=frozenset(batch_agents),
         oauth_clients=oauth_clients,
         login_required=login_required,
-        force_reapply=delivery_workspace is not None and delivery_workspace != delivery_key,
+        force_reapply=retry_pending
+        or (delivery_workspace is not None and delivery_workspace != delivery_key),
     )
     state["managed_mcp_servers"] = working_fallback
     save_state(state)
@@ -2138,7 +2156,9 @@ def _run_client_work(work: dict[str, list[Callable[[], object]]]) -> None:
                 future.result()
 
 
-def _batch_remove_stale_servers(batch_remove: dict[str, set[str]]) -> set[str]:
+def _batch_remove_stale_servers(
+    batch_remove: dict[str, set[str]], *, fail_closed: bool = False
+) -> set[str]:
     """Remove ``{client: {names}}`` from each agent's user-scope config in ONE read-modify-write per
     client (the ``write_user_mcp_servers`` batched path), instead of a ``claude mcp remove`` /
     ``codex mcp remove`` subprocess per (client, name) — for Claude that was one subprocess per
@@ -2149,14 +2169,19 @@ def _batch_remove_stale_servers(batch_remove: dict[str, set[str]]) -> set[str]:
     Returns the union of names that were actually present and removed from at least one client's
     config, so the caller reports only real removals — a repeat run, where the entries are already
     gone, removes nothing and stays silent. Best-effort: a client whose write fails is warned about
-    and skipped so the switch still completes."""
+    and skipped so the switch still completes. Managed reconciliation fails closed so its pending
+    ownership record remains available for the next retry."""
     removed: set[str] = set()
+    failures: list[Exception] = []
     lock = threading.Lock()
 
     def remove_for(client: str, names: set[str]) -> None:
         try:
             client_removed = _MCP_CLIENT_MODULES[client].write_user_mcp_servers({}, names)
         except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
+            if fail_closed:
+                with lock:
+                    failures.append(exc)
             print_warning(
                 f"Failed to remove stale MCP entries from {MCP_CLIENTS[client]['display']}: {exc}"
             )
@@ -2169,6 +2194,8 @@ def _batch_remove_stale_servers(batch_remove: dict[str, set[str]]) -> set[str]:
         if names:
             work[client] = [lambda c=client, n=names: remove_for(c, n)]
     _run_client_work(work)
+    if failures:
+        raise RuntimeError("Failed to remove stale MCP entries") from failures[0]
     return removed
 
 

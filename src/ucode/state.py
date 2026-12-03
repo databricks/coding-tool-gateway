@@ -147,7 +147,7 @@ def set_user_mcp_reconcile_pending(pending: bool) -> None:
 
 
 def load_user_mcp_delivery() -> UserMcpDelivery:
-    """The last managed MCP fallback actually written to shared user agent settings."""
+    """Entries written, or possibly written by an interrupted user-scope reconcile."""
     record = load_full_state().get(USER_MCP_DELIVERY_KEY)
     if not isinstance(record, dict) or not isinstance(record.get("workspace"), str):
         return UserMcpDelivery(None, [])
@@ -155,6 +155,23 @@ def load_user_mcp_delivery() -> UserMcpDelivery:
     if not isinstance(servers, list) or not all(isinstance(item, dict) for item in servers):
         return UserMcpDelivery(None, [])
     return UserMcpDelivery(record["workspace"], servers)
+
+
+def user_mcp_delivery_pending() -> bool:
+    record = load_full_state().get(USER_MCP_DELIVERY_KEY)
+    return isinstance(record, dict) and record.get("pending") is True
+
+
+def save_pending_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
+    """Retain every entry that may need cleanup before changing any user agent config."""
+    if is_dry_run():
+        return
+    full = load_full_state()
+    full[USER_MCP_DELIVERY_KEY] = {"workspace": workspace, "servers": servers, "pending": True}
+    try:
+        atomic_write_json(STATE_PATH, full)
+    except OSError as exc:
+        raise RuntimeError(f"Failed to write state file: {STATE_PATH}") from exc
 
 
 def save_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:

@@ -255,6 +255,7 @@ from ucode.state import (
     set_model_location,
     set_provider_service,
     set_user_mcp_reconcile_pending,
+    user_mcp_delivery_pending,
     user_mcp_reconcile_pending,
     workspace_self_managed_agents,
 )
@@ -3868,7 +3869,8 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         sort_keys=True,
     )
     if (
-        delivery_workspace == workspace_key
+        not user_mcp_delivery_pending()
+        and delivery_workspace == workspace_key
         and state.get(MANAGED_MCP_RECONCILE_KEY) == reconcile_key
         and shared_previous == (state.get("managed_mcp_servers") or [])
     ):
