@@ -409,7 +409,10 @@ Cowork tab, the task screen under Claude, sidebar auto-opening, and refusal to p
 without Scheduled, the prompt field, and Start task together. Failure-path component tests cover
 launch, cleanup, and evidence-write errors, signal-handler restoration, temporary credential
 removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capture errors,
-and graceful timeout termination of a real isolated subprocess. Native app/OS
+and graceful timeout termination of a real isolated subprocess. Component tests also cover
+transient OAuth and PAT-revocation retries, bounded bearer-command deadlines, and
+fail-closed authentication errors. `test_integration_runner.py` covers the CI OAuth
+bootstrap retry and redacted failure paths. Native app/OS
 boundaries are controlled in these component tests; they do not establish live inference.
 
 Windows first-launch configuration has component coverage in
