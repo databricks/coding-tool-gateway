@@ -1,7 +1,7 @@
 - date: 2026-12-03
 - test: `tests/test_desktop_auth.py::test_long_dns_failure_does_not_trigger_login`
 - kind: caught regression
-- issue: https://github.com/databricks/unity-gateway/issues/1890
+- PR: #2041
 
 All four cases failed before the fix: long Databricks CLI DNS diagnostics were
 classified as expired authentication, triggering login in interactive contexts.
