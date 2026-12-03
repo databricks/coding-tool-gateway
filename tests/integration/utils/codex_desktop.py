@@ -5,7 +5,14 @@ import tomllib
 from pathlib import Path
 
 from .agents.codex import completed_task_models
-from .evidence import agent_sessions, is_child_session
+from .evidence import (
+    agent_sessions,
+    gateway_policy_blocked,
+    is_child_session,
+)
+from .evidence import (
+    completed_task_models as session_task_models,
+)
 
 MCP_SERVICE = "system.ai.web_search"
 MCP_SERVER = "system-ai-web_search"
@@ -166,6 +173,27 @@ def wait_for_submitted_prompt(session, prompt: str, timeout: float = 60) -> None
             session.record("agent-sessions.json", sessions)
             raise AssertionError("The desktop app never recorded the submitted prompt")
         time.sleep(1)
+
+
+def wait_for_desktop_turn(session, prompt: str, answer_wait, marker: str) -> bool:
+    """Require the submitted prompt and the answer, accepting a gateway policy-block turn."""
+    blocked = False
+    try:
+        try:
+            wait_for_submitted_prompt(session, prompt)
+            answer_wait()
+        except AssertionError:
+            blocked = gateway_policy_blocked(session, "codex")
+            if not blocked:
+                raise
+    finally:
+        session.record("agent-sessions.json", agent_sessions(session, "codex"))
+    if not blocked:
+        deadline = time.monotonic() + 60
+        while not session_task_models(session, "codex", marker):
+            assert time.monotonic() < deadline, "The app never recorded the completed turn"
+            time.sleep(1)
+    return blocked
 
 
 def write_search_skill(home: Path, query: str, marker: str) -> Path:

@@ -179,16 +179,11 @@ def gateway_authenticated(session) -> bool:
     )
 
 
-def answer_contains(session, value: str) -> bool:
-    """Whether a finished agent response in Antigravity's own store contains ``value``."""
-    return _finished_responses(session, lambda payload: value.encode() in payload)
-
-
-def answer_matches(session, pattern: re.Pattern) -> bool:
-    """Whether a finished agent response in Antigravity's own store matches ``pattern``."""
+def answer_matches(session, predicate) -> bool:
+    """Whether a finished agent response in Antigravity's own store satisfies ``predicate``."""
 
     def matches(payload: bytes) -> bool:
-        return pattern.search(payload.decode("utf-8", errors="replace")) is not None
+        return predicate(payload.decode("utf-8", errors="replace"))
 
     return _finished_responses(session, matches)
 

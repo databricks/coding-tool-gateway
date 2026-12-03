@@ -9,9 +9,7 @@ policy (`test-old-policy-before-encryption`) blocked the inference response. The
 gateway serves such a block as HTTP 200 with a synthetic refusal message
 (`databricks-guardrail-block`), so the journey completed a real turn without the
 value; no product change was involved. Task evidence now accepts a gateway
-service-policy block as a completed turn across the shared integration helpers —
-`FileTask`/`SubagentCalculation` completion, `wait_for_task`'s default,
-`assert_completed_task_model`, headless structured answers, and the routed-turn
-value check — for every agent; terminal HTTP errors, wrong non-block answers, and
-missing turns still fail, and tests that intentionally assert refusals or error
+service-policy block as a completed turn across the shared integration helpers
+for every agent; terminal HTTP errors, wrong non-block answers, and missing
+turns still fail, and tests that intentionally assert refusals or error
 statuses keep their exact assertions. The coverage READMEs state the relaxed claim.

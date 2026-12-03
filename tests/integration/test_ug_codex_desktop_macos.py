@@ -10,17 +10,15 @@ from utils.codex_desktop import (
     SKILL_NAME,
     assert_desktop_skill_mcp_session,
     configure_databricks_token_profile,
+    wait_for_desktop_turn,
     wait_for_skill_answer,
-    wait_for_submitted_prompt,
     write_search_skill,
 )
 from utils.evidence import (
     agent_sessions,
     assert_completed_task_model,
     assistant_answers,
-    completed_task_models,
     fresh_id,
-    gateway_policy_blocked,
 )
 from utils.macos_app import OSASCRIPT, MacApp
 from utils.managed import use_managed_config_fixture
@@ -96,24 +94,9 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         prompt = f"Reply with exactly {marker} and nothing else."
         type_prompt(app, prompt)
         app.click("AXButton", "Send")
-        blocked = False
-        try:
-            wait_for_submitted_prompt(session, prompt)
-            app.wait_for("AXStaticText", marker, 300)
-        except AssertionError:
-            # A gateway service-policy block ends the turn without the marker; the
-            # rollout must record that refusal in place of the value.
-            session.record("agent-sessions.json", agent_sessions(session, "codex"))
-            blocked = gateway_policy_blocked(session, "codex")
-            assert blocked, "The app showed neither the marker nor a gateway policy-block refusal"
-        finally:
-            session.record("agent-sessions.json", agent_sessions(session, "codex"))
-        if not blocked:
-            # The answer can render before the rollout records the completed turn; keep the app open.
-            deadline = time.monotonic() + 60
-            while not completed_task_models(session, "codex", marker):
-                assert time.monotonic() < deadline, "The app never recorded the completed turn"
-                time.sleep(1)
+        blocked = wait_for_desktop_turn(
+            session, prompt, lambda: app.wait_for("AXStaticText", marker, 300), marker
+        )
 
         sessions = agent_sessions(session, "codex").values()
         origins = [
@@ -203,12 +186,13 @@ def test_ug_codex_desktop_macos_skill_calls_mcp(live_session, workspace):
             prompt = f"Use ${SKILL_NAME}. Follow its instructions and reply with only its completion token."
             type_prompt(app, prompt)
             app.click("AXButton", "Send")
-            wait_for_submitted_prompt(session, prompt)
-            wait_for_skill_answer(app, query, marker, "AXStaticText", "AXButton", 300)
+            blocked = wait_for_desktop_turn(
+                session,
+                prompt,
+                lambda: wait_for_skill_answer(app, query, marker, "AXStaticText", "AXButton", 300),
+                marker,
+            )
         finally:
             session.record("agent-sessions.json", agent_sessions(session, "codex"))
-        deadline = time.monotonic() + 60
-        while not completed_task_models(session, "codex", marker):
-            assert time.monotonic() < deadline, "The app never recorded the completed skill turn"
-            time.sleep(1)
-        assert_desktop_skill_mcp_session(session, query, marker, MANAGED_CODEX_MODEL)
+        if not blocked:
+            assert_desktop_skill_mcp_session(session, query, marker, MANAGED_CODEX_MODEL)

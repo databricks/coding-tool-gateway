@@ -1155,16 +1155,12 @@ through them without changing existing journey commands or completion assertions
 Claude child answers include sidechain `SubagentHandback` messages, which newer
 Claude versions use instead of final text blocks; parent handbacks remain excluded.
 
-Task-evidence acceptance treats a gateway service-policy block as a completed turn:
-the gateway serves such a block as HTTP 200 with a synthetic refusal, so the turn
-ends without the task's value. `FileTask`/`SubagentCalculation` completion,
-`wait_for_task`'s default, `assert_completed_task_model`, and headless structured
-answers accept that refusal in place of the value or its model evidence, while a
-terminal HTTP error, a wrong non-block answer, or no completed turn still fails.
-Routing-correlation helpers keep requiring real decisions and completed routed
-turns; only the routed answer's value check accepts the block text. Tests that
-intentionally assert a refusal, rejection, or error status keep their exact
-assertions.
+Task evidence accepts a gateway service-policy block as a completed turn: the
+gateway serves such a block as HTTP 200 with a synthetic refusal, so the turn ends
+without the task's value. `utils/evidence.py` accepts that refusal in place of the
+value or its model and tool evidence for every agent, while a terminal HTTP error,
+a wrong non-block answer, or no completed turn still fails. Tests that intentionally
+assert a refusal, rejection, or error status keep their exact assertions.
 
 ## Run a specific combination
 

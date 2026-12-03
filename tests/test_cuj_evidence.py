@@ -12,6 +12,7 @@ from tests.e2e_cuj.helpers.evidence import (
     ClaudeCujHelper,
     CodexCujHelper,
     SessionEvidence,
+    _answer_matches,
     assert_claude_headless_model,
     assert_inference_evidence,
     canonical_model,
@@ -164,6 +165,17 @@ def test_cuj_file_task_still_requires_hidden_value(tmp_path, agent):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
     rows = records(agent, SimpleNamespace(prompt=task.prompt, value="Hello!"), "model")
     assert completed_turn(agent, rows, task) is None
+
+
+def test_cuj_answer_accepts_the_value_or_a_policy_block():
+    task = SimpleNamespace(prompt="p", value="VALUE")
+    assert _answer_matches(task, "VALUE\n")
+    assert _answer_matches(task, "This request was blocked by the 'some-policy' service policy.")
+    assert not _answer_matches(task, "Unrelated")
+
+    greeting = SimpleNamespace(prompt="p", value=None)
+    assert _answer_matches(greeting, "Hello!")
+    assert not _answer_matches(greeting, "  \n ")
 
 
 def test_cuj_evidence_claude_real_user_message_ends_parent_turn():
