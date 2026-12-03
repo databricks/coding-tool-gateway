@@ -1610,9 +1610,14 @@ def reconcile_managed_mcp_servers(
             and current_machine_urls.get(name) != server.get("url")
         )
         if conflicts:
+            resolution = (
+                "Ask your administrator to update the published MDM policy."
+                if published
+                else "Run `ug configure` to update them before launching Codex."
+            )
             message = (
                 "Codex's machine-wide MCP settings conflict with this workspace for "
-                f"{', '.join(conflicts)}. Run `ug configure` to update them before launching Codex."
+                f"{', '.join(conflicts)}. {resolution}"
             )
             if launch_agent is None or launch_agent == "codex":
                 raise ManagedMcpNativeConflict(message)

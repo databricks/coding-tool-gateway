@@ -5461,6 +5461,31 @@ class TestAutoConfigureOnFirstRun:
                 cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
         assert cli_mod.MANAGED_MCP_RETRY_KEY not in state
 
+    def test_partial_machine_conflict_backs_off_other_agents_but_rechecks_codex(self):
+        from ucode.mcp import ManagedMcpNativeConflict
+
+        state = {"workspace": "https://ws.example.com", "available_tools": ["claude", "codex"]}
+        managed = {
+            "enabled_agents": {"claude": {}, "codex": {}},
+            "mcp_servers": {"names": ["system.ai.github"]},
+        }
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude", "codex"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude", "codex"]),
+            patch("ucode.cli.load_user_mcp_delivery", return_value=(None, [])),
+            patch("ucode.cli.user_mcp_delivery_pending", return_value=True),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.save_state"),
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            assert reconcile.call_count == 1
+            reconcile.side_effect = ManagedMcpNativeConflict("machine entry still conflicts")
+            with pytest.raises(ManagedMcpNativeConflict, match="machine entry still conflicts"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert reconcile.call_count == 2
+
     def test_newly_installed_managed_agent_gets_mcp_on_next_launch(self):
         managed = {
             "enabled_agents": {"claude": {}, "codex": {}},

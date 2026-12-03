@@ -4019,7 +4019,11 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
     retry = state.get(MANAGED_MCP_RETRY_KEY)
     if isinstance(retry, dict) and retry.get("key") == reconcile_key:
         retry_after = retry.get("after")
-        if isinstance(retry_after, (int, float)) and time.time() < retry_after:
+        if (
+            isinstance(retry_after, (int, float))
+            and time.time() < retry_after
+            and not (tool == "codex" and retry.get("partial_conflict"))
+        ):
             return
     try:
         with metrics.measure(
@@ -4063,14 +4067,28 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
     try:
         persisted = load_state()
         persisted[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
-        persisted.pop(MANAGED_MCP_RETRY_KEY, None)
+        # Another agent may have completed while Codex's machine entry still conflicts. Avoid
+        # repeating discovery on every launch, but always recheck before launching Codex.
+        pending_conflict = user_mcp_delivery_pending()
+        if pending_conflict:
+            persisted[MANAGED_MCP_RETRY_KEY] = {
+                "key": reconcile_key,
+                "after": time.time() + MANAGED_MCP_RETRY_SECONDS,
+                "failures": 0,
+                "partial_conflict": True,
+            }
+        else:
+            persisted.pop(MANAGED_MCP_RETRY_KEY, None)
         save_state(persisted)
     except (RuntimeError, OSError, ValueError, TypeError, KeyError) as exc:
         print_warning(f"Registered workspace MCP servers, but could not save launch state: {exc}")
         return  # Reconciliation is idempotent, so the next launch can retry the state write.
     state["managed_mcp_servers"] = persisted.get("managed_mcp_servers", [])
     state[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
-    state.pop(MANAGED_MCP_RETRY_KEY, None)
+    if pending_conflict:
+        state[MANAGED_MCP_RETRY_KEY] = persisted[MANAGED_MCP_RETRY_KEY]
+    else:
+        state.pop(MANAGED_MCP_RETRY_KEY, None)
 
 
 CAN_USE_CACHED_CONFIG_AGENTS = frozenset({"claude", "codex"})

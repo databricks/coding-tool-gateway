@@ -4615,6 +4615,30 @@ class TestReconcileManagedMcpServers:
             )
         assert applied == {}
 
+    def test_published_codex_conflict_directs_admin_to_mdm(self, monkeypatch):
+        current_url = f"{WS}{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
+        old_url = f"https://old.example.com{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
+        self._wire(
+            monkeypatch,
+            state={"workspace": WS, "profile": None, "managed_mcp_servers": []},
+            configured=["codex"],
+            resolved=[{"name": "system-ai-github", "url": current_url}],
+            applied={},
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(
+            mcp.codex,
+            "read_managed_mcp_urls",
+            lambda workspace=None: {"system-ai-github": old_url} if workspace is None else {},
+        )
+
+        with pytest.raises(mcp.ManagedMcpNativeConflict, match="update the published MDM policy"):
+            mcp.reconcile_managed_mcp_servers(
+                {"mcp_servers": {"names": ["system.ai.github"]}}, {"codex"}, user_only=True
+            )
+
     def test_global_flag_skips_user_scope_fallback(self, monkeypatch, capsys):
         # `ug configure --global` writes no per-user MCP registrations: a server that no managed file
         # delivers is reported, and the saved fallback list stays as the last run left it.
