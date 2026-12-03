@@ -40,7 +40,7 @@ def test_ug_configure_antigravity_databricks(live_session, workspace):
     assert not session.workspace_state().get("provider_services", {}).get("antigravity")
     assert "Antigravity CLI" in session.run("status").stdout
 
-    command = [str(session.binary), "antigravity"]
+    command = [str(session.binary), "antigravity", "--", *antigravity.low_thinking_args(session)]
     with AgentTerminal(session, "antigravity", command, "first-session") as tui:
         tui.boot()
         tui.submit(task.prompt)
@@ -57,13 +57,13 @@ def test_ug_configure_antigravity_gemini_mps(
     live_session, workspace, antigravity_provider, antigravity_provider_models
 ):
     """Scenario: choose External Models and the real Gemini Enterprise MPS in `ug configure`'s
-    pickers for Antigravity CLI, then run a headless task with a bare `ug antigravity`.
+    pickers for Antigravity CLI, then run a headless task with `ug antigravity`.
 
     The service is allow-all (it serves any of its provider's models and declares none), so
     configure asks which model to start on; the user types the first listed model.
 
     Expected: ug saves the provider and the typed model; `ug status` shows the provider; the
-    bare launch uses the saved choice to complete a file task through ug's proxy, every
+    launch uses the saved choice to complete a file task through ug's proxy, every
     request naming that model.
     """
     session = live_session
@@ -94,11 +94,14 @@ def test_ug_configure_antigravity_gemini_mps(
     assert state["antigravity_provider_model"] == model
     assert antigravity_provider in session.run("status").stdout
 
+    thinking_args = antigravity.low_thinking_args(session, model)
+
     for attempt in range(antigravity.RESOURCE_EXHAUSTED_MAX_ATTEMPTS):
         try:
             result = session.run(
                 "antigravity",
                 "--",
+                *thinking_args,
                 "-p",
                 task.prompt,
                 *antigravity.HEADLESS_ARGS,

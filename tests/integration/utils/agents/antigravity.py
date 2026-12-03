@@ -23,6 +23,24 @@ _RESOURCE_EXHAUSTED_BACKOFF_BASE_SECONDS = 5.0
 _RESOURCE_EXHAUSTED_BACKOFF_MAX_SECONDS = 20.0
 
 
+def low_thinking_args(session, model=None, *ug_options):
+    """Use an advertised native low tier while keeping ug's selected model and provider."""
+    if model is None:
+        model = next(
+            name
+            for name in session.workspace_state()["gemini_models"]
+            if "gemini-" in name and "-image" not in name
+        )
+    base = model if model.startswith(("gemini-", "databricks-")) else model.split(".", 2)[-1]
+    base = base.removeprefix("databricks-")
+    base = re.sub(r"(?<=\d)-(?=\d)", ".", base).removesuffix("-preview")
+    listing = session.run("antigravity", *ug_options, "--", "models", timeout=60).stdout
+    ids = {line.split("\t", 1)[0].strip() for line in listing.splitlines()}
+    selected = next((tier for tier in (f"{base}-low", f"{base}-low-thinking") if tier in ids), None)
+    session.record("antigravity-thinking-tier.json", {"model": model, "tier": selected})
+    return ["--model", selected] if selected else []
+
+
 def stream_events(stdout: str) -> list[dict]:
     """The JSON events of `agy -p --output-format stream-json`; ug's launch status is skipped."""
     events = []

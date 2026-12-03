@@ -1042,7 +1042,10 @@ file task requires a finished `read_file` step on the fixture and the value in t
 event, every logged model request on ug's loopback proxy (`/ai-gateway/gemini/v1beta/models/`)
 with gateway authentication, and no Databricks credential on disk. UG passes its resolved
 default model explicitly to Antigravity on bare launches. Every headless launch saves
-`antigravity-requests.json`, including nonzero exits and timeouts. The explicit-model case picks
+`antigravity-requests.json`, including nonzero exits and timeouts. Antigravity task tests select the
+client-advertised low thinking tier for their chosen model when available, falling back to the
+normal model selection otherwise. This preserves the provider and base model; it does not verify
+the gateway's effective thinking settings. The explicit-model case picks
 a second discovered `system.ai.gemini-*` model and requires every request to name its
 Antigravity name (`gemini-3.8-flash`), launched through the `ug agy` alias; that is the agent's
 request, not the gateway's destination. Two journeys use the Gemini Enterprise MPS below: one
