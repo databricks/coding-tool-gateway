@@ -486,8 +486,9 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     detail = runner.invoke(cli.app, [*args, "--decision", row["decision_id"][:8]])
     assert detail.exit_code == 0, detail.output
     assert "claude-sonnet-4-6" in detail.output
-    assert "| Prompt |" in detail.output
-    assert " ".join(assignment.split()) in detail.output
+    assert "| Prompt preview |" in detail.output
+    assert assignment[:160] + "…" in detail.output
+    assert "Finally, explain" not in detail.output
     assert "| Rationale |" in detail.output
     empty = runner.invoke(
         cli.app, [*args[:3], "--session", "other-session", "--format", "markdown"]

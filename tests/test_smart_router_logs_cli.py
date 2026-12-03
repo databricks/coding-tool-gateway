@@ -112,11 +112,25 @@ def test_unreadable_log_returns_error_envelope(log_dir):
     assert "claude-s1.jsonl" in document["error"]
 
 
-def test_decision_hit_returns_full_record(log_dir):
-    write(payload())
-    record = json.loads((log_dir / "claude-s1.jsonl").read_text())
+@pytest.mark.parametrize("harness", ["claude", "codex", "cowork"])
+def test_decision_hit_returns_full_record(log_dir, harness):
+    assignment = "Inspect the parser. " * 30 + "\nPrivate assignment footer."
+    session_log.append_decision(
+        harness, payload(), assignment, decision(), "requested", routing_ms=840
+    )
+    path = log_dir / f"{harness}-s1.jsonl"
+    record = json.loads(path.read_text())
     result = runner.invoke(
-        cli.app, ["smart-router-logs", "--session", "s1", "--decision", record["decision_id"]]
+        cli.app,
+        [
+            "smart-router-logs",
+            "--harness",
+            harness,
+            "--session",
+            "s1",
+            "--decision",
+            record["decision_id"],
+        ],
     )
     assert result.exit_code == 0
     document = json.loads(result.output)
@@ -125,10 +139,12 @@ def test_decision_hit_returns_full_record(log_dir):
     assert record["routing_ms"] == 840
     assert record["requested_model"] == "requested"
     assert record["prompt"] == {
-        "preview": "inspect parser",
-        "sha256": hashlib.sha256(b"inspect parser").hexdigest(),
-        "length": len("inspect parser"),
+        "preview": assignment[:160] + "…",
+        "sha256": hashlib.sha256(assignment.encode()).hexdigest(),
+        "length": len(assignment),
     }
+    assert "Private assignment footer" not in path.read_text()
+    assert "Private assignment footer" not in result.output
 
 
 def test_decision_miss_exits_1(log_dir):

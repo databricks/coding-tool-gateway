@@ -15,6 +15,6 @@ If the native command is unavailable, explain that the plugin must be refreshed 
 CLI controls or change workspace settings from this skill.
 
 Use `/smart-router logs` to view this task's routing decisions and failed model-list checks.
-Use `/smart-router logs --id <ID>` for one entry's model, full assignment, timing and rationale.
+Use `/smart-router logs --id <ID>` for one entry's model, prompt preview, timing and rationale.
 History remains available after `/smart-router off`. This reads local history without inference
 or authentication. Results use Markdown tables and detail fields in the conversation.
