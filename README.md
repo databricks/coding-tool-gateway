@@ -764,6 +764,12 @@ a Model Provider Service or Unity Catalog location launch pins, and a model the 
 passes with `-c` takes precedence. The caller connects its own clients, so
 subagents are routed but no interposer or first-prompt routing runs.
 
+A program that runs `ug codex app-server` for its own clients can set
+`UG_CODEX_CALLER_OWNS_APP_SERVER=1` on that command. UG then treats any launch whose
+arguments include `app-server` as an app-server launch, so other Codex options before
+`app-server` don't turn routing off. Without it, UG recognizes the launch only when
+`app-server` comes first or follows `-c` settings. Set it only on the app-server command.
+
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next
 main turn receives the new state. UG adds no user prompt or automatic continuation.
