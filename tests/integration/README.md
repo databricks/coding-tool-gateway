@@ -1617,8 +1617,9 @@ on GLM; the off and back-on journeys keep their six cases.
 Claude's toggle variants run in the scheduled **advisory** workflow (`advisory.yml`, every
 six hours on `main`), not in required CI: their first-attempt pass rates on main were 88%
 (Linux) and 86% (Windows) between 2026-11-30 and 2026-12-03, below the required lanes'
-standard. The Integration workflow deselects `soft_fail` centrally through its
-`UG_EXCLUDE_SOFT_FAIL` env. Their assertions and local selection are unchanged.
+standard. The Integration workflow deselects the `advisory` marker centrally
+through its `UG_EXCLUDE_ADVISORY` env. Their assertions and local selection are
+unchanged.
 Explicit-model selection, command forwarding, app-server initialization, and catalog fallback
 retain their original legacy flags and on/off coverage; preset-specific behavior there is not
 covered.
@@ -2129,9 +2130,9 @@ which run separately on the same OS. Codex 0.156.0 remains the default for insta
 full/managed journeys, and dedicated CUJs. Routing cases run in separate required
 matrix rows with Codex 0.171.0; dedicated CUJ4 and CUJ7 runners use that newer pin too.
 The full selections are disjoint within each agent and OS. Every lane of the
-Integration workflow deselects `soft_fail` cases in one place: its
-`UG_EXCLUDE_SOFT_FAIL` env makes `scripts/run_integration.py` append
-`and not soft_fail` to the `-m` expression, so the per-lane markers below never
+Integration workflow deselects `advisory`-marked cases in one place: its
+`UG_EXCLUDE_ADVISORY` env makes `scripts/run_integration.py` append
+`and not advisory` to the `-m` expression, so the per-lane markers below never
 repeat the clause (the scheduled advisory workflow selects those cases instead):
 
 | Agent lane | Marker |
@@ -2197,23 +2198,23 @@ and installation subsets do not select managed tests and do not require them.
 The required `e2e` context waits for the whole integration workflow: every lane,
 including the former advisory ones, runs in the one gated call and gates `e2e`.
 Manual and authorized fork runs use the same single call. Full coverage
-on PRs needs no label or opt-in. The flaky tail (the soft-fail Claude journeys
-and the VS Code Windows leg) runs outside this gate, every six hours on `main`,
+on PRs needs no label or opt-in. The flaky tail (the quarantined Claude Smart
+Router toggle journeys and the VS Code Windows leg) runs outside this gate, every six hours on `main`,
 in the **advisory** workflow (`advisory.yml`): schedule and manual dispatch only,
 no PR event triggers it, and a failure is a red scheduled run that no PR sees.
 
-### Soft-fail tests
+### Advisory tests
 
-Use `@pytest.mark.soft_fail` to keep a flaky integration test's assertions while moving
+Use `@pytest.mark.advisory` to keep a flaky integration test's assertions while moving
 its cases out of required CI. The Integration workflow deselects the marker centrally
-(`UG_EXCLUDE_SOFT_FAIL`, applied by `scripts/run_integration.py`); the scheduled
-advisory workflow selects `live and <agent> and soft_fail`. The marker is generic, not Smart Router-specific, and does not change local
-pytest outcomes: failures still fail.
+(`UG_EXCLUDE_ADVISORY`, applied by `scripts/run_integration.py`); the scheduled
+advisory workflow selects `live and <agent> and advisory`. The marker is generic, not
+Smart Router-specific, and does not change local pytest outcomes: failures still fail.
 
 Only the three Claude Smart Router toggle tests (`test_smart_router_routes_claude_subagent_at_launch`,
 `test_smart_router_skill_turns_claude_subagent_routing_off` and
-`test_smart_router_skill_turns_claude_subagent_routing_back_on`) carry `soft_fail`: six
-variants after the config-version trim. The **Soft-fail journeys · claude · Linux/Windows (non-blocking)**
+`test_smart_router_skill_turns_claude_subagent_routing_back_on`) carry the `advisory`
+marker: six variants after the config-version trim. The **Claude Smart Router toggles · Linux/Windows (non-blocking)**
 jobs in `advisory.yml` run those cases unchanged, with the pinned Claude version and the
 existing e2e workspace/bearer, one OS at a time (`max-parallel: 1`) so they add little
 concurrent inference load. The workflow runs on a six-hour schedule (`0 */6 * * *`) plus
@@ -2232,7 +2233,7 @@ first-attempt pass rate on main was 88% on Linux and 86% on Windows.
 
 Restore required coverage after route-selection outcome/error diagnostics identify the
 failure, the underlying routing/fallback issue is addressed, and repeated first-attempt
-advisory runs pass on both platforms: remove `soft_fail` from the recovered cases (they
+advisory runs pass on both platforms: remove the `advisory` marker from the recovered cases (they
 rejoin the Full journeys Claude shards and the Managed config · Claude lane), and add
 room back to those lanes' time budgets. Keep the
 marker, selectors, and the advisory workflow while other tests still use them.

@@ -227,26 +227,26 @@ def test_headless_only_selects_exact_nodes_for_requested_agents(tmp_path):
     ]
 
 
-def test_ci_excludes_soft_fail_centrally_in_the_composed_marker():
+def test_ci_excludes_advisory_centrally_in_the_composed_marker():
     base = ["--claude-version", "2.1.290"]
     # The integration workflow's env composes the exclusion into every -m.
     plain = {
         "UCODE_TEST_WORKSPACE": "https://example.invalid",
         "DATABRICKS_BEARER": "bearer",
     }
-    excluded = {**plain, "UG_EXCLUDE_SOFT_FAIL": "1"}
+    excluded = {**plain, "UG_EXCLUDE_ADVISORY": "1"}
     args = runner.arguments(base + ["--", "-m", "live and claude"], environment=excluded)
-    assert args.pytest_args == ["-m", "live and claude and not soft_fail"]
+    assert args.pytest_args == ["-m", "live and claude and not advisory"]
     # An explicit clause is never duplicated.
     args = runner.arguments(
-        base + ["--", "-m", "live and claude and not soft_fail"], environment=excluded
+        base + ["--", "-m", "live and claude and not advisory"], environment=excluded
     )
-    assert args.pytest_args == ["-m", "live and claude and not soft_fail"]
+    assert args.pytest_args == ["-m", "live and claude and not advisory"]
     # The installation composition keeps its grouping.
     args = runner.arguments(
         base + ["--installation-only", "--", "-m", "installation"], environment=excluded
     )
-    assert args.pytest_args == ["-m", "installation and (installation) and not soft_fail"]
+    assert args.pytest_args == ["-m", "installation and (installation) and not advisory"]
     # Without the env — local runs and the advisory lanes — the marker selects as-is.
     args = runner.arguments(base + ["--", "-m", "live and claude"], environment=plain)
     assert args.pytest_args == ["-m", "live and claude"]

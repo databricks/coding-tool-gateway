@@ -1669,9 +1669,9 @@ run on GLM; the shared Claude routing fixtures leave GLM out.
 Claude's toggle variants run in the scheduled **advisory** workflow (`advisory.yml`,
 every six hours on `main`): their first-attempt pass rates on main were 88% (Linux)
 and 86% (Windows) between 2026-11-30 and 2026-12-03. The Integration workflow
-deselects `soft_fail` centrally through its `UG_EXCLUDE_SOFT_FAIL` env. Direct routing hooks, CUJ4, and routing component
-tests remain required. See [the soft-fail marker, evidence, and restoration
-criteria](integration/README.md#soft-fail-tests).
+deselects the `advisory` marker centrally through its `UG_EXCLUDE_ADVISORY` env.
+Direct routing hooks, CUJ4, and routing component tests remain required. See [the
+advisory marker, evidence, and restoration criteria](integration/README.md#advisory-tests).
 The managed-fixture banner journeys separately cover the selector unset (managed default) and
 `first_prompt_and_subagent_no_orch_v0` for real first-prompt tasks.
 Preset parameterization augments only routing hooks, skill toggles, and first-prompt routing;
@@ -2043,7 +2043,7 @@ requires both `All agent tests` and the complete integration workflow. A failed
 or skipped dependency fails the gate, and a running integration suite keeps it
 pending. The Windows installation and headless lanes are part of `All integration
 tests`. The descriptive jobs provide the actual coverage and diagnostics. The flaky tail
-— the soft-fail Claude journeys and the VS Code Windows leg — runs in the scheduled
+— the quarantined Claude Smart Router toggle journeys and the VS Code Windows leg — runs in the scheduled
 **advisory** workflow (`advisory.yml`, every six hours on `main`) instead: no PR event
 triggers it, so it never delays or blocks a merge, and its failures show as red
 scheduled runs.

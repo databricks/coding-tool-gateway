@@ -78,10 +78,10 @@ env:
   CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/Claude-8175c354eda704cea00fdeddfa69cea329dd321a.zip
   CLAUDE_DESKTOP_MACOS_SHA256: 5b8feee3da048e26bbb29a5d601e97034f674ac3b76f7d0237751c46d6034b23
   NPM_REGISTRY: https://registry.npmjs.org
-  # Every lane here deselects soft_fail cases through this one flag, which
+  # Every lane here deselects advisory-marked cases through this one flag, which
   # scripts/run_integration.py composes into the -m expression; the scheduled
   # advisory workflow selects those cases and must not set it.
-  UG_EXCLUDE_SOFT_FAIL: '1'
+  UG_EXCLUDE_ADVISORY: '1'
 
 jobs:
   installation:

@@ -660,7 +660,7 @@ def test_managed_integration_ci_is_blocking():
     routing = _collect_integration_cases(_ci_marker_expression(smart, "codex"))
     assert not baseline & routing
     assert baseline | routing == _collect_integration_cases(
-        "(managed_fixture or workspace_switch) and codex and not soft_fail"
+        "(managed_fixture or workspace_switch) and codex and not advisory"
     )
     equals_model_case = (
         "test_ug_codex_v2_routing.py::"
@@ -718,7 +718,7 @@ ADVISORY_WORKFLOW = Path(__file__).parent.parent / ".github/workflows/advisory.y
 LIVE_STEPS = Path(__file__).parent.parent / ".github/actions/live-steps/action.yml"
 # The text every live lane uses to run the shared steps, loaded from the workflow revision.
 LIVE_STEPS_USE = "- uses: ./.ug-ci-trusted/.github/actions/live-steps"
-# The Claude Smart Router toggle journeys that keep the soft_fail marker: their
+# The Claude Smart Router toggle journeys that keep the advisory marker: their
 # first-attempt pass rates sit below the required lanes' standard.
 CLAUDE_TOGGLE_TESTS = (
     "test_smart_router_routes_claude_subagent_at_launch",
@@ -768,7 +768,7 @@ def _workflow_job(name, next_name):
     return workflow.split(f"\n  {name}:\n", 1)[1].split(f"\n  {next_name}:\n", 1)[0]
 
 
-def _ci_marker_expression(job, agent, *, smart_routing=False, exclude_soft_fail=True):
+def _ci_marker_expression(job, agent, *, smart_routing=False, exclude_advisory=True):
     marker = re.search(r"(?m)^      TEST_MARKER: (.+)$", job) or re.search(r'-- -m "([^"]+)"', job)
     assert marker is not None
     expression = (
@@ -780,10 +780,10 @@ def _ci_marker_expression(job, agent, *, smart_routing=False, exclude_soft_fail=
             "codex_smart_routing" if smart_routing else "not codex_smart_routing",
         )
     )
-    # A required lane's runner composes this clause from UG_EXCLUDE_SOFT_FAIL at run
-    # time; the advisory lanes select soft_fail cases and opt out here.
-    if exclude_soft_fail:
-        return f"{expression} and not soft_fail"
+    # A required lane's runner composes this clause from UG_EXCLUDE_ADVISORY at run
+    # time; the advisory lanes select advisory-marked cases and opt out here.
+    if exclude_advisory:
+        return f"{expression} and not advisory"
     return expression
 
 
@@ -846,24 +846,24 @@ def test_latest_harness_runs_the_newest_signed_chatgpt_app():
     }
 
 
-def test_soft_fail_stays_in_the_scheduled_advisory_workflow():
+def test_advisory_cases_stay_in_the_scheduled_advisory_workflow():
     # The Claude Smart Router toggle journeys still fail too often to gate merges,
-    # so they keep the soft_fail marker: the required workflow deselects the
+    # so they keep the advisory marker: the required workflow deselects the
     # marker in one place, and only the six-hourly advisory workflow selects it.
     marked = []
     for path in (Path(__file__).parent / "integration").glob("test_*.py"):
         for node in ast.parse(path.read_text()).body:
-            if isinstance(node, ast.FunctionDef) and "soft_fail" in _markers(node.decorator_list):
+            if isinstance(node, ast.FunctionDef) and "advisory" in _markers(node.decorator_list):
                 marked.append((path.name, node.name))
     assert marked == [("test_ug_smart_routing_hooks.py", name) for name in CLAUDE_TOGGLE_TESTS]
     ini = (Path(__file__).parent / "integration/pytest.ini").read_text()
-    assert "soft_fail" in ini
+    assert "advisory" in ini
     # One central exclusion: the workflow env flags it and the runner composes
-    # "not soft_fail" into every -m expression (tests/test_integration_runner.py
+    # "not advisory" into every -m expression (tests/test_integration_runner.py
     # proves the composition), so no per-lane selector clause is needed.
-    assert "  UG_EXCLUDE_SOFT_FAIL: '1'\n" in WORKFLOW.read_text().split("\njobs:\n", 1)[0]
-    assert "UG_EXCLUDE_SOFT_FAIL" not in ADVISORY_WORKFLOW.read_text()
-    assert "UG_EXCLUDE_SOFT_FAIL" not in LIVE_STEPS.read_text()
+    assert "  UG_EXCLUDE_ADVISORY: '1'\n" in WORKFLOW.read_text().split("\njobs:\n", 1)[0]
+    assert "UG_EXCLUDE_ADVISORY" not in ADVISORY_WORKFLOW.read_text()
+    assert "UG_EXCLUDE_ADVISORY" not in LIVE_STEPS.read_text()
     # Every lane that selects cases with -m goes through the runner, so none can
     # bypass the exclusion; the only direct pytest invocation runs CUJ files by
     # path, which never carry the marker.
@@ -871,10 +871,9 @@ def test_soft_fail_stays_in_the_scheduled_advisory_workflow():
         if "-- -m" not in job:
             continue
         assert "run_integration.py" in job or LIVE_STEPS_USE in job, name
-    lane = _advisory_jobs()["soft-fail"]
-    assert "TEST_MARKER: live and ${{ matrix.agent }} and soft_fail" in lane
+    lane = _advisory_jobs()["claude-smart-router-toggles"]
+    assert "TEST_MARKER: live and claude and advisory" in lane
     assert "os: [ubuntu-22.04, windows-latest]" in lane
-    assert "agent: [claude]" in lane
     assert "needs: workspace" in lane
 
     # The required lanes stay blocking.
@@ -983,7 +982,7 @@ def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
         )
         assert not selected & staging
         selected |= staging
-    assert selected == _collect_integration_cases(f"live and {agent} and not soft_fail")
+    assert selected == _collect_integration_cases(f"live and {agent} and not advisory")
 
 
 def test_codex_relay_ci_uses_allowlisted_runner_and_blocks_gate():
@@ -1039,7 +1038,7 @@ def test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage(
         cases = _collect_integration_cases(_ci_marker_expression(lane, agent))
         assert not selected & cases
         selected |= cases
-    assert selected == _collect_integration_cases("anthropic_mps and not soft_fail")
+    assert selected == _collect_integration_cases("anthropic_mps and not advisory")
     assert LIVE_STEPS_USE in jobs["smoke"]
     assert '--npm-registry "$NPM_REGISTRY"' in LIVE_STEPS.read_text()
     for job_name, agent in (
@@ -1176,16 +1175,16 @@ def test_full_claude_lane_includes_both_desktop_journeys():
             True,
             "test_smart_router_skill_turns_codex_subagent_routing_back_on",
         ),
-        ("soft-fail", "claude", False, None),
+        ("claude-smart-router-toggles", "claude", False, None),
     ],
 )
 def test_required_lane_selectors_preserve_coverage(job_name, agent, smart_routing, retained_test):
     job = _job_text(job_name)
-    # Required lanes get the runner's central soft_fail exclusion; the advisory
-    # soft-fail row selects exactly the quarantined cases instead.
+    # Required lanes get the runner's central advisory exclusion; the advisory
+    # row selects exactly the quarantined cases instead.
     cases = _collect_integration_cases(
         _ci_marker_expression(
-            job, agent, smart_routing=smart_routing, exclude_soft_fail=retained_test is not None
+            job, agent, smart_routing=smart_routing, exclude_advisory=retained_test is not None
         )
     )
     if retained_test is not None:
@@ -4094,10 +4093,10 @@ def test_promoted_lanes_start_alongside_their_required_siblings():
 def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
     """The two flakiest lanes live outside the required suite entirely.
 
-    The advisory workflow runs the soft-fail Claude journeys and the VS Code
-    Windows leg on the default branch every six hours, never on PRs, and no
-    required workflow calls or needs it: a red advisory run costs nothing on a
-    PR while the failures stay visible on the schedule.
+    The advisory workflow runs the quarantined Claude Smart Router toggle
+    journeys and the VS Code Windows leg on the default branch every six hours,
+    never on PRs, and no required workflow calls or needs it: a red advisory run
+    costs nothing on a PR while the failures stay visible on the schedule.
     """
     source = ADVISORY_WORKFLOW.read_text()
     trigger = source.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
@@ -4105,7 +4104,7 @@ def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
     assert "workflow_dispatch:" in trigger
     assert "pull_request" not in trigger and "push:" not in trigger
     advisory = _advisory_jobs()
-    assert set(advisory) == {"workspace", "soft-fail", "vscode-windows"}
+    assert set(advisory) == {"workspace", "claude-smart-router-toggles", "vscode-windows"}
     for name, job in advisory.items():
         assert LIVE_STEPS_USE in job or name == "workspace", name
         assert not re.search(r"(?m)^    continue-on-error:", job), name
@@ -4116,8 +4115,8 @@ def test_no_pr_triggered_workflow_selects_the_flaky_tail():
 
     Every workflow with a pull_request, pull_request_target, merge_group or
     issue_comment trigger, and everything those reach through local reusable
-    calls, must deselect soft_fail cases and run no Windows VS Code leg: only
-    the scheduled advisory workflow selects them.
+    calls, must deselect advisory-marked cases and run no Windows VS Code leg:
+    only the scheduled advisory workflow selects them.
     """
     workflows = {}
     for path in (Path(__file__).parent.parent / ".github/workflows").glob("*.yml"):
@@ -4153,15 +4152,15 @@ def test_no_pr_triggered_workflow_selects_the_flaky_tail():
     # The advisory workflow has no PR-ish trigger and no caller.
     assert workflows["advisory.yml"]["pr"] is False
     assert "advisory.yml" not in pr_reaching
-    # The soft_fail exclusion is central, not per-selector: its flag lives in
+    # The advisory exclusion is central, not per-selector: its flag lives in
     # exactly one workflow, at the required suite's workflow level. The runner
-    # applies it to every -m expression (test_soft_fail_stays_in_the_scheduled_
-    # advisory_workflow proves the composition and that no lane bypasses it).
+    # applies it to every -m expression (test_advisory_cases_stay_in_the_
+    # scheduled_advisory_workflow proves the composition and that no lane bypasses it).
     flagged = sorted(
-        name for name, entry in workflows.items() if "UG_EXCLUDE_SOFT_FAIL" in entry["source"]
+        name for name, entry in workflows.items() if "UG_EXCLUDE_ADVISORY" in entry["source"]
     )
     assert flagged == ["integration.yml"]
-    assert "  UG_EXCLUDE_SOFT_FAIL: '1'\n" in workflows["integration.yml"]["source"]
+    assert "  UG_EXCLUDE_ADVISORY: '1'\n" in workflows["integration.yml"]["source"]
     for name in sorted(pr_reaching):
         for job_id, job in _jobs(name).items():
             if "AGENT: vscode" not in job and "live and vscode" not in job:
