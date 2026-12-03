@@ -1261,8 +1261,6 @@ Antigravity CLI is not on npm: pass `--antigravity-build` with the exact `<versi
 from Google's release manifest (for example `1.5.4-5037094733742080`, pinned for Linux x64 CI).
 For a build/platform without a pinned checksum, pass `--antigravity-sha512` from its official
 release manifest. The runner downloads that archive for the host platform into the run directory,
-retrying transient transport failures up to three attempts with 2- and 4-second delays.
-Certificate and checksum failures are not retried. It
 records its URL and SHA-512 in
 `versions.json`, and sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` in the runner and isolated test
 sessions. Antigravity requires the literal `true`; `1` leaves background updates enabled
@@ -2686,19 +2684,11 @@ no bearer or workspace is needed. Results remain under `.integration-runs/`.
 Each invocation needs a new output directory; an existing one is rejected.
 The runner returns nonzero on installation or test failure.
 
-Dependency acquisition in `scripts/run_integration.py` retries transient failures up to
-three attempts, waiting 2 and 4 seconds within the existing 600-second command budget
-(300 seconds for archive downloads). This covers both native archives, uv environment/
-Python acquisition, wheel build dependencies, runtime/test pip installs, and npm ci/install.
-uv HTTP retries and npm fetch retries are disabled for these commands to avoid multiplying
-attempts; npm lifecycle installers may have their own independent retry policies.
-Only recognized transport failures or HTTP 408/429/500/502/503/504 are retried.
-Certificate, integrity, resolver, local filesystem and unclassified errors fail immediately.
-Checksums/pins remain required; interrupted archives restart with fresh contents and digest.
-Auth, validation, version checks, agent runs and pytest execution receive no new retries.
-`../test_integration_runner.py` covers recovery, exhaustion, permanent errors, time budgets,
-redacted subprocess logs, and every acquisition caller offline; this is not live download
-or inference evidence.
+The runner uses uv/npm's built-in HTTP retries (two retries each). Direct Antigravity
+and VS Code archive downloads share a helper with three attempts, 2/4-second backoff,
+and a 300-second socket timeout per attempt. Interrupted archives restart from scratch;
+certificate and checksum failures still fail immediately. Offline runner tests cover
+archive recovery and terminal failures; live download/inference validation is separate.
 
 Do not drop the mirror flags if public registries resolve to `127.0.0.1` or return
 `ECONNREFUSED`. The runner deliberately ignores host `.npmrc` and resolver settings.
