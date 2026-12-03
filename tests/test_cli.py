@@ -6909,13 +6909,14 @@ class TestParseProfileOption:
             ("https://first.databricks.com", "DEFAULT"),
         ]
 
-    def test_comma_separated_list_raises(self, monkeypatch):
+    @pytest.mark.parametrize("workspace", [None, "https://first.databricks.com"])
+    def test_comma_separated_list_raises(self, monkeypatch, workspace):
         cli_mod = self._patch_profiles(
             monkeypatch,
             [{"name": "DEFAULT", "host": "https://first.databricks.com", "auth_type": "pat"}],
         )
         with pytest.raises(RuntimeError, match="single Databricks CLI profile"):
-            cli_mod._parse_profile_option("DEFAULT,second")
+            cli_mod._parse_profile_option("DEFAULT,second", workspace=workspace)
 
     def test_unknown_profile_raises_with_available_names(self, monkeypatch):
         cli_mod = self._patch_profiles(
@@ -6981,14 +6982,16 @@ class TestParseProfileOption:
     @pytest.mark.parametrize(
         ("profile", "workspace", "reason"),
         [
-            ("first,second", "https://target.databricks.com", "single Databricks CLI profile"),
             (" ", "https://target.databricks.com", "single Databricks CLI profile"),
             ("ci", "https://first.com,https://second.com", "single workspace URL"),
         ],
     )
     def test_combined_options_still_require_one_workspace_and_profile(
-        self, profile, workspace, reason
+        self, monkeypatch, profile, workspace, reason
     ):
+        cli_mod = self._patch_profiles(
+            monkeypatch, [{"name": "ci", "host": "https://target.databricks.com"}]
+        )
         with pytest.raises(RuntimeError, match=reason):
             cli_mod._parse_profile_option(profile, workspace=workspace)
 
@@ -7848,7 +7851,7 @@ class TestConfigureSharedStateUsePat:
         assert state["use_pat"] is True
         assert saved and saved[-1]["use_pat"] is True
 
-    def test_named_profile_login_and_saved_state_use_explicit_workspace(self, monkeypatch):
+    def test_named_profile_login_preserves_profile_and_saves_explicit_workspace(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
         cli, _, _, saved = self._stub_deps(monkeypatch, pat_token=None)
@@ -7859,6 +7862,7 @@ class TestConfigureSharedStateUsePat:
             "list_profile_entries",
             lambda **kw: [{"name": "mine", "host": shared, "workspace_id": "111"}],
         )
+        monkeypatch.setattr(db_mod, "list_profile_entries", cli.list_profile_entries)
         monkeypatch.setattr(cli, "run_databricks_login", db_mod.run_databricks_login)
         monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
         monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
@@ -7869,7 +7873,7 @@ class TestConfigureSharedStateUsePat:
         state = cli.configure_shared_state(workspace, profile=profile, force_login=True)
 
         assert calls == [
-            ["databricks", "auth", "login", "--host", f"{shared}?w=222", "--profile", "mine"]
+            ["databricks", "auth", "login", "--host", f"{shared}?w=111", "--profile", "mine"]
         ]
         assert state["workspace_id"] == "222"
         assert saved[-1]["workspace"] == shared

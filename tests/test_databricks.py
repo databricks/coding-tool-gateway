@@ -7164,7 +7164,7 @@ class TestSharedHostProfiles:
 
     def _capture_login(self, monkeypatch, entries):
         calls = []
-        monkeypatch.setattr(db_mod, "list_profile_entries", lambda: entries)
+        monkeypatch.setattr(db_mod, "list_profile_entries", lambda **kw: entries)
         monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
         monkeypatch.setattr(db_mod, "run", lambda cmd, **kwargs: calls.append(cmd))
         return calls
@@ -7184,8 +7184,18 @@ class TestSharedHostProfiles:
             ]
         ]
 
-    @pytest.mark.parametrize("profile, workspace_id", [(None, "111"), ("mine", "222")])
-    def test_login_reuses_a_profile_on_the_host(self, monkeypatch, profile, workspace_id):
+    @pytest.mark.parametrize(
+        ("profile", "workspace_id", "login_id", "login_profile"),
+        [
+            (None, "111", "111", "mine"),
+            ("mine", "222", "111", "mine"),
+            (None, "333", "222", "other"),
+            ("new", "333", "333", "new"),
+        ],
+    )
+    def test_login_preserves_existing_profile_workspace(
+        self, monkeypatch, profile, workspace_id, login_id, login_profile
+    ):
         calls = self._capture_login(monkeypatch, self.ENTRIES)
         db_mod.run_databricks_login(self.SHARED, profile, workspace_id=workspace_id)
         assert calls == [
@@ -7194,9 +7204,9 @@ class TestSharedHostProfiles:
                 "auth",
                 "login",
                 "--host",
-                f"{self.SHARED}?w={workspace_id}",
+                f"{self.SHARED}?w={login_id}",
                 "--profile",
-                "mine",
+                login_profile,
             ]
         ]
 

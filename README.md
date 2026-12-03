@@ -206,7 +206,7 @@ ug configure --agents claude,codex --provider main.default.anthropic
 ```
 
 Combine `--workspace` and `--profile` to select the target workspace and authentication profile;
-an existing profile must belong to the same host.
+an existing profile must belong to the same host and keeps its saved workspace selection.
 
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to

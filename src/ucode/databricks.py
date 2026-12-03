@@ -74,6 +74,7 @@ from ucode.workspace import (
     WorkspaceSelectionReason,
     response_workspace_mismatch,
     signin_redirect_reason,
+    split_workspace_url,
     workspace_failure_reason,
     workspace_headers,
     workspace_id_args,
@@ -1809,9 +1810,10 @@ def run_databricks_login(
     fall back to looking up an existing profile by host so a stored session is
     refreshed in place rather than overwriting another profile's tokens.
 
-    ``workspace_id`` selects the workspace on a host that serves several. With no profile on that
-    host yet, the login names a new one: without a name the CLI saves none outside a terminal, and
-    its own default is shared by every workspace of the account."""
+    Existing profiles keep their workspace selection: their account token can authenticate
+    another workspace on the same host. New profiles use ``workspace_id``. With no profile on
+    that host yet, the login names a new one: without a name the CLI saves none outside a terminal,
+    and its own default is shared by every workspace of the account."""
     metrics.mark_login()
     print_section("Databricks Login")
     print_kv("Workspace", workspace)
@@ -1819,6 +1821,18 @@ def run_databricks_login(
     try:
         profile_name = profile or find_profile_name_for_workspace(workspace, workspace_id)
         login_host = workspace_key(workspace, workspace_id)
+        if workspace_id and profile_name:
+            entry = next(
+                (p for p in list_profile_entries(strict=True) if p.get("name") == profile_name),
+                None,
+            )
+            if entry is not None:
+                # Login writes the profile; changing its selector would rebind a user's profile.
+                saved_id = (
+                    str(entry.get("workspace_id") or "").strip()
+                    or split_workspace_url(str(entry.get("host") or workspace)).workspace_id
+                )
+                login_host = workspace_key(workspace, saved_id)
         if workspace_id and profile_name is None:
             profile_name = _new_profile_name(workspace)
         cmd = [

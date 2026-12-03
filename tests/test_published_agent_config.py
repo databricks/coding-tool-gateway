@@ -862,6 +862,20 @@ class TestGlobalCli:
         assert global_cli == [{"workspace": WS, "profile": profile}]
         assert not managed_files_mod.machine_wide_only()
 
+    def test_mismatched_profile_host_stops_before_sign_in(self, monkeypatch, writes, global_cli):
+        monkeypatch.setattr(
+            cli_mod,
+            "list_profile_entries",
+            lambda **kw: [{"name": "deployment", "host": "https://other.databricks.com"}],
+        )
+        monkeypatch.setattr(
+            machine, "sign_in", lambda *a, **kw: pytest.fail("authenticated with mismatched host")
+        )
+        result = _configure("--agents", "claude", "--profile", "deployment")
+        assert result.exit_code == machine.EXIT_USAGE, result.output
+        assert "different host" in result.output
+        assert writes == ({}, [])
+
     def test_installs_enabled_agents_before_building_their_files(
         self, monkeypatch, writes, global_cli, installed
     ):
@@ -965,6 +979,9 @@ class TestGlobalCli:
         from ucode import mcp
 
         raw = _raw_config(claude_config={})
+        monkeypatch.setattr(
+            cli_mod, "list_profile_entries", lambda **kw: [{"name": "ADMIN", "host": WS}]
+        )
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
         seen: list = []
 

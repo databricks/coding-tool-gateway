@@ -561,23 +561,21 @@ def _parse_profile_option(
         raise RuntimeError(
             "--profile takes a single Databricks CLI profile, e.g. `--profile DEFAULT`."
         )
-    entries = list_profile_entries(strict=True) if workspace is not None else list_profile_entries()
+    target = _parse_workspace_option(workspace)[0][0] if workspace is not None else None
+    entries = list_profile_entries(strict=True) if target is not None else list_profile_entries()
     available = {str(p.get("name")): p for p in entries if p.get("name")}
     entry = available.get(name)
-    if workspace is not None:
+    if target is not None:
         if entry is not None:
             host = str(entry.get("host") or "").strip()
             if not host:
                 raise RuntimeError(f"Databricks CLI profile '{name}' has no host configured.")
-            if (
-                split_workspace_url(host).host.lower()
-                != split_workspace_url(workspace).host.lower()
-            ):
+            if split_workspace_url(host).host.lower() != split_workspace_url(target).host.lower():
                 raise RuntimeError(
                     f"Databricks CLI profile '{name}' belongs to a different host ({host}). "
                     "Use a profile for the selected workspace host or a new profile name."
                 )
-        return [(url, name) for url, _ in _parse_workspace_option(workspace)]
+        return [(target, name)]
     if entry is None:
         known = ", ".join(sorted(available)) or "none"
         raise RuntimeError(
