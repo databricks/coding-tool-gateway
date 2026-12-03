@@ -2226,6 +2226,14 @@ retrieval-only drift, configure-only sudo selection, Windows ProgramData install
 with a stubbed `icacls` (elevated only, administrator hint otherwise, linked folders refused),
 Windows launch/revert rules, per-user cache only for `UG_SKIP_OS_SETTINGS`, deferred-update warning/fallback, matching
 removal, workspace isolation, fingerprint invalidation, and dry-run behavior.
+Policy-read authentication cases in `test_managed_config.py` drive a PATH-isolated fake
+`databricks` CLI (argv logged per invocation) and fake the managed-config GET at the HTTP
+transport boundary: a saved custom-OAuth profile is the profile the read authenticates with
+(expired default profile otherwise), the recorded outcome lets the next launch replay without a
+token fetch or HTTP request, the per-user cache path uses the same profile, an unauthenticated
+best-effort read never runs `auth login` and reports no `ug_cli_error`, and an explicit configure
+keeps the timed fetch with `auth login --no-browser` re-auth. These are component checks of the
+subprocess and HTTP boundaries; they do not establish live sign-in or gateway latency.
 Pending-change regressions cover one warning across rechecks, distinct-change warnings,
 retrieval/key-order stability, removal, and clearing after remote/MDM/configure reconciliation.
 Workspace-lock regressions in `test_managed_config.py` and `test_cli.py` refuse foreign workspaces

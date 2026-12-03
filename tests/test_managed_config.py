@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +15,8 @@ import ucode.config_io as config_io_mod
 import ucode.databricks as db_mod
 import ucode.managed_config as mc_mod
 import ucode.managed_files as mf_mod
+from tests.conftest import metric_observations
+from tests.test_databricks import _write_fake_executable
 from ucode.managed_config import (
     get_managed_config,
     load_managed_configuration,
@@ -530,7 +533,7 @@ class TestUnsupportedSpecFallback:
         mc_mod._record_refresh(
             WORKSPACE, mc_mod.ManagedConfigResult(normalize_managed_config(RAW_MANIFEST), False)
         )
-        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "token")
+        _stub_both_token_fetches(monkeypatch, "token")
         reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, reason))
         monkeypatch.setattr(
@@ -546,7 +549,7 @@ class TestUnsupportedSpecFallback:
         mc_mod._save_user_cache(WORKSPACE, RAW_MANIFEST, outcome="published")
         monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
         monkeypatch.setattr(mc_mod, "_installed_config", lambda _ws: None)
-        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "token")
+        _stub_both_token_fetches(monkeypatch, "token")
         reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, reason))
 
@@ -819,12 +822,19 @@ def _state(**overrides) -> dict:
     return state
 
 
+def _stub_both_token_fetches(monkeypatch, token: str = "tok") -> None:
+    """Answer both policy-read token entry points: the timed full fetch an explicit configure
+    uses and the untimed best-effort fetch a launch uses."""
+    monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: token)
+    monkeypatch.setattr(mc_mod, "fetch_databricks_token_untimed", lambda ws, profile: token)
+
+
 class TestRefreshManagedConfig:
     """The per-launch re-read, so an admin's edits land without re-running `ucode configure`."""
 
     @pytest.fixture(autouse=True)
     def _stub_token(self, monkeypatch):
-        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "tok")
+        _stub_both_token_fetches(monkeypatch)
 
     def test_persists_raw_and_returns_the_normalized_manifest(self, monkeypatch):
         saved: list[tuple] = []
@@ -900,6 +910,7 @@ class TestRefreshManagedConfig:
             raise RuntimeError("no token")
 
         monkeypatch.setattr(mc_mod, "get_databricks_token", boom)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_untimed", boom)
         monkeypatch.setattr(mc_mod, "load_managed_state", lambda ws: MANAGED)
         monkeypatch.setattr(mc_mod, "print_warning", lambda msg: warnings.append(msg))
         assert refresh_managed_config(_state()) == (MANAGED, False)
@@ -910,6 +921,7 @@ class TestRefreshManagedConfig:
             raise RuntimeError("no token")
 
         monkeypatch.setattr(mc_mod, "get_databricks_token", boom)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_untimed", boom)
         monkeypatch.setattr(mc_mod, "load_managed_state", lambda ws: None)
         monkeypatch.setattr(
             mc_mod, "print_warning", lambda msg: pytest.fail(f"should not warn: {msg}")
@@ -1039,13 +1051,217 @@ class TestRefreshManagedConfig:
         assert flag is False
 
 
+class TestPolicyReadAuthentication:
+    """Policy reads authenticate through the launch's own profile and never block on re-auth.
+
+    A `--client-id` configure saves its CLI profile under `custom_oauth`; with the workspace's
+    default profile expired (the machine's only valid credentials live in the custom profile),
+    a read through the default profile used to run `databricks auth login --no-browser`, fail,
+    and skip the refresh record on every launch.
+    """
+
+    CUSTOM_PROFILE = "ug-oauth-ws.example.com-isaac"
+
+    def _custom_oauth_state(self, **overrides) -> dict:
+        state = {
+            "workspace": WORKSPACE,
+            "profile": "expired-default",
+            "custom_oauth": {
+                "client_id": "isaac",
+                "redirect_url": "http://localhost:8020",
+                "scopes": ["offline_access", "all-apis"],
+                "profile": self.CUSTOM_PROFILE,
+            },
+        }
+        state.update(overrides)
+        return state
+
+    def _fake_databricks(self, tmp_path, monkeypatch, body: str) -> Path:
+        """A PATH-isolated fake `databricks` CLI that logs each invocation's argv."""
+        log = tmp_path / "argv.log"
+        full = (
+            'if sys.argv[1:] == ["--version"]:\n'
+            '    print("Databricks CLI v1.20.0")\n'
+            "    sys.exit(0)\n"
+            f"with Path({str(log)!r}).open('a') as fh:\n"
+            "    fh.write(' '.join(sys.argv[1:]) + '\\n')\n"
+            f"{body}\n"
+            "sys.exit(1)\n"
+        )
+        _write_fake_executable(tmp_path, "databricks", full)
+        env = {**os.environ, "PATH": str(tmp_path)}
+        env.pop("DATABRICKS_BEARER", None)
+        env.pop("DATABRICKS_BEARER_COMMAND", None)
+        env.setdefault("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        monkeypatch.setattr(os, "environ", env)
+        return log
+
+    @staticmethod
+    def _http_get(monkeypatch, payload=None) -> list[tuple[str, str]]:
+        """Fake the managed-config GET at the HTTP transport boundary, recording each token."""
+        calls: list[tuple[str, str]] = []
+
+        def get(url, token, timeout=10, headers=None):
+            calls.append((url, token))
+            return ({"coding_agent_configs": [RAW_MANIFEST]} if payload is None else payload), None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", get)
+        return calls
+
+    def _credential_failure(self) -> str:
+        return (
+            "if sys.argv[1:3] == ['auth', 'token']:\n"
+            "    print('error: cache: no cached credentials', file=sys.stderr)\n"
+            "    sys.exit(1)\n"
+        )
+
+    def test_custom_oauth_launch_reads_through_the_custom_profile(
+        self, tmp_path, monkeypatch, metrics_recorder
+    ):
+        log = self._fake_databricks(
+            tmp_path,
+            monkeypatch,
+            "if sys.argv[1:3] == ['auth', 'token']:\n"
+            "    profile = sys.argv[sys.argv.index('--profile') + 1]\n"
+            f"    if profile == {self.CUSTOM_PROFILE!r}:\n"
+            '        print(json.dumps({"access_token": "custom-token"}))\n'
+            "        sys.exit(0)\n" + self._credential_failure(),
+        )
+        http_calls = self._http_get(monkeypatch)
+        # A prior root configure installed the machine policy but left no refresh record, so
+        # this launch reads fresh before later launches can replay it.
+        save_managed_state(WORKSPACE, RAW_MANIFEST)
+
+        result = refresh_managed_config(self._custom_oauth_state())
+
+        assert result == (normalize_managed_config(RAW_MANIFEST), False)
+        lines = log.read_text().splitlines()
+        # The read authenticates with the custom OAuth profile, never the expired default one.
+        assert [line for line in lines if "auth token" in line] == [
+            f"auth token --host {WORKSPACE} --profile {self.CUSTOM_PROFILE} --output json"
+        ]
+        assert [token for _, token in http_calls] == ["custom-token"]
+        # A best-effort read never re-authenticates, and no hard error is reported.
+        assert not any(line.startswith("auth login") for line in lines)
+        assert metric_observations(metrics_recorder, "ug_cli_error") == []
+        # The first successful read records the outcome, so the next launch replays it
+        # without a token fetch or an HTTP request.
+        assert json.loads(mc_mod.REFRESH_TS_PATH.read_text())[WORKSPACE]["outcome"] == "published"
+        assert refresh_managed_config(self._custom_oauth_state()) == result
+        assert log.read_text().splitlines() == lines
+        assert len(http_calls) == 1
+
+    def test_custom_oauth_user_cache_read_uses_the_custom_profile(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        log = self._fake_databricks(
+            tmp_path,
+            monkeypatch,
+            "if sys.argv[1:3] == ['auth', 'token']:\n"
+            '    print(json.dumps({"access_token": "custom-token"}))\n'
+            "    sys.exit(0)\n",
+        )
+        http_calls = self._http_get(monkeypatch)
+
+        result = refresh_managed_config(self._custom_oauth_state())
+
+        assert result == (normalize_managed_config(RAW_MANIFEST), False)
+        assert f"--profile {self.CUSTOM_PROFILE}" in log.read_text()
+        assert [token for _, token in http_calls] == ["custom-token"]
+        stored = json.loads(mc_mod.USER_MANAGED_CONFIG_PATH.read_text(encoding="utf-8"))
+        assert stored == {
+            "workspace": WORKSPACE,
+            "config": RAW_MANIFEST,
+            "outcome": "published",
+        }
+
+    def test_cold_unauthenticated_launch_never_reauths_or_reports_an_error(
+        self, tmp_path, monkeypatch, metrics_recorder
+    ):
+        login_called = tmp_path / "login-called"
+        log = self._fake_databricks(
+            tmp_path,
+            monkeypatch,
+            "if sys.argv[1:3] == ['auth', 'login'] and '--help' in sys.argv:\n"
+            "    print('      --no-browser   Do not open a browser')\n"
+            "    sys.exit(0)\n"
+            "if sys.argv[1:3] == ['auth', 'login']:\n"
+            f"    Path({str(login_called)!r}).touch()\n"
+            "    sys.exit(0)\n" + self._credential_failure(),
+        )
+        http_calls = self._http_get(monkeypatch)
+        monkeypatch.setattr(
+            mc_mod, "print_warning", lambda msg: pytest.fail(f"should not warn: {msg}")
+        )
+
+        # No profile on this machine can authenticate, so the read degrades to "no policy"
+        # for this launch; `configure_shared_state` handles authentication normally after it.
+        assert refresh_managed_config({"workspace": WORKSPACE, "profile": "cold"}) == (None, False)
+
+        lines = log.read_text().splitlines()
+        assert lines == [f"auth token --host {WORKSPACE} --profile cold --output json"]
+        assert not login_called.exists()
+        assert http_calls == []
+        assert not mc_mod.REFRESH_TS_PATH.exists()
+        assert metric_observations(metrics_recorder, "ug_cli_error") == []
+
+    def test_explicit_configure_keeps_the_full_reauth(
+        self, tmp_path, monkeypatch, metrics_recorder
+    ):
+        signed_in = tmp_path / "signed-in"
+        log = self._fake_databricks(
+            tmp_path,
+            monkeypatch,
+            "if sys.argv[1:3] == ['auth', 'login'] and '--help' in sys.argv:\n"
+            "    print('      --no-browser   Do not open a browser')\n"
+            "    sys.exit(0)\n"
+            "if sys.argv[1:3] == ['auth', 'login']:\n"
+            f"    Path({str(signed_in)!r}).touch()\n"
+            "    sys.exit(0)\n"
+            "if sys.argv[1:3] == ['auth', 'token']:\n"
+            f"    if Path({str(signed_in)!r}).exists():\n"
+            '        print(json.dumps({"access_token": "reauthorized-token"}))\n'
+            "        sys.exit(0)\n" + self._credential_failure(),
+        )
+        http_calls = self._http_get(monkeypatch)
+
+        result = refresh_managed_config(self._custom_oauth_state(), force_refresh=True)
+
+        assert result == (normalize_managed_config(RAW_MANIFEST), False)
+        lines = log.read_text().splitlines()
+        # An explicit configure may re-authenticate, on the custom OAuth profile.
+        assert signed_in.exists()
+        assert (
+            f"auth login --host {WORKSPACE} --profile {self.CUSTOM_PROFILE} --no-browser" in lines
+        )
+        assert [token for _, token in http_calls] == ["reauthorized-token"]
+        assert metric_observations(metrics_recorder, "databricks_token_fetch_duration_ms")
+
+    def test_launch_without_custom_oauth_keeps_the_workspace_profile(self, tmp_path, monkeypatch):
+        log = self._fake_databricks(
+            tmp_path,
+            monkeypatch,
+            "if sys.argv[1:3] == ['auth', 'token']:\n"
+            '    print(json.dumps({"access_token": "workspace-token"}))\n'
+            "    sys.exit(0)\n",
+        )
+        http_calls = self._http_get(monkeypatch)
+
+        result = refresh_managed_config({"workspace": WORKSPACE, "profile": "developer"})
+
+        assert result == (normalize_managed_config(RAW_MANIFEST), False)
+        assert f"auth token --host {WORKSPACE} --profile developer --output json" in (
+            log.read_text().splitlines()
+        )
+        assert [token for _, token in http_calls] == ["workspace-token"]
+
+
 class TestLaunchReplaysSavedConfig:
     """A launch replays the config `ug configure` saved however old it is and never refetches;
     `ug configure` (force_refresh) and a launch with nothing saved for the workspace read fresh."""
 
     @pytest.fixture(autouse=True)
     def _stub_token(self, monkeypatch):
-        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "tok")
+        _stub_both_token_fetches(monkeypatch)
 
     @staticmethod
     def _counting_fetch(monkeypatch, result=(RAW_MANIFEST, None)):
@@ -1078,6 +1294,11 @@ class TestLaunchReplaysSavedConfig:
         monkeypatch.setattr(
             mc_mod,
             "get_databricks_token",
+            lambda ws, profile: pytest.fail("a launch with a saved config needs no token"),
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_databricks_token_untimed",
             lambda ws, profile: pytest.fail("a launch with a saved config needs no token"),
         )
 
@@ -1201,7 +1422,7 @@ class TestLaunchReplaysSavedConfig:
 class TestMachinePolicyRefresh:
     @pytest.fixture(autouse=True)
     def _stub_fetch(self, monkeypatch):
-        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "tok")
+        _stub_both_token_fetches(monkeypatch)
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, token: (RAW_MANIFEST, None))
 
     def test_unchanged_policy_never_invokes_privileged_writer(self, monkeypatch):
@@ -1640,7 +1861,7 @@ class TestWindowsInstalledPolicy:
     @pytest.fixture(autouse=True)
     def windows(self, tmp_path, monkeypatch):
         path = tmp_path / "ProgramData" / "UnityGateway" / "managed-settings.json"
-        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "tok")
+        _stub_both_token_fetches(monkeypatch)
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, token: (RAW_MANIFEST, None))
         for module in (mc_mod, mf_mod):
             monkeypatch.setattr(module, "current_os", lambda: mf_mod.OS.WINDOWS)
@@ -1780,7 +2001,7 @@ class TestPolicyWithoutInstallation:
 
     @pytest.fixture(autouse=True)
     def _stub_fetch(self, monkeypatch):
-        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "tok")
+        _stub_both_token_fetches(monkeypatch)
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, token: (RAW_MANIFEST, None))
 
     @pytest.fixture(params=["linux", "windows"])
@@ -1810,6 +2031,11 @@ class TestPolicyWithoutInstallation:
         )
         monkeypatch.setattr(
             mc_mod, "get_databricks_token", lambda *_a: pytest.fail("a replay needs no token")
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_databricks_token_untimed",
+            lambda *_a: pytest.fail("a replay needs no token"),
         )
 
         result = refresh_managed_config(_state())
@@ -1958,6 +2184,7 @@ class TestInstalledWorkspaceLaunch:
             "_saved_result",
             "_saved_user_result",
             "get_databricks_token",
+            "fetch_databricks_token_untimed",
             "get_managed_config",
             "save_managed_state",
         ):
@@ -1992,6 +2219,7 @@ class TestInstalledWorkspaceLaunch:
             return RAW_MANIFEST, None
 
         monkeypatch.setattr(mc_mod, "get_databricks_token", token)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_untimed", token)
         monkeypatch.setattr(mc_mod, "get_managed_config", fetch)
         assert refresh_managed_config({"workspace": selected, "profile": "developer"}).manifest == (
             normalize_managed_config(RAW_MANIFEST)
