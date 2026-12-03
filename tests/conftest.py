@@ -494,6 +494,24 @@ def write_fake_executable(directory: Path, name: str, python_body: str) -> str:
     return str(wrapper)
 
 
+# A raw CodingAgentConfig enabling only Claude and carrying no budget tiers, so a policy read
+# triggers no recommendModel call and leaves every other agent self-manageable.
+CLAUDE_ONLY_CODING_AGENT_CONFIG = {
+    "spec_version": 1,
+    "retrieved_time": "2026-09-09T22:00:00Z",
+    "default_agent": "CODING_AGENT_CLAUDE_CODE",
+    "enabled_agents": [
+        {
+            "agent": "CODING_AGENT_CLAUDE_CODE",
+            "config": {
+                "models": {"model_services": ["system.ai.claude-sonnet-4-6"]},
+                "default_models": {"default_model": "system.ai.claude-sonnet-4-6"},
+            },
+        }
+    ],
+}
+
+
 def write_fake_databricks_cli(
     directory: Path, script: str, *, argv_log: Path | None = None
 ) -> None:

@@ -27,7 +27,12 @@ import ucode.cli as cli_mod
 import ucode.databricks as db_mod
 import ucode.managed_files as managed_files
 import ucode.metrics as metrics_mod
-from tests.conftest import install_reauth_recovery_cli, loopback_json_server, metric_observations
+from tests.conftest import (
+    CLAUDE_ONLY_CODING_AGENT_CONFIG,
+    install_reauth_recovery_cli,
+    loopback_json_server,
+    metric_observations,
+)
 from ucode import agents, tls
 from ucode.agents import copilot as copilot_agent
 from ucode.cli import app
@@ -112,23 +117,6 @@ MINIMAL_STATE = {
     "opencode_models": {"anthropic": ["databricks-claude-sonnet-4"]},
     "managed_configs": {},
     "available_tools": TOOLS,
-}
-
-# A CodingAgentConfig with no budget tiers, so a bare launch reads it without a
-# recommendModel call and names the agent to launch.
-_BARE_LAUNCH_MANIFEST = {
-    "spec_version": 1,
-    "retrieved_time": "2026-09-09T22:00:00Z",
-    "default_agent": "CODING_AGENT_CLAUDE_CODE",
-    "enabled_agents": [
-        {
-            "agent": "CODING_AGENT_CLAUDE_CODE",
-            "config": {
-                "models": {"model_services": ["system.ai.claude-sonnet-4-6"]},
-                "default_models": {"default_model": "system.ai.claude-sonnet-4-6"},
-            },
-        }
-    ],
 }
 
 
@@ -1558,7 +1546,7 @@ class TestSubcommandRouting:
         monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
         _, signed_in = install_reauth_recovery_cli(monkeypatch, tmp_path)
         with loopback_json_server(
-            monkeypatch, {"coding_agent_configs": [_BARE_LAUNCH_MANIFEST]}
+            monkeypatch, {"coding_agent_configs": [CLAUDE_ONLY_CODING_AGENT_CONFIG]}
         ) as (workspace, requests):
             monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **k: None)
             monkeypatch.setattr(

@@ -2431,7 +2431,7 @@ def agents_add(
         workspace = state.get("workspace")
         if not workspace:
             raise RuntimeError("No workspace configured. Run `ug configure` first.")
-        managed, _ = _fetch_managed_config(state)
+        managed, _ = _fetch_managed_config(state, allow_reauth=True)
         management = _agent_management(managed, state, tool)
         if management is AgentManagement.ADMIN:
             print_note(
@@ -2467,7 +2467,7 @@ def agents_remove(
         state = load_state()
         if not state.get("workspace"):
             raise RuntimeError("No workspace configured. Run `ug configure` first.")
-        managed, _ = _fetch_managed_config(state)
+        managed, _ = _fetch_managed_config(state, allow_reauth=True)
         management = _agent_management(managed, state, tool)
         if management is AgentManagement.ADMIN:
             raise RuntimeError(
@@ -2498,7 +2498,7 @@ def agents_list_cmd() -> None:
         state = load_state()
         if not state.get("workspace"):
             raise RuntimeError("No workspace configured. Run `ug configure` first.")
-        managed, _ = _fetch_managed_config(state)
+        managed, _ = _fetch_managed_config(state, allow_reauth=True)
 
         print_section("Agents")
         print_kv("Workspace", state["workspace"])
@@ -4119,14 +4119,16 @@ def _reject_managed_launch_source_options(
         )
 
 
-def _fetch_managed_config(state: dict) -> ManagedConfigResult:
+def _fetch_managed_config(state: dict, *, allow_reauth: bool = False) -> ManagedConfigResult:
     """The workspace's managed config for this launch, plus whether the feature is disabled.
 
     ``ManagedConfigResult(None, True)`` when the workspace has the feature disabled server-side;
     ``ManagedConfigResult(None, False)`` when the feature is on but no config is published.
+    Commands that decide what the workspace governs (``ug agents``) pass ``allow_reauth=True`` so
+    an expired session recovers instead of looking like a workspace without a policy.
     """
     with spinner("Loading..."):
-        return refresh_managed_config(state)
+        return refresh_managed_config(state, allow_reauth=allow_reauth)
 
 
 def _note_recommended_agent(recommendation: dict | None, tool: str) -> None:
