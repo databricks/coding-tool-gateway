@@ -778,7 +778,8 @@ class AgentTerminal(TerminalProcess):
         """Wait for task evidence while handling the usual permissions and API errors.
 
         A caller may supply a different evidence predicate for a specific journey;
-        the default still requires and asserts the parent's completed answer.
+        the default still requires and asserts the parent's completed answer — the
+        file value, or a gateway service-policy block served as HTTP 200.
         """
         permission_in_progress = False
 
@@ -825,7 +826,7 @@ class AgentTerminal(TerminalProcess):
 
         self.wait_for(
             completed,
-            description or "a completed assistant answer with the file's value",
+            description or "a completed answer with the file's value or a policy-block refusal",
             timeout=timeout,
         )
         if completion is None:

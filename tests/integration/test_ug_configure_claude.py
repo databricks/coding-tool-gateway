@@ -7,12 +7,7 @@ from pathlib import Path
 
 import pytest
 from utils.desktop import assert_desktop_model_labels
-from utils.evidence import (
-    FileTask,
-    assert_completed_or_policy_blocked,
-    assert_completed_task_model,
-    gateway_policy_blocked,
-)
+from utils.evidence import FileTask, assert_completed_task_model
 from utils.harness import split_command
 from utils.terminal import AgentTerminal, ConfigureTerminal
 
@@ -30,7 +25,8 @@ def test_ug_configure_claude_databricks(live_session, workspace, desktop_cli_pro
     flag, Claude caches system.ai models from the gateway and shows a discovered
     model in its real picker. Its real turn completes with a file value through
     the gateway — or with a refusal when a workspace service policy blocks the
-    response, which the gateway serves as HTTP 200. Either way it exits normally
+    response, which the gateway serves as HTTP 200 (accepted by the shared task
+    evidence default). Either way it exits normally
     and can reopen the configuration ug created.
     The generated auth helper uses ug and prints only the supplied bearer.
     Optional AI Tools are disabled; the selected agent version is kept pinned.
@@ -65,16 +61,7 @@ def test_ug_configure_claude_databricks(live_session, workspace, desktop_cli_pro
     with AgentTerminal(session, "claude", [str(session.binary), "claude"], "first-session") as tui:
         tui.boot()
         tui.submit(task.prompt)
-        # A workspace service policy may block the response; the gateway serves that
-        # block as HTTP 200, so the completed turn is accepted evidence of the real
-        # journey either way. A terminal HTTP error still fails the wait.
-        tui.wait_for_task(
-            task,
-            completion=lambda: (
-                task.completed(session, "claude") or gateway_policy_blocked(session, "claude")
-            ),
-            description="the file value or a gateway policy-block refusal",
-        )
+        tui.wait_for_task(task)
         screen = tui.open_model_picker(
             model_visible=lambda _text: session.claude_gateway_cache_ready()
         )
@@ -88,7 +75,7 @@ def test_ug_configure_claude_databricks(live_session, workspace, desktop_cli_pro
             for model in system_ai_models
         ), screen
         tui.exit_normally()
-    assert_completed_or_policy_blocked(session, "claude", task)
+    task.assert_completed(session, "claude")
     session.assert_not_routed()
 
     # Reopen the same home, without configuring again or seeding onboarding state.

@@ -1635,31 +1635,68 @@ def test_gateway_policy_blocked_ignores_ordinary_answers(monkeypatch):
         lambda *_: {"s.jsonl": [_claude_parent_text(task.value + "\n")]},
     )
     assert not evidence.gateway_policy_blocked(None, "claude")
+    assert not evidence.gateway_policy_blocked(None, "claude", child=True)
 
 
-def test_assert_completed_or_policy_blocked_accepts_value_or_block(monkeypatch):
+_BLOCKED_ANSWER = "This request was blocked by the 'some-policy' service policy."
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("child", [False, True])
+def test_file_task_accepts_the_value_or_a_policy_block(tmp_path, agent, child):
+    session = _Session(tmp_path)
+    session.cwd = tmp_path
+    task = FileTask(session)
+
+    assert not task.completed(session, agent, child=child)
+
+    _write_answer(tmp_path, agent, child=child, value=_BLOCKED_ANSWER)
+    assert task.completed(session, agent, child=child)
+    task.assert_completed(session, agent, child=child)
+
+    _write_answer(tmp_path, agent, child=child, value=task.value)
+    assert task.completed(session, agent, child=child)
+    task.assert_completed(session, agent, child=child)
+
+
+def test_file_task_headless_answer_accepts_a_policy_block_and_still_fails_other_errors():
     task = FileTask.__new__(FileTask)
     task.value = "VALUE"
-    session = SimpleNamespace(record=lambda *args, **kwargs: None)
-
-    monkeypatch.setattr(
-        evidence, "agent_sessions", lambda *_: {"s.jsonl": [_claude_parent_text("VALUE\n")]}
+    blocked = SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({"type": "result", "is_error": True, "result": _BLOCKED_ANSWER}),
     )
-    evidence.assert_completed_or_policy_blocked(session, "claude", task)
+    task.assert_headless_answer("claude", blocked)
 
-    monkeypatch.setattr(
-        evidence,
-        "agent_sessions",
-        lambda *_: {
-            "s.jsonl": [
-                _claude_parent_text("This request was blocked by the 'some-policy' service policy.")
-            ]
-        },
+    failed = SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({"type": "result", "is_error": True, "result": "Unrelated failure"}),
     )
-    evidence.assert_completed_or_policy_blocked(session, "claude", task)
+    with pytest.raises(AssertionError):
+        task.assert_headless_answer("claude", failed)
 
-    monkeypatch.setattr(
-        evidence, "agent_sessions", lambda *_: {"s.jsonl": [_claude_parent_text("Unrelated")]}
-    )
-    with pytest.raises(AssertionError, match="service-policy block"):
-        evidence.assert_completed_or_policy_blocked(session, "claude", task)
+
+def test_completed_task_model_skips_only_a_blocked_valueless_turn(tmp_path, monkeypatch):
+    session = _Session(tmp_path)
+    # The value arrived but no turn carries the expected model: still a real gap.
+    value_only = [
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "VALUE"}]},
+        }
+    ]
+    monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"s.jsonl": value_only})
+    with pytest.raises(AssertionError):
+        evidence.assert_completed_task_model(session, "claude", "VALUE", "claude-haiku-4-5")
+
+    blocked_turn = [
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": _BLOCKED_ANSWER}],
+            },
+        }
+    ]
+    monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"s.jsonl": blocked_turn})
+    evidence.assert_completed_task_model(session, "claude", "VALUE", "claude-haiku-4-5")

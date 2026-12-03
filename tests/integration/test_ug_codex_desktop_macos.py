@@ -20,6 +20,7 @@ from utils.evidence import (
     assistant_answers,
     completed_task_models,
     fresh_id,
+    gateway_policy_blocked,
 )
 from utils.macos_app import OSASCRIPT, MacApp
 from utils.managed import use_managed_config_fixture
@@ -95,16 +96,24 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         prompt = f"Reply with exactly {marker} and nothing else."
         type_prompt(app, prompt)
         app.click("AXButton", "Send")
+        blocked = False
         try:
             wait_for_submitted_prompt(session, prompt)
             app.wait_for("AXStaticText", marker, 300)
+        except AssertionError:
+            # A gateway service-policy block ends the turn without the marker; the
+            # rollout must record that refusal in place of the value.
+            session.record("agent-sessions.json", agent_sessions(session, "codex"))
+            blocked = gateway_policy_blocked(session, "codex")
+            assert blocked, "The app showed neither the marker nor a gateway policy-block refusal"
         finally:
             session.record("agent-sessions.json", agent_sessions(session, "codex"))
-        # The answer can render before the rollout records the completed turn; keep the app open.
-        deadline = time.monotonic() + 60
-        while not completed_task_models(session, "codex", marker):
-            assert time.monotonic() < deadline, "The app never recorded the completed turn"
-            time.sleep(1)
+        if not blocked:
+            # The answer can render before the rollout records the completed turn; keep the app open.
+            deadline = time.monotonic() + 60
+            while not completed_task_models(session, "codex", marker):
+                assert time.monotonic() < deadline, "The app never recorded the completed turn"
+                time.sleep(1)
 
         sessions = agent_sessions(session, "codex").values()
         origins = [
@@ -114,8 +123,11 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
             if record.get("type") == "session_meta"
         ]
         assert origins == [("Codex Desktop", "Databricks")], origins
-        answers = [answer for records in sessions for answer in assistant_answers("codex", records)]
-        assert [answer.strip() for answer in answers] == [marker], answers
+        if not blocked:
+            answers = [
+                answer for records in sessions for answer in assistant_answers("codex", records)
+            ]
+            assert [answer.strip() for answer in answers] == [marker], answers
         assert_completed_task_model(session, "codex", marker, MANAGED_CODEX_MODEL)
 
         missing_click = session.run(

@@ -151,6 +151,24 @@ def assert_completed_task_model(session, agent: str, answer_value: str, expected
     expected = _evidence_id(expected, "expected model")
     observed = completed_task_models(session, agent, answer_value)
     adapter = _AGENT_HELPERS[agent]
+    if (
+        not observed
+        and not assistant_answer_contains(session, agent, answer_value)
+        and gateway_policy_blocked(session, agent)
+    ):
+        # A service-policy block ends the turn without the value, so no turn carries
+        # the expected model; the blocked turn itself is the accepted outcome.
+        session.record(
+            f"completed-task-model-{agent}-{answer_value[:12]}.json",
+            {
+                "expected": expected,
+                "observed": [],
+                "evidence_kind": adapter.EVIDENCE_KIND,
+                "gateway_destination_proven": False,
+                "policy_blocked": True,
+            },
+        )
+        return
     session.record(
         f"completed-task-model-{agent}-{answer_value[:12]}.json",
         {
@@ -179,23 +197,16 @@ def assistant_answer_contains(session, agent: str, value: str, *, child: bool = 
 _GATEWAY_POLICY_BLOCK = re.compile(r"blocked by (?:the|a) .{0,120}?\bservice policy")
 
 
-def gateway_policy_blocked(session, agent: str) -> bool:
+def gateway_policy_blocked(session, agent: str, *, child: bool = False) -> bool:
     """Whether an assistant answer reports the gateway blocking a response with a service policy."""
+    if agent == "antigravity":
+        # Antigravity keeps conversations in SQLite, not JSONL, and has no child sessions.
+        return antigravity.answer_matches(session, _GATEWAY_POLICY_BLOCK)
     return any(
         _GATEWAY_POLICY_BLOCK.search(answer)
-        for records in agent_sessions(session, agent).values()
+        for path, records in agent_sessions(session, agent).items()
+        if is_child_session(agent, path, records) == child
         for answer in assistant_answers(agent, records)
-    )
-
-
-def assert_completed_or_policy_blocked(session, agent: str, task) -> None:
-    """The turn ended with the file's value, or the gateway blocked it with a service policy."""
-    if task.completed(session, agent):
-        task.assert_completed(session, agent)
-        return
-    assert gateway_policy_blocked(session, agent), (
-        "No assistant answer contained the file's value and none reported a gateway "
-        "service-policy block"
     )
 
 
@@ -279,8 +290,15 @@ class FileTask:
     def completed(self, session, agent: str, *, child: bool = False) -> bool:
         if agent == "antigravity":
             # Antigravity keeps conversations in SQLite, not JSONL, and has no child sessions.
-            return not child and antigravity.answer_contains(session, self.value)
-        return assistant_answer_contains(session, agent, self.value, child=child)
+            return not child and (
+                antigravity.answer_contains(session, self.value)
+                or gateway_policy_blocked(session, agent)
+            )
+        # A gateway service-policy block is served as HTTP 200 and completes the turn
+        # without the value; the blocked turn is the accepted outcome either way.
+        return assistant_answer_contains(
+            session, agent, self.value, child=child
+        ) or gateway_policy_blocked(session, agent, child=child)
 
     def wrong_final_answer(self, session, agent: str) -> str | None:
         """The finished Codex turn's answer when it read the file and then answered another value.
@@ -310,12 +328,16 @@ class FileTask:
             sessions = agent_sessions(session, agent)
             session.record("agent-sessions.json", sessions)
         assert self.completed(session, agent, child=child), (
-            f"No {'child' if child else 'parent'} assistant answer contained the file's value; "
-            "echoed prompts and tool results do not count as completed answers."
+            f"No {'child' if child else 'parent'} assistant answer contained the file's value "
+            "or a gateway policy-block refusal; echoed prompts and tool results do not count "
+            "as completed answers."
         )
 
     def assert_headless_answer(self, agent: str, result) -> None:
         """Read the real CLI's structured final answer, never its echoed input."""
+        if _GATEWAY_POLICY_BLOCK.search(result.stdout):
+            # A service-policy block ends the headless turn without the file's value.
+            return
         payloads = []
         for line in result.stdout.splitlines():
             try:
@@ -398,14 +420,19 @@ class SubagentCalculation:
         )
 
     def completed(self, session, agent: str, *, child: bool = False) -> bool:
-        return assistant_answer_contains(session, agent, self.value, child=child)
+        # A gateway service-policy block is served as HTTP 200 and completes the turn
+        # without the calculated value; the blocked turn is the accepted outcome either way.
+        return assistant_answer_contains(
+            session, agent, self.value, child=child
+        ) or gateway_policy_blocked(session, agent, child=child)
 
     def assert_completed(self, session, agent: str, *, child: bool = False) -> None:
         sessions = agent_sessions(session, agent)
         session.record(f"agent-sessions-{self.marker}.json", sessions)
         assert self.completed(session, agent, child=child), (
-            f"No {'child' if child else 'parent'} assistant answer contained {self.value!r}; "
-            "echoed prompts and tool inputs do not count as completed answers."
+            f"No {'child' if child else 'parent'} assistant answer contained {self.value!r} "
+            "or a gateway policy-block refusal; echoed prompts and tool inputs do not count "
+            "as completed answers."
         )
 
 
@@ -483,6 +510,7 @@ def assert_subagent_routed(
                 } - parent_turn_ids
                 for row in records:
                     payload = row.get("payload", {})
+                    message = payload.get("last_agent_message") or ""
                     if (
                         row.get("type") == "event_msg"
                         and payload.get("type") == "task_complete"
@@ -490,7 +518,12 @@ def assert_subagent_routed(
                         and (
                             payload.get("turn_id") in file_read_turns
                             if file_read_evidence
-                            else task.value in (payload.get("last_agent_message") or "")
+                            else (
+                                task.value in message
+                                # A gateway service-policy block completes the routed
+                                # turn without the value; the block text is its answer.
+                                or bool(_GATEWAY_POLICY_BLOCK.search(message))
+                            )
                         )
                     ):
                         linked.append(
