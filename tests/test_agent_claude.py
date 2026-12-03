@@ -3724,20 +3724,6 @@ class TestRegisterWebSearchMcp:
         assert name == "web_search"
         assert entry["env"]["UCODE_WEB_SEARCH_MODEL"] == "databricks-gpt-5"
 
-    def test_skips_remove_when_no_existing_entry(self, monkeypatch):
-        def boom(name, scope):
-            raise AssertionError("remove must not run when no entry exists")
-
-        monkeypatch.setattr(claude, "remove_claude_mcp_server", boom)
-        added: list = []
-        monkeypatch.setattr(
-            claude,
-            "add_claude_mcp_server",
-            lambda name, entry, scope=claude.MCP_USER_SCOPE: added.append(name),
-        )
-        assert claude._register_web_search_mcp(WS, "m") is True
-        assert added == ["web_search"]
-
     def test_remove_failures_are_swallowed(self, monkeypatch):
         def boom(name, scope):
             raise RuntimeError("nope")
@@ -3771,13 +3757,18 @@ class TestRegisterWebSearchMcp:
         assert "web_search" in captured.out.lower() or "web search" in captured.out.lower()
 
     def test_add_success_returns_true(self, monkeypatch):
-        monkeypatch.setattr(claude, "remove_claude_mcp_server", lambda name, scope: False)
+        def boom(name, scope):
+            raise AssertionError("remove must not run when no entry exists")
+
+        monkeypatch.setattr(claude, "remove_claude_mcp_server", boom)
+        added: list = []
         monkeypatch.setattr(
             claude,
             "add_claude_mcp_server",
-            lambda name, entry, scope=claude.MCP_USER_SCOPE: None,
+            lambda name, entry, scope=claude.MCP_USER_SCOPE: added.append(name),
         )
         assert claude._register_web_search_mcp(WS, "m") is True
+        assert added == ["web_search"]
 
     def test_write_tool_config_completes_when_mcp_registration_fails(self, monkeypatch):
         # Regression for issue #100: a `claude mcp add-json` failure must not
