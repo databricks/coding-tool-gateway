@@ -137,6 +137,18 @@ journey on older clients declines the upgrade and requires the same launch to wa
 and complete native child work without routing or an extra flag. The app-server protocol
 journey retains its known-old-client fallback without an interactive prompt.
 
+Desktop-safe numeric alias component coverage is described in `../README.md`. It retains
+a fixed Desktop inventory with live discovery disabled, preserving Claude names and locally
+encoding only non-Claude `system.ai.*` IDs outside provider catalogs, without an alias-version
+header. Static custom services retain advertised legacy aliases or their original raw-ID
+fallback. Discovery and provider IDs keep their existing behavior. GPT context hints on hosted models remain
+outside the numeric payload; GPT-OSS gains no inferred `[1m]`. Native context-window
+recognition still needs validation. CUJ1 requires `prefer1m: true` on its hinted GPT entries;
+component checks also require it in local profiles and MDM policy. Native verification that
+Desktop shows a single 1M picker row remains outstanding. Native GPT/OSS inference and parent/child
+model correlation require the real Desktop runner checks; component passes do not establish them.
+Native file/skill evidence accepts dotted provider versions while rejecting other model identities.
+
 CUJ7's `test_ug_claude_saved_provider_smart_routing` and
 `test_ug_codex_saved_provider_smart_routing` configure a saved provider in the unmanaged
 workspace and launch the native TUI with `--enable-smart-routing`. They require a completed
@@ -287,7 +299,9 @@ direct-reader case and UUID failure injection were removed.
 Windows and macOS Cowork desktop coverage, installation detection, and required
 integration gating are documented in the [main test guide](../README.md).
 `../test_macos_cowork_harness.py` separately covers bounded Accessibility retries,
-ambiguous model labels, private logs, and launch/timeout/cleanup/evidence-write failures.
+ambiguous model labels, private logs, explicit expected-model forwarding through Terminal,
+and launch/timeout/cleanup/evidence-write failures. Forwarding checks cover present and absent
+model expectations while excluding unrelated secrets.
 Malformed UTF-8 in diagnostic transcript copies does not lose the result report; UI and
 session capture errors remain separate. Shared transcript-parser component tests reject
 malformed tool inputs, paths, and IDs without crashing or accepting invalid evidence.
@@ -1429,28 +1443,38 @@ commands. It preserves managed skills and excludes project-local, other-workspac
 user-authored skills. These checks substitute skill APIs and the native plugin CLI;
 the integration suite does not validate native Cowork skill discovery or invocation.
 
-CUJ1 requires only Claude hosted models in its complete static Desktop profile while
-Claude Code retains the configured GPT routes. The hosted lifecycle also requires every
-Desktop model to be a Claude route. CUJ3's
-complete profile assertion includes its existing metadata/reader MCP registrations.
-The custom-service lifecycle exercises interactive custom-location selection followed by
-selected-agent reconfigure using the saved location. Component checks cover that selection,
-single-agent and selected-agent reconfigure, and the explicit `--model-location` flag.
+CUJ1 requires the complete static Desktop inventory, including its configured GPT routes,
+with non-Claude models encoded as dotted numeric IDs and Claude names preserved. Desktop
+labels must match the live catalog, independently of Claude Code's static picker labels.
+CUJ2 verifies provider target handling and CUJ3 verifies
+custom entity labels alongside the existing metadata/reader MCP registrations. The custom-service lifecycle
+exercises interactive location selection and reconfiguration.
 
-Model-source tests exclude non-Claude hosted `system.ai` entries, both raw and aliased,
-from Desktop discovery and static lists. An all-ineligible hosted list warns without
-changing existing Desktop files. Custom service IDs, including names Desktop may reject,
-are preserved. Static lists use Claude Code's alias format
-only when the gateway advertises that exact alias; unavailable aliases retain the original
-ID. Other advertised services are not added to the admin's list. Tests preserve ordering,
-duplicates, labels, and input lists. Component checks do not verify which model backs a
-service or establish live inference; the native Desktop app owns model-name validation.
+Model-source tests locally encode only non-Claude `system.ai.*` canonical and legacy IDs for
+GPT and OSS, while preserving Claude names and existing custom/provider behavior. Static
+custom-service cases cover workspace/schema aliases and raw fallback; provider cases retain
+labels, duplicate-label fallback and context metadata. Both MDM writers cover repeated static
+custom-service configuration with and without advertised aliases. The checks cover
+inferred GPT `[1m]` hints outside the payload and exact routing for literal custom-service suffixes.
+Static allowlists preserve selection and never gain catalog models. Tests preserve
+ordering, duplicates, labels, input lists and disabled live discovery. No new header or server
+advertisement is required; new hosted aliases require the backend decoder and workspace alias gate.
+Component checks do not establish native inference or which model backs a service.
+The lifecycle journey compares the entire mixed inventory against the catalog's expected
+Desktop IDs rather than requiring Claude IDs to be aliases. Native Windows and macOS
+runners translate canonical requested names using the independent evidence helper. Model
+evidence ignores synthetic recovery records, rejects missing or mismatched real response
+identities, and includes the verified models in file, skill and MCP results.
+Dated Claude IDs normalize to the same undated version. All native CI jobs enable this
+check; extra macOS file-task legs use hosted GPT and OSS aliases. The custom-service
+journey takes its expected ID from the live parent catalog, retaining the advertised alias
+or raw ID instead of constructing an alias unconditionally.
 
 Model-label component tests require custom UC services outside `system.ai` to use their
 full entity names without gateway alias prefixes, including static lists and services
 with the same backing-model display name. Provider and system models retain catalog
 display names in `labelOverride`. Tests preserve
-routing IDs and order/duplicates, and readable fallback labels for missing/empty names
+decoded model identity and order/duplicates, and readable fallback labels for missing/empty names
 or display names that echo the routing ID.
 Cases include Anthropic release IDs, Bedrock regional/global IDs, Mantle-style IDs,
 and Databricks/UC names. Distinct IDs with colliding labels show full IDs, including

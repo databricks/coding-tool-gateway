@@ -404,7 +404,9 @@ services other than `system.ai.web_search`, and file writes remain uncovered.
 `test_macos_cowork_harness.py` checks sanitized evidence, private raw logs, multiline prompt
 fields, exact enabled controls, bounded Accessibility retries, unambiguous model labels,
 provider-service and relay-helper profile checks, model-picker switching from Desktop's
-default, relay-only token forwarding, and rejection of wrong/partial/unfinished responses. Navigation coverage includes the
+default, relay-only token forwarding, explicit expected-model forwarding through Terminal,
+and rejection of wrong/partial/unfinished responses. Forwarding checks cover present and absent
+model expectations and exclude unrelated secrets. Navigation coverage includes the
 Cowork tab, the task screen under Claude, sidebar auto-opening, and refusal to proceed
 without Scheduled, the prompt field, and Start task together. Failure-path component tests cover
 launch, cleanup, and evidence-write errors, signal-handler restoration, temporary credential
@@ -1066,10 +1068,10 @@ and revert. Inference requires HTTP 200 and nonempty assistant text; MCP calls u
 to find Databricks' official website without SQL compute. See
 [integration coverage](integration/README.md) for prerequisites and evidence.
 CUJ1/CUJ2 compare complete Desktop profile/metadata JSON for system.ai models and non-relay
-Anthropic MPS. CUJ1 excludes hosted GPT routes from Desktop while keeping them in Claude Code.
-The hosted lifecycle checks that Desktop lists only Claude models; component cases cover
-raw and aliased non-Claude hosted IDs in discovery/static lists and preserve existing files
-when no eligible models remain. CUJ3's existing picker journey checks Desktop exposes its scoped
+Anthropic MPS. CUJ1 includes hosted GPT routes with numeric Desktop aliases while Claude Code
+keeps its existing IDs. The hosted lifecycle checks the complete mixed inventory;
+component cases cover raw and aliased non-Claude hosted IDs in discovery/static lists.
+CUJ3's existing picker journey checks Desktop exposes its scoped
 `claude_haiku` and `claude_sonnet` routes, retains GPT/Kimi aliases, and preserves unrelated
 profiles. `test_ug_configure_claude_desktop_custom_model` configures an existing custom service
 without `claude-` in its ID and completes both ordinary and streamed Messages inference
@@ -1290,15 +1292,41 @@ complete profile assertion includes its existing metadata/reader MCP registratio
 The custom-service lifecycle exercises `--model-location` reaching Desktop for selected
 agents; component checks cover both single-agent and selected-agent configure paths.
 
-Model-source tests require Desktop profiles to preserve discovered IDs, including OSS
-aliases and names that Desktop may reject. Static lists use Claude Code's alias format
-only when the gateway advertises that exact alias; unavailable aliases retain the original
-ID. Other advertised services are not added to the admin's list. Tests preserve ordering,
-duplicates, labels, and input lists. Component checks do not verify which model backs a
-service or establish live inference; the native Desktop app owns model-name validation.
+Model-source component tests cover numeric aliases only for non-Claude `system.ai.*` models
+outside provider catalogs, across static allowlists, schema discovery and simulated macOS,
+Windows and Linux. Static custom services retain advertised workspace/schema legacy aliases,
+with the original raw-ID fallback; discovery and provider IDs retain their existing behavior.
+Repeated configure covers both advertised and absent aliases, duplicates and literal brackets.
+Both MDM policy writers retain that custom-service selection alongside encoded hosted GPT
+entries. Provider labels, duplicate-label fallback and context metadata remain unchanged.
+Claude names and existing context hints remain recognizable.
+The shared GPT rule adds an outer `[1m]` before hosted-model encoding, excluding GPT-OSS.
+Hinted hosted GPT entries set `prefer1m: true`; Claude and explicit `[200k]` hints retain their
+settings. Frozen wire vectors check hosted canonical/legacy/numeric normalization and
+custom/provider preservation in the independent native-runner helper too.
+Tests preserve static selection, ordering, duplicates, labels, input lists and disabled live
+discovery. The decoder and existing workspace alias flag are prerequisites for newly encoded
+hosted models. Shared decoder tests reject malformed byte groups, invalid UTF-8, control
+bytes, whitespace, other namespaces, and unknown outer hints. Literal hosted Unicode
+vectors check the UTF-8 contract; existing Claude hash aliases remain unchanged.
+These checks do not establish native inference, native context-window recognition,
+or prove which model backs a service.
+`test_cowork_session_evidence.py` also rejects missing or mismatched response model IDs for
+explicit-model native file/skill tasks, including successful tasks that silently used Claude.
+It recognizes dated Claude response IDs and the provider's dotted numeric versions, such as
+`glm-5.3-flash`, while rejecting different versions and variants. Every real response must
+match, even when another response in the same task matches.
+The known `glm-5-3-flash-on-sp-v1` response spelling maps to GLM 5.3 Flash;
+other versions, variants, and unknown deployment spellings remain mismatches.
+Synthetic recovery records do not count as inference; missing or wrong real model identities
+still fail. MCP task results retain the same verified
+identity ledger. Native runner model lookups encode hosted names through the independent
+evidence helper and retain provider targets unchanged.
+All native CI jobs enable expected-model checks. Additional macOS file-task legs select
+hosted GPT and OSS numeric aliases and require correlated inference and file-read evidence.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
-routing IDs and order/duplicates, and readable fallback labels for missing/empty names
+decoded model identity and order/duplicates, and readable fallback labels for missing/empty names
 or display names that echo the routing ID.
 Cases include Anthropic release IDs, Bedrock regional/global IDs, Mantle-style IDs,
 and Databricks/UC names. Distinct IDs with colliding labels show full IDs, including

@@ -519,6 +519,49 @@ def test_target_model_label_is_unambiguous(harness, label):
     )
 
 
+@pytest.mark.parametrize(
+    ("model", "wire_id"),
+    [
+        ("system.ai.gpt-5", "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"),
+        ("main.models.custom", "main.models.custom"),
+        ("claude-haiku-4-5", "claude-haiku-4-5"),
+    ],
+)
+@pytest.mark.parametrize("provider", ["", "main.models.provider"])
+def test_canonical_model_selects_its_desktop_wire_id(
+    harness, monkeypatch, model, wire_id, provider
+):
+    monkeypatch.setattr(harness.probe, "MODEL", model)
+    monkeypatch.setattr(harness.probe, "PROVIDER", provider)
+    target_id = model if provider else wire_id
+    profile = {"inferenceModels": [{"name": target_id, "labelOverride": "Requested model"}]}
+
+    assert harness.probe.configured_model_label(profile) == "Requested model"
+
+
+@pytest.mark.parametrize(
+    ("model", "wire_id"),
+    [
+        ("system.ai.gpt-5", "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"),
+        ("main.models.custom", "main.models.custom"),
+        ("claude-haiku-4-5", "claude-haiku-4-5"),
+    ],
+)
+def test_desktop_model_id_helper_entrypoint(model, wire_id):
+    converted = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS.parents[2] / "tests/integration/utils/model_discovery.py"),
+            model,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert converted.stdout.strip() == wire_id
+
+
 @pytest.mark.parametrize("other", [{"name": "Haiku"}, {"name": "other", "labelOverride": "Haiku"}])
 def test_target_model_rejects_duplicate_display_labels(harness, other):
     models = [{"name": harness.probe.MODEL, "labelOverride": "Haiku"}, other]
@@ -605,13 +648,18 @@ def test_probe_failures_preserve_evidence_and_restore_signals(harness, monkeypat
 
 
 @pytest.mark.parametrize("relay", [True, False])
-def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, relay):
+@pytest.mark.parametrize("expected_model", [None, "system.ai.gpt-6-luna"])
+def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, relay, expected_model):
     monkeypatch.setenv("UNRELATED_SECRET", "unrelated")
     source = {
         "UG_COWORK_PROVIDER": "main.relay" if relay else "main.mps",
         "UG_COWORK_MODEL": "claude-haiku-4-5-20251001",
         "UG_COWORK_RELAY": "true" if relay else "false",
     }
+    if expected_model is not None:
+        source["UG_COWORK_VERIFY_MODEL"] = expected_model
+    else:
+        monkeypatch.delenv("UG_COWORK_VERIFY_MODEL", raising=False)
     if relay:
         source["CLAUDE_CODE_OAUTH_TOKEN"] = "oauth-secret"
     else:
