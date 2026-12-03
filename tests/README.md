@@ -1,8 +1,9 @@
 # Test suites and user journeys
 
-CLI state-write guards share each test's monkeypatch cleanup so overrides cannot
-leave a mocked writer in later test modules. A serial CLI-to-Cowork regression
-sequence and the four-worker Linux shard verify real settings persistence afterward.
+`test_cli.py::test_state_write_guard_preserves_agent_settings` checks that the CLI
+fixture guards the real agent module's writer. `test_cli_state_isolation.py` runs
+that check and a CLI writer override before Cowork's on/off journey in one serial
+pytest process, verifying that real settings persistence works after fixture cleanup.
 
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable
 command. The component journey in `test_cowork_routing.py` checks real plugin generation,

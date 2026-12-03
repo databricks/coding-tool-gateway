@@ -1,8 +1,8 @@
 # Integration tests
 
-CLI/Cowork unit tests verify that CLI state-write mocks are restored before later
-tests exercise real local settings persistence. This isolation check does not run
-live agent inference.
+`../test_cli_state_isolation.py` runs CLI writer-guard and override cases before
+Cowork's existing on/off component journey in one serial process. It checks fixture
+restoration and real local persistence, without live agent inference.
 
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;

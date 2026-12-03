@@ -5,6 +5,7 @@
 
 Both model-count cases failed after a CLI test overrode its fixture's state writer.
 The fixture's patch context restored the real writer before the test's monkeypatch
-cleanup restored the mock. Sharing the monkeypatch undo stack restores the real
-writer last. A two-test serial sequence reproduces this on main before the fix and
-passes afterward; production routing code and persistence assertions are unchanged.
+cleanup restored the mock. The shared undo-stack fix landed in #2003. This PR adds
+`test_cli_state_guard_restores_real_cowork_persistence`, which runs the CLI override
+before the existing Cowork on/off journey in one serial process. It fails with the
+original fixture and passes with the corrected fixture from main.

@@ -5,5 +5,6 @@
 
 An earlier CLI test left its fixture's mocked state writer installed. The Cowork
 off command then could not persist its override, so the managed default stayed
-enabled. The CLI fixture now uses the same monkeypatch cleanup as the test, keeping
-the original off/default and generated-plugin assertions intact.
+enabled. The shared-cleanup fix landed in #2003. This PR adds a serial CLI-to-Cowork
+regression for that leak; existing off/default and generated-plugin assertions
+remain intact.

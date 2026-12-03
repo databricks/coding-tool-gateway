@@ -80,6 +80,15 @@ def no_state_writes(monkeypatch):
     monkeypatch.setattr("ucode.agents.claude._managed_settings_path", MagicMock(return_value=None))
 
 
+def test_state_write_guard_preserves_agent_settings():
+    saved = {"workspace": "https://example.databricks.com", "profile": "original"}
+    real_save_state(saved)
+
+    agents.save_state({**saved, "profile": "unexpected"})
+
+    assert cli_mod.load_state()["profile"] == "original"
+
+
 @pytest.fixture(autouse=True)
 def no_gateway_catalog_fetch(monkeypatch):
     """Keep plain Claude launches off real auth and the network; an empty catalog falls back."""
