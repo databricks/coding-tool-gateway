@@ -11,6 +11,7 @@ import base64
 import contextlib
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -26,6 +27,16 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+
+if __package__:
+    from scripts.ci_http_retry import is_transient_transport as _is_transient_transport
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from ci_http_retry import is_transient_transport as _is_transient_transport
+    finally:
+        sys.path.pop(0)
+
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_PACKAGES = {
@@ -236,6 +247,29 @@ def npm_executable(bin_dir: Path, name: str) -> Path:
     return bin_dir / (f"{name}.cmd" if os.name == "nt" else name)
 
 
+def _oauth_error_name(error: urllib.error.HTTPError) -> str:
+    # OAuth descriptions and unknown error strings can contain credentials.
+    try:
+        body = json.loads(error.read(4096))
+    except (ValueError, OSError, http.client.IncompleteRead):
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    name = body.get("error")
+    known_errors = {
+        "invalid_request",
+        "invalid_client",
+        "invalid_grant",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+        "access_denied",
+        "server_error",
+        "temporarily_unavailable",
+    }
+    return name if isinstance(name, str) and name in known_errors else ""
+
+
 def mint_m2m_token(workspace: str, client_id: str, client_secret: str) -> str:
     """Mint a short-lived workspace token for a service principal via OAuth client credentials.
 
@@ -254,17 +288,53 @@ def mint_m2m_token(workspace: str, client_id: str, client_secret: str) -> str:
             "Content-Type": "application/x-www-form-urlencoded",
         },
     )
+    endpoint = urllib.parse.urlsplit(request.full_url)
+    host = endpoint.hostname or "unknown"
+    if not re.fullmatch(r"[A-Za-z0-9.:-]+", host):
+        host = "unknown"
+    if ":" in host:
+        host = f"[{host}]"
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 (https workspace URL)
-            token = json.load(response).get("access_token", "")
-    except urllib.error.HTTPError as exc:
-        detail = redact_secrets(
-            exc.read().decode("utf-8", errors="replace"), (client_secret, basic)
-        )[:2000]
-        raise RuntimeError(
-            f"Service-principal OAuth token request to {request.full_url} failed "
-            f"(HTTP {exc.code}): {detail}"
-        ) from None
+        port = endpoint.port
+    except ValueError:
+        port = None
+    if port is not None:
+        host = f"{host}:{port}"
+    if endpoint.scheme in ("http", "https"):
+        host = f"{endpoint.scheme}://{host}"
+    if endpoint.path == "/oidc/v1/token":
+        host += endpoint.path
+    host = redact_secrets(host, (client_id, client_secret, basic))
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 (https workspace URL)
+                token = json.load(response).get("access_token", "")
+            break
+        except urllib.error.HTTPError as exc:
+            retry = exc.code in (502, 503, 504)
+            detail = f"HTTPError (HTTP {exc.code})"
+            if not retry or attempt == 3:
+                name = _oauth_error_name(exc)
+                if name:
+                    detail += f"; OAuth {name}"
+            exc.close()
+        except (
+            urllib.error.URLError,
+            OSError,
+            http.client.IncompleteRead,
+        ) as exc:
+            retry = _is_transient_transport(exc)
+            if isinstance(exc, urllib.error.URLError):
+                detail = f"URLError ({type(exc.reason).__name__})"
+            else:
+                detail = type(exc).__name__
+        if not retry or attempt == 3:
+            message = (
+                f"Service-principal OAuth token request to {host} failed "
+                f"after {attempt} attempt(s): {detail}"
+            )
+            raise RuntimeError(redact_secrets(message, (client_id, client_secret, basic))) from None
+        time.sleep(2 * attempt)
     if not token:
         raise RuntimeError("Service-principal client credentials returned no access token.")
     return token

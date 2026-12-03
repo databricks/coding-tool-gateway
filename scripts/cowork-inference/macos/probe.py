@@ -185,7 +185,6 @@ def configure():
             "desktop-ci",
             "--agents",
             "claude",
-            "--user",
             "--disable-databricks-ai-tools",
             "--skip-upgrade",
             *(["--provider", PROVIDER] if PROVIDER else []),
@@ -254,6 +253,8 @@ def main(private, capability="inference"):
             model_label = json.loads((baseline_evidence / "configuration.json").read_text())[
                 "label"
             ]
+            if capability.startswith("routing-"):
+                model_label = configured_model_label(json.loads(profile_path.read_text()))
             if capability == "mcp":
                 process.run(
                     [
@@ -304,6 +305,8 @@ def main(private, capability="inference"):
             tasks.run_task(
                 sys.modules[__name__], task, report, deadline if capability == "mcp" else None
             )
+            if capability == "routing-on":
+                tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")

@@ -417,7 +417,13 @@ class TestCujManagedConfiguration(BaseCujTest):
             config_library,
             workspace.url,
             models=[
-                {"name": option["model"], "labelOverride": option["label"]}
+                {
+                    "name": option["model"],
+                    "labelOverride": option["label"],
+                    # Desktop needs the Claude model behind the system.ai routing ID to
+                    # resolve effort levels.
+                    "behavesAs": option["model"].removeprefix("system.ai."),
+                }
                 for option in CLAUDE_PICKER_OPTIONS
                 if option["model"] in CLAUDE_FAMILY_MODELS
             ],

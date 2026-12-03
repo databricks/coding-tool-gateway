@@ -74,9 +74,11 @@ from ucode.workspace import (
     WorkspaceSelectionReason,
     response_workspace_mismatch,
     signin_redirect_reason,
+    split_workspace_url,
     workspace_failure_reason,
     workspace_headers,
     workspace_id_args,
+    workspace_key,
 )
 
 UNIX_DATABRICKS_INSTALL_URL = (
@@ -1581,7 +1583,7 @@ def check_databricks_auth(workspace: str, profile: str | None = None) -> bool | 
             return None
 
 
-def list_profile_entries() -> list[dict]:
+def list_profile_entries(*, strict: bool = False) -> list[dict]:
     """Return raw profile dicts ({"name", "host", "auth_type", ...}) from
     `databricks auth profiles --skip-validate`.
 
@@ -1597,8 +1599,10 @@ def list_profile_entries() -> list[dict]:
     Returns ``[]`` on any failure (CLI missing, timeout, non-zero exit, JSON
     decode error). When ``UCODE_DEBUG=1`` each dropout path logs *why* the
     result was empty so a silently-disappearing workspace picker is
-    diagnosable from ``~/.ucode/debug.log``.
+    diagnosable from ``~/.ucode/debug.log``. ``strict`` raises on lookup failure so
+    configure cannot mistake an unreadable profile list for a new profile name.
     """
+    lookup_error = "Could not read Databricks profiles. Run `databricks auth profiles` and retry."
     try:
         result = run(
             [databricks_cli_path(), "auth", "profiles", "--skip-validate", "--output", "json"],
@@ -1609,15 +1613,34 @@ def list_profile_entries() -> list[dict]:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         _debug("list_profile_entries", f"subprocess error: {type(exc).__name__}: {exc}")
+        if strict:
+            raise RuntimeError(lookup_error) from exc
         return []
     if result.returncode != 0:
         _debug("list_profile_entries", _format_subprocess_result(result))
+        if strict:
+            raise RuntimeError(lookup_error)
         return []
     try:
-        profiles = json.loads(result.stdout or "{}").get("profiles") or []
-    except json.JSONDecodeError as exc:
-        _debug("list_profile_entries", f"json decode error: {exc.msg}")
+        payload = json.loads(result.stdout or "{}")
+    except ValueError as exc:
+        _debug("list_profile_entries", f"json decode error: {exc}")
+        if strict:
+            raise RuntimeError(lookup_error) from exc
         return []
+    profiles = payload.get("profiles") if isinstance(payload, dict) else None
+    # The CLI emits null when no profiles exist.
+    if profiles is None:
+        profiles = []
+    if strict and (
+        not isinstance(payload, dict)
+        or "profiles" not in payload
+        or not isinstance(profiles, list)
+        or any(not isinstance(p, dict) or not p.get("name") for p in profiles)
+    ):
+        _debug("list_profile_entries", "invalid profile list shape")
+        raise RuntimeError(lookup_error)
+    profiles = profiles or []
     entries = [p for p in profiles if isinstance(p, dict)]
     # The CLI infers implicit PAT auth only during validation. Retain ug's PAT
     # filtering and explicit --use-pat support without contacting those hosts.
@@ -1666,7 +1689,9 @@ def find_profile_name_for_host(workspace: str) -> str | None:
     return None
 
 
-def find_profile_name_for_workspace(workspace: str, workspace_id: str | None) -> str | None:
+def find_profile_name_for_workspace(
+    workspace: str, workspace_id: str | None, *, entries: list[dict] | None = None
+) -> str | None:
     """Like :func:`find_profile_name_for_host`, preferring the profile for ``workspace_id``.
 
     On a host that serves several workspaces any of its profiles mints the account token ug needs,
@@ -1676,7 +1701,7 @@ def find_profile_name_for_workspace(workspace: str, workspace_id: str | None) ->
         return find_profile_name_for_host(workspace)
     normalized = workspace.rstrip("/")
     fallback: str | None = None
-    for entry in list_profile_entries():
+    for entry in entries if entries is not None else list_profile_entries():
         name = entry.get("name")
         host = str(entry.get("host") or "").rstrip("/")
         if not name or host != normalized or entry.get("auth_type") == "pat":
@@ -1687,9 +1712,9 @@ def find_profile_name_for_workspace(workspace: str, workspace_id: str | None) ->
     return fallback
 
 
-def _new_profile_name(workspace: str) -> str:
+def _new_profile_name(workspace: str, entries: list[dict]) -> str:
     label = (urlparse(workspace).hostname or "workspace").split(".")[0]
-    taken = {str(entry.get("name")) for entry in list_profile_entries() if entry.get("name")}
+    taken = {str(entry.get("name")) for entry in entries if entry.get("name")}
     name = f"ug-{label}"
     suffix = 2
     while name in taken:
@@ -1788,19 +1813,40 @@ def run_databricks_login(
     fall back to looking up an existing profile by host so a stored session is
     refreshed in place rather than overwriting another profile's tokens.
 
-    ``workspace_id`` selects the workspace on a host that serves several. With no profile on that
-    host yet, the login names a new one: without a name the CLI saves none outside a terminal, and
-    its own default is shared by every workspace of the account."""
+    Existing profiles keep their workspace selection: their account token can authenticate
+    another workspace on the same host. New profiles use ``workspace_id``. With no profile on
+    that host yet, the login names a new one: without a name the CLI saves none outside a terminal,
+    and its own default is shared by every workspace of the account."""
     metrics.mark_login()
     print_section("Databricks Login")
     print_kv("Workspace", workspace)
     print_note("A browser may open for `databricks auth login`.")
     try:
-        profile_name = profile or find_profile_name_for_workspace(workspace, workspace_id)
-        login_host = workspace
+        entries = list_profile_entries(strict=True) if workspace_id else []
+        profile_name = profile or find_profile_name_for_workspace(
+            workspace, workspace_id, entries=entries
+        )
+        login_host = workspace_key(workspace, workspace_id)
+        if workspace_id and profile_name:
+            entry = next(
+                (p for p in entries if p.get("name") == profile_name),
+                None,
+            )
+            if entry is not None:
+                saved_workspace = split_workspace_url(str(entry.get("host") or ""))
+                if saved_workspace.host.lower() != split_workspace_url(workspace).host.lower():
+                    raise RuntimeError(
+                        f"Databricks CLI profile '{profile_name}' belongs to a different host "
+                        f"({saved_workspace.host}). Use a profile for the selected workspace host "
+                        "or a new profile name."
+                    )
+                # Login writes the profile; changing its selector would rebind a user's profile.
+                saved_id = (
+                    str(entry.get("workspace_id") or "").strip() or saved_workspace.workspace_id
+                )
+                login_host = workspace_key(workspace, saved_id)
         if workspace_id and profile_name is None:
-            login_host = f"{workspace}?w={workspace_id}"
-            profile_name = _new_profile_name(workspace)
+            profile_name = _new_profile_name(workspace, entries)
         cmd = [
             databricks_cli_path(),
             "auth",
@@ -2705,6 +2751,19 @@ def classify_model_family(model_id: str) -> str | None:
     return None
 
 
+def _newest_claude_model_per_family(model_ids: list[str]) -> dict[str, str]:
+    """Each Claude family's newest id from a listing, as both discovery paths pick it."""
+    newest: dict[str, str] = {}
+    for family in ANTHROPIC_FAMILIES:
+        candidates = sorted(
+            [m for m in model_ids if f"claude-{family}-" in m],
+            reverse=True,
+        )
+        if candidates:
+            newest[family] = candidates[0]
+    return newest
+
+
 # Per-family token limits (context window + max output tokens). These are a
 # property of the model + its `/ai-gateway/mlflow/v1` route (the gateway rejects
 # requests whose output exceeds the cap), not of any one agent — so every agent
@@ -3039,14 +3098,7 @@ def discover_model_services(
     if not ids:
         return {}, [], [], [], reason
 
-    claude_models: dict[str, str] = {}
-    for family in ANTHROPIC_FAMILIES:
-        candidates = sorted(
-            [m for m in ids if f"claude-{family}-" in m],
-            reverse=True,
-        )
-        if candidates:
-            claude_models[family] = candidates[0]
+    claude_models = _newest_claude_model_per_family(ids)
 
     codex_models = sorted([m for m in ids if "gpt-" in m], key=model_version_sort_key)
     gemini_models = sorted([m for m in ids if "gemini-" in m], key=model_version_sort_key)
@@ -4606,14 +4658,7 @@ def discover_claude_models(workspace: str, token: str) -> tuple[dict[str, str], 
         if isinstance(m.get("id"), str) and not m["id"].endswith("-anthropic")
     ]
 
-    result: dict[str, str] = {}
-    for family in ANTHROPIC_FAMILIES:
-        candidates = sorted(
-            [m for m in raw_ids if f"claude-{family}-" in m],
-            reverse=True,
-        )
-        if candidates:
-            result[family] = candidates[0]
+    result = _newest_claude_model_per_family(raw_ids)
     if result:
         return result, None
     if not raw_ids:

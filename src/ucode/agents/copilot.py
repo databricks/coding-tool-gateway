@@ -169,15 +169,17 @@ _GATEWAY_ALIAS_PREFIX = "anthropic-aigw-"
 SYSTEM_AI_PREFIX = "system.ai."
 _GPT_MODEL_MAJOR_PATTERN = re.compile(r"^gpt-(\d+)o?(?=$|[.-])")
 _CLAUDE_DASHED_VERSION_PATTERN = re.compile(r"-(\d+)-(\d+)$")
-# Anthropic and Bedrock Claude ids end in a release date and, on Bedrock, a version:
-# `-20250929-v1:0`.
-_CLAUDE_RELEASE_SUFFIX_PATTERN = re.compile(r"(?:-\d{8})?(?:-v\d+(?::\d+)?)?$")
+# Anthropic, Bedrock and Vertex Claude ids end in a release date — dashed on Anthropic and
+# Bedrock, `@`-dated on Vertex — and, on Bedrock, a version: `-20250929-v1:0`.
+_CLAUDE_RELEASE_SUFFIX_PATTERN = re.compile(r"(?:-\d{8}|@\d{8})?(?:-v\d+(?::\d+)?)?$")
 _CLAUDE_HAIKU_MAJOR_PATTERN = re.compile(r"^claude-haiku-(\d+)")
 # Model Provider Service ids write versions with dots (`gpt-5.6`) or no separator (`o3`); the
 # version sort reads dash-separated digits.
 _DOTTED_VERSION_PATTERN = re.compile(r"(?<=\d)\.(?=\d)")
 _O_SERIES_PATTERN = re.compile(r"^o(?=\d)")
 _CLAUDE_CATALOG_VERSION_PATTERN = re.compile(r"^claude-([a-z]+)-(\d+)(?:\.(\d+))?$")
+# A Claude model ID as Anthropic catalogs spell it, e.g. `claude-opus-5-5`.
+_CLAUDE_VERSIONED_NAME_PATTERN = re.compile(r"claude-[a-z]+-\d+(?:-\d{1,2})?")
 
 # (max_input_tokens, max_tokens) of Claude models the gateway lists no limits for.
 _CLAUDE_1M_TOKENS = (1_000_000, 128_000)
@@ -282,6 +284,39 @@ def claude_model_name(model: str) -> str:
     if not name.startswith("claude-"):
         return name
     return _CLAUDE_RELEASE_SUFFIX_PATTERN.sub("", name, count=1)
+
+
+def _versioned_claude_name(entity: str) -> str | None:
+    """The versioned Claude catalog id ``entity`` names, or None when it doesn't name one."""
+    name = claude_model_name(entity)
+    return name if _CLAUDE_VERSIONED_NAME_PATTERN.fullmatch(name) else None
+
+
+def system_ai_claude_model(model_id: str) -> str | None:
+    """The Claude model ID behind a Databricks-hosted ``system.ai`` discovery ID, or None.
+
+    Claude Desktop resolves effort levels from its own catalog keyed by Anthropic model IDs, and
+    it does not recognize routing IDs such as ``system.ai.claude-opus-5-5``. Discovery also lists
+    custom model services, which stay without a ``behavesAs`` — anything not hosted under
+    ``system.ai`` returns None, as does a ``system.ai`` Claude name that isn't a versioned model
+    ID.
+    """
+    entity = unwrap_anthropic_gateway_model(model_id).lower()
+    if not entity.startswith(f"{SYSTEM_AI_PREFIX}claude-"):
+        return None
+    return _versioned_claude_name(entity)
+
+
+def external_claude_model(target: str) -> str | None:
+    """The Claude catalog ID an External Models target names, or None.
+
+    An External Models (model-provider-service) target names the model it serves, so the target
+    ID itself is the evidence: Anthropic, Bedrock and Vertex spell a Claude target as a Claude
+    ID with region, date and version decorations, which ``claude_model_name`` strips. A target
+    that doesn't name one — a Foundry deployment name, a GPT id — returns None; its backing model
+    isn't known without another lookup.
+    """
+    return _versioned_claude_name(unwrap_anthropic_gateway_model(target))
 
 
 def copilot_catalog_model_id(model: str) -> str | None:

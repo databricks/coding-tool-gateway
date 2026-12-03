@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 
 from ucode.agents import claude
-from ucode.databricks import AnthropicModelCatalog, bare_model_name
+from ucode.databricks import ANTHROPIC_FAMILIES, AnthropicModelCatalog, bare_model_name
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 
 AUTO_MODEL = "ug-auto"  # Legacy identity, accepted during migration only.
@@ -34,7 +34,7 @@ def model_behavior(row: dict) -> str | None:
     if isinstance(explicit, str) and explicit:
         return explicit
     model = row.get("model", "").removeprefix("system.ai.")
-    if re.fullmatch(r"claude-(?:opus|sonnet|haiku|fable)-\d+(?:-\d+)*(?:\[1m\])?", model):
+    if re.fullmatch(rf"claude-(?:{'|'.join(ANTHROPIC_FAMILIES)})-\d+(?:-\d+)*(?:\[1m\])?", model):
         return model
     return None
 
@@ -392,7 +392,7 @@ def picker_config(
         label = catalog.model_id_to_display_name.get(model)
         if label:
             label = label.removeprefix("Claude ")
-        if not label or label.lower() in {"opus", "sonnet", "fable", "astra", "haiku"}:
+        if not label or label.lower() in {*ANTHROPIC_FAMILIES, "astra"}:
             label = re.sub(r"\[.*\]$", "", model).removeprefix("system.ai.")
             label = label.removeprefix("claude-")
             label = re.sub(r"(?<=\d)-(?=\d)", ".", label).replace("-", " ").title()
