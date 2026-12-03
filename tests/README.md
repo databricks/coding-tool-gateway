@@ -2474,8 +2474,9 @@ request before following a successful retry. Session-title traffic repeating the
 marker cannot satisfy model/provider checks. The shared matcher has component
 coverage in `test_cuj_evidence.py`; a live CUJ run is still required.
 
-`test_managed_resolve.py` and `test_published_agent_config.py` cover native settings during ordinary
-configure: new Claude values override legacy values without mutating input; Codex defaults and
-requirements reach separate system files through the real writer; refresh, withdrawal, revert,
-reserved gateway keys, null values, failed privileged writes, and MDM/user/platform exclusions
-are checked with the privileged filesystem boundary replaced. Live validation on a clean Linux host is separate.
+`test_managed_resolve.py` and `test_published_agent_config.py` cover `ug configure` (without
+`--global`) with agent native settings pass-through (`agent_native_config`): new Claude values
+override legacy values without mutating input; Codex defaults and requirements reach separate
+system files through the real writer; refresh, withdrawal, revert, reserved gateway keys, null
+values, failed privileged writes, and MDM/user/platform exclusions are checked with the privileged
+filesystem boundary replaced. Live validation on a clean Linux host is separate.

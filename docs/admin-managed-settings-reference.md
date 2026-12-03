@@ -8,13 +8,14 @@ and keys that Unity Gateway owns. For why it works this way, see
 
 The supported agents are Claude Code and Codex.
 
-Ordinary `ug configure` also applies native settings (requesting sudo on Linux/macOS or
-administrator rights on Windows when updating machine-wide files). It merges into existing
-settings, tracks the values it owns for removal and `ug revert`, and on Windows delivers Codex's
-`config` defaults into `~/.codex/config.toml` while preserving user-configured keys. For Claude
-Code, `agent_native_config.claude_code.managed_settings` takes over completely when set and ignores
+`ug configure` (without `--global`) also applies agent native settings pass-through
+(`agent_native_config`), requesting sudo on Linux/macOS or administrator rights on Windows when
+updating machine-wide files. It merges into existing settings, tracks the values it owns for
+removal and `ug revert`, and on Windows delivers Codex's `config` defaults into
+`~/.codex/config.toml` while preserving user-configured keys. For Claude Code,
+`agent_native_config.claude_code.managed_settings` takes over completely when set and ignores
 legacy `agent_native_settings`. `--global` continues to rebuild the complete managed files and
-leaves a marker that makes subsequent ordinary runs leave those files unchanged.
+leaves a marker that makes subsequent runs without `--global` leave those files unchanged.
 
 ## Files
 
