@@ -1,7 +1,7 @@
 - date: 2026-12-03
 - test: `tests/test_cowork_routing.py::test_configure_switch_keeps_workspace_routing_preferences`
 - kind: test bug
-- PR: https://github.com/databricks/unity-gateway/pull/2065
+- PR: #2071
 
 `tests/test_agents_commands.py::no_state_writes` restored its `patch` objects before
 `monkeypatch` undid a test's replacement of `ucode.cli.save_state`. That left a stale
