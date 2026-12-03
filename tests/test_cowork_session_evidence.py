@@ -840,6 +840,12 @@ def test_offered_connector_still_requires_a_shared_official_url(mcp_evidence):
     assert evaluate(records, task)["status"] == "failed"
 
 
+def local_time(value):
+    return (
+        datetime.fromisoformat(value).replace(tzinfo=UTC).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    )
+
+
 def test_timeout_progress_preserves_only_safe_signals_from_stalled_session(tmp_path):
     import subprocess
     import sys
@@ -864,14 +870,6 @@ def test_timeout_progress_preserves_only_safe_signals_from_stalled_session(tmp_p
     )
     logs = tmp_path / "desktop-logs"
     logs.mkdir()
-
-    def local_time(value):
-        return (
-            datetime.fromisoformat(value)
-            .replace(tzinfo=UTC)
-            .astimezone()
-            .strftime("%Y-%m-%d %H:%M:%S")
-        )
 
     (logs / "log-AppData-Local-Claude-3p-logs-main.log").write_text(
         f"{local_time('2026-12-03 09:29:52')} [info] Received permission response\n"
@@ -905,7 +903,7 @@ def test_timeout_progress_preserves_only_safe_signals_from_stalled_session(tmp_p
     assert progress["assistantOutputAfterToolAt"] is None
     assert progress["lastInferenceRequestAt"] is None
     assert not progress["inferenceRequestObservedAfterTool"]
-    assert progress["httpTransportErrorsAfterTool"] == []
+    assert progress["inferenceOrTransportErrorsAfterTool"] == []
     assert len(progress["desktopLogTail"]) == 2
     assert "absence does not prove" in progress["limitations"]
     assert not any(
@@ -929,14 +927,6 @@ def test_timeout_progress_reports_later_assistant_inference_and_transport_errors
         },
     ]
 
-    def local_time(value):
-        return (
-            datetime.fromisoformat(value)
-            .replace(tzinfo=UTC)
-            .astimezone()
-            .strftime("%Y-%m-%d %H:%M:%S")
-        )
-
     log = tmp_path / "log-AppData-Local-Claude-3p-logs-main.log"
     log.write_text(
         f"{local_time('2026-12-03 09:29:58')} [info] inference request sent token=secret\n"
@@ -950,9 +940,19 @@ def test_timeout_progress_reports_later_assistant_inference_and_transport_errors
     assert result["lastInferenceRequestAt"] == "2026-12-03T09:29:58Z"
     assert result["lastInferenceResponseAt"] == "2026-12-03T09:30:01Z"
     assert result["inferenceRequestObservedAfterTool"]
-    assert result["httpTransportErrorsAfterTool"] == [
-        {"timestamp": "2026-12-03T09:30:01Z", "httpStatus": "503"},
-        {"timestamp": "2026-12-03T09:30:02Z", "httpStatus": None},
+    assert result["inferenceOrTransportErrorsAfterTool"] == [
+        {
+            "timestamp": "2026-12-03T09:30:01Z",
+            "httpStatus": "503",
+            "inference": False,
+            "transport": True,
+        },
+        {
+            "timestamp": "2026-12-03T09:30:02Z",
+            "httpStatus": None,
+            "inference": False,
+            "transport": True,
+        },
     ]
     assert len(result["desktopLogTail"]) == 2
     assert (
@@ -960,6 +960,35 @@ def test_timeout_progress_reports_later_assistant_inference_and_transport_errors
         and "private" not in str(result)
         and "do not reveal" not in str(result)
     )
+
+
+@pytest.mark.parametrize(
+    ("line", "request_at", "response_at", "observed"),
+    [
+        ("inference request sent", "2026-12-03T09:29:57Z", None, None),
+        ("/v1/messages request failed, no response", None, None, False),
+        ("inference request received response", None, "2026-12-03T09:29:57Z", False),
+    ],
+)
+def test_timeout_progress_distinguishes_ambiguous_timing_and_failed_requests(
+    tmp_path, line, request_at, response_at, observed
+):
+    records = [
+        {
+            "timestamp": "2026-12-03T09:29:57.531Z",
+            "message": {"role": "user", "content": [{"type": "tool_result"}]},
+        }
+    ]
+    log = tmp_path / "log-AppData-Local-Claude-3p-logs-main.log"
+    log.write_text(f"{local_time('2026-12-03 09:29:57')} [info] {line}\n")
+    result = session_evidence["summarize_progress"](
+        records, tmp_path, "2026-12-03T09:28:00Z", "2026-12-03T09:33:19Z"
+    )
+    assert result["lastInferenceRequestAt"] == request_at
+    assert result["lastInferenceResponseAt"] == response_at
+    assert result["inferenceRequestObservedAfterTool"] is observed
+    if "failed" in line:
+        assert result["inferenceOrTransportErrorsAfterTool"][0]["inference"]
 
 
 def test_session_inspector_failure_has_nonzero_exit_and_stderr(tmp_path):

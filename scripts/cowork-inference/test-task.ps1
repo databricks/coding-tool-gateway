@@ -66,6 +66,7 @@ $script:window = $null
 $started = Get-Date
 $timedOut = $false
 $timeoutAt = $null
+$taskDeadline = $null
 $vmLog = Join-Path $env:LOCALAPPDATA 'Claude-3p/logs/cowork_vm_node.log'
 
 function Get-SessionEvidence {
@@ -259,6 +260,7 @@ try {
     Save-UI 'cowork-open'
     if ($Capability -eq 'mcp') {
         $deadline = [DateTime]::UtcNow.AddSeconds(300)
+        $taskDeadline = $deadline
         # PowerShell drops empty native arguments, so a missing-log checkpoint passes a sentinel.
         $prefixHash = if ($desktopCheckpoint.prefixHash) { $desktopCheckpoint.prefixHash } else { '-' }
         $connection = & $python "$PSScriptRoot/connector-readiness.py" $desktopLog $desktopCheckpoint.offset $prefixHash 300 2>&1
@@ -298,7 +300,10 @@ try {
     if ($Capability -eq 'mcp' -and [DateTime]::UtcNow -ge $deadline) { throw 'Cowork task deadline expired before submission' }
     Invoke-Control $submit
     $report.submitted = $true
-    if ($Capability -ne 'mcp') { $deadline = [DateTime]::UtcNow.AddSeconds(300) }
+    if ($Capability -ne 'mcp') {
+        $deadline = [DateTime]::UtcNow.AddSeconds(300)
+        $taskDeadline = $deadline
+    }
     Wait-CoworkVmReady -Deadline $deadline -IsReady {
         Test-CoworkVmReady -LogPath $vmLog -Offset $vmCheckpoint.offset -PrefixHash $vmCheckpoint.prefixHash
     }
@@ -329,6 +334,10 @@ try {
     if (-not $report.passed) { throw 'No completed native task with successful tool evidence within 300 seconds' }
 } catch {
     $report.error = $_.Exception.Message
+    if (-not $report.passed -and $taskDeadline -and [DateTime]::UtcNow -ge $taskDeadline) {
+        $timedOut = $true
+        $timeoutAt = $taskDeadline
+    }
 } finally {
     try {
         Save-UI 'final-ui'
@@ -354,7 +363,7 @@ try {
             $report.passed = $false
         }
     }
-    if ($Capability -eq 'mcp' -and $report.submitted -and -not $report.session.transcript) {
+    if (($Capability -eq 'mcp' -or $timedOut) -and $report.submitted -and -not $report.session.transcript) {
         try {
             $report.session = Get-SessionEvidence
         } catch { $report.captureError = $_.Exception.Message }
@@ -398,14 +407,22 @@ try {
         } catch { $report.logCaptureError = $_.Exception.Message }
     }
     if ($timedOut) {
+        $progressStderr = Join-Path $env:RUNNER_TEMP ("session-progress-" + [Guid]::NewGuid().ToString('N') + '.stderr')
         try {
             $progressArgs = @('--task', $taskPath, '--sessions-root', (Join-Path $env:LOCALAPPDATA 'Claude-3p/local-agent-mode-sessions'),
                 '--progress', '--logs-dir', (Join-Path $evidence 'desktop-logs'), '--ended-at', $timeoutAt.ToString('o'))
             if ($report.session.transcript) { $progressArgs += @('--transcript', $report.session.transcript) }
-            $progress = & $python "$PSScriptRoot/session-evidence.py" @progressArgs 2>&1
-            if ($LASTEXITCODE -ne 0) { throw (Protect-DiagnosticText ($progress -join "`n")) }
-            $report.progress = ($progress | Out-String | ConvertFrom-Json)
+            $progress = & $python "$PSScriptRoot/session-evidence.py" @progressArgs 2> $progressStderr | Out-String
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -ne 0) {
+                $tail = if (Test-Path -LiteralPath $progressStderr) {
+                    Protect-DiagnosticText ((Get-Content -LiteralPath $progressStderr -Tail 40) -join "`n")
+                } else { '' }
+                throw "Progress inspection failed (exit $exitCode):`n$tail"
+            }
+            $report.progress = ($progress | ConvertFrom-Json)
         } catch { $report.progressCaptureError = Protect-DiagnosticText $_.Exception.Message }
+        finally { Remove-Item -LiteralPath $progressStderr -ErrorAction SilentlyContinue }
     }
     Remove-Item $taskPath -ErrorAction SilentlyContinue
     Protect-DiagnosticText ($report | ConvertTo-Json -Depth 8) | Set-Content (Join-Path $evidence 'result.json')

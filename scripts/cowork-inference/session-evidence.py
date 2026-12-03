@@ -433,6 +433,8 @@ _DESKTOP_LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[(\w+)\] (.*
 _INFERENCE = re.compile(r"(?i)(?:\binference\b|/v1/messages\b)")
 _REQUEST = re.compile(r"(?i)\b(?:request|request_start|sending|sent)\b")
 _RESPONSE = re.compile(r"(?i)\b(?:response|response_start|received)\b")
+_NO_RESPONSE = re.compile(r"(?i)\b(?:no|without)\s+response\b")
+_INFERENCE_ERROR = re.compile(r"(?i)\b(?:error|failed|failure|timeout)\b")
 _HTTP_STATUS = re.compile(r"(?i)\b(?:HTTP|status(?:_code)?)\s*[=: ]\s*([45]\d\d)\b")
 _LOG_COMPONENTS = ("process-memory", "EventLogging", "VM:start", "VM:proxy", "custom-3p")
 _TRANSPORT_ERROR = re.compile(
@@ -497,16 +499,27 @@ def summarize_progress(records, logs_dir, started_after, ended_at, tail_lines=40
                 continue
             message = match[3]
             inference = bool(_INFERENCE.search(message))
-            request = inference and bool(_REQUEST.search(message))
-            response = inference and bool(_RESPONSE.search(message))
-            error = bool(_TRANSPORT_ERROR.search(message))
+            response = (
+                inference and bool(_RESPONSE.search(message)) and not _NO_RESPONSE.search(message)
+            )
+            transport_error = bool(_TRANSPORT_ERROR.search(message))
+            inference_error = inference and bool(_INFERENCE_ERROR.search(message))
+            error = transport_error or inference_error
+            request = inference and bool(_REQUEST.search(message)) and not response and not error
             if request:
                 requests.append(timestamp)
             if response:
                 responses.append(timestamp)
             status = _HTTP_STATUS.search(message)
             if error and last_tool and timestamp >= last_tool.replace(microsecond=0):
-                errors.append((timestamp, status.group(1) if status else None))
+                errors.append(
+                    (
+                        timestamp,
+                        status.group(1) if status else None,
+                        inference_error,
+                        transport_error,
+                    )
+                )
             # Retain only controlled labels; Desktop logs can contain prompts, credentials,
             # or model thinking in arbitrary messages even after ordinary token redaction.
             labels = [
@@ -514,7 +527,8 @@ def summarize_progress(records, logs_dir, started_after, ended_at, tail_lines=40
                 for name, present in (
                     ("inference request", request),
                     ("inference response", response),
-                    ("HTTP/transport error", error),
+                    ("inference error", inference_error),
+                    ("HTTP/transport error", transport_error),
                 )
                 if present
             ]
@@ -536,23 +550,32 @@ def summarize_progress(records, logs_dir, started_after, ended_at, tail_lines=40
     def stamp(t):
         return t.isoformat().replace("+00:00", "Z") if t else None
 
+    request_after_tool = bool(last_tool and any(t > last_tool for t in requests))
+    if last_tool and not request_after_tool and last_tool.replace(microsecond=0) in requests:
+        # Whole-second log timestamps cannot order events within the tool result's second.
+        request_after_tool = None
     return {
         "lastToolResultAt": stamp(last_tool),
         "assistantOutputAfterToolAt": stamp(after_tool_assistant),
         "lastInferenceRequestAt": stamp(max(requests, default=None)),
         "lastInferenceResponseAt": stamp(max(responses, default=None)),
-        "inferenceRequestObservedAfterTool": bool(
-            last_tool and any(t > last_tool for t in requests)
-        ),
-        "httpTransportErrorsAfterTool": [
-            {"timestamp": stamp(t), "httpStatus": status}
-            for t, status in sorted(errors, key=lambda item: item[0])[-tail_lines:]
+        "inferenceRequestObservedAfterTool": request_after_tool,
+        "inferenceOrTransportErrorsAfterTool": [
+            {
+                "timestamp": stamp(t),
+                "httpStatus": status,
+                "inference": inference_error,
+                "transport": transport_error,
+            }
+            for t, status, inference_error, transport_error in sorted(
+                errors, key=lambda item: item[0]
+            )[-tail_lines:]
         ],
         "desktopLogFiles": len(log_paths),
         "desktopLogTail": [f"{name}: {text}" for _, name, text in events[-tail_lines:]],
         "limitations": (
             "Log signals are not session-correlated; absence does not prove no request was sent. "
-            "Log timestamps have one-second precision; same-second errors may precede the tool result."
+            "Log timestamps have one-second precision; same-second events may precede the tool result."
         ),
     }
 
