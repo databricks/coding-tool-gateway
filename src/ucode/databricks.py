@@ -1833,10 +1833,16 @@ def run_databricks_login(
                 None,
             )
             if entry is not None:
+                saved_workspace = split_workspace_url(str(entry.get("host") or ""))
+                if saved_workspace.host.lower() != split_workspace_url(workspace).host.lower():
+                    raise RuntimeError(
+                        f"Databricks CLI profile '{profile_name}' belongs to a different host "
+                        f"({saved_workspace.host}). Use a profile for the selected workspace host "
+                        "or a new profile name."
+                    )
                 # Login writes the profile; changing its selector would rebind a user's profile.
                 saved_id = (
-                    str(entry.get("workspace_id") or "").strip()
-                    or split_workspace_url(str(entry.get("host") or workspace)).workspace_id
+                    str(entry.get("workspace_id") or "").strip() or saved_workspace.workspace_id
                 )
                 login_host = workspace_key(workspace, saved_id)
         if workspace_id and profile_name is None:

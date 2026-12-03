@@ -7218,6 +7218,16 @@ class TestSharedHostProfiles:
             ["databricks", "auth", "login", "--host", "https://dbc-1.cloud.databricks.com"]
         ]
 
+    @pytest.mark.parametrize("saved_id", [None, "222"])
+    def test_login_rejects_profile_on_another_host(self, monkeypatch, saved_id):
+        calls = self._capture_login(
+            monkeypatch,
+            [{"name": "mine", "host": "https://other.databricks.com", "workspace_id": saved_id}],
+        )
+        with pytest.raises(RuntimeError, match="different host"):
+            db_mod.run_databricks_login(self.SHARED, "mine", workspace_id="111")
+        assert calls == []
+
     def test_failed_profile_listing_never_starts_login(self, monkeypatch):
         calls = []
 
