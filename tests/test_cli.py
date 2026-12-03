@@ -65,19 +65,19 @@ def _jwt(expires_at: float) -> str:
 
 
 @pytest.fixture(autouse=True)
-def no_state_writes():
-    """Prevent any test from writing to the real state file on disk."""
-    with (
-        patch("ucode.state.save_state"),
-        patch("ucode.cli.save_state"),
-        patch("ucode.agents.__init__.save_state"),
-        patch("ucode.agents.codex.save_state"),
-        patch("ucode.agents.claude.save_state"),
-        patch("ucode.agents.claude._managed_settings_path", return_value=None),
-        patch("ucode.agents.gemini.save_state"),
-        patch("ucode.agents.opencode.save_state"),
-    ):
-        yield
+def no_state_writes(monkeypatch):
+    """Prevent any test from writing to the real state file on disk.
+
+    The stubs share the test's monkeypatch stack: a test rebinding save_state (like
+    _stub_deps) unwinds before this stub, so the mock never outlives this file's tests.
+    A patch context manager instead stops before the test's own monkeypatch teardown and
+    its restore is clobbered, leaking the mock into whichever file runs next."""
+    from ucode import state as state_mod
+    from ucode.agents import claude, codex, gemini, opencode
+
+    for module in (state_mod, cli_mod, agents, codex, claude, gemini, opencode):
+        monkeypatch.setattr(module, "save_state", MagicMock())
+    monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
 
 
 @pytest.fixture(autouse=True)
