@@ -2484,7 +2484,8 @@ def get_databricks_token(
     :func:`fetch_databricks_token_untimed` instead, so a recovered speculation is not
     counted as a hard token-fetch failure and reports no duration observation of its
     own; the timed caller that reuses its token reports the fetch's duration as the
-    launch's cache miss. Only the untimed path skips the non-interactive re-auth."""
+    launch's cache miss. Only the untimed path and
+    :func:`fetch_databricks_token_without_reauth` skip the non-interactive re-auth."""
     return _fetch_databricks_token(
         workspace,
         profile,

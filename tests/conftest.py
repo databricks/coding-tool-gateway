@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import os
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -477,7 +480,7 @@ def metric_observations(recorder, name):
     return [(value, labels) for _, metric, value, labels in recorder.pending if metric == name]
 
 
-def _write_fake_executable(directory: Path, name: str, python_body: str) -> str:
+def write_fake_executable(directory: Path, name: str, python_body: str) -> str:
     """Write a python-backed fake CLI (a `.cmd` shim on Windows) and return the path to invoke."""
     script = directory / f"{name}.py"
     script.write_text("import json, os, sys\nfrom pathlib import Path\n" + python_body)
@@ -489,6 +492,94 @@ def _write_fake_executable(directory: Path, name: str, python_body: str) -> str:
     wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
     wrapper.chmod(0o755)
     return str(wrapper)
+
+
+def write_fake_databricks_cli(
+    directory: Path, script: str, *, argv_log: Path | None = None
+) -> None:
+    """Write a fake `databricks` CLI: answer `--version` for discovery, log each argv when
+    asked, then run the caller's script (falling off its end exits 0)."""
+    body = (
+        'if sys.argv[1:] == ["--version"]:\n    print("Databricks CLI v1.20.0")\n    sys.exit(0)\n'
+    )
+    if argv_log is not None:
+        body += (
+            f"with Path({str(argv_log)!r}).open('a') as fh:\n"
+            "    fh.write(' '.join(sys.argv[1:]) + '\\n')\n"
+        )
+    write_fake_executable(directory, "databricks", body + script)
+
+
+def isolate_cli_env(monkeypatch, directory: Path) -> None:
+    """Make only `directory` visible on PATH with no ambient bearer, so the fake CLI is used."""
+    monkeypatch.setenv("PATH", str(directory))
+    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+    monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+
+
+def install_fake_databricks_cli(monkeypatch, tmp_path: Path, script: str) -> Path:
+    """A PATH-isolated fake `databricks` CLI logging each invocation's argv; returns the log."""
+    log = tmp_path / "argv.log"
+    write_fake_databricks_cli(tmp_path, f"{script}\nsys.exit(1)\n", argv_log=log)
+    isolate_cli_env(monkeypatch, tmp_path)
+    return log
+
+
+def install_reauth_recovery_cli(monkeypatch, tmp_path: Path) -> tuple[Path, Path]:
+    """A PATH-isolated fake `databricks` CLI whose `auth token` fails until
+    `auth login --no-browser` signs in; returns (argv log, sign-in marker)."""
+    signed_in = tmp_path / "signed-in"
+    script = (
+        "if sys.argv[1:3] == ['auth', 'login'] and '--help' in sys.argv:\n"
+        "    print('      --no-browser   Do not open a browser')\n"
+        "    sys.exit(0)\n"
+        "if sys.argv[1:3] == ['auth', 'login']:\n"
+        f"    Path({str(signed_in)!r}).touch()\n"
+        "    sys.exit(0)\n"
+        "if sys.argv[1:3] == ['auth', 'token']:\n"
+        f"    if Path({str(signed_in)!r}).exists():\n"
+        "        print(json.dumps({'access_token': 'reauthorized-token'}))\n"
+        "        sys.exit(0)\n"
+        "    print('error: cache: no cached credentials', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+    )
+    log = install_fake_databricks_cli(monkeypatch, tmp_path, script)
+    return log, signed_in
+
+
+@contextlib.contextmanager
+def loopback_json_server(monkeypatch, payload):
+    """Serve `payload` as a JSON GET response from a real loopback HTTP server, recording
+    each request's (path, Authorization header); yields (origin, requests)."""
+    requests: list[tuple[str, str | None]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            requests.append((self.path, self.headers.get("Authorization")))
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    # The loopback host must bypass any ambient proxy.
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
 @pytest.fixture

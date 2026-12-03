@@ -5,8 +5,7 @@
 
 Best-effort managed-config reads now fetch their token through
 `fetch_databricks_token_without_reauth` instead of `get_databricks_token`, so these
-fixtures' `get_databricks_token` stub no longer covered the read: the real
-untimed fetch ran the `databricks` CLI, which passed on a machine with the CLI
-installed but failed with `FileNotFoundError` on CI runners without it. The
-fixtures now fail both entry points like an unauthenticated CLI, their original
-intent.
+fixtures' `get_databricks_token` stub no longer covered the read: the real best-effort
+fetch ran the `databricks` CLI, which passed on a machine with the CLI installed but
+failed with `FileNotFoundError` on CI runners without it. The fixtures now fail the
+shared `_fetch_databricks_token` like an unauthenticated CLI, their original intent.

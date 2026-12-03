@@ -27,7 +27,7 @@ import ucode.cli as cli_mod
 import ucode.databricks as db_mod
 import ucode.managed_files as managed_files
 import ucode.metrics as metrics_mod
-from tests.conftest import metric_observations
+from tests.conftest import install_reauth_recovery_cli, loopback_json_server, metric_observations
 from ucode import agents, tls
 from ucode.agents import copilot as copilot_agent
 from ucode.cli import app
@@ -38,6 +38,7 @@ from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import session_log
 from ucode.smart_routing.claude_hooks import ROUTE_VALIDATION_MOD_EVENT
 from ucode.state import save_state as real_save_state
+from ucode.ui import normalize_workspace_url
 
 # Captured before the autouse conftest stub replaces it; the installation-location tests restore it.
 _REAL_REQUIRE_SHARED = cli_mod._require_shared_installation
@@ -112,6 +113,23 @@ MINIMAL_STATE = {
     "opencode_models": {"anthropic": ["databricks-claude-sonnet-4"]},
     "managed_configs": {},
     "available_tools": TOOLS,
+}
+
+# A CodingAgentConfig with no budget tiers, so a bare launch reads it without a
+# recommendModel call and names the agent to launch.
+_BARE_LAUNCH_MANIFEST = {
+    "spec_version": 1,
+    "retrieved_time": "2026-09-09T22:00:00Z",
+    "default_agent": "CODING_AGENT_CLAUDE_CODE",
+    "enabled_agents": [
+        {
+            "agent": "CODING_AGENT_CLAUDE_CODE",
+            "config": {
+                "models": {"model_services": ["system.ai.claude-sonnet-4-6"]},
+                "default_models": {"default_model": "system.ai.claude-sonnet-4-6"},
+            },
+        }
+    ],
 }
 
 
@@ -1534,29 +1552,40 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert observed == [_version_routing_env(smart_routing_config.SUBAGENT_ONLY_V0, "claude")]
 
-    def test_bare_launch_policy_read_may_reauth(self, monkeypatch):
-        reads = []
-        monkeypatch.setattr(
-            "ucode.cli.refresh_managed_config",
-            lambda state, **kwargs: reads.append(kwargs) or (None, False),
-        )
-
-        with _launch_policy_patches(None):
-            result = runner.invoke(app, [])
+    def test_bare_launch_policy_read_may_reauth(self, tmp_path, monkeypatch):
+        # Bare `ug` launches an unsaved policy read that may re-authenticate: the expired
+        # session signs in through `auth login --no-browser` and the read carries the fresh
+        # token over the wire.
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        _, signed_in = install_reauth_recovery_cli(monkeypatch, tmp_path)
+        with loopback_json_server(
+            monkeypatch, {"coding_agent_configs": [_BARE_LAUNCH_MANIFEST]}
+        ) as (workspace, requests):
+            monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **k: None)
+            monkeypatch.setattr(
+                cli_mod,
+                "_launch_workspace_state",
+                lambda _workspace: {
+                    "workspace": workspace,
+                    "profile": "expired-default",
+                    "custom_oauth": {
+                        "client_id": "isaac",
+                        "redirect_url": "http://localhost:8020",
+                        "scopes": ["offline_access", "all-apis"],
+                        "profile": "ug-oauth-isaac",
+                    },
+                },
+            )
+            with patch("ucode.cli._launch_tool") as launch:
+                result = runner.invoke(app, [])
 
         assert result.exit_code == 0, result.output
-        assert reads == [{"allow_reauth": True}]
-
-    def test_agent_launch_policy_read_does_not_reauth(self, monkeypatch):
-        reads = []
-        monkeypatch.setattr(
-            "ucode.cli.refresh_managed_config",
-            lambda state, **kwargs: reads.append(kwargs) or (None, False),
-        )
-
-        cli_mod._fetch_managed_config({})
-
-        assert reads == [{}]
+        launch.assert_called_once()
+        assert signed_in.exists()
+        # normalize_workspace_url keeps the loopback origin's explicit port, so the read's
+        # request reaches the server with the re-authenticated token.
+        assert normalize_workspace_url(workspace) == workspace
+        assert [authorization for _, authorization in requests] == ["Bearer reauthorized-token"]
 
     @pytest.mark.parametrize("command", ["antigravity", "agy"])
     def test_antigravity_commands_launch_with_provider_and_model(self, command):
@@ -9227,7 +9256,6 @@ class TestDeniedMachineWorkspaceSwitch:
         monkeypatch.setattr(cli_mod, "managed_state_workspace", lambda: None)
         monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
         monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "tok")
-        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", lambda *_a: "tok")
         monkeypatch.setattr(
             mc_mod,
             "get_managed_config",

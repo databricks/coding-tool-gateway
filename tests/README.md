@@ -2227,15 +2227,18 @@ with a stubbed `icacls` (elevated only, administrator hint otherwise, linked fol
 Windows launch/revert rules, per-user cache only for `UG_SKIP_OS_SETTINGS`, deferred-update warning/fallback, matching
 removal, workspace isolation, fingerprint invalidation, and dry-run behavior.
 Policy-read authentication cases in `test_managed_config.py` drive a PATH-isolated fake
-`databricks` CLI (argv logged per invocation) and fake the managed-config GET at the HTTP
-transport boundary: a saved custom-OAuth profile is the profile the read authenticates with
-(expired default profile otherwise), the recorded outcome lets the next launch replay without a
-token fetch or HTTP request, the per-user cache path uses the same profile, an unauthenticated
-best-effort read never runs `auth login` and reports only a recovered `ug_cli_error`, its fetch is
-timed once even when a later timed fetch reuses the token, and explicit configure and bare `ug`
-keep the timed fetch with `auth login --no-browser` re-auth while `ug <agent>` launches never
-re-auth. These are component checks of the subprocess and HTTP boundaries; they do not establish
-live sign-in or gateway latency.
+`databricks` CLI (argv logged per invocation) shared from `tests/conftest.py`: the profile cases
+serve the managed-config GET from a real loopback HTTP server (machine policy and per-user cache
+paths, custom-OAuth and workspace profiles, asserting the `Authorization: Bearer` token on the
+wire and that the next launch replays the recorded outcome without another token or HTTP call),
+the re-auth cases fake the GET at the HTTP transport boundary over a CLI whose `auth token` fails
+until `auth login --no-browser` signs in (bare `ug`, explicit configure, and the spec check
+re-authenticate; `ug <agent>` launches never do, and a cold unauthenticated machine degrades to
+"no policy" reporting only a recovered `ug_cli_error`), and the read's fetch is timed once even
+when a later timed fetch reuses the token. `test_cli.py` runs a real bare `ug` launch against
+the loopback server and the recovery CLI, asserting the sign-in and the re-authenticated bearer
+on the wire. These are component checks of the subprocess and HTTP boundaries; they do not
+establish live sign-in or gateway latency.
 Pending-change regressions cover one warning across rechecks, distinct-change warnings,
 retrieval/key-order stability, removal, and clearing after remote/MDM/configure reconciliation.
 Workspace-lock regressions in `test_managed_config.py` and `test_cli.py` refuse foreign workspaces
