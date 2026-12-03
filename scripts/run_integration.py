@@ -538,8 +538,17 @@ def install_native_agent(
     expected = antigravity_expected_sha512(build, system, machine, sha512)
     archive = destination / "agy.tar.gz"
     destination.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(url, timeout=300) as response:  # noqa: S310 (pinned https URL)
-        archive.write_bytes(response.read())
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(url, timeout=300) as response:  # noqa: S310 (pinned https URL)
+                payload = response.read()
+            break
+        except (urllib.error.URLError, OSError, http.client.IncompleteRead) as exc:
+            if attempt == 3 or not _is_transient_transport(exc):
+                raise
+            print(f"Antigravity download interrupted ({type(exc).__name__}); retrying.", flush=True)
+            time.sleep(2 * attempt)
+    archive.write_bytes(payload)
     digest = hashlib.sha512(archive.read_bytes()).hexdigest()
     if digest != expected:
         archive.unlink()

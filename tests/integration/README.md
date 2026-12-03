@@ -1261,6 +1261,8 @@ Antigravity CLI is not on npm: pass `--antigravity-build` with the exact `<versi
 from Google's release manifest (for example `1.5.4-5037094733742080`, pinned for Linux x64 CI).
 For a build/platform without a pinned checksum, pass `--antigravity-sha512` from its official
 release manifest. The runner downloads that archive for the host platform into the run directory,
+retrying transient transport failures up to three attempts with 2- and 4-second delays.
+Certificate and checksum failures are not retried. It
 records its URL and SHA-512 in
 `versions.json`, and sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` in the runner and isolated test
 sessions. Antigravity requires the literal `true`; `1` leaves background updates enabled

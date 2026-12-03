@@ -364,6 +364,64 @@ def test_antigravity_install_checks_the_pinned_sha512_before_extracting(tmp_path
     assert (tmp_path / "bin/agy").read_bytes().startswith(b"#!/bin/sh")
 
 
+@pytest.mark.parametrize("failure", ["truncated", "reset", "timeout"])
+def test_antigravity_download_recovers_from_transport_failure(tmp_path, monkeypatch, failure):
+    import hashlib
+
+    payload = _archive(tmp_path)
+    _serve(monkeypatch, payload)
+    failures = {
+        "truncated": runner.http.client.IncompleteRead(b"partial", 100),
+        "reset": ConnectionResetError(),
+        "timeout": urllib.error.URLError(TimeoutError()),
+    }
+    attempts = []
+
+    class Interrupted(io.BytesIO):
+        def read(self):
+            raise failures[failure]
+
+    def download(url, timeout):
+        attempts.append(url)
+        return Interrupted() if len(attempts) == 1 else io.BytesIO(payload)
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", download)
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
+    installed = runner.install_native_agent(
+        "antigravity",
+        "1.5.4-5037094733742080",
+        tmp_path / "bin",
+        sha512=hashlib.sha512(payload).hexdigest(),
+    )
+
+    assert len(attempts) == 2
+    assert Path(installed["path"]).read_bytes().startswith(b"#!/bin/sh")
+    assert not (tmp_path / "bin/agy.tar.gz").exists()
+
+
+@pytest.mark.parametrize("transient", [True, False])
+def test_antigravity_download_stops_after_transport_failure(tmp_path, monkeypatch, transient):
+    _serve(monkeypatch, b"")
+    error = (
+        runner.http.client.IncompleteRead(b"partial", 100)
+        if transient
+        else ssl.SSLCertVerificationError("untrusted certificate")
+    )
+    attempts = []
+
+    def download(url, timeout):
+        attempts.append(url)
+        raise error
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", download)
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
+    with pytest.raises(type(error)):
+        runner.install_native_agent("antigravity", "1.5.4-5037094733742080", tmp_path / "bin")
+
+    assert len(attempts) == (3 if transient else 1)
+    assert list((tmp_path / "bin").iterdir()) == []
+
+
 def test_antigravity_install_rejects_a_swapped_archive(tmp_path, monkeypatch):
     # The real pinned digest cannot match this stand-in archive.
     _serve(monkeypatch, _archive(tmp_path))
