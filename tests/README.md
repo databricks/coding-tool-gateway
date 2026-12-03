@@ -813,10 +813,10 @@ Inactive launch reasons are recorded with `UCODE_DEBUG=1` rather than warning on
 These checks establish payload transformation and native activation, not gateway cache hits,
 benchmark quality or dollar savings.
 
-The required Isaac feedback form and background delivery notifications need manual
+The optional Isaac feedback form and background delivery notifications need manual
 validation using the released Isaac skill and existing capture/retry CLI. Check
-category selection, empty and inline feedback, native retries, the off form's
-16-character minimum, cancellation, repeated toggles, and submission success/failure.
+category selection, empty and inline feedback, native retries, cancellation, and submission success/failure.
+Leaving Auto through the model picker retains its 16-character feedback minimum.
 Also check that the form closes immediately and submission makes no model request.
 Start a new task during capture and confirm the report retains the original task;
 toggle routing during upload and confirm its recorded settings stay fixed. Check that
@@ -1667,19 +1667,13 @@ A session without that tool runs the exact CLI toggle instead, with no added arg
 Disabling routing sets every registered flag to `0`.
 Launcher lifecycle checks isolate the developer machine's optional managed catalog. Existing CLI commands
 remain compatible. A denied CLI control-file read/write leaves saved controls unchanged.
-The shared CLI only validates the reason and toggles routing; neither harness's CLI
-prepares, captures, or uploads feedback. Native Codex owns that flow. CLI parity cases
-verify that valid reasons work without Isaac and that repeated off calls collect nothing.
-With Isaac's feedback rule on, an off outside Omnigent without a 16-character
-reason keeps routing on. Claude and Codex CLI controls share the
-`ISAAC_LAUNCH_MODE=omni` exemption from that reason rule, and native Codex uses the same
-rule. In those Omnigent launches, the Codex CLI also keeps routing on for an
-off without `--feedback-collected`, which the launcher adds after collecting the reason,
-whether or not the feedback rule is on; Claude's mod checks that marker before it runs its
-plain CLI off. A marked off turns routing off without opening a prompt, preparing evidence,
-or uploading; on and an unchanged off need no marker. Component cases cover both CLIs with
-Omni, direct, empty, and unset launch modes, the Codex marker inside and outside Omnigent,
-and native Codex with feedback disabled or an Omni launch.
+The shared CLI and native `/smart-router off` commands disable routing immediately,
+including with Isaac's feedback flag enabled and in Omnigent. They do not inspect a
+task, ask for a reason, or upload feedback. Legacy reason and collected-marker CLI
+arguments remain accepted but are unnecessary. CLI cases cover both harnesses and
+Omni, direct, empty, and unset launch modes. Native Codex cases verify the off tool
+never calls the question or Isaac subprocess boundaries, including when Isaac is
+unavailable, and that a failed controls write leaves routing on.
 `test_smart_router_feedback.py` controls the Isaac subprocess boundary to check root
 session binding, preserved user tools, rejection of child/foreign sessions and invalid
 arguments, original-task selection, exact reason text, and pre-toggle routing context.
@@ -1689,23 +1683,11 @@ Later resumes preserve caller ownership even when they omit the tool definitions
 Unauthorized UG calls still return an error without changing routing.
 Only responses can bind ownership or authorize an off turn; server requests with
 matching IDs leave those pending replies intact.
-Like Claude, Codex starts `isaac feedback --with-evidence` in the background before
-turning routing off and reports the command's exit result. Delivery or process-start
-failure leaves routing off and is only reported, without a retry;
-preparation failure before collection leaves it on. A toggle failure does not cancel
-feedback that is already sending. Worker timeout kills and reaps the subprocess;
-closing Codex leaves the detached Isaac upload running. A real local child process
-checks that cancellation lets the upload finish without blocking launcher shutdown.
-These are component checks, not proof of backend delivery.
-The native selector offers Provide a reason or Cancel, accepts option notes or text
-entry, and ends a short attempt with a validation error rather than reopening it.
-Each explicit retry identifies the current task again. Cancel and interrupted collection
-send nothing. Native skill metadata authorizes only the matching off turn, once;
-plain prompts, quoted/appended commands, and model-provided reasons cannot start it.
-UG holds the selected task only in memory while the prompt is open. Target-file
-persistence/cleanup, receipt-schema validation, and custom status polling were removed
-to use Isaac's submission contract, as Claude does. Their tests were replaced by
-command/exit-result, re-enable/new-task, and native failure-boundary coverage.
+Leaving Auto through the native model picker retains its separate feedback flow.
+Its shared feedback executor tests cover original-task selection, exact reason text,
+pre-toggle routing context, upload failures, cancellation and worker lifecycle.
+Slash-command authorization still requires explicit native skill metadata for the
+matching off turn, once; plain prompts and quoted/appended commands cannot start it.
 `test_codex_metadata.py` checks native request/response transport, unrelated-tool
 forwarding, locally consumed feedback replies (including stale replies), native
 prompt cancellation on interrupt, completed turn, or disconnect, responsive
@@ -1720,14 +1702,12 @@ ID types, using controlled transport rather than malformed native-Codex output.
 `test_integration_evidence.py` validates native completed-tool
 receipts instead of treating shell output as Codex toggle evidence. These component
 checks do not establish live backend delivery or terminal rendering of prompts/notices.
-New threads receive the native tool at startup. Older resumed threads that never had
-it run the CLI toggle; an off there that needs a reason reports that an updated launch is
-needed, and the skill never restarts the conversation.
-`mod_tests/register.test.ts` checks that the mod skips the form there
-only for `off --feedback-collected` and runs the plain CLI off, that a plain off still opens the
-form, whose Submit logs `Smart Router is off` and whose Cancel keeps routing on with no reply,
-and that the flag after `on` or with other text gets the usage reply. `native_claude/test_mod.py`
-runs the marked off through Claude, the mod and the real CLI.
+New threads receive the native tool at startup. Older resumed threads without it
+run the CLI toggle. `mod_tests/register.test.ts` checks that Claude disables routing
+without opening a form or invoking Isaac, even with feedback enabled in direct and
+Omnigent launches; failed writes preserve routing. The legacy `off --feedback-collected`
+syntax remains accepted; invalid command arguments retain the usage reply.
+`native_claude/test_mod.py` runs the marked off through Claude, the mod and the real CLI.
 
 `test_integration_evidence.py` checks that the Codex approval driver accepts only the
 exact local command. Other commands or environments are rejected, and an incomplete

@@ -347,13 +347,7 @@ test('subagent routing guidance preserves the host description and is absent whe
 });
 
 const CLI_OFF = ['/ug/python', '-m', 'ucode.cli', 'claude', '--disable-smart-routing'];
-const REASON = 'The routed model was too slow';
 const WITH_ISAAC = { ...ROUTED, isaacExecutable: '/isaac/bin/isaac', isaacFeedbackDirectory: '/isaac/feedback' };
-const FEEDBACK_PANE = {
-  plugin: 'ug-smart-router', surface: 'terminal', component: 'Pane', requestId: 'smart-router-feedback',
-  props: { title: 'Turn Smart Router off', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 6 }, view: {} },
-} as const;
-
 // Isaac's feedback rule is on and the engine answers the form's panes, logs, and processes.
 function feedbackSession(on: On, extra: Record<string, string> = {}, offExitCode = 0) {
   const { env, writes } = setup(on);
@@ -384,20 +378,16 @@ function feedbackSession(on: On, extra: Record<string, string> = {}, offExitCode
   return { env, writes, runs, logs, panes };
 }
 
-test('an omni launch skips the form only for an off marked --feedback-collected', { options: ROUTED }, async ($, on) => {
-  const { env, runs } = feedbackSession(on);
-  const off = async (args: string) => (await $.command.run({ command: 'smart-router', args })).text;
+for (const mode of ['direct', 'omni']) {
+  test(`off skips feedback in a ${mode} launch`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, runs, panes } = feedbackSession(on, { ISAAC_LAUNCH_MODE: mode });
 
-  // Without Isaac's executable the form cannot open, so a form off keeps routing on.
-  expect(await off('off --feedback-collected')).toContain('Smart Router is still on');
-  env.ISAAC_LAUNCH_MODE = 'omni';
-  expect(await off('off')).toContain('Smart Router is still on');
-  expect(runs).toEqual([]);
-
-  expect(await off('off --feedback-collected')).toBe('Smart Router is off');
-  expect(runs).toEqual([CLI_OFF]);
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-});
+    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(runs).toEqual([CLI_OFF]);
+    expect(panes).toEqual([]);
+  });
+}
 
 test('--feedback-collected is accepted only after off', { options: ROUTED }, async ($, on) => {
   const { env, writes, runs } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' });
@@ -413,53 +403,16 @@ test('--feedback-collected is accepted only after off', { options: ROUTED }, asy
   expect(env).toEqual(initial);
   expect(writes).toEqual([]);
   expect(runs).toEqual([]);
-  env.ISAAC_LAUNCH_MODE = undefined;
-  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text)
-    .toContain('Smart Router is still on');
-
-  // Without Isaac's feedback rule the flag changes nothing.
-  env.ISAAC_SMART_ROUTER_FEEDBACK = '0';
-  env.ISAAC_LAUNCH_MODE = undefined;
   expect((await $.command.run({ command: 'smart-router', args: ' off  --feedback-collected ' })).text).toBe('Smart Router is off');
   expect(runs).toEqual([CLI_OFF]);
 });
 
-test('an omni off without the flag asks for the reason and logs the off', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, runs, logs, panes } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' });
+test('a failed off keeps routing on without opening feedback', { options: WITH_ISAAC }, async ($, on) => {
+  const { env, runs, panes } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'direct' }, 1);
 
-  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBeUndefined();
-  expect(panes).toEqual(['smart-router-feedback']);
+  const reply = await $.command.run({ command: 'smart-router', args: 'off' });
+  expect(reply.text).toContain('Could not update Smart Router');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-
-  const form = await $.ui.mount(FEEDBACK_PANE);
-  await form.input({ key: 'reason', text: REASON });
-  expect(runs).toContainEqual([...CLI_OFF, '--smart-router-feedback', REASON]);
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-  // The form's off has no command reply, so the log line is its record.
-  expect(logs.at(-1)).toBe('Smart Router is off');
-  await form.unmount();
-});
-
-test('cancelling an omni off form keeps routing on without a reply', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, runs, logs } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' });
-
-  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBeUndefined();
-  const form = await $.ui.mount(FEEDBACK_PANE);
-  await form.press({ key: 'cancel' });
-  expect(runs.some((argv) => argv.includes('--disable-smart-routing'))).toBe(false);
-  expect(logs).toEqual([]);
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-  await form.unmount();
-});
-
-test('a failed off from the form logs no off reply', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, logs } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' }, 1);
-
-  await $.command.run({ command: 'smart-router', args: 'off' });
-  const form = await $.ui.mount(FEEDBACK_PANE);
-  await form.input({ key: 'reason', text: REASON });
-  expect(logs.at(-1)).toContain('Could not turn Smart Router off');
-  expect(logs).not.toContain('Smart Router is off');
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-  await form.unmount();
+  expect(runs).toEqual([CLI_OFF]);
+  expect(panes).toEqual([]);
 });

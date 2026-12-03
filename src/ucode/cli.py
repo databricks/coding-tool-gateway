@@ -70,8 +70,6 @@ from ucode.constants import (
     AGENT_COPILOT,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
     COWORK_HARNESS,
-    ISAAC_LAUNCH_MODE_ENV_VAR,
-    ISAAC_OMNI_LAUNCH_MODE,
     MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
     SMART_ROUTING_ENV_KEYS,
     UG_HEADERS_ENV_VAR,
@@ -3983,7 +3981,6 @@ def _toggle_current_smart_routing_session(
         controls = session_env_path()
     except RuntimeError:
         return False
-    from ucode.smart_routing.feedback import smart_router_feedback_required
     from ucode.smart_routing.session_env import session_routing_enabled
 
     state = "on" if enabled else "off"
@@ -3994,27 +3991,6 @@ def _toggle_current_smart_routing_session(
     if unchanged:
         print_success(_SMART_ROUTER_UNCHANGED_REPLY.format(state=state))
         return True
-    # Claude's mod checks this marker itself before it runs a plain off.
-    if (
-        agent == AGENT_CODEX
-        and not enabled
-        and not feedback_collected
-        and os.environ.get(ISAAC_LAUNCH_MODE_ENV_VAR) == ISAAC_OMNI_LAUNCH_MODE
-    ):
-        print_err(
-            "Smart Router is still on. To turn it off, open Omnigent's model menu in this "
-            "session's message composer and switch off Smart Routing."
-        )
-        raise typer.Exit(2)
-    feedback_required = not enabled and smart_router_feedback_required()
-    if feedback_required and len((reason or "").strip()) < 16:
-        print_err(
-            "Turning Smart Router off requires a reason of at least 16 characters, excluding "
-            "surrounding whitespace. Use the Smart Router skill to collect and submit feedback, "
-            "or pass a reason with --smart-router-feedback to toggle routing directly. "
-            "The direct CLI command does not submit feedback."
-        )
-        raise typer.Exit(2)
     try:
         set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if not enabled else {})
     except RuntimeError as exc:

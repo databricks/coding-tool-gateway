@@ -3,18 +3,17 @@ import { envBool, SMART_ROUTER_OFF_REPLY } from './constants.ts';
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-// Pass this with /smart-router off when the reason was already collected outside this form and
-// saved through Isaac, so the form doesn't ask again. Currently only honored when ISAAC_LAUNCH_MODE=omni.
+// Accept the legacy marker for callers that still send it.
 const FEEDBACK_COLLECTED_FLAG = '--feedback-collected';
 type FeedbackCategory = 'smart-routing' | 'other';
 
-type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
+type SmartRouterCommand = { action: 'on' | 'off' };
 
 export function parseSmartRouterCommand(args: string): SmartRouterCommand | undefined {
   const [action, flag, ...rest] = args.trim().split(/\s+/);
   if (action !== 'on' && action !== 'off') return undefined;
-  if (flag === undefined) return { action, feedbackCollected: false };
-  if (action === 'off' && flag === FEEDBACK_COLLECTED_FLAG && !rest.length) return { action, feedbackCollected: true };
+  if (flag === undefined) return { action };
+  if (action === 'off' && flag === FEEDBACK_COLLECTED_FLAG && !rest.length) return { action };
   return undefined;
 }
 
@@ -277,19 +276,6 @@ export function registerIsaacFeedback(
       // An unavailable form must not submit feedback or leave a delayed question.
     }
     return { text: 'Could not open the feedback form. Retry /isaac-feedback in the Claude terminal.' };
-  });
-
-  // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
-  on('command.run', {command: 'smart-router'}, async ($, e, next) => {
-    const command = parseSmartRouterCommand(e.args);
-    if (command?.action !== 'off') return next(e);
-    const feedbackRequired = envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'));
-    if (!feedbackRequired || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {
-      return next(e);
-    }
-    state.paneId = undefined;
-    const error = await openRoutingOff($, state, isaacExecutable, isaacFeedbackDirectory);
-    return error ? {text:error} : {};
   });
 
   on('ui.render', { component: 'Pane' }, ($, e, next) => {

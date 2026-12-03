@@ -227,43 +227,15 @@ that file atomically. Session start restores only the launch baseline, so an ove
 before `/clear` still survives it. The live skill-toggle journey covers the real CLI write;
 native component tests stub the process calls.
 
-Before each on-to-off change, Isaac sessions with
-`ISAAC_SMART_ROUTER_FEEDBACK=1` or `true` require a reason of at least 16 characters after
-trimming surrounding whitespace. Isaac sets this flag from its
-rollout setting or the user's explicit `1`/`0` or `true`/`false` override. As with UG's other
-boolean environment flags, `1`, `true`, `yes`, and `on` enable it (case-insensitive,
-with surrounding whitespace ignored); other values disable it. It controls Isaac feedback
-availability, so UG's routing presets and on/off toggles leave it unchanged.
-The native form keeps routing on until Enter accepts a valid reason. It closes the
-form and shows the sending message and feedback ID before starting Isaac. The existing
-native background callback runs `isaac feedback --with-evidence` to capture and upload
-the report while the user continues working. Routing is turned off independently of
-that process. Delivery produces both a persistent message and a success toast;
-a failed upload offers `/isaac-feedback retry <id>` when a local snapshot was saved.
-Before submitting, Cancel or Escape leaves routing on and sends nothing. A missing
-`isaac` executable at launch or an unavailable form leaves routing on. A feedback submission failure after a valid
-reason leaves routing off and reports the failure in the transcript. The form makes no model requests.
+`/smart-router off` turns routing off immediately without asking for a reason,
+opening a feedback form, inspecting a task, or submitting feedback. This also applies
+when `ISAAC_SMART_ROUTER_FEEDBACK` is enabled and in Omnigent launches. The hidden
+`--smart-router-feedback` and `--feedback-collected` CLI arguments remain accepted
+for compatibility but are unnecessary for a toggle. Leaving Auto through the native
+model picker retains its separate feedback flow.
 
-After the form turns routing off, the mod logs `Smart Router is off` to the transcript, the
-reply an off without the form gives.
-
-To turn routing off after collecting the reason somewhere other than the mod's form, first
-have Isaac save that feedback, then send `/smart-router off --feedback-collected`. The mod
-skips its form and turns routing off right away. A plain `/smart-router off` still opens the
-form. `--feedback-collected` works only after `off` and does nothing when the feedback rule
-is off.
-
-Today `--feedback-collected` is honored only when `ISAAC_LAUNCH_MODE=omni`, where Omnigent's
-Web UI is the caller. Those sessions also skip the CLI's reason rule. To support a caller in
-another launch mode, widen both checks: the one in `isaac-feedback.ts` and the one in
-`_toggle_current_smart_routing_session` in `cli.py`.
-
-The Codex CLI takes the same flag. With `ISAAC_LAUNCH_MODE=omni`,
-`ucode.cli codex --disable-smart-routing` keeps routing on unless the flag is passed, whether
-or not the feedback rule is on.
-
-In sessions with `ISAAC_SMART_ROUTER_FEEDBACK` enabled, `/isaac-feedback` uses the same native
-form, capture, and background uploader as `/smart-router off`. It remains available
+In sessions with `ISAAC_SMART_ROUTER_FEEDBACK` enabled, `/isaac-feedback` uses a native
+form, capture, and background uploader. It remains available
 after routing is turned off so users can report on an earlier routed task. It asks
 for a category when none was supplied, and for feedback text when the invocation is empty.
 `/isaac-feedback --category smart-routing <text>` submits directly. Smart-routing
@@ -295,21 +267,15 @@ required. Evidence is collected in the background: the selected task stays fixed
 while transcript and file snapshots reflect capture time and available file history.
 
 `isaac-feedback.ts` owns this Databricks-specific policy, form, and submission.
-`register.ts` binds the routing callbacks before Isaac's command guard, then
-handles toggles the guard passes through. Claude's mod compiler requires engine
-API calls to stay in the file that receives `$`.
+`register.ts` handles routing toggles independently of the feedback command.
+Claude's mod compiler requires engine API calls to stay in the file that receives `$`.
 `routing-state.ts` supplies the shared enabled check; launch options, live
 environment values, and resolved session overrides use the same check on their
 respective values.
 
-The CLI/skill path, including Codex, enforces the same minimum through the session
-toggle's `--smart-router-feedback` argument. The skill asks for the reason before
-retrying the toggle and submits it through `/isaac-feedback` on success. The CLI
-validates the reason; the skill or native form owns submission.
-
-Validate the form in Isaac, including the 16-character minimum, exact reason
-submission, cancellation, repeated toggles and failures. These scenarios and a live
-evidence upload are not covered by the automated suite.
+Validate the optional feedback form in Isaac, including exact text submission,
+cancellation and submission success/failure. A live evidence upload is not covered
+by the automated suite.
 
 The existing Claude skill-toggle integration journey checks recorded inference
 payloads during its three calculation phases: launch recipe, `DISABLED` after off,

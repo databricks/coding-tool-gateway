@@ -663,7 +663,7 @@ def native_tool_request(thread_id, action="off"):
 def test_native_tool_is_serviced_by_host_and_other_requests_forward(
     running_interposer, monkeypatch
 ):
-    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "0")
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
 
     async def run():
         async with running_interposer() as (task, upstream, tui, controls):
@@ -832,7 +832,7 @@ def test_native_tool_preparation_does_not_block_interrupts_or_other_frames(
 ):
     started, release = threading.Event(), threading.Event()
 
-    def execute(self, params):
+    def execute(self, params, **kwargs):
         started.set()
         if not release.wait(5):
             raise RuntimeError("test did not release preparation")
@@ -872,7 +872,7 @@ def test_native_delivery_notice_after_turn_without_model_or_shell(
 ):
     process = object()
 
-    def execute(self, _params):
+    def execute(self, _params, **kwargs):
         self.uploads["report"] = process
         return {"delivery": "pending", "feedback_id": "report"}
 
@@ -921,7 +921,7 @@ def test_overlapping_pending_deliveries_keep_each_process_during_backpressure(
 ):
     processes, monitored = [], []
 
-    def execute(self, _params):
+    def execute(self, _params, **kwargs):
         process = object()
         processes.append(process)
         report_id = f"report-{len(processes)}"
@@ -992,7 +992,7 @@ def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypat
 
     monkeypatch.setattr(codex_interposer, "CodexFeedbackInput", SpyInput)
 
-    def execute(self, _params):
+    def execute(self, _params, **kwargs):
         return {"needs_reason": True}
 
     monkeypatch.setattr(codex_interposer.CodexSmartRouter, "execute", execute)
@@ -1038,7 +1038,7 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
 ):
     calls = []
 
-    def execute(self, params):
+    def execute(self, params, **kwargs):
         calls.append(params["arguments"])
         return (
             {"needs_reason": True}
