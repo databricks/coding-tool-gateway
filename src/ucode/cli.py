@@ -132,6 +132,7 @@ from ucode.managed_config import (
     ManagedConfigResult,
     ManagedPolicyInstallDenied,
     ManagedPolicySpecIncompatible,
+    _is_unsupported_spec,
     export_mdm_os,
     get_managed_config,
     get_model_recommendation,
@@ -1031,6 +1032,14 @@ def _save_headless_model_source(
     return state
 
 
+def _mdm_spec_upgrade_guidance(reason: str) -> str:
+    base = reason.removesuffix(" Run `ug upgrade`.").rstrip(".")
+    return (
+        f"{base}. Update the provisioning script's `UG_REF` (macOS/Linux) or `-UgRef` "
+        "(Windows) to a release that supports this spec_version, then redeploy."
+    )
+
+
 def _refresh_configured_policy(state: dict) -> ManagedConfigResult:
     """Read and install the workspace policy for an explicit configure.
 
@@ -1041,11 +1050,12 @@ def _refresh_configured_policy(state: dict) -> ManagedConfigResult:
     try:
         return refresh_managed_config(state, force_refresh=True, fail_on_incompatible_spec=True)
     except ManagedPolicySpecIncompatible as exc:
+        reason = _mdm_spec_upgrade_guidance(str(exc)) if machine_wide_only() else str(exc)
         if installed := _keep_installed_workspace_selected(state):
             raise ManagedPolicySpecIncompatible(
-                f"{exc} Your selection stays on {installed}."
+                f"{reason} Your selection stays on {installed}."
             ) from exc
-        raise
+        raise ManagedPolicySpecIncompatible(reason) from exc
     except ManagedPolicyInstallDenied:
         _keep_installed_workspace_selected(state)
         raise
@@ -6286,6 +6296,11 @@ def _configure_global_from_agent_config(
             try:
                 raw = published_agent_config.fetch_published(host, token)
             except published_agent_config.ManagedRunError as exc:
+                if _is_unsupported_spec(str(exc)):
+                    raise published_agent_config.ManagedRunError(
+                        published_agent_config.EXIT_FETCH,
+                        _mdm_spec_upgrade_guidance(str(exc)),
+                    ) from exc
                 if published_agent_config_used():
                     raise
                 # Before the first managed run, keep the merge working through a failed read; the

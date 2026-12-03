@@ -9005,6 +9005,8 @@ class TestDeniedMachineWorkspaceSwitch:
 
         assert result.exit_code != 0
         assert "needs a newer Unity Gateway" in _strip_ansi(result.output)
+        assert "Update the provisioning script's `UG_REF`" in _strip_ansi(result.output)
+        assert "Run `ug upgrade`" not in _strip_ansi(result.output)
         configure.assert_not_called()
 
     def test_user_configure_other_agent_rejects_newer_spec(self, monkeypatch):
