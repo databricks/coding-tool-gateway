@@ -108,5 +108,8 @@ def resolve_model_sources(
             lookups[source] = targets
         expanded.extend(lookups[source])
     if errors:
-        raise RuntimeError(f"Could not expand managed model sources ({'; '.join(errors)}).")
+        raise RuntimeError(
+            f"Could not expand managed model sources ({'; '.join(errors)}). "
+            "Check service access and compatible models, then retry."
+        )
     return list(dict.fromkeys(expanded)), live

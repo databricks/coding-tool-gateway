@@ -84,14 +84,17 @@ class TestSchemaWildcardOutcomes:
 
         monkeypatch.setattr(db_mod, "_fetch_codex_model_catalog", fail)
 
-    def test_an_error_only_warns_unless_strict(self, failing):
+    def test_an_error_only_warns_unless_strict(self, failing, warnings):
         sources = ["system.ai.claude-x", "main.default.*"]
         assert model_sources.resolve_model_sources(sources, "codex", WS, "token") == (
             ["system.ai.claude-x"],
             {},
         )
+        assert len(warnings) == 1
+        warnings.clear()
         with pytest.raises(RuntimeError, match=r"main\.default\.\*"):
             model_sources.resolve_model_sources(sources, "codex", WS, "token", strict=True)
+        assert warnings == []
 
     @pytest.fixture
     def warnings(self, monkeypatch) -> list[str]:
@@ -110,13 +113,6 @@ class TestSchemaWildcardOutcomes:
         )
         assert models == ["main.default.gpt-a"]
         assert len(warnings) == 1
-
-    def test_strict_raises_an_error_without_a_warning(self, failing, warnings):
-        with pytest.raises(RuntimeError):
-            model_sources.resolve_model_sources(
-                ["main.default.*"], "codex", WS, "token", strict=True
-            )
-        assert warnings == []
 
     def test_strict_leaves_out_an_empty_wildcard_with_a_note_not_a_warning(
         self, listing, warnings, monkeypatch
