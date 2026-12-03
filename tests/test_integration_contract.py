@@ -4062,6 +4062,47 @@ def test_integration_suite_holds_exactly_its_lanes():
     assert {name.strip() for name in cujs_needs.group(1).split(",")} == expected - {"cujs"}
 
 
+def test_promoted_lanes_start_alongside_their_required_siblings():
+    """The lanes promoted from the advisory workflow join the required DAG exactly
+    where their established siblings sit: the same `needs` and `if`, no cap that
+    serializes them behind another lane, and no second caller stage.
+
+    On main the advisory lanes ran only after the whole blocking integration call
+    finished (ci.yml's integration-advisory caller needed the integration call, so
+    they started ~9 minutes after the blocking lanes); the promotion must keep them
+    in the one parallel wave.
+    """
+    jobs = _integration_jobs()
+    siblings = {
+        "anthropic-mps-copilot": "anthropic-mps",
+        "opencode": "full",
+        "copilot": "full",
+        "vscode": "full",
+        "managed-opencode": "managed",
+    }
+
+    def needs_of(job):
+        match = re.search(r"(?m)^    needs: (.+)$", job)
+        return match.group(1) if match else None
+
+    def if_of(job):
+        match = re.search(r"(?m)^    if: (.+)$", job)
+        return match.group(1) if match else None
+
+    for promoted, sibling in siblings.items():
+        lane, model = jobs[promoted], jobs[sibling]
+        assert needs_of(lane) == needs_of(model), promoted
+        assert if_of(lane) == if_of(model), promoted
+        assert "max-parallel:" not in lane, promoted
+        assert "concurrency:" not in lane, promoted
+    # The one gated call starts every lane together; no later advisory stage exists.
+    ci = _workflow("ci.yml")
+    assert "integration-advisory" not in ci
+    assert "advisory.yml" not in ci
+    assert ci.count("uses: ./.github/workflows/integration.yml") == 1
+    assert _workflow("fork-integration.yml").count("uses: ./.github/workflows/integration.yml") == 1
+
+
 def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
     """The two flakiest lanes live outside the required suite entirely.
 
