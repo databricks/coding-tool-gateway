@@ -1475,14 +1475,15 @@ The empty-UC-listing fallback to legacy Codex endpoints remains covered by
 The skip-preflight tests also reject starting a background worker. These are component
 checks, not live gateway timing, agent launch, or launch-time savings evidence.
 
-`TestConfigureSharedStateCachedGatewayVerification` in `test_cli.py` checks, with the probe and
-model-services listing faked at the `configure_shared_state` boundary, that a warm launch within
-7 days by the same ug version skips the gateway probe (and the web-search lookup when one is
-saved, while a full listing still runs without `skip_model_discovery`), and that an explicit
-configure, an expired or future-dated record, a changed ug version, profile or auth mode, and a
-missing saved web-search model still probe. Only a probe with an available model service records
-the verification. These component
-checks do not establish live launch-time savings.
+`TestConfigureSharedStateCachedGatewayVerification` in `test_cli.py` checks, with the gateway
+probe and model-services listing served by a fake at the `_http_get_json` transport boundary, that
+a warm launch within 7 days by the same ug version makes no workspace call when model discovery is
+skipped (keeping the saved web-search model and not refreshing the record), makes only the listing
+call when discovery still runs, and that an explicit configure, an expired or future-dated record,
+a changed ug version, profile or auth mode, a workspace switch, and a missing saved web-search
+model still probe. Only a probe with an available model service records the verification; empty,
+inconclusive and unreachable ones do not (an unreachable probe aborts the configure). These
+component checks do not establish live launch-time savings.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled
 HTTP and authentication boundaries. It covers concurrent results and catalog requests,

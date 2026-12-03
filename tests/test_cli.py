@@ -9392,53 +9392,54 @@ class TestConfigureSharedStateCachedGatewayVerification:
     """A warm launch trusts a recent successful probe; every other path still probes."""
 
     WS = "https://warm.databricks.com"
+    OTHER_WS = "https://other.databricks.com"
+    ENDPOINT = "/api/2.1/unity-catalog/model-services"
+    PROBE_PAGE = {"model_services": [{"name": "model-services/system.ai.gpt-5"}]}
+    LISTING_PAGE = {
+        "model_services": [
+            {"name": "model-services/system.ai.claude-opus-4-8"},
+            {"name": "model-services/system.ai.gpt-5"},
+        ]
+    }
 
     @classmethod
-    def _run(
-        cls,
-        monkeypatch,
-        *,
-        verified=None,
-        probe=MODEL_SERVICE_PROBE,
-        web_search_model="system.ai.gpt-5",
-        **kwargs,
-    ):
-        import ucode.cli as cli_mod
+    def _install(cls, monkeypatch, saved, *, probe_pages=(), listing_pages=()):
+        """Fake the HTTP transport, not the probe or the listing, and record each call.
 
-        saved_state = {
-            "workspace": cls.WS,
-            "profile": "DEFAULT",
-            "claude_models": {"opus": "system.ai.claude-opus-4-8"},
-        }
-        if web_search_model:
-            saved_state["web_search_model"] = web_search_model
-        if verified is not None:
-            saved_state["gateway_verified"] = verified
-        calls = {"probe": 0, "discover": 0}
-
-        def fake_probe(workspace, token):
-            calls["probe"] += 1
-            return probe
-
-        def fake_discover(workspace, token):
-            calls["discover"] += 1
-            return {"opus": "system.ai.claude-opus-4-8"}, ["system.ai.gpt-5"], [], [], None
-
+        The probe endpoint and the schema-scoped listing are told apart by the
+        listing's ``parent`` parameter. Each endpoint serves only the pages it is
+        given, so a call the test does not expect fails rather than silently
+        answering. ``saved`` is the store load_state/save_state round-trip through.
+        """
         monkeypatch.setattr(cli_mod, "normalize_workspace_url", lambda w: w)
-        monkeypatch.setattr(cli_mod, "load_state", lambda: dict(saved_state))
-        monkeypatch.setattr(cli_mod, "save_state", lambda s: None)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: dict(saved))
+        monkeypatch.setattr(cli_mod, "save_state", lambda s: (saved.clear(), saved.update(s)))
         monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda w, p=None: None)
         monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
-        monkeypatch.setattr(cli_mod, "probe_unity_gateway_capabilities", fake_probe)
-        monkeypatch.setattr(cli_mod, "discover_model_services", fake_discover)
-        state = cli_mod.configure_shared_state(
-            cls.WS, profile="DEFAULT", tools=["claude"], **kwargs
-        )
-        return state, calls
+        pages = {"probe": iter(probe_pages), "listing": iter(listing_pages)}
+        urls: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            urls.append(url)
+            assert token == "token"
+            outcome = next(pages["listing"] if "parent=" in url else pages["probe"])
+            return outcome if isinstance(outcome, tuple) else (outcome, None)
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        return urls
 
     @classmethod
-    def _verified(cls, age=60.0, profile="DEFAULT", auth="cli", version=None):
+    def _configure(cls, workspace=None, **kwargs):
+        # A warm launch is a new process: its in-memory probe and listing caches are empty.
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        return cli_mod.configure_shared_state(
+            workspace or cls.WS, profile="DEFAULT", tools=["claude"], **kwargs
+        )
+
+    @classmethod
+    def _record(cls, age=60.0, profile="DEFAULT", auth="cli", version=None):
         return {
             "at": time.time() - age,
             "profile": profile,
@@ -9446,19 +9447,53 @@ class TestConfigureSharedStateCachedGatewayVerification:
             "version": version or cli_mod.ug_version(),
         }
 
-    @pytest.mark.parametrize(("skip_model_discovery", "expected_discover"), [(True, 0), (False, 1)])
-    def test_fresh_verification_skips_probe_and_unneeded_discovery(
-        self, monkeypatch, skip_model_discovery, expected_discover
-    ):
-        state, calls = self._run(
-            monkeypatch,
-            verified=self._verified(),
-            allow_cached_gateway_verification=True,
-            skip_model_discovery=skip_model_discovery,
+    @classmethod
+    def _saved(cls, *, workspace=None, verified=None, web_search_model="system.ai.gpt-5"):
+        saved = {
+            "workspace": workspace or cls.WS,
+            "profile": "DEFAULT",
+            "claude_models": {"opus": "system.ai.claude-opus-4-8"},
+        }
+        if web_search_model:
+            saved["web_search_model"] = web_search_model
+        if verified is not None:
+            saved["gateway_verified"] = verified
+        return saved
+
+    def test_cold_launch_probes_then_warm_launch_calls_nothing(self, monkeypatch):
+        store = self._saved(web_search_model=None)
+        urls = self._install(
+            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
         )
 
-        assert calls == {"probe": 0, "discover": expected_discover}
-        assert state["web_search_model"] == "system.ai.gpt-5"
+        cold = self._configure(allow_cached_gateway_verification=False, skip_model_discovery=True)
+
+        assert len(urls) == 2
+        assert all(
+            url.startswith(f"{self.WS}{self.ENDPOINT}?") and "page_size=" in url for url in urls
+        )
+        assert sorted("parent=" in url for url in urls) == [False, True]
+        assert cold["web_search_model"] == "system.ai.gpt-5"
+        assert cold["gateway_verified"]["profile"] == "DEFAULT"
+        recorded_at = cold["gateway_verified"]["at"]
+        after_cold = list(urls)
+
+        warm = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
+
+        assert urls == after_cold
+        assert warm["web_search_model"] == "system.ai.gpt-5"
+        assert warm["gateway_verified"]["at"] == recorded_at
+
+    def test_warm_launch_with_model_discovery_skips_only_the_probe(self, monkeypatch):
+        store = self._saved(verified=self._record())
+        urls = self._install(monkeypatch, store, listing_pages=[self.LISTING_PAGE])
+
+        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=False)
+
+        assert len(urls) == 1
+        assert "parent=" in urls[0]
+        assert state["claude_models"] == {"opus": "system.ai.claude-opus-4-8"}
+        assert state["codex_models"] == ["system.ai.gpt-5"]
 
     @pytest.mark.parametrize(
         "verified",
@@ -9480,53 +9515,91 @@ class TestConfigureSharedStateCachedGatewayVerification:
         ],
     )
     def test_missing_expired_or_mismatched_verification_probes(self, monkeypatch, verified):
-        state, calls = self._run(
-            monkeypatch,
-            verified=None if verified is None else self._verified(**verified),
-            allow_cached_gateway_verification=True,
-            skip_model_discovery=True,
+        store = self._saved(verified=None if verified is None else self._record(**verified))
+        urls = self._install(
+            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
         )
 
-        assert calls["probe"] == 1
+        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
+
+        assert [url for url in urls if "parent=" not in url] == [
+            f"{self.WS}{self.ENDPOINT}?page_size={db_mod._MODEL_SERVICE_PROBE_PAGE_SIZE}"
+        ]
         assert state["gateway_verified"]["profile"] == "DEFAULT"
+        assert state["gateway_verified"]["version"] == cli_mod.ug_version()
+
+    def test_workspace_switch_probes_despite_fresh_verification(self, monkeypatch):
+        seeded = self._record()
+        store = self._saved(workspace=self.OTHER_WS, verified=seeded)
+        urls = self._install(
+            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
+        )
+
+        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
+
+        assert [url for url in urls if "parent=" not in url] == [
+            f"{self.WS}{self.ENDPOINT}?page_size={db_mod._MODEL_SERVICE_PROBE_PAGE_SIZE}"
+        ]
+        assert state["workspace"] == self.WS
+        assert state["gateway_verified"]["at"] > seeded["at"]
 
     def test_explicit_configure_probes_despite_fresh_verification(self, monkeypatch):
-        _, calls = self._run(monkeypatch, verified=self._verified(), skip_model_discovery=True)
-
-        assert calls["probe"] == 1
-
-    def test_missing_web_search_model_probes_and_discovers(self, monkeypatch):
-        state, calls = self._run(
-            monkeypatch,
-            web_search_model=None,
-            verified=self._verified(),
-            allow_cached_gateway_verification=True,
-            skip_model_discovery=True,
+        store = self._saved(verified=self._record())
+        urls = self._install(
+            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
         )
 
-        assert calls == {"probe": 1, "discover": 1}
+        self._configure(skip_model_discovery=True)
+
+        assert len([url for url in urls if "parent=" not in url]) == 1
+
+    def test_missing_web_search_model_probes_and_discovers(self, monkeypatch):
+        store = self._saved(verified=self._record(), web_search_model=None)
+        urls = self._install(
+            monkeypatch, store, probe_pages=[self.PROBE_PAGE], listing_pages=[self.LISTING_PAGE]
+        )
+
+        state = self._configure(allow_cached_gateway_verification=True, skip_model_discovery=True)
+
+        assert len(urls) == 2
+        assert sorted("parent=" in url for url in urls) == [False, True]
         assert state["web_search_model"] == "system.ai.gpt-5"
 
     @pytest.mark.parametrize(
-        ("probe", "recorded"),
+        ("probe_pages", "recorded"),
         [
-            (MODEL_SERVICE_PROBE, True),
-            (GatewayProbe(True, "no accessible model service", False), False),
-            (GatewayProbe(False, "inconclusive", False, False), False),
+            ([{"model_services": [{"name": "model-services/system.ai.gpt-5"}]}], True),
+            ([{}], False),
+            ([{"next_page_token": "more"}, (None, "HTTP 499 request closed")], False),
         ],
         ids=["available", "empty", "inconclusive"],
     )
-    def test_only_an_available_probe_refreshes_verification(self, monkeypatch, probe, recorded):
-        state, _ = self._run(
-            monkeypatch,
-            verified=self._verified(age=3600),
-            probe=probe,
-            skip_model_discovery=True,
+    def test_only_an_available_probe_refreshes_verification(
+        self, monkeypatch, probe_pages, recorded
+    ):
+        store = self._saved(verified=self._record(age=3600))
+        self._install(
+            monkeypatch, store, probe_pages=probe_pages, listing_pages=[self.LISTING_PAGE]
         )
+
+        state = self._configure(skip_model_discovery=True)
 
         assert ("gateway_verified" in state) is recorded
         if recorded:
             assert time.time() - state["gateway_verified"]["at"] < 60
+
+    def test_unreachable_probe_raises_without_recording_verification(self, monkeypatch):
+        store = self._saved()
+        self._install(
+            monkeypatch,
+            store,
+            probe_pages=[(None, "HTTP 404 Not Found: model service unavailable")],
+        )
+
+        with pytest.raises(RuntimeError, match="not enabled"):
+            self._configure(skip_model_discovery=True)
+
+        assert "gateway_verified" not in store
 
 
 class TestConfigureSharedStateCopilotCatalog:
