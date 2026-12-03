@@ -204,7 +204,7 @@ def test_configure_generates_plugin_and_installs_in_cowork_scope(
     assert "ask the user to try the request again shortly" in connector_skill
     hooks = json.loads((plugin_root / "hooks" / "hooks.json").read_text())
     assert set(hooks["hooks"]) == {"SessionStart", "UserPromptSubmit"}
-    expected_command = cowork.subprocess_cross_os.shell_command(
+    expected_command = cowork.subprocess_cross_os.bash_command(
         [
             str(ug_binary),
             "cowork-hook",

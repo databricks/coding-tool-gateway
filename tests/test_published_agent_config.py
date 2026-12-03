@@ -837,17 +837,56 @@ class TestGlobalCli:
         assert result.exit_code == 0, result.output
         assert catalogs == [(WS, ["main.team.opaque"], "selected-token")]
 
+    @pytest.mark.parametrize(
+        ("profile", "explicit_workspace"),
+        [(None, True), ("deployment", True), ("deployment", False)],
+    )
     def test_published_config_rebuilds_and_provisions_desktop(
-        self, monkeypatch, writes, global_cli
+        self, monkeypatch, writes, global_cli, profile, explicit_workspace
     ):
         written, _ = writes
         raw = _raw_config(claude_config={}, codex_config={})
+        credentials = []
+        monkeypatch.setenv("UG_WORKSPACE", "https://env.databricks.com")
+        monkeypatch.setattr(
+            cli_mod, "list_profile_entries", lambda **kw: [{"name": "deployment", "host": WS}]
+        )
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda host, name: credentials.append((host, name)) or "token",
+        )
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
-        result = _configure("--agents", "claude,codex,gemini")
+        result = CliRunner().invoke(
+            cli_mod.app,
+            [
+                "configure",
+                "--global",
+                *(["--workspace", WS] if explicit_workspace else []),
+                "--agents",
+                "claude,codex,gemini",
+                *(["--profile", profile] if profile else []),
+            ],
+        )
         assert result.exit_code == 0, result.output
         assert claude.managed_settings_path() in written
-        assert global_cli == [{"workspace": WS, "profile": None}]
+        assert credentials and all(credential == (WS, profile) for credential in credentials)
+        assert global_cli == [{"workspace": WS, "profile": profile}]
         assert not managed_files_mod.machine_wide_only()
+
+    def test_mismatched_profile_host_stops_before_sign_in(self, monkeypatch, writes, global_cli):
+        monkeypatch.setattr(
+            cli_mod,
+            "list_profile_entries",
+            lambda **kw: [{"name": "deployment", "host": "https://other.databricks.com"}],
+        )
+        monkeypatch.setattr(
+            machine, "sign_in", lambda *a, **kw: pytest.fail("authenticated with mismatched host")
+        )
+        result = _configure("--agents", "claude", "--profile", "deployment")
+        assert result.exit_code == machine.EXIT_USAGE, result.output
+        assert "different host" in result.output
+        assert writes == ({}, [])
 
     def test_installs_enabled_agents_before_building_their_files(
         self, monkeypatch, writes, global_cli, installed
@@ -952,6 +991,9 @@ class TestGlobalCli:
         from ucode import mcp
 
         raw = _raw_config(claude_config={})
+        monkeypatch.setattr(
+            cli_mod, "list_profile_entries", lambda **kw: [{"name": "ADMIN", "host": WS}]
+        )
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
         seen: list = []
 
@@ -1123,6 +1165,32 @@ class TestGlobalCli:
             result.output.split()
         )
         assert merged and written == {}
+
+    @pytest.mark.parametrize("mdm", [True, False])
+    def test_unsupported_spec_before_first_managed_run_exits_4(
+        self, monkeypatch, writes, global_cli, mdm
+    ):
+        written, _ = writes
+        reason = (
+            "Your managed configuration needs a newer Unity Gateway "
+            "(spec_version 3; this build supports up to 2). Run `ug upgrade`."
+        )
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (None, reason))
+        monkeypatch.setattr(
+            cli_mod,
+            "configure_workspace_command",
+            lambda *a, **k: pytest.fail("unsupported spec must not fall through to merge"),
+        )
+
+        result = _configure("--agents", "claude", *(["--mdm"] if mdm else []))
+        output = " ".join(result.output.split())
+        assert result.exit_code == machine.EXIT_FETCH, output
+        if mdm:
+            assert "Update the provisioning script's `UG_REF`" in output
+        else:
+            assert "Run `ug upgrade`" in output
+        assert "Merging into the machine-wide files instead" not in output
+        assert written == {}
 
     def test_a_failed_read_after_a_managed_run_is_exit_4(self, monkeypatch, writes, global_cli):
         monkeypatch.setattr(

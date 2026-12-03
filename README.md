@@ -86,6 +86,11 @@ Gemini models under the names Antigravity knows them by (`system.ai.gemini-3-8-f
 sessions. A local proxy refreshes the Databricks token
 for the whole session and maps each name back to its Databricks model. `--model` accepts
 either name, or one of Antigravity's thinking tiers such as `gemini-3.8-flash-high`.
+Antigravity drops a request and retries it when no response headers arrive within 60 seconds,
+which long-thinking turns can exceed. If the gateway has not answered after 30 seconds, the
+proxy replies `200 text/event-stream` itself, sends an SSE keepalive comment every 15 seconds,
+and reports a later gateway error as an in-stream `error` event. Set
+`UG_ANTIGRAVITY_EARLY_HEADERS_AFTER_S` to change the 30 seconds, or to `0` to turn this off.
 `--provider` routes through a Gemini Enterprise Model Provider Service, as with
 `ug gemini`; choosing External Models in `ug configure` saves one. When the service declares
 several models, configure starts on the newest; when it serves any model without declaring
@@ -204,6 +209,10 @@ ug configure --user
 ug configure --agent claude --model-location main.models
 ug configure --agents claude,codex --provider main.default.anthropic
 ```
+
+With both flags, `--workspace` is the target UG saves and uses; `--profile` selects authentication.
+An existing profile must belong to the same host. Login preserves the profile's saved workspace;
+`--use-pat` also rejects a profile that specifies a different workspace ID.
 
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to
@@ -763,6 +772,12 @@ routing settings. Of models, UG passes only the workspace's managed default, or 
 a Model Provider Service or Unity Catalog location launch pins, and a model the caller
 passes with `-c` takes precedence. The caller connects its own clients, so
 subagents are routed but no interposer or first-prompt routing runs.
+
+A program that runs `ug codex app-server` for its own clients can set
+`UG_CODEX_CALLER_OWNS_APP_SERVER=1` on that command. UG then treats any launch whose
+arguments include `app-server` as an app-server launch, so other Codex options before
+`app-server` don't turn routing off. Without it, UG recognizes the launch only when
+`app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next

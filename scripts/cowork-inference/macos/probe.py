@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import signal
 import subprocess
 import sys
@@ -11,6 +12,10 @@ from diagnostics import redact
 from terminal import PROBE_TIMEOUT_SECONDS
 
 from ucode.os_compatibility import subprocess_cross_os as process
+
+desktop_model_id = runpy.run_path(
+    str(Path(__file__).parents[3] / "tests/integration/utils/model_discovery.py")
+)["claude_desktop_model_id"]
 
 MODEL = os.environ.get("UG_COWORK_MODEL") or "system.ai.claude-haiku-4-5"
 PROVIDER = os.environ.get("UG_COWORK_PROVIDER", "")
@@ -134,10 +139,11 @@ def check_model_source(profile):
 
 def configured_model_label(profile):
     models = profile["inferenceModels"]
-    targets = [model for model in models if model["name"] == MODEL]
+    target_id = MODEL if PROVIDER else desktop_model_id(MODEL)
+    targets = [model for model in models if model["name"] == target_id]
     if len(targets) != 1:
         raise RuntimeError(f"Expected model missing or ambiguous: {MODEL}")
-    label = targets[0].get("labelOverride") or MODEL
+    label = targets[0].get("labelOverride") or target_id
     matching_labels = [
         model for model in models if (model.get("labelOverride") or model["name"]) == label
     ]
@@ -185,7 +191,6 @@ def configure():
             "desktop-ci",
             "--agents",
             "claude",
-            "--user",
             "--disable-databricks-ai-tools",
             "--skip-upgrade",
             *(["--provider", PROVIDER] if PROVIDER else []),
@@ -254,6 +259,8 @@ def main(private, capability="inference"):
             model_label = json.loads((baseline_evidence / "configuration.json").read_text())[
                 "label"
             ]
+            if capability.startswith("routing-"):
+                model_label = configured_model_label(json.loads(profile_path.read_text()))
             if capability == "mcp":
                 process.run(
                     [
@@ -304,6 +311,8 @@ def main(private, capability="inference"):
             tasks.run_task(
                 sys.modules[__name__], task, report, deadline if capability == "mcp" else None
             )
+            if capability == "routing-on":
+                tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")
