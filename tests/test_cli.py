@@ -9815,6 +9815,11 @@ class TestExplicitConfigureGatewayVerification:
         monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda w, p=None, **kw: None)
         monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
         monkeypatch.setattr(cli_mod, "run_databricks_login", lambda *a, **k: None)
+        monkeypatch.setattr(
+            cli_mod,
+            "list_profile_entries",
+            lambda **k: [{"name": "DEFAULT", "host": gateway.url}],
+        )
         monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **k: None)
         monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
         monkeypatch.setattr(cli_mod, "_configure_optional_setup", lambda *a, **k: None)
