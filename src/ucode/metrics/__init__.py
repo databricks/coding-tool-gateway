@@ -27,6 +27,7 @@ SKILLS_REFRESH_OPERATION = "skills_refresh"
 SKILLS_REFRESH_DURATION_MS = f"{SKILLS_REFRESH_OPERATION}_duration_ms"
 COMMAND_OPERATION = "command"
 UG_CLI_ERROR = "ug_cli_error"
+CLAUDE_ANSWER_DELIVERY_OPERATION = "claude_answer_delivery"
 DATABRICKS_TOKEN_FETCH_OPERATION = "databricks_token_fetch"
 DATABRICKS_TOKEN_FETCH_DURATION_MS = f"{DATABRICKS_TOKEN_FETCH_OPERATION}_duration_ms"
 # Scope slot, not a label: `record_awaited_duration` stashes it on the measure scope and
