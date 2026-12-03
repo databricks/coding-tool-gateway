@@ -160,12 +160,7 @@ def test_provider_fetch_does_not_hide_http_failures(monkeypatch, status):
         catalog.fetch_codex_provider_catalog("https://workspace", "token", "c.s.mps")
 
 
-class TestDroppedTlsHandshakeRetry:
-    """The staging workspace ingress intermittently drops new TLS handshakes (SSL
-    UNEXPECTED_EOF; tests/failure_log/2026-12-03-staging-tls-handshake-eof-provider-listing.md).
-    The narrow transport-only retry follows the #2008 precedent: only a dropped handshake is
-    replayed, and every other failure still fails the request immediately."""
-
+class TestTlsEofRetry:
     def _configure(self, monkeypatch):
         sleeps: list[float] = []
         monkeypatch.setattr(catalog.time, "sleep", sleeps.append)
@@ -175,14 +170,16 @@ class TestDroppedTlsHandshakeRetry:
         def getcode(self):
             return 200
 
-    def test_dropped_handshake_is_retried_then_succeeds(self, monkeypatch):
+    @pytest.mark.parametrize("wrapped", [False, True])
+    def test_tls_eof_is_retried_then_succeeds(self, monkeypatch, wrapped):
         sleeps = self._configure(monkeypatch)
         calls = []
 
         def urlopen(request, timeout):
             calls.append((request, timeout))
             if len(calls) == 1:
-                raise urllib.error.URLError(ssl.SSLEOFError("UNEXPECTED_EOF_WHILE_READING"))
+                error = ssl.SSLEOFError("private transport detail")
+                raise urllib.error.URLError(error) if wrapped else error
             return self._Response(
                 json.dumps({"models": [{"slug": "gpt-a", "visibility": "list"}]}).encode()
             )
@@ -242,3 +239,29 @@ class TestDroppedTlsHandshakeRetry:
             catalog.fetch_codex_provider_catalog("https://workspace", "token", "c.s.mps")
         assert len(calls) == 1
         assert sleeps == []
+
+    def test_tls_eof_during_get_body_read_can_be_retried(self, monkeypatch, capsys):
+        sleeps = self._configure(monkeypatch)
+        responses = []
+
+        class InterruptedResponse(self._Response):
+            def read(self):
+                raise ssl.SSLEOFError("private transport detail")
+
+        def open_request(request, timeout):
+            assert request.get_method() == "GET"
+            response = (
+                InterruptedResponse(b"")
+                if not responses
+                else self._Response(b'{"models": [{"slug": "gpt-a", "visibility": "list"}]}')
+            )
+            responses.append(response)
+            return response
+
+        monkeypatch.setattr(catalog.urllib.request, "urlopen", open_request)
+        result = catalog.fetch_codex_provider_catalog("https://workspace", "token", "c.s.mps")
+        assert result.model_ids == ("gpt-a",)
+        assert len(responses) == 2
+        assert all(response.closed for response in responses)
+        assert sleeps == [2]
+        assert "private" not in capsys.readouterr().err

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import os
@@ -1228,6 +1229,37 @@ class TestEarlyStreamHeaders:
         assert raw.endswith(b'data: {"ok": 1}\n\n')
         assert upstream.requests == 1
 
+    def test_connect_retry_preserves_early_keepalives_and_sends_one_post(self, monkeypatch):
+        upstream = _SlowUpstream(delay_s=0)
+        server, cache, client = _proxy_to(
+            upstream, early_headers_after_s=0.02, early_keepalive_s=0.02
+        )
+        open_stream = client.stream
+        connections = []
+
+        @contextlib.contextmanager
+        def flaky_stream(*args, **kwargs):
+            connections.append(1)
+            if len(connections) == 1:
+                raise httpx.ConnectError("TLS interrupted")
+            with open_stream(*args, **kwargs) as response:
+                yield response
+
+        monkeypatch.setattr(client, "stream", flaky_stream)
+        try:
+            _, raw = _post(server)
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            upstream.close()
+        assert raw.count(b"HTTP/1.0 200") == 1
+        assert b": keepalive" in raw
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert upstream.requests == 1
+        assert len(connections) == 2
+
     def test_early_path_is_visible_in_proxy_diagnostics(self, monkeypatch, capsys):
         monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
         monkeypatch.delenv("UCODE_RELAYED_PROXY_DIAGNOSTICS_FILE", raising=False)
@@ -1291,13 +1323,6 @@ class TestEarlyStreamHeaders:
 
 
 class TestUpstreamConnectRetry:
-    """A dropped TLS handshake to the workspace must not fail the relayed turn.
-
-    httpx raises ConnectError/ConnectTimeout only while establishing the connection, before
-    any request bytes are sent, so retrying there can never replay a request the gateway has
-    seen. Failures after the send are never retried (see tests/failure_log/
-    2026-12-03-staging-tls-handshake-eof-provider-listing.md)."""
-
     class _ConnectErrorStream:
         """Stream context manager whose __enter__ fails to establish the connection."""
 
@@ -1331,15 +1356,17 @@ class TestUpstreamConnectRetry:
         _handle_handler(client, _FakeCache(), output)._handle()
         return output, sleeps
 
-    def test_dropped_handshake_is_retried_then_relayed(self, monkeypatch):
-        client = self._FlakyClient(
-            [httpx.ConnectError("SSL UNEXPECTED_EOF_WHILE_READING")], _FakeResp(200, b"answer")
-        )
+    @pytest.mark.parametrize(
+        "error", [httpx.ConnectError("TLS failed"), httpx.ConnectTimeout("connect timeout")]
+    )
+    def test_connect_failure_is_retried_then_relayed(self, monkeypatch, error):
+        client = self._FlakyClient([error], _FakeResp(200, b"answer"))
         output, sleeps = self._run(client, monkeypatch)
         assert client.stream_calls == 2
         assert sleeps == [0.5]
         assert b"200 OK" in output.data
         assert output.data.endswith(b"answer")
+        assert client.sent_headers[0] == client.sent_headers[1]
 
     def test_connect_failures_are_capped_at_three_attempts(self, monkeypatch):
         error = httpx.ConnectError("SSL UNEXPECTED_EOF_WHILE_READING")
@@ -1361,3 +1388,62 @@ class TestUpstreamConnectRetry:
         assert client.stream_calls == 1
         assert sleeps == []
         assert output.data.endswith(b"partial")
+
+    @pytest.mark.parametrize(
+        "error", [httpx.WriteError("write interrupted"), httpx.ReadTimeout("headers timed out")]
+    )
+    def test_failure_after_connect_is_not_retried(self, monkeypatch, error):
+        client = self._FlakyClient([error], _FakeResp(200, b"answer"))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 1
+        assert sleeps == []
+        assert bytes(output.data).startswith(b"HTTP/1.0 502 ")
+
+    def test_connect_error_from_response_body_is_not_retried(self, monkeypatch):
+        class InterruptedResponse(_FakeResp):
+            def iter_raw(self, _n=None):
+                yield b"partial"
+                raise httpx.ConnectError("raised after headers")
+
+        client = self._FlakyClient([], InterruptedResponse(200))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 1
+        assert sleeps == []
+        assert output.data.endswith(b"partial")
+
+    def test_connect_retry_after_auth_refresh_keeps_the_refreshed_token(self, monkeypatch):
+        sleeps = []
+        monkeypatch.setattr(gateway_proxy.time, "sleep", sleeps.append)
+        client = _FakeClient(
+            [
+                _FakeResp(401, b"expired"),
+                self._ConnectErrorStream(httpx.ConnectError("TLS interrupted")),
+                _FakeResp(200, b"answer"),
+            ]
+        )
+        cache = _FakeCache()
+        output = _Collect()
+        _handle_handler(client, cache, output)._handle()
+        assert cache.refreshed == 1
+        assert client.sent_tokens == ["Bearer tok1", "Bearer tok2", "Bearer tok2"]
+        assert sleeps == [0.5]
+        assert output.data.endswith(b"answer")
+
+    def test_connect_retry_diagnostics_do_not_include_error_details(self, monkeypatch, capsys):
+        monkeypatch.setenv(gateway_proxy._DIAGNOSTICS_ENV, "1")
+        monkeypatch.delenv(gateway_proxy._DIAGNOSTICS_FILE_ENV, raising=False)
+        client = self._FlakyClient(
+            [httpx.ConnectError("private-detail")], _FakeResp(200, b"answer")
+        )
+        output, _ = self._run(client, monkeypatch)
+        logged = capsys.readouterr().err
+        retries = [
+            json.loads(line.removeprefix("[ucode-relay] "))
+            for line in logged.splitlines()
+            if line.startswith("[ucode-relay] {") and '"upstream_connect_retry"' in line
+        ]
+        assert len(retries) == 1
+        assert retries[0]["error_type"] == "ConnectError"
+        assert retries[0]["attempt"] == 1
+        assert "private-detail" not in logged and "tok1" not in logged
+        assert output.data.endswith(b"answer")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import configparser
 import json
 import os
+import ssl
 import subprocess
 import sys
 import threading
@@ -1212,19 +1213,25 @@ class TestProviderServicePagination:
         assert services == []
         assert reason == "HTTP 403 Forbidden"
 
-    def test_listing_opts_into_bounded_retries(self, monkeypatch):
-        # Staging ingress intermittently drops new TLS handshakes; the shared
-        # `_http_get_bytes` retry budget covers the listing (see
-        # tests/failure_log/2026-12-03-staging-tls-handshake-eof-provider-listing.md).
-        seen: list[int] = []
+    def test_listing_recovers_from_a_transient_tls_failure(self, monkeypatch):
+        requests = []
+        sleeps = []
 
-        def fake_get(url, token, **kwargs):
-            seen.append(kwargs.get("max_retries"))
-            return self._page(["main.s.one"]), None
+        def open_request(request, *, timeout):
+            requests.append(request)
+            if len(requests) == 1:
+                raise db_mod.urllib_error.URLError(ssl.SSLEOFError("handshake interrupted"))
+            return _FakeResponse(self._page(["main.s.one"]))
 
-        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
-        db_mod.list_model_provider_services("https://ws", "tok")
-        assert seen == [db_mod._PROVIDER_SERVICES_MAX_RETRIES]
+        monkeypatch.setattr(db_mod, "_http_open", open_request)
+        monkeypatch.setattr(db_mod.time, "sleep", sleeps.append)
+        services, reason = db_mod.list_model_provider_services("https://ws", "tok")
+        assert reason is None
+        assert [service["name"] for service in services] == ["main.s.one"]
+        assert len(requests) == 2
+        assert all(request.get_method() == "GET" for request in requests)
+        assert all(request.get_header("Authorization") == "Bearer tok" for request in requests)
+        assert len(sleeps) == 1
 
     def test_parent_scopes_the_listing(self, monkeypatch):
         seen: dict = {}

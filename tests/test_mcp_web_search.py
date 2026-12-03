@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import ssl
@@ -16,6 +17,12 @@ from ucode import databricks, mcp_web_search
 from ucode.agents import claude
 
 WS = "https://example.databricks.com"
+
+
+def _mock_opener(monkeypatch, open_request):
+    monkeypatch.setattr(
+        mcp_web_search.urllib_request, "build_opener", lambda *_handlers: Mock(open=open_request)
+    )
 
 
 def _drive(requests: list[dict]) -> list[dict]:
@@ -232,7 +239,7 @@ class TestCallResponsesApi:
             captured["body"] = json.loads(req.data.decode("utf-8"))
             return FakeResponse()
 
-        monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", fake_urlopen)
+        _mock_opener(monkeypatch, fake_urlopen)
         mcp_web_search._call_responses_api("hello")
 
         assert captured["url"] == f"{WS}/ai-gateway/codex/v1/responses"
@@ -279,7 +286,7 @@ class TestConfiguredSearchAuthentication:
                 ).encode()
             )
 
-        monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", search_response)
+        _mock_opener(monkeypatch, search_response)
 
     def configure(self, monkeypatch, profile="workspace-profile"):
         entry = claude._web_search_mcp_entry(WS, "search-model", profile)
@@ -359,11 +366,6 @@ class TestConfiguredSearchAuthentication:
 
 
 class TestCallResponsesApiConnectRetry:
-    """A dropped TLS handshake or refused connection fails before any request bytes are
-    sent, so the POST can be replayed safely (see tests/failure_log/
-    2026-12-03-staging-tls-handshake-eof-provider-listing.md). Anything after the send is
-    never retried."""
-
     def _configure(self, monkeypatch):
         monkeypatch.setenv("DATABRICKS_HOST", WS)
         monkeypatch.setenv("UCODE_WEB_SEARCH_MODEL", "databricks-gpt-5")
@@ -379,56 +381,128 @@ class TestCallResponsesApiConnectRetry:
         def read(self):
             return json.dumps({"output": []}).encode("utf-8")
 
-    def test_dropped_handshake_is_retried_then_succeeds(self, monkeypatch):
-        self._configure(monkeypatch)
-        sleeps: list[float] = []
+    def _network(self, monkeypatch, errors, *, send_error=None, header_error=None):
+        attempts = []
+        writes = []
+        sleeps = []
+        timeouts = []
+        connections = []
+
+        class Socket:
+            def sendall(self, data):
+                writes.append(data)
+                if send_error is not None:
+                    raise send_error
+
+            def makefile(self, _mode):
+                if header_error is not None:
+                    raise header_error
+                body = b'{"output": []}'
+                return io.BytesIO(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: "
+                    + str(len(body)).encode()
+                    + b"\r\n\r\n"
+                    + body
+                )
+
+            def settimeout(self, timeout):
+                timeouts.append(timeout)
+
+            def close(self):
+                pass
+
+        def connect(connection):
+            attempts.append(connection.timeout)
+            connections.append(connection)
+            if errors:
+                raise errors.pop(0)
+            connection.sock = Socket()
+
+        monkeypatch.setattr(http.client.HTTPSConnection, "connect", connect)
         monkeypatch.setattr(mcp_web_search.time, "sleep", sleeps.append)
-        calls = []
+        return attempts, writes, sleeps, timeouts, connections
 
-        def fake_urlopen(req, timeout):
-            calls.append((req, timeout))
-            if len(calls) == 1:
-                raise urllib.error.URLError(ssl.SSLEOFError("UNEXPECTED_EOF_WHILE_READING"))
-            return self.FakeResponse()
-
-        monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", fake_urlopen)
-        payload = mcp_web_search._call_responses_api("hello")
-        assert payload == {"output": []}
-        assert len(calls) == 2
-        assert sleeps == [0.5]
-
-    def test_refused_connection_is_retried_then_succeeds(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "error",
+        [ssl.SSLEOFError("private TLS detail"), ConnectionRefusedError("private address")],
+    )
+    def test_connect_failure_retries_before_sending_post(self, monkeypatch, capsys, error):
         self._configure(monkeypatch)
-        sleeps: list[float] = []
-        monkeypatch.setattr(mcp_web_search.time, "sleep", sleeps.append)
-        calls = []
-
-        def fake_urlopen(req, timeout):
-            calls.append(req)
-            if len(calls) == 1:
-                raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
-            return self.FakeResponse()
-
-        monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", fake_urlopen)
+        attempts, writes, sleeps, timeouts, _ = self._network(monkeypatch, [error])
         assert mcp_web_search._call_responses_api("hello") == {"output": []}
-        assert len(calls) == 2
+        assert len(attempts) == 2
+        assert attempts == [10.0, 10.0]
         assert sleeps == [0.5]
+        assert sum(data.startswith(b"POST ") for data in writes) == 1
+        assert sum(b'"tools"' in data for data in writes) == 1
+        assert 180 in timeouts
+        logged = capsys.readouterr().err
+        assert type(error).__name__ in logged
+        assert "private" not in logged and "tok" not in logged
 
     def test_connect_failures_are_capped_at_three_attempts(self, monkeypatch):
         self._configure(monkeypatch)
-        sleeps: list[float] = []
-        monkeypatch.setattr(mcp_web_search.time, "sleep", sleeps.append)
-        calls = []
-
-        def fake_urlopen(req, timeout):
-            calls.append(req)
-            raise urllib.error.URLError(ssl.SSLEOFError("UNEXPECTED_EOF_WHILE_READING"))
-
-        monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", fake_urlopen)
+        attempts, writes, sleeps, _, _ = self._network(
+            monkeypatch, [ssl.SSLEOFError("handshake interrupted") for _ in range(3)]
+        )
         with pytest.raises(RuntimeError, match="request failed"):
             mcp_web_search._call_responses_api("hello")
-        assert len(calls) == 3
+        assert len(attempts) == 3
+        assert writes == []
         assert sleeps == [0.5, 1.0]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ssl.SSLCertVerificationError("invalid certificate"),
+            ConnectionResetError("reset"),
+            TimeoutError("connect timed out"),
+        ],
+    )
+    def test_other_establishment_failures_are_not_retried(self, monkeypatch, error):
+        self._configure(monkeypatch)
+        attempts, writes, sleeps, _, _ = self._network(monkeypatch, [error])
+        with pytest.raises(RuntimeError, match="request failed"):
+            mcp_web_search._call_responses_api("hello")
+        assert len(attempts) == 1
+        assert writes == []
+        assert sleeps == []
+
+    def test_tls_eof_while_sending_is_not_retried(self, monkeypatch):
+        self._configure(monkeypatch)
+        attempts, writes, sleeps, _, _ = self._network(
+            monkeypatch, [], send_error=ssl.SSLEOFError("POST interrupted")
+        )
+        with pytest.raises(RuntimeError, match="request failed"):
+            mcp_web_search._call_responses_api("hello")
+        assert len(attempts) == 1
+        assert len(writes) == 1
+        assert sleeps == []
+
+    def test_tls_eof_while_reading_headers_is_not_retried(self, monkeypatch):
+        self._configure(monkeypatch)
+        attempts, writes, sleeps, _, _ = self._network(
+            monkeypatch, [], header_error=ssl.SSLEOFError("response headers interrupted")
+        )
+        with pytest.raises(RuntimeError, match="request failed"):
+            mcp_web_search._call_responses_api("hello")
+        assert len(attempts) == 1
+        assert sum(data.startswith(b"POST ") for data in writes) == 1
+        assert sum(b'"tools"' in data for data in writes) == 1
+        assert sleeps == []
+
+    @pytest.mark.parametrize("bypass", [False, True])
+    def test_https_proxy_and_bypass_are_preserved(self, monkeypatch, bypass):
+        self._configure(monkeypatch)
+        monkeypatch.setattr(
+            mcp_web_search.urllib_request, "getproxies", lambda: {"https": "http://proxy.test:8123"}
+        )
+        monkeypatch.setattr(mcp_web_search.urllib_request, "proxy_bypass", lambda _host: bypass)
+        _, writes, _, _, connections = self._network(monkeypatch, [])
+        assert mcp_web_search._call_responses_api("hello") == {"output": []}
+        assert connections[0].host == ("example.databricks.com" if bypass else "proxy.test")
+        assert connections[0]._tunnel_host == (None if bypass else "example.databricks.com")
+        assert sum(data.startswith(b"POST ") for data in writes) == 1
 
     @pytest.mark.parametrize(
         "error",
@@ -447,11 +521,31 @@ class TestCallResponsesApiConnectRetry:
             calls.append(req)
             raise error
 
-        monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", fake_urlopen)
+        _mock_opener(monkeypatch, fake_urlopen)
         with pytest.raises(RuntimeError, match="request failed"):
             mcp_web_search._call_responses_api("hello")
         assert len(calls) == 1
         assert sleeps == []
+
+    @pytest.mark.parametrize("wrapped", [False, True])
+    def test_tls_eof_while_reading_response_is_not_retried(self, monkeypatch, wrapped):
+        self._configure(monkeypatch)
+        requests = []
+
+        class InterruptedResponse(self.FakeResponse):
+            def read(self):
+                error = ssl.SSLEOFError("response interrupted")
+                raise urllib.error.URLError(error) if wrapped else error
+
+        def open_request(request, timeout):
+            requests.append(request)
+            return InterruptedResponse()
+
+        _mock_opener(monkeypatch, open_request)
+        monkeypatch.setattr(mcp_web_search.time, "sleep", lambda _seconds: None)
+        with pytest.raises(RuntimeError, match="request failed"):
+            mcp_web_search._call_responses_api("hello")
+        assert len(requests) == 1
 
     def test_http_error_is_not_retried(self, monkeypatch):
         self._configure(monkeypatch)
@@ -463,7 +557,7 @@ class TestCallResponsesApiConnectRetry:
             calls.append(req)
             raise urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, io.BytesIO(b"no"))
 
-        monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", fake_urlopen)
+        _mock_opener(monkeypatch, fake_urlopen)
         with pytest.raises(RuntimeError, match="HTTP 502"):
             mcp_web_search._call_responses_api("hello")
         assert len(calls) == 1

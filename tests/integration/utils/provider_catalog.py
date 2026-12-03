@@ -130,15 +130,10 @@ def parse_codex_provider_catalog(payload: object) -> tuple[str, ...]:
     return tuple(model_ids)
 
 
-# The e2e workspace's ingress intermittently drops new TLS handshakes (SSL UNEXPECTED_EOF while
-# reading; see tests/failure_log/2026-12-03-staging-tls-handshake-eof-provider-listing.md). A
-# dropped handshake fails before any request bytes are sent, so replaying the GET is safe. This
-# is the narrow transport-only retry precedent from #2008: anything else (HTTP rejections, other
-# network errors, bad payloads) still fails the request immediately.
 _GET_ATTEMPTS = 3
 
 
-def _is_dropped_tls_handshake(error: BaseException) -> bool:
+def _is_tls_eof(error: BaseException) -> bool:
     reason = error.reason if isinstance(error, urllib.error.URLError) else error
     return isinstance(reason, ssl.SSLEOFError)
 
@@ -158,10 +153,12 @@ def _get_json(url: str, headers: dict[str, str]) -> object:
         except urllib.error.HTTPError as error:
             raise AssertionError(f"GET {url} returned HTTP {error.code} {error.reason}") from error
         except (urllib.error.URLError, OSError) as error:
-            if attempt == _GET_ATTEMPTS or not _is_dropped_tls_handshake(error):
+            if attempt == _GET_ATTEMPTS or not _is_tls_eof(error):
                 raise AssertionError(f"GET {url} failed: {error}") from error
+            reason = error.reason if isinstance(error, urllib.error.URLError) else error
             print(
-                f"GET {url} failed on a dropped TLS handshake ({error}); retrying.",
+                f"Provider catalog GET failed ({type(reason).__name__}); "
+                f"retrying {attempt + 1}/{_GET_ATTEMPTS}.",
                 file=sys.stderr,
             )
             time.sleep(2 * attempt)

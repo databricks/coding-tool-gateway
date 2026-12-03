@@ -3649,9 +3649,6 @@ def _provider_type_tag(provider_type: str | None) -> str:
 # this was honored, making services on later pages look nonexistent.
 _PROVIDER_SERVICES_PAGE_SIZE = 100
 _PROVIDER_SERVICES_MAX_PAGES = 50
-# Staging ingress intermittently drops new TLS handshakes (SSL UNEXPECTED_EOF, see
-# tests/failure_log/2026-12-03-staging-tls-handshake-eof-provider-listing.md). `_http_get_bytes`
-# already bounds and backs off retries for network failures; the listing just opts in.
 _PROVIDER_SERVICES_MAX_RETRIES = 2
 
 

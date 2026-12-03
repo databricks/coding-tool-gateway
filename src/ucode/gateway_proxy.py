@@ -79,43 +79,8 @@ HOP_BY_HOP_HEADERS = frozenset(
 UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=600.0, write=600.0, pool=10.0)
 # Default SSE comment sent while a Gemini stream waits for upstream headers: SSE parsers ignore it.
 EARLY_STREAM_KEEPALIVE = b": keepalive\n\n"
-# The staging workspace ingress has intermittently dropped new TLS handshakes (SSL
-# UNEXPECTED_EOF; see tests/failure_log/2026-12-03-staging-tls-handshake-eof-provider-listing.md).
-# httpx raises ConnectError/ConnectTimeout only while establishing the TCP+TLS connection —
-# before any request bytes are sent — so a bounded retry there can never replay a request the
-# gateway has already seen. Failures after the send (read/write/stream errors) still surface
-# on the first attempt.
 UPSTREAM_CONNECT_ATTEMPTS = 3
 UPSTREAM_CONNECT_RETRY_BACKOFF_S = 0.5
-
-
-@contextlib.contextmanager
-def _open_upstream_stream(
-    client: httpx.Client,
-    method: str,
-    url: str,
-    headers: Mapping[str, str],
-    content: bytes | None,
-    extensions: dict[str, Any] | None,
-    on_connect_retry: Callable[[int, httpx.ConnectError | httpx.ConnectTimeout], None],
-) -> Iterator[httpx.Response]:
-    for attempt in range(1, UPSTREAM_CONNECT_ATTEMPTS + 1):
-        entered = False
-        try:
-            with client.stream(
-                method, url, headers=headers, content=content, extensions=extensions
-            ) as response:
-                entered = True
-                yield response
-            return
-        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-            # Only a failed connection establishment is retried; once the stream was entered
-            # the request was sent, and any transport error then means the gateway may have
-            # seen it.
-            if entered or attempt == UPSTREAM_CONNECT_ATTEMPTS:
-                raise
-            on_connect_retry(attempt, exc)
-            time.sleep(UPSTREAM_CONNECT_RETRY_BACKOFF_S * attempt)
 
 
 # Refresh once the token has less than this many seconds of life left. Databricks
@@ -460,6 +425,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         )
         return elapsed_ms
 
+    @contextlib.contextmanager
     def _open_upstream(
         self,
         url: str,
@@ -467,11 +433,22 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         body: bytes | None,
         extensions: dict[str, Any] | None,
         on_connect_retry: Callable[[int, httpx.ConnectError | httpx.ConnectTimeout], None],
-    ):
-        """Context manager yielding the upstream response once its headers arrive."""
-        return _open_upstream_stream(
-            self.client, self.command, url, headers, body, extensions, on_connect_retry
-        )
+    ) -> Iterator[httpx.Response]:
+        for attempt in range(1, UPSTREAM_CONNECT_ATTEMPTS + 1):
+            entered = False
+            try:
+                with self.client.stream(
+                    self.command, url, headers=headers, content=body, extensions=extensions
+                ) as response:
+                    entered = True
+                    yield response
+                return
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                # Once the stream opens, replay could duplicate a request the gateway received.
+                if entered or attempt == UPSTREAM_CONNECT_ATTEMPTS:
+                    raise
+                on_connect_retry(attempt, exc)
+                time.sleep(UPSTREAM_CONNECT_RETRY_BACKOFF_S * attempt)
 
     def _write_stream_error(self, status: int, message: str) -> None:
         """Report a failure inside an SSE stream whose 200 headers already went out."""
