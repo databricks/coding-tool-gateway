@@ -1,2 +1,0 @@
-- 2026-12-02: Test bug. The Claude status-line subprocess fixture omitted `USERPROFILE`, so Windows could not resolve `Path.home()`. Give the child an isolated home on both platforms; product code is unchanged.
-- 2026-12-02: Caught regression. Native savings fixtures showed that stopped readers and resumed sessions could keep the full banner hidden. Renew and expire reader receipts, bind them to each session activation, and suppress stale totals while requests are pending.

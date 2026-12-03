@@ -2810,8 +2810,11 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 The Claude cost-line adapter and introduction lifecycle have component coverage in
 `../test_claude_statusline.py` and the native mod fixtures. They require a separate
 native recording with a compatible status-line command to establish live UI behavior.
-Reader loss, acknowledgement expiry, resume isolation and pending-request suppression
-are covered by controlled component checks, not a live failure-injection journey.
+Controlled component checks cover reader loss, acknowledgement expiry, resume isolation,
+and failed saves or clear. They also check that pending requests suppress the compact
+amount without losing the reader, and that the full fallback retains completed totals.
+These checks do not establish live behavior; PR recordings document their own observed
+journeys separately.
 
 See the [component and native coverage](../README.md#smart-routing-savings).
 

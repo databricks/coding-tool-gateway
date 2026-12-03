@@ -56,6 +56,25 @@ def test_colored_estimate_and_session_receipt(active, saved, color, label, monke
     )
 
 
+def test_pending_estimate_renews_reader_without_display(active, monkeypatch):
+    controls, segment, env = active
+    now = time.time()
+    monkeypatch.setattr(claude_statusline.time, "time", lambda: now)
+    segment["pending"] = True
+    env[claude_statusline.ESTIMATE_ENV_VAR] = json.dumps(segment)
+    assert claude_statusline.render({"session_id": "native-session"}, env) == ""
+    assert json.loads(claude_statusline.receipt_path(controls).read_text()) == {
+        "session_id": "native-session",
+        "activation": "current-activation",
+        "rendered_at": now * 1000,
+    }
+    now += 1
+    assert claude_statusline.render({"session_id": "native-session"}, env) == ""
+    assert json.loads(claude_statusline.receipt_path(controls).read_text())["rendered_at"] == (
+        now * 1000
+    )
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -69,6 +88,7 @@ def test_colored_estimate_and_session_receipt(active, saved, color, label, monke
         {"expires_at": 10**1000},
         {"expires_at": 1e20},
         {"saved": "true"},
+        {"pending": "true"},
         {"compact": False},
         {"amount": "$0.05\nnext line"},
         {"amount": "\x1b[31m$0.05"},

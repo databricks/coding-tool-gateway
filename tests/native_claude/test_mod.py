@@ -186,6 +186,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
     ):
         assert a.observe()["options"] == {
             **_claude_mod_launch_options(env),
+            **CLAUDE_SAVINGS_OPTION_DEFAULTS,
             **savings_options,
             "autoPicker": "",
             "validateCommand": [],

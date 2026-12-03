@@ -25,6 +25,7 @@ from ucode.constants import (
 from ucode.smart_routing.session_env import effective_environment, session_env_path
 
 ESTIMATE_ENV_VAR = "UCODE_CLAUDE_SAVINGS"
+PUBLICATION_TTL_MS = 3000
 
 
 def receipt_path(controls: Path) -> Path:
@@ -47,6 +48,7 @@ def render(payload: object, env: Mapping[str, str] | None = None) -> str:
         expires = segment.get("expires_at")
         amount = segment.get("amount")
         activation = segment.get("activation")
+        pending = segment.get("pending", False)
         now = time.time() * 1000
         if (
             segment.get("version") != 1
@@ -55,10 +57,11 @@ def render(payload: object, env: Mapping[str, str] | None = None) -> str:
             or not isinstance(activation, str)
             or not activation
             or type(segment.get("saved")) is not bool
+            or type(pending) is not bool
             or segment.get("compact") is not True
             or type(expires) not in (float, int)
             or not math.isfinite(expires)
-            or not now < expires <= now + 3000
+            or not now < expires <= now + PUBLICATION_TTL_MS
             or not isinstance(amount, str)
             or re.fullmatch(r"<?\$(?:\d{1,3}(?:,\d{3})*|\d+)\.\d{2}", amount) is None
         ):
@@ -69,9 +72,8 @@ def render(payload: object, env: Mapping[str, str] | None = None) -> str:
             for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
         ):
             return ""
-        label, background = ("savings", 42) if segment["saved"] else ("extra cost", 43)
-        result = f"\x1b[1;30;{background}m {label}: {segment['amount']} \x1b[0m"
-        # Renew on every read so a stopped reader cannot keep the full banner hidden.
+        # Renew even while current totals are pending. Request duration must not
+        # look like reader loss and briefly restore the full banner at completion.
         # Failed acknowledgement leaves that fallback visible; it does not hide the segment.
         try:
             atomic_write_json(
@@ -81,7 +83,10 @@ def render(payload: object, env: Mapping[str, str] | None = None) -> str:
             )
         except (OSError, ValueError, RuntimeError):
             pass
-        return result
+        if pending:
+            return ""
+        label, background = ("savings", 42) if segment["saved"] else ("extra cost", 43)
+        return f"\x1b[1;30;{background}m {label}: {segment['amount']} \x1b[0m"
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, OverflowError):
         return ""
 

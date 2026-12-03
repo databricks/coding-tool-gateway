@@ -1275,6 +1275,8 @@ const num = (value: unknown): number =>
 const str = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 
 // Set from the launch's plugin options by register.
+const SAVINGS_PUBLICATION_TTL_MS = 3000;
+const SAVINGS_READER_TTL_MS = 5000;
 let pricer: string[] = [];
 let usageDirectory: string | null = null;
 let savingsStatuslineReceipt: string | null = null;
@@ -1633,7 +1635,9 @@ async function priceUsage($: EngineInterface, state: SessionUsage): Promise<void
   const revision = state.writeRevision;
   const current = (): boolean => state === sessionUsage && savingsSessionActive
     && state.writeRevision === revision && !state.dirty;
-  if (!current() || !savingsActive) return;
+  // Retain the last completed estimate while admitted requests finish. Missing
+  // usage and failed saves still clear it; pending work is not incomplete usage.
+  if (!current() || !savingsActive || state.pendingSteps > 0) return;
   try {
     // Starting before the subprocess makes its remaining lifetime conservative.
     const startedAt = await savingsNow($);
@@ -1688,12 +1692,13 @@ function publishSavingsStatusline($: EngineInterface): Promise<void> {
         const now = await savingsNow($);
         const state = sessionUsage;
         const value = savingsSessionActive && savingsActive && estimate && state?.canPersist
-          && !state.dirty && !state.incompleteUsage && state.pendingSteps === 0
-          && estimate.revision === state.writeRevision && now !== undefined && now < estimate.expiresAt
+          && !state.incompleteUsage && now !== undefined && now < estimate.expiresAt
           ? JSON.stringify({
             version: 1, session_id: state.sessionId, activation: savingsActivation, receipt: savingsStatuslineReceipt,
             saved: estimate.saved, amount: estimate.amount, compact: savingsIntroSubmitted,
-            expires_at: Math.min(estimate.expiresAt, now + 3000),
+            // Keep the reader alive without showing old totals beside a current cost.
+            pending: state.dirty || state.pendingSteps > 0 || estimate.revision !== state.writeRevision,
+            expires_at: Math.min(estimate.expiresAt, now + SAVINGS_PUBLICATION_TTL_MS),
           }) : undefined;
         const result = await $.env.set('UCODE_CLAUDE_SAVINGS', value);
         if (result?.deny) throw new Error('Savings status-line publication denied');
@@ -1795,8 +1800,7 @@ async function recordSavingsModelSwitch($: EngineInterface, auto?: AutoPicker): 
 function savingsVisible(): boolean {
   const state = sessionUsage;
   return savingsSessionActive && savingsActive && estimate !== null && !savingsCompact && !statusBandTakesPriority()
-    && state !== null && state.canPersist && !state.dirty && !state.incompleteUsage && state.pendingSteps === 0
-    && estimate.revision === state.writeRevision;
+    && state !== null && state.canPersist && !state.incompleteUsage;
 }
 
 async function refreshSavingsCompact($: EngineInterface): Promise<void> {
@@ -1812,7 +1816,7 @@ async function refreshSavingsCompact($: EngineInterface): Promise<void> {
       compact = statuslineAvailable && savingsSessionActive && receipt?.session_id === state.sessionId
         && receipt?.activation === activation && typeof receipt?.rendered_at === 'number'
         && Number.isFinite(receipt.rendered_at) && now !== undefined
-        && receipt.rendered_at <= now && now - receipt.rendered_at < 5000;
+        && receipt.rendered_at <= now && now - receipt.rendered_at < SAVINGS_READER_TTL_MS;
     } catch {}
   }
   if (state !== sessionUsage || activation !== savingsActivation) return;
@@ -1859,8 +1863,6 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       return next(e);
     }
     await expireEstimate($);
-    void publishSavingsStatusline($);
-    await refreshSavingsCompact($);
     // Only an existing estimate needs refreshes for expiry and file-based off/on toggles.
     if (!savingsSessionActive || estimate === null) {
       stopSavingsRefresh();

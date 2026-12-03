@@ -2514,8 +2514,11 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 session and launch isolation, expiry, malformed data, OFF controls, and the native
 stdin/stdout command. Native mod fixtures cover the one-time introduction, reader
 acknowledgement renewal, fallback after reader loss, fresh receipts after same-session
-or cross-session resume, and suppression during pending requests and after failed saves or clear.
-These are component checks; the native recording validates the combined cost-line UI.
+or cross-session resume, and suppression after failed saves or clear. During pending
+requests the compact amount is hidden while reader acknowledgements continue; the
+fallback banner retains the last completed estimate. Redraws reuse the cached reader
+state without filesystem reads. These are component checks with controlled responses.
+PR recordings provide separate evidence for the combined native cost-line UI.
 
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
