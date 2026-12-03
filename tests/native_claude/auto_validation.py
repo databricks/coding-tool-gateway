@@ -8,12 +8,11 @@ import shutil
 import sys
 import threading
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
 from tests.integration.utils.terminal import AgentTerminal, PosixPty
-from tests.native_claude.messages_api import _stream
+from tests.native_claude.messages_api import messages_api
 from ucode.agents.claude_auto import auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import session_env
@@ -41,12 +40,8 @@ SUPPORTED = {"routing_disabled": False}
 FORM = "Why are you turning Smart Router off?"
 CHOOSER = "Subagents will be smart routed."
 AUTO_VALIDATION_CASES = (
-    "failed-picker-retry",
-    "failed-public-retry",
     "feedback-failed-cancel",
     "feedback-unsupported-submit",
-    "stale-chooser-failed",
-    "stale-chooser-unsupported",
     "watcher-error-startup-auto",
     "watcher-error-polling-auto",
     "watcher-error-startup-manual",
@@ -63,67 +58,9 @@ AUTO_VALIDATION_CASES = (
     "blocked-fallback-retry",
     "unsupported-skipped-guard",
     "narrow-picker-retry",
-    "active-turn-fallback",
     "pending-public-retry",
     "static-active-entry",
 )
-
-
-@contextmanager
-def _messages_api(evidence_root):
-    requests = []
-    inference = threading.Event()
-    inference.set()
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format, *args):
-            pass
-
-        def do_POST(self):
-            request = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))))
-            assert self.path.split("?")[0] == "/v1/messages", self.path
-            requests.append(request)
-            if request.get("stream"):
-                assert inference.wait(20), "Native inference gate was not released"
-            reply = {
-                "usage": {"input_tokens": 20, "output_tokens": 4},
-                "content": [{"type": "text", "text": "Native fixture task complete."}],
-            }
-            body = (
-                _stream(reply, request["model"], len(requests))
-                if request.get("stream")
-                else json.dumps(
-                    {
-                        **reply,
-                        "id": "native-auto-fixture",
-                        "type": "message",
-                        "role": "assistant",
-                        "model": request["model"],
-                        "stop_reason": "end_turn",
-                        "stop_sequence": None,
-                    }
-                ).encode()
-            )
-            self.send_response(200)
-            self.send_header(
-                "content-type", "text/event-stream" if request.get("stream") else "application/json"
-            )
-            self.send_header("content-length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}", requests, inference
-    finally:
-        if evidence_root.exists():
-            _write(evidence_root / "messages-requests.json", requests)
-        inference.set()
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 def _write(path, value):
@@ -292,27 +229,10 @@ def _interactive(binary, root, api, *, model=ALIAS, startup=None, static=False):
     terminal.screen.resize(columns=160)
     try:
         terminal.boot(timeout=30)
-        answered = set()
-
-        def ready(text):
-            if "Do you want to use this API key?" in text:
-                if "api-key" not in answered:
-                    terminal.send("\x1b[A\r", "accept disposable fixture API key")
-                    answered.add("api-key")
-                return False
-            if "Security notes:" in text and "Enter to continue" in text:
-                if "security" not in answered:
-                    terminal.send("\r", "acknowledge native security notes")
-                    answered.add("security")
-                return False
-            if "Yes, I trust this folder" in text:
-                if "trust" not in answered:
-                    terminal.choose("Accessing workspace:", "Yes, I trust this folder")
-                    answered.add("trust")
-                return False
-            return "for shortcuts" in text
-
-        terminal.wait_for(ready, "interactive prompt after onboarding")
+        if "Do you want to use this API key?" in terminal.visible:
+            terminal.send("\x1b[A\r", "accept disposable fixture API key")
+        terminal.boot(timeout=30)
+        terminal.wait_for(lambda text: "for shortcuts" in text, "interactive prompt")
         yield terminal, controls
     finally:
         terminal.child.kill()
@@ -320,16 +240,23 @@ def _interactive(binary, root, api, *, model=ALIAS, startup=None, static=False):
         (root / "terminal.txt").write_text(terminal.visible, encoding="utf-8")
 
 
-def _wait_model(terminal, root, expected, *, after=0):
-    def accepted(_screen):
-        confirmations = sorted(
+def _receipts(root):
+    return [
+        json.loads(path.read_text())
+        for path in sorted(
             (root / "probe").glob("confirmation-*.json"),
             key=lambda path: int(path.stem.rpartition("-")[2]),
         )
-        if len(confirmations) <= after:
-            return False
+    ]
+
+
+def _wait_model(terminal, root, expected, *, after=0):
+    def accepted(_screen):
         try:
-            receipt = json.loads(confirmations[-1].read_text())
+            receipts = _receipts(root)
+            if len(receipts) <= after:
+                return False
+            receipt = receipts[-1]
             content = "\n".join(
                 block["text"] for block in receipt["content"] if block["type"] == "text"
             )
@@ -375,15 +302,12 @@ def _routing(terminal, controls, enabled):
     )
 
 
-def _switch(terminal, root, model):
-    terminal.submit("/model")
-    terminal.choose("Select model", "Opus 4.6" if model == MANUAL else "Sonnet 4.6")
+def _start_turn(terminal, requests, inference):
+    inference.clear()
+    terminal.submit("Reply briefly without tools.")
     terminal.wait_for(
-        lambda text: "Yes, switch to" in text or "Auto mode:" in text or "Set model to" in text,
-        "native model result",
+        lambda _: _task_requests(requests, "Reply briefly without tools."), "native turn running"
     )
-    if "Yes, switch to" in terminal.visible:
-        terminal.send("\r", "accept native model switch")
 
 
 def _picker_auto(terminal):
@@ -402,8 +326,19 @@ def check_auto_validation_case(native_binary, tmp_path, case):
         "static-active-entry",
     }:
         model = MANUAL
+    inference = threading.Event()
+    inference.set()
+
+    def reply(request):
+        if request.get("stream"):
+            assert inference.wait(20), "Native inference gate was not released"
+        return {
+            "usage": {"input_tokens": 20, "output_tokens": 4},
+            "content": [{"type": "text", "text": "Native fixture task complete."}],
+        }
+
     with (
-        _messages_api(root) as (api, requests, inference),
+        messages_api(reply) as (api, requests),
         _interactive(
             native_binary,
             root,
@@ -415,75 +350,96 @@ def check_auto_validation_case(native_binary, tmp_path, case):
     ):
         _write(root / "case.json", case)
         validation = controls.with_suffix(".validation.json")
-        if case in {
-            "feedback-before-restore",
-            "feedback-before-form",
-            "feedback-placement-failure",
-        }:
+        probe = root / "probe"
+        calls = root / "validations.jsonl"
+        verdict = root / "verdict.json"
+        if case.startswith("feedback-") or case == "auto-during-feedback-submit":
             terminal.submit("Reply briefly without tools.")
             terminal.wait_for(
                 lambda text: "Native fixture task complete." in text, "completed task"
             )
-            phase = "feedback" if case == "feedback-before-form" else "restore"
-            (root / "probe" / f"pause-{phase}").touch()
+            assert any(request["model"] == MAIN for request in requests)
+            phase = {
+                "feedback-before-restore": "restore",
+                "feedback-before-form": "feedback",
+                "feedback-placement-failure": "restore",
+            }.get(case)
+            if phase:
+                (probe / f"pause-{phase}").touch()
             if case == "feedback-placement-failure":
-                (root / "probe/refuse-feedback").touch()
-            _switch(terminal, root, MANUAL)
+                (probe / "refuse-feedback").touch()
+            terminal.submit("/model")
+            terminal.choose("Select model", "Opus 4.6")
             terminal.wait_for(
-                lambda _: (root / "probe" / f"entered-{phase}").exists(), f"native {phase} gate"
+                lambda text: (
+                    "Yes, switch to" in text or "Auto mode:" in text or "Set model to" in text
+                ),
+                "native model result",
             )
-            held = MANUAL if phase == "restore" else ALIAS
-            assert json.loads((root / "probe" / f"entered-{phase}").read_text())["model"] == held
-            _write(validation, FAILED)
-            _routing(terminal, controls, False)
-            assert _state(terminal, root)["model"] == held
-            assert FORM not in terminal.visible
-            assert "Switching to" not in terminal.visible
-            (root / "probe" / f"release-{phase}").touch()
+            if "Yes, switch to" in terminal.visible:
+                terminal.send("\r", "accept native model switch")
+            if phase:
+                terminal.wait_for(
+                    lambda _: (probe / f"entered-{phase}").exists(), f"native {phase} gate"
+                )
+                held = MANUAL if phase == "restore" else ALIAS
+                assert json.loads((probe / f"entered-{phase}").read_text())["model"] == held
+                _write(validation, FAILED)
+                _routing(terminal, controls, False)
+                assert _state(terminal, root)["model"] == held
+                assert FORM not in terminal.visible and "Switching to" not in terminal.visible
+                (probe / f"release-{phase}").touch()
             if case == "feedback-placement-failure":
-                terminal.wait_for(lambda _: (root / "probe/toast.json").exists(), "placement error")
-                toast = (root / "probe/toast.json").read_text()
+                terminal.wait_for(lambda _: (probe / "toast.json").exists(), "placement error")
+                toast = (probe / "toast.json").read_text()
                 assert "Retry selecting a model in /model" in toast
                 assert "Smart Router is" not in toast
             else:
-                terminal.wait_for(lambda text: FORM in text, "feedback preserved after rejection")
+                terminal.wait_for(lambda text: FORM in text, "feedback form after Auto restoration")
                 _wait_model(terminal, root, ALIAS)
                 assert _state(terminal, root)["model"] == ALIAS
-                terminal.send("\t\r", "cancel pending manual choice")
-            _wait_model(terminal, root, MAIN)
+                if case == "auto-during-feedback-submit":
+                    (probe / "pause-off").touch()
+                else:
+                    if not phase:
+                        _write(validation, UNSUPPORTED if case.endswith("submit") else FAILED)
+                    _routing(terminal, controls, False)
+                    assert FORM in terminal.visible and "Switching to" not in terminal.visible
+                    assert _state(terminal, root)["model"] == ALIAS
+                submit = case in {"feedback-unsupported-submit", "auto-during-feedback-submit"}
+                terminal.send(
+                    "The routed model was too slow\r" if submit else "\t\r",
+                    "submit feedback" if submit else "cancel pending manual choice",
+                )
+                if case == "auto-during-feedback-submit":
+                    terminal.wait_for(
+                        lambda _: (probe / "entered-off").exists(), "pending OFF save"
+                    )
+                    terminal.submit("/auto-validation-auto")
+                    terminal.wait_for(
+                        lambda _: (probe / "auto-dispatched").exists(),
+                        "concurrent Auto command",
+                    )
+                    (probe / "release-off").touch()
+            target = (
+                MANUAL
+                if case in {"feedback-unsupported-submit", "auto-during-feedback-submit"}
+                else MAIN
+            )
+            _wait_model(terminal, root, target)
             _routing(terminal, controls, False)
             terminal.wait_for(lambda text: FORM not in text, "feedback closed")
-        elif case == "auto-during-feedback-submit":
-            terminal.submit("Reply briefly without tools.")
-            terminal.wait_for(
-                lambda text: "Native fixture task complete." in text, "completed task"
-            )
-            _switch(terminal, root, MANUAL)
-            terminal.wait_for(lambda text: FORM in text, "feedback form")
-            (root / "probe/pause-off").touch()
-            terminal.send("The routed model was too slow\r", "submit manual-selection feedback")
-            terminal.wait_for(lambda _: (root / "probe/entered-off").exists(), "pending OFF save")
-            terminal.submit("/auto-validation-auto")
-            terminal.wait_for(
-                lambda _: (root / "probe/auto-dispatched").exists(), "concurrent Auto command"
-            )
-            (root / "probe/release-off").touch()
-            _wait_model(terminal, root, MANUAL)
-            _routing(terminal, controls, False)
+            if case != "feedback-placement-failure":
+                assert ("Switching to" in terminal.visible) == (target == MAIN)
             assert CHOOSER not in terminal.visible
             assert "Could not turn Smart Router off" not in terminal.visible
         elif case == "static-active-entry":
-            inference.clear()
-            terminal.submit("Reply briefly without tools.")
-            terminal.wait_for(
-                lambda _: _task_requests(requests, "Reply briefly without tools."),
-                "static manual turn running",
-            )
+            _start_turn(terminal, requests, inference)
             _picker_auto(terminal)
             terminal.wait_for(
                 lambda text: "Auto · API Usage Billing" in text, "static Auto selected during turn"
             )
-            assert not (root / "validations.jsonl").exists()
+            assert not calls.exists()
             _write(validation, SUPPORTED)
             _routing(terminal, controls, True)
             assert _state(terminal, root)["model"] == ALIAS
@@ -504,41 +460,20 @@ def check_auto_validation_case(native_binary, tmp_path, case):
             )
             assert "Auto (Opus 4.6)" in terminal.visible
             assert _state(terminal, root)["model"] == ALIAS
-            assert not (root / "validations.jsonl").exists()
+            assert not calls.exists()
             _routing(terminal, controls, True)
-        elif case == "active-turn-fallback":
-            inference.clear()
-            terminal.submit("Reply briefly without tools.")
-            terminal.wait_for(
-                lambda _: _task_requests(requests, "Reply briefly without tools."),
-                "native turn running",
-            )
-            _write(validation, FAILED)
-            _routing(terminal, controls, False)
-            assert "Auto · API Usage Billing" in terminal.visible
-            assert "Switching to" not in terminal.visible
-            inference.set()
-            terminal.wait_for(
-                lambda text: "Native fixture task complete." in text, "native turn finished"
-            )
-            _wait_model(terminal, root, MAIN)
         elif case.startswith("stale-menu-"):
             active = case != "stale-menu-idle"
             if active:
-                inference.clear()
-                terminal.submit("Reply briefly without tools.")
-                terminal.wait_for(
-                    lambda _: _task_requests(requests, "Reply briefly without tools."),
-                    "native turn running",
-                )
+                _start_turn(terminal, requests, inference)
             terminal.submit("/model")
             terminal.wait_for(lambda text: "Select model" in text, "picker before validation")
             _write(validation, FAILED_BAD_REQUEST)
             terminal.wait_for(
                 lambda _: (root / "validation-recorded").exists(), "startup failure recorded"
             )
-            assert not (root / "validations.jsonl").exists()
-            _write(root / "verdict.json", FAILED_BAD_REQUEST)
+            assert not calls.exists()
+            _write(verdict, FAILED_BAD_REQUEST)
             terminal.choose("Select model", "Auto")
             if "Yes, switch to" in terminal.visible:
                 terminal.send("\r", "accept native cache confirmation")
@@ -548,7 +483,7 @@ def check_auto_validation_case(native_binary, tmp_path, case):
                     lambda text: "Auto · API Usage Billing" in text, "Auto selected during turn"
                 )
                 assert "Switching to" not in terminal.visible
-                assert not (root / "validations.jsonl").exists()
+                assert not calls.exists()
                 if case.endswith("newer-manual"):
                     terminal.submit(f"/model {MANUAL}")
                     terminal.wait_for(
@@ -561,7 +496,7 @@ def check_auto_validation_case(native_binary, tmp_path, case):
                 )
             if case.endswith("newer-manual"):
                 assert _state(terminal, root)["model"] == MANUAL
-                assert not (root / "validations.jsonl").exists()
+                assert not calls.exists()
                 prompt = "Reply again briefly without tools."
                 terminal.submit(prompt)
                 terminal.wait_for(
@@ -573,13 +508,13 @@ def check_auto_validation_case(native_binary, tmp_path, case):
                     "second native manual task completed",
                 )
                 assert _state(terminal, root)["model"] == MANUAL
-                assert not (root / "validations.jsonl").exists()
+                assert not calls.exists()
                 assert "Switching to" not in terminal.visible
                 assert CHOOSER not in terminal.visible
                 return
-            terminal.wait_for(lambda _: (root / "validations.jsonl").exists(), "explicit retry")
+            terminal.wait_for(lambda _: calls.exists(), "explicit retry")
             _routing(terminal, controls, False)
-            assert len((root / "validations.jsonl").read_text().splitlines()) == 1
+            assert len(calls.read_text().splitlines()) == 1
             before_fallback = 0
             if case == "stale-menu-active":
                 terminal.wait_for(
@@ -589,20 +524,21 @@ def check_auto_validation_case(native_binary, tmp_path, case):
                     "automatic fallback reaches native cache-change consent",
                 )
                 terminal.wait_for(
-                    lambda _: (root / "probe/fallback-request.json").exists(),
+                    lambda _: (probe / "fallback-request.json").exists(),
                     "automatic fallback command requested",
                 )
-                assert json.loads((root / "probe/fallback-request.json").read_text()) == {
+                assert json.loads((probe / "fallback-request.json").read_text()) == {
                     "model": MAIN,
                     "origin": {"kind": "plugin", "name": "ug-smart-router"},
                 }
                 assert FORM not in terminal.visible
                 assert not (root / "feedback-calls.jsonl").exists()
-                assert len((root / "validations.jsonl").read_text().splitlines()) == 1
+                assert len(calls.read_text().splitlines()) == 1
                 _routing(terminal, controls, False)
-                before_fallback = len(list((root / "probe").glob("confirmation-*.json")))
+                before_fallback = len(_receipts(root))
                 terminal.send("\r", "accept native cache-change consent after automatic fallback")
             _wait_model(terminal, root, MAIN, after=before_fallback)
+            assert all(receipt["feedback"] == "1" for receipt in _receipts(root))
             terminal.wait_for(lambda text: CHOOSER not in text, "chooser closed after retry")
             assert FORM not in terminal.visible
             assert not (root / "feedback-calls.jsonl").exists()
@@ -611,40 +547,32 @@ def check_auto_validation_case(native_binary, tmp_path, case):
             terminal.wait_for(
                 lambda _: (root / "validation-recorded").exists(), "unsupported verdict"
             )
-            (root / "probe/skip-auto-guard").touch()
+            (probe / "skip-auto-guard").touch()
             _picker_auto(terminal)
             terminal.wait_for(
-                lambda _: (root / "probe/auto-guard-skipped").exists(), "leading native hook"
+                lambda _: (probe / "auto-guard-skipped").exists(), "leading native hook"
             )
             _wait_model(terminal, root, MAIN)
             _routing(terminal, controls, False)
-            assert not (root / "validations.jsonl").exists()
-            confirmations = sorted(
-                (root / "probe").glob("confirmation-*.json"),
-                key=lambda path: int(path.stem.rpartition("-")[2]),
-            )
-            assert json.loads(confirmations[-1].read_text())["autoPanes"] == 0
+            assert not calls.exists()
+            assert _receipts(root)[-1]["autoPanes"] == 0
             assert CHOOSER not in terminal.visible
         elif case == "blocked-fallback-retry":
-            (root / "probe/block-fallback").touch()
+            (probe / "block-fallback").touch()
             _write(validation, FAILED)
             terminal.wait_for(
                 lambda text: "blocked by a PreModelSwitch hook" in text, "native fallback rejection"
             )
             _routing(terminal, controls, False)
-            confirmations = list((root / "probe").glob("confirmation-*.json"))
-            assert confirmations and all(
-                json.loads(path.read_text())["model"] == ALIAS for path in confirmations
-            )
-            assert not (root / "validations.jsonl").exists()
-            before_retry = len(list((root / "probe").glob("confirmation-*.json")))
+            confirmations = _receipts(root)
+            assert confirmations and all(receipt["model"] == ALIAS for receipt in confirmations)
+            assert not calls.exists()
+            before_retry = len(_receipts(root))
             terminal.submit("/model auto")
-            terminal.wait_for(
-                lambda _: (root / "validations.jsonl").exists(), "same-alias Auto retry"
-            )
+            terminal.wait_for(lambda _: calls.exists(), "same-alias Auto retry")
             _routing(terminal, controls, True)
             _wait_model(terminal, root, ALIAS, after=before_retry)
-            assert len((root / "validations.jsonl").read_text().splitlines()) == 1
+            assert len(calls.read_text().splitlines()) == 1
         elif case == "narrow-picker-retry":
             terminal.child.child.setwinsize(30, 80)
             terminal.screen.resize(lines=30, columns=80)
@@ -655,13 +583,13 @@ def check_auto_validation_case(native_binary, tmp_path, case):
             _routing(terminal, controls, False)
             assert _state(terminal, root)["model"] == MANUAL
             (root / "hold-validation").touch()
-            _write(root / "verdict.json", FAILED)
-            before_retry = len(list((root / "probe").glob("confirmation-*.json")))
+            _write(verdict, FAILED)
+            before_retry = len(_receipts(root))
             terminal.submit("/model")
             terminal.wait_for(lambda text: "Select model" in text, "narrow native picker")
             assert CHOOSER not in terminal.visible
             assert FORM not in terminal.visible
-            assert not (root / "validations.jsonl").exists()
+            assert not calls.exists()
             terminal.choose("Select model", "Auto")
             terminal.wait_for(
                 lambda text: CHOOSER in text, "narrow Auto chooser while retry pending"
@@ -670,49 +598,21 @@ def check_auto_validation_case(native_binary, tmp_path, case):
             reserved = _state(terminal, root)
             assert "auto-models" in reserved["panes"]
             assert "auto-main" in reserved["seats"]
-            assert not (root / "probe/toast.json").exists()
+            assert not (probe / "toast.json").exists()
             assert FORM not in terminal.visible
-            assert len((root / "validations.jsonl").read_text().splitlines()) == 1
+            assert len(calls.read_text().splitlines()) == 1
             (root / "hold-validation").unlink()
             _wait_model(terminal, root, MAIN, after=before_retry)
             _routing(terminal, controls, False)
             terminal.wait_for(
                 lambda text: CHOOSER not in text, "narrow chooser closed after failure"
             )
-        elif case.startswith("feedback-"):
-            terminal.submit("Reply briefly without tools.")
-            terminal.wait_for(
-                lambda text: "Native fixture task complete." in text, "completed native task"
-            )
-            assert any(request["model"] == MAIN for request in requests)
-            _switch(terminal, root, MANUAL)
-            terminal.wait_for(
-                lambda text: FORM in text, "feedback form after native Auto restoration"
-            )
-            _wait_model(terminal, root, ALIAS)
-            cancel = case.endswith("cancel")
-            _write(validation, FAILED if cancel else UNSUPPORTED)
-            _routing(terminal, controls, False)
-            assert FORM in terminal.visible and "Switching to" not in terminal.visible
-            assert _state(terminal, root)["model"] == ALIAS
-            if cancel:
-                terminal.send("\t", "focus Cancel")
-                terminal.send("\r", "cancel feedback")
-            else:
-                terminal.send("The routed model was too slow", "enter feedback reason")
-                terminal.send("\r", "submit feedback")
-            _wait_model(terminal, root, MAIN if cancel else MANUAL)
-            terminal.wait_for(lambda text: FORM not in text, "feedback form closed")
-            _routing(terminal, controls, False)
-            assert ("Switching to" in terminal.visible) == cancel
         elif case == "pending-public-retry":
             _write(validation, FAILED)
             _wait_model(terminal, root, MAIN)
             (root / "hold-validation").touch()
             terminal.submit("/model auto")
-            terminal.wait_for(
-                lambda _: (root / "validations.jsonl").exists(), "pending explicit retry"
-            )
+            terminal.wait_for(lambda _: calls.exists(), "pending explicit retry")
             _routing(terminal, controls, True)
             terminal.wait_for(lambda text: CHOOSER in text, "chooser before validation returns")
             assert "currently Sonnet 4.6" in terminal.visible
@@ -723,45 +623,16 @@ def check_auto_validation_case(native_binary, tmp_path, case):
                 lambda _: (root / "validation-finished").exists(), "supported retry completed"
             )
             _routing(terminal, controls, True)
-            assert len((root / "validations.jsonl").read_text().splitlines()) == 1
-        elif case.startswith("failed-"):
-            terminal.submit("Reply briefly without tools.")
-            terminal.wait_for(
-                lambda text: "Native fixture task complete." in text,
-                "task before enforced feedback",
-            )
-            _write(validation, FAILED)
-            _wait_model(terminal, root, MAIN)
-            _routing(terminal, controls, False)
-            _write(root / "verdict.json", FAILED)
-            before_retry = len(list((root / "probe").glob("confirmation-*.json")))
-            if case == "failed-picker-retry":
-                _picker_auto(terminal)
-            else:
-                terminal.submit("/model auto")
-            terminal.wait_for(
-                lambda _: (root / "validations.jsonl").exists(), "explicit validation retry"
-            )
-            _wait_model(terminal, root, MAIN, after=before_retry)
-            _routing(terminal, controls, False)
-            assert FORM not in terminal.visible
-            assert not (root / "feedback-calls.jsonl").exists()
-            confirmations = list((root / "probe").glob("confirmation-*.json"))
-            assert all(json.loads(path.read_text())["feedback"] == "1" for path in confirmations)
-            _write(root / "verdict.json", SUPPORTED)
-            _picker_auto(terminal)
-            terminal.wait_for(lambda text: CHOOSER in text, "Auto chooser after supported retry")
-            _routing(terminal, controls, True)
-            assert len((root / "validations.jsonl").read_text().splitlines()) == 2
+            assert len(calls.read_text().splitlines()) == 1
         elif case.startswith("watcher-error-"):
             if "polling" in case:
                 _write(validation, 1)
             terminal.wait_for(
-                lambda _: (root / "probe/watcher-consumed").exists(),
+                lambda _: (probe / "watcher-consumed").exists(),
                 "malformed watcher input consumed",
             )
             _routing(terminal, controls, False)
-            assert not (root / "validations.jsonl").exists()
+            assert not calls.exists()
             if model == ALIAS:
                 _wait_model(terminal, root, MAIN)
                 assert "couldn't validate" in terminal.visible
@@ -775,27 +646,15 @@ def check_auto_validation_case(native_binary, tmp_path, case):
             terminal.wait_for(
                 lambda _: (root / "validation-finished").exists(), "watcher retry finished"
             )
-            assert len((root / "validations.jsonl").read_text().splitlines()) == 1
-        elif case.startswith("stale-chooser-"):
-            terminal.submit("/auto-validation-auto")
-            terminal.wait_for(lambda text: CHOOSER in text, "Auto chooser")
-            _write(validation, FAILED if case.endswith("failed") else UNSUPPORTED)
-            _wait_model(terminal, root, MAIN)
-            _routing(terminal, controls, False)
-            terminal.wait_for(lambda text: CHOOSER not in text, "stale chooser closed")
-            terminal.submit("Reply briefly without tools.")
-            terminal.wait_for(
-                lambda text: "Native fixture task complete." in text, "post-fallback task"
-            )
-            assert CHOOSER not in terminal.visible
+            assert len(calls.read_text().splitlines()) == 1
         elif case == "held-static-main":
             terminal.submit("/model")
             terminal.wait_for(lambda text: "Select model" in text, "native picker")
             _write(validation, FAILED)
             _routing(terminal, controls, False)
-            _write(root / "verdict.json", FAILED)
+            _write(verdict, FAILED)
             terminal.choose("Select model", "Auto")
-            terminal.wait_for(lambda _: (root / "validations.jsonl").exists(), "held-model retry")
+            terminal.wait_for(lambda _: calls.exists(), "held-model retry")
             _wait_model(terminal, root, MANUAL)
             _routing(terminal, controls, False)
         else:
@@ -803,21 +662,17 @@ def check_auto_validation_case(native_binary, tmp_path, case):
             _wait_model(terminal, root, MAIN)
             _routing(terminal, controls, False)
             warning = "couldn't validate" if "failed" in case else "smart routing unsupported"
-            terminal.wait_for(lambda text: warning in text, "fallback warning")
-            receipts = sorted(
-                (root / "probe").glob("confirmation-*.json"),
-                key=lambda p: int(p.stem.rpartition("-")[2]),
+            terminal.wait_for(
+                lambda text: warning in text and CHOOSER not in text,
+                "fallback warning with rejected chooser closed",
             )
-            receipt = json.loads(receipts[-1].read_text())
+            receipts = _receipts(root)
+            receipt = receipts[-1]
             assert receipt["origin"] == {"kind": "plugin", "name": "ug-smart-router"}
             before_manual = len(receipts)
             terminal.submit(f"/model {MAIN}")
             _wait_model(terminal, root, MAIN, after=before_manual)
-            manual_receipts = sorted(
-                (root / "probe").glob("confirmation-*.json"),
-                key=lambda p: int(p.stem.rpartition("-")[2]),
-            )
-            assert json.loads(manual_receipts[-1].read_text())["content"][0]["text"].startswith(
+            assert _receipts(root)[-1]["content"][0]["text"].startswith(
                 "<local-command-stdout>Set model to "
             )
             terminal.wait_for(

@@ -478,6 +478,8 @@ Confirmation-dependent Auto validation runs through real Claude 2.1.290 and 2.1.
 feedback forms, and command receipts. Watcher errors, narrow retries, feedback timing, and newer
 manual/static selections retain their behavioral assertions. Task matching excludes native title requests.
 Engine/plugin fallback-warning checks remain in TypeScript; native Set receipts cover manual clearing.
+Native cases reuse `messages_api.py` for HTTP responses and `AgentTerminal` for onboarding and input.
+Generic failed-retry and turn-completion fallback checks remain in the TypeScript component suite.
 Messages, route validation, and feedback upload use fixtures, so this is not live Gateway E2E.
 A stale active selection may require Claude's normal cache-change consent after its prior manual response.
 That case verifies one retry, routing OFF, the fallback request/warning, and no ug feedback before Yes;
