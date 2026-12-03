@@ -21,7 +21,7 @@ from utils.evidence import (
     completed_task_models,
     fresh_id,
 )
-from utils.macos_app import OSASCRIPT, MacApp
+from utils.macos_app import OSASCRIPT, MacApp, matches
 from utils.managed import use_managed_config_fixture
 
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.macos_desktop, pytest.mark.codex]
@@ -33,6 +33,23 @@ CHATGPT_APP = Path("/Applications/ChatGPT.app")
 PINNED_APP_VERSION = os.environ.get("CHATGPT_APP_VERSION") or None
 # The managed_workspace_default fixture's Codex default model.
 MANAGED_CODEX_MODEL = "system.ai.gpt-5-6-sol"
+
+
+def select_engineering_onboarding(app: MacApp) -> None:
+    """Select Engineering in either desktop onboarding control variant."""
+    deadline = time.monotonic() + 180
+    while True:
+        tree = app.read_tree()
+        for role in ("AXRadioButton", "AXCheckBox"):
+            if any(matches(row, role, "Engineering") for row in tree):
+                app.click(role, "Engineering")
+                return
+        if time.monotonic() >= deadline:
+            app.session.record(
+                "chatgpt-onboarding-tree.json", {"waiting_for": "Engineering", "tree": tree}
+            )
+            raise AssertionError("ChatGPT never showed the Engineering onboarding choice")
+        time.sleep(2)
 
 
 def dismiss_skip_setup_dialog(app: MacApp) -> None:
@@ -88,7 +105,7 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
 
     with MacApp(session, CHATGPT_APP, "chatgpt") as app:
         assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version
-        app.click("AXRadioButton", "Engineering", timeout=180)
+        select_engineering_onboarding(app)
         app.click("AXButton", "Continue")
         app.click("AXButton", "Skip")
         dismiss_skip_setup_dialog(app)
@@ -183,7 +200,7 @@ def test_ug_codex_desktop_macos_skill_calls_mcp(live_session, workspace):
 
     with MacApp(session, CHATGPT_APP, "chatgpt") as app:
         assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version
-        app.click("AXRadioButton", "Engineering", timeout=180)
+        select_engineering_onboarding(app)
         app.click("AXButton", "Continue")
         app.click("AXButton", "Skip")
         dismiss_skip_setup_dialog(app)

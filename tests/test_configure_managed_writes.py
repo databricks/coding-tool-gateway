@@ -18,6 +18,7 @@ from ucode import cli as cli_mod
 from ucode import managed_files
 from ucode.agents import claude, codex
 from ucode.agents.desktop import setup as desktop_setup
+from ucode.mcp import McpRevertResult
 
 MODEL = "databricks-claude-sonnet-4"
 
@@ -194,7 +195,7 @@ def isolated_revert(monkeypatch):
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
     monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
     monkeypatch.setattr(desktop_setup, "revert_desktop", lambda: "unchanged")
-    monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: {})
+    monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: McpRevertResult({}, False))
     monkeypatch.setattr(cli_mod, "restore_file", lambda *args: False)
     monkeypatch.setattr(cli_mod, "revert_legacy_shared_config", lambda: False)
     monkeypatch.setattr(cli_mod.copilot_agent, "scrub_stored_credentials", lambda: None)

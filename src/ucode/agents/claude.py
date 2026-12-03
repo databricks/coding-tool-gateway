@@ -144,6 +144,7 @@ from ucode.ui import print_note, print_success, print_warning
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
+    mcp_entry_matches_workspace,
     workspace_headers,
     workspace_id_args,
 )
@@ -1285,8 +1286,7 @@ def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
                 f"Claude Code config at {path} is invalid. Fix it or install the CLI."
             )
         for name in remove:
-            # Clean every scope (not short-circuited), recording the name if any scope had it.
-            if [scope for scope in MCP_CLEANUP_SCOPES if remove_claude_mcp_server(name, scope)]:
+            if remove_claude_mcp_server(name, MCP_USER_SCOPE):
                 removed.add(name)
         for name, entry in add.items():
             if entry.get("type") == "http":
@@ -1409,7 +1409,7 @@ def reconcile_managed_mcp(
     return True
 
 
-def read_managed_mcp_urls() -> dict[str, str]:
+def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
     """``{name: url}`` for ug's managed MCP servers in Claude's OS-managed file (empty if none).
 
     Read-only, for ``ug mcp list`` to tag managed servers now that the managed file is their source
@@ -1428,7 +1428,9 @@ def read_managed_mcp_urls() -> dict[str, str]:
     return {
         name: entry["url"]
         for name, entry in servers.items()
-        if isinstance(entry, dict) and isinstance(entry.get("url"), str)
+        if isinstance(entry, dict)
+        and isinstance(entry.get("url"), str)
+        and (workspace is None or mcp_entry_matches_workspace(entry, workspace))
     }
 
 

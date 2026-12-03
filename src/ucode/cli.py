@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager, redirect_stdout
@@ -132,6 +133,7 @@ from ucode.managed_config import (
     get_model_recommendation,
     is_unsupported_spec_reason,
     load_managed_state,
+    managed_config_absence_confirmed,
     managed_launch_workspace,
     managed_state_workspace,
     mdm_os_requested,
@@ -178,10 +180,12 @@ from ucode.managed_resolve import (
 from ucode.mcp import (
     CONFIG_WRITABLE_MCP_CLIENTS,
     MCP_CLIENTS,
+    ManagedMcpNativeConflict,
     McpServiceListingRateLimited,
     add_mcp_command,
     add_skills_command,
     available_mcp_clients,
+    clear_previous_workspace_user_mcp_servers,
     configure_bare_skills_mcp_command,
     configure_mcp_command,
     configure_skills_mcp_picker_command,
@@ -238,15 +242,18 @@ from ucode.state import (
     load_config_scope,
     load_full_state,
     load_state,
+    load_user_mcp_delivery,
     remove_self_managed_agent,
     save_config_scope,
     save_state,
+    seed_user_mcp_delivery,
     set_claude_auto_revert_targets,
     set_current_workspace,
     set_managed_model_source_expansions,
     set_model_location,
     set_provider_service,
     set_user_mcp_reconcile_pending,
+    user_mcp_delivery_pending,
     user_mcp_reconcile_pending,
     workspace_self_managed_agents,
 )
@@ -692,6 +699,8 @@ def configure_shared_state(
     else:
         state.pop("workspace_id", None)
     # After `load_state`, which selected the previous workspace.
+    if previous_key and normalize_workspace_url(previous_key) != normalize_workspace_url(key):
+        seed_user_mcp_delivery(previous_key, state.get("managed_mcp_servers") or [])
     activate(workspace, workspace_id)
     if previous_key != key:
         # Model discovery below refreshes the selected workspace. MCP selections are different:
@@ -1155,6 +1164,7 @@ def _launch_workspace_state(workspace: str | None) -> dict:
     """
     state = load_state()
     saved = state_workspace_key(state)
+    prior_key = saved
     requested = resolve_workspace(workspace) if workspace else None
     if requested and requested == state.get("workspace"):
         # The bare host of a multi-workspace host keeps its saved workspace.
@@ -1176,6 +1186,8 @@ def _launch_workspace_state(workspace: str | None) -> dict:
     target = managed_launch_workspace(requested or saved)
     # An explicit --workspace always saves the selection, as on main.
     if target and (requested or not saved or normalize_workspace_url(saved) != target):
+        if prior_key and normalize_workspace_url(prior_key) != target:
+            seed_user_mcp_delivery(prior_key, state.get("managed_mcp_servers") or [])
         set_current_workspace(target)
         state = load_state()
         if state_workspace_key(state) != target:
@@ -2247,10 +2259,13 @@ def revert() -> int:
     for client, spec in MCP_CLIENTS.items():
         print_kv(
             f"{spec['display']} MCP config",
-            "restored" if mcp_results.get(client) else "unchanged",
+            "restored" if mcp_results.removed.get(client) else "unchanged",
         )
     if desktop_result == "failed":
         print_warning("ug state retained. Fix the Claude Desktop error and run ug revert again.")
+        return 1
+    if mcp_results.cleanup_failed:
+        print_warning("ug state retained. Fix the MCP config error and run `ug revert` again.")
         return 1
     clear_state()
     print_success("ug state cleared")
@@ -3943,6 +3958,196 @@ def _auto_configure_tool(
     )
 
 
+MANAGED_MCP_RECONCILE_KEY = "managed_mcp_reconcile_key"
+MANAGED_MCP_RETRY_KEY = "managed_mcp_retry"
+MANAGED_MCP_RETRY_SECONDS = 60
+MANAGED_MCP_MAX_RETRY_SECONDS = 3600
+# First count whose exponential delay reaches or exceeds the maximum.
+MANAGED_MCP_MAX_RETRY_FAILURES = (
+    (MANAGED_MCP_MAX_RETRY_SECONDS - 1) // MANAGED_MCP_RETRY_SECONDS
+).bit_length() + 1
+
+
+def _next_mcp_retry(retry: object, key: str, *, partial_conflict: bool = False) -> dict:
+    previous_failures = (
+        retry.get("failures", 0)
+        if isinstance(retry, dict)
+        and retry.get("key") == key
+        and (not partial_conflict or retry.get("partial_conflict"))
+        else 0
+    )
+    if type(previous_failures) is not int or previous_failures < 0:
+        previous_failures = 0
+    failures = min(previous_failures + 1, MANAGED_MCP_MAX_RETRY_FAILURES)
+    delay = min(MANAGED_MCP_RETRY_SECONDS * 2 ** (failures - 1), MANAGED_MCP_MAX_RETRY_SECONDS)
+    result = {"key": key, "after": time.time() + delay, "failures": failures}
+    if partial_conflict:
+        result["partial_conflict"] = True
+    return result
+
+
+def _save_mcp_retry(state: dict, retry: dict) -> None:
+    state[MANAGED_MCP_RETRY_KEY] = retry
+    try:
+        persisted = load_state()
+        persisted[MANAGED_MCP_RETRY_KEY] = retry
+        save_state(persisted)
+    except (RuntimeError, OSError, ValueError):
+        pass  # A failed bookkeeping write must not mask reconciliation's result.
+
+
+def _clear_mcp_retry(state: dict) -> None:
+    persisted = load_state()
+    persisted.pop(MANAGED_MCP_RETRY_KEY, None)
+    save_state(persisted)
+    state.pop(MANAGED_MCP_RETRY_KEY, None)
+
+
+def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: str) -> None:
+    """Keep user MCP entries current without touching machine files.
+
+    Only a confirmed policy removal may clear previous entries. Failed attempts back off, or
+    retry immediately when the policy, workspace, or agent set changes. A known Codex machine
+    conflict blocks Codex until reconciliation verifies it is safe to launch.
+    """
+    if tool not in MCP_CLIENTS:
+        return
+    retry = state.get(MANAGED_MCP_RETRY_KEY)
+    known_conflict = isinstance(retry, dict) and bool(retry.get("partial_conflict"))
+    workspace_key = state_workspace_key(state) or state["workspace"]
+    delivery_workspace, shared_previous = load_user_mcp_delivery()
+    previous = (
+        shared_previous
+        if delivery_workspace is not None
+        else state.get("managed_mcp_servers") or []
+    )
+    missing_policy = managed is None or not managed.get("mcp_servers")
+    if tool == AGENT_CODEX and known_conflict and missing_policy:
+        confirmed_absence = managed is not None or managed_config_absence_confirmed(workspace_key)
+        try:
+            machine_entries_present = (
+                codex_agent.managed_mcp_entries_present() if confirmed_absence else True
+            )
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise ManagedMcpNativeConflict(
+                f"Cannot verify Codex's machine MCP settings: {exc}"
+            ) from exc
+        if machine_entries_present:
+            raise ManagedMcpNativeConflict(
+                "Cannot verify that Codex's machine MCP conflict is resolved. "
+                "Retry after the managed policy is available or its machine MCP entries are removed."
+            )
+        if not previous:
+            try:
+                _clear_mcp_retry(state)
+            except (RuntimeError, OSError, ValueError) as exc:
+                raise ManagedMcpNativeConflict(
+                    f"Cannot clear the resolved Codex machine MCP conflict: {exc}"
+                ) from exc
+            known_conflict = False
+    if managed is None and not previous:
+        return
+    if managed is None and not managed_config_absence_confirmed(workspace_key):
+        return
+    selector = (managed or {}).get("mcp_servers")
+    if not selector and not previous:
+        return
+    agents = {a for a in managed_enabled_tools(managed or {}) if a in MCP_CLIENTS}
+    # Match the clients that can receive the registration now. A newly installed client changes
+    # this key and gets its MCP servers on its next launch.
+    ready_agents = agents & set(configured_mcp_clients(state, available_mcp_clients()))
+    reconcile_key = json.dumps(
+        {
+            "workspace": workspace_key,
+            "selector": selector,
+            "update_time": (managed or {}).get("update_time"),
+            "agents": sorted(ready_agents),
+        },
+        sort_keys=True,
+    )
+    if (
+        not user_mcp_delivery_pending()
+        and delivery_workspace == workspace_key
+        and state.get(MANAGED_MCP_RECONCILE_KEY) == reconcile_key
+        and shared_previous == (state.get("managed_mcp_servers") or [])
+        and not (tool == AGENT_CODEX and known_conflict)
+    ):
+        return
+    if isinstance(retry, dict) and retry.get("key") == reconcile_key:
+        retry_after = retry.get("after")
+        if (
+            isinstance(retry_after, (int, float))
+            and time.time() < retry_after
+            and not (tool == AGENT_CODEX and retry.get("partial_conflict"))
+        ):
+            return
+    try:
+        with metrics.measure(
+            metrics.MANAGED_MCP_RECONCILE_DURATION_MS,
+            workspace=workspace_key,
+        ):
+            with spinner("Registering workspace MCP servers..."):
+                reconcile_managed_mcp_servers(
+                    managed or {}, ready_agents, user_only=True, launch_agent=tool
+                )
+    except ManagedMcpNativeConflict as exc:
+        _save_mcp_retry(state, _next_mcp_retry(retry, reconcile_key, partial_conflict=True))
+        metrics.failure(
+            metrics.MANAGED_MCP_RECONCILE_OPERATION,
+            exc,
+            workspace=workspace_key,
+            continued_with_fallback=False,
+        )
+        raise
+    except (
+        RuntimeError,
+        OSError,
+        ValueError,
+        subprocess.TimeoutExpired,
+    ) as exc:
+        block_codex = tool == AGENT_CODEX and known_conflict
+        metrics.failure(
+            metrics.MANAGED_MCP_RECONCILE_OPERATION,
+            exc,
+            workspace=workspace_key,
+            continued_with_fallback=not block_codex,
+        )
+        _save_mcp_retry(
+            state,
+            _next_mcp_retry(retry, reconcile_key, partial_conflict=known_conflict),
+        )
+        if block_codex:
+            raise ManagedMcpNativeConflict(
+                "Cannot verify that Codex's machine MCP conflict is resolved: "
+                f"{exc}. Retry when MCP discovery is available."
+            ) from exc
+        print_warning(f"Could not register your workspace's MCP servers: {exc}")
+        return
+
+    try:
+        persisted = load_state()
+        persisted[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
+        # Another agent may have completed while Codex's machine entry still conflicts. Avoid
+        # repeating discovery on every launch, but always recheck before launching Codex.
+        pending_conflict = user_mcp_delivery_pending()
+        if pending_conflict:
+            persisted[MANAGED_MCP_RETRY_KEY] = _next_mcp_retry(
+                retry, reconcile_key, partial_conflict=True
+            )
+        else:
+            persisted.pop(MANAGED_MCP_RETRY_KEY, None)
+        save_state(persisted)
+    except (RuntimeError, OSError, ValueError) as exc:
+        print_warning(f"Registered workspace MCP servers, but could not save launch state: {exc}")
+        return  # Reconciliation is idempotent, so the next launch can retry the state write.
+    state["managed_mcp_servers"] = persisted.get("managed_mcp_servers", [])
+    state[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
+    if pending_conflict:
+        state[MANAGED_MCP_RETRY_KEY] = persisted[MANAGED_MCP_RETRY_KEY]
+    else:
+        state.pop(MANAGED_MCP_RETRY_KEY, None)
+
+
 CAN_USE_CACHED_CONFIG_AGENTS = frozenset({"claude", "codex"})
 
 
@@ -4536,6 +4741,17 @@ def _launch_tool(
         # auto-configures it if unseen), so `ug claude --provider ... --workspace ...`
         # works without a prior `ug configure`.
         existing = _launch_workspace_state(workspace_url)
+        # Remove the previous workspace's user tools before configuration can restore a
+        # same-named server owned by this workspace. Also runs when preflight is skipped.
+        if tool in MCP_CLIENTS:
+            try:
+                clear_previous_workspace_user_mcp_servers(existing)
+            except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                raise RuntimeError(
+                    f"Could not remove MCP servers from the previous workspace ({exc}); "
+                    "refusing to launch with another workspace's tools. Fix the error and retry, "
+                    "or run `ug configure`."
+                ) from exc
         # Workspaces configured with --use-pat export the profile's PAT as
         # DATABRICKS_BEARER up front so every auth check below (and the
         # launched agent itself) uses the static token instead of OAuth.
@@ -5083,8 +5299,11 @@ def _launch_tool(
             )
         if recommendation is not None:
             _print_budget_panel(recommendation, tool, managed)
-        # The managed config's MCP servers and skills are both applied at `ug configure`, not here,
-        # so the launch hot path makes no per-launch discovery calls for them.
+        # MDM can install native HTTP MCP entries, but Claude's proxy entries need the developer's
+        # user config. Reconcile after sign-in when the workspace policy or agent set changes;
+        # a failed attempt is retried on the next launch. Never rewrite MDM-owned files.
+        if not self_managed_launch and not skip_preflight:
+            _reconcile_managed_mcp_on_launch(state, managed, tool)
         if tool == AGENT_CLAUDE:
             if provider:
                 state["_claude_launch_provider"] = provider

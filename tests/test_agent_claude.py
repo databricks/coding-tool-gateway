@@ -5525,6 +5525,24 @@ class TestClaudeReadManagedMcpUrls:
         text = json.dumps({"managedMcpServers": {"gh": {"type": "http", "url": GH_URL}}, "env": {}})
         monkeypatch.setattr(claude, "read_managed_file", lambda path: text)
         assert claude.read_managed_mcp_urls() == {"gh": GH_URL}
+        assert claude.read_managed_mcp_urls("https://w?w=222") == {}
+
+    def test_native_http_entry_only_matches_its_selected_workspace(self, monkeypatch):
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: Path("/etc/x.json"))
+        text = json.dumps(
+            {
+                "managedMcpServers": {
+                    "gh": {
+                        "type": "http",
+                        "url": GH_URL,
+                        "headers": {"X-Databricks-Workspace-Id": "111"},
+                    }
+                }
+            }
+        )
+        monkeypatch.setattr(claude, "read_managed_file", lambda path: text)
+        assert claude.read_managed_mcp_urls("https://w?w=111") == {"gh": GH_URL}
+        assert claude.read_managed_mcp_urls("https://w?w=222") == {}
 
     def test_empty_when_key_absent(self, monkeypatch):
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: Path("/etc/x.json"))
@@ -5617,7 +5635,7 @@ class TestWriteUserMcpServers:
         assert path.read_text() == "{ this is not valid json"
         assert ("stdio1", {"type": "stdio", "command": "ug", "args": []}) in added
         assert ("http1", "u") in added
-        assert removed  # `old` removed via the CLI across cleanup scopes
+        assert removed == [("old", "user")]
 
     def test_always_load_entry_shape(self):
         entry = claude.user_stdio_mcp_entry(["ug", "mcp-proxy", "u"], always_load=True)

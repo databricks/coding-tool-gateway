@@ -34,6 +34,7 @@ from ucode.cli import app
 from ucode.codex_config import CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR
 from ucode.databricks import GatewayProbe
 from ucode.managed_config import ManagedConfigResult, normalize_managed_config
+from ucode.mcp import McpRevertResult
 from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import session_log
 from ucode.smart_routing.claude_hooks import ROUTE_VALIDATION_MOD_EVENT
@@ -4876,7 +4877,7 @@ class TestRevert:
         with (
             patch("ucode.cli.load_state", return_value=dict(MINIMAL_STATE)),
             patch("ucode.cli.restore_file", return_value=False),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch.object(
                 cli_mod.copilot_agent,
                 "sweep_session_registries",
@@ -4909,7 +4910,7 @@ class TestRevert:
 
         with (
             patch("ucode.cli.load_state", return_value=dict(MINIMAL_STATE)),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.cli.clear_state"),
         ):
             result = runner.invoke(app, ["revert"])
@@ -4927,7 +4928,7 @@ class TestRevert:
 
         with (
             patch("ucode.cli.load_state", return_value=dict(MINIMAL_STATE)),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.cli.clear_state"),
         ):
             result = runner.invoke(app, ["revert"])
@@ -4949,7 +4950,7 @@ class TestRevert:
             patch(
                 "ucode.cli.revert_mcp_configs",
                 side_effect=lambda loaded_state: (
-                    reverted_mcp.append(loaded_state) or {"claude": True}
+                    reverted_mcp.append(loaded_state) or McpRevertResult({"claude": True}, False)
                 ),
             ),
             patch("ucode.cli.clear_state", side_effect=lambda: cleared.append(True)),
@@ -4965,7 +4966,7 @@ class TestRevert:
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="failed"),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.cli.claude_agent.revert_managed_settings", return_value="unchanged"),
             patch("ucode.cli.codex_agent.revert_managed_config", return_value="unchanged"),
             patch("ucode.cli.restore_file", return_value=False),
@@ -4983,7 +4984,7 @@ class TestRevert:
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="skipped"),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.cli.claude_agent.revert_managed_settings", return_value="unchanged"),
             patch("ucode.cli.codex_agent.revert_managed_config", return_value="unchanged"),
             patch("ucode.cli.restore_file", return_value=False),
@@ -5000,7 +5001,7 @@ class TestRevert:
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.cli.claude_agent.revert_managed_settings", return_value="unchanged"),
             patch("ucode.cli.codex_agent.revert_managed_config", return_value="unchanged"),
             patch("ucode.cli.revert_machine_policy", return_value="unchanged"),
@@ -5023,7 +5024,7 @@ class TestRevert:
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.cli.claude_agent.revert_managed_settings", return_value="unchanged"),
             patch("ucode.cli.codex_agent.revert_managed_config", return_value="unchanged"),
             patch("ucode.cli.revert_machine_policy", return_value="unchanged"),
@@ -5384,6 +5385,486 @@ class TestAutoConfigureOnFirstRun:
         assert result.exit_code == 0, result.output
         mock_auto.assert_called_once_with("claude", provider="main.default.relay")
         assert calls["configure"].call_args.kwargs["relayed"] is True
+
+    def test_launch_registers_managed_mcp_and_records_policy(self):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        state = {"workspace": "https://ws.example.com", "available_tools": ["claude"]}
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+            patch(
+                "ucode.cli.load_user_mcp_delivery",
+                side_effect=[(None, []), (state["workspace"], [])],
+            ),
+            patch("ucode.cli.load_state", return_value={"managed_mcp_servers": []}),
+            patch("ucode.cli.save_state") as save,
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+        reconcile.assert_called_once_with(
+            managed, {"claude"}, user_only=True, launch_agent="claude"
+        )
+        assert state["managed_mcp_servers"] == []
+        assert (
+            state[cli_mod.MANAGED_MCP_RECONCILE_KEY]
+            == save.call_args.args[0][cli_mod.MANAGED_MCP_RECONCILE_KEY]
+        )
+
+    def test_workspace_switch_invalidates_cached_mcp_success(self):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.github"]},
+        }
+        a, b = "https://a.example.com", "https://b.example.com"
+        states = {
+            a: {"workspace": a, "available_tools": ["claude"]},
+            b: {"workspace": b, "available_tools": ["claude"]},
+        }
+        active = [a]
+        delivery = [(None, [])]
+        calls = []
+
+        def reconcile(*args, **kwargs):
+            workspace = active[0]
+            calls.append(workspace)
+            servers = [{"name": "shared", "url": f"{workspace}/mcp/shared", "clients": ["claude"]}]
+            states[workspace]["managed_mcp_servers"] = servers
+            delivery[0] = (workspace, servers)
+
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.load_user_mcp_delivery", side_effect=lambda: delivery[0]),
+            patch("ucode.mcp.load_user_mcp_delivery", side_effect=lambda: delivery[0]),
+            patch(
+                "ucode.mcp.save_user_mcp_delivery",
+                side_effect=lambda workspace, servers: delivery.__setitem__(
+                    0, (workspace, servers)
+                ),
+            ),
+            patch("ucode.mcp.apply_mcp_server_changes"),
+            patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=reconcile),
+            patch("ucode.cli.load_state", side_effect=lambda: states[active[0]]),
+            patch("ucode.cli.save_state"),
+        ):
+            for workspace in (a, b, a):
+                active[0] = workspace
+                cli_mod.clear_previous_workspace_user_mcp_servers(states[workspace])
+                cli_mod._reconcile_managed_mcp_on_launch(states[workspace], managed, "claude")
+
+        assert calls == [a, b, a]
+
+    @pytest.mark.parametrize(
+        "error", [OSError("write failed"), subprocess.TimeoutExpired("claude mcp remove", 30)]
+    )
+    def test_workspace_switch_cleanup_failure_blocks_launch(self, error):
+        with (
+            _launch_policy_patches(None) as calls,
+            patch("ucode.cli.clear_previous_workspace_user_mcp_servers", side_effect=error),
+        ):
+            result = runner.invoke(app, ["claude", "--skip-preflight"])
+        assert result.exit_code != 0
+        assert "refusing to launch with another workspace's tools" in result.output.replace(
+            "\n", ""
+        )
+        assert " ".join(str(error).split()) in " ".join(result.output.split())
+        assert "run `ug configure`" in result.output.replace("\n", "")
+        calls["launch"].assert_not_called()
+
+    def test_codex_machine_mcp_conflict_blocks_launch_reconcile(self):
+        from ucode.mcp import ManagedMcpNativeConflict
+
+        state = {"workspace": "https://ws.example.com", "available_tools": ["codex"]}
+        managed = {
+            "enabled_agents": {"codex": {}},
+            "mcp_servers": {"names": ["system.ai.github"]},
+        }
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["codex"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["codex"]),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.save_state"),
+            patch(
+                "ucode.cli.reconcile_managed_mcp_servers",
+                side_effect=[
+                    ManagedMcpNativeConflict("Run `ug configure`"),
+                    RuntimeError("discovery unavailable"),
+                    RuntimeError("discovery unavailable after policy update"),
+                ],
+            ) as reconcile,
+        ):
+            with pytest.raises(ManagedMcpNativeConflict, match="Run `ug configure`"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["partial_conflict"] is True
+            with pytest.raises(ManagedMcpNativeConflict, match="discovery unavailable"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            managed["update_time"] = "new policy"
+            with pytest.raises(ManagedMcpNativeConflict, match="policy update"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["partial_conflict"] is True
+            assert reconcile.call_count == 3
+            state[cli_mod.MANAGED_MCP_RECONCILE_KEY] = state[cli_mod.MANAGED_MCP_RETRY_KEY]["key"]
+            reconcile.side_effect = RuntimeError("discovery still unavailable")
+            with (
+                patch(
+                    "ucode.cli.load_user_mcp_delivery",
+                    return_value=("https://ws.example.com", []),
+                ),
+                patch("ucode.cli.user_mcp_delivery_pending", return_value=False),
+                pytest.raises(ManagedMcpNativeConflict, match="still unavailable"),
+            ):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert reconcile.call_count == 4
+
+    @pytest.mark.parametrize(
+        "managed",
+        [None, {"enabled_agents": {"codex": {}}, "mcp_servers": {}}],
+    )
+    def test_known_codex_conflict_blocks_without_managed_policy(self, managed):
+        from ucode.mcp import ManagedMcpNativeConflict
+
+        state = {
+            "workspace": "https://ws.example.com",
+            cli_mod.MANAGED_MCP_RETRY_KEY: {
+                "key": "previous policy",
+                "partial_conflict": True,
+                "after": 9999999999,
+            },
+        }
+        with (
+            patch("ucode.cli.load_user_mcp_delivery", return_value=(None, [])),
+            patch("ucode.cli.codex_agent.managed_mcp_entries_present", return_value=True),
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+        ):
+            with pytest.raises(ManagedMcpNativeConflict, match="machine MCP conflict"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+        reconcile.assert_not_called()
+
+    @pytest.mark.parametrize("managed", [None, {"mcp_servers": {}}])
+    def test_known_codex_conflict_clears_after_confirmed_absence_and_machine_removal(self, managed):
+        state = {
+            "workspace": "https://ws.example.com",
+            cli_mod.MANAGED_MCP_RETRY_KEY: {"partial_conflict": True, "key": "old policy"},
+        }
+        with (
+            patch("ucode.cli.load_user_mcp_delivery", return_value=(None, [])),
+            patch("ucode.cli.managed_config_absence_confirmed", return_value=True),
+            patch("ucode.cli.codex_agent.managed_mcp_entries_present", return_value=False),
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.save_state") as save,
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+        assert cli_mod.MANAGED_MCP_RETRY_KEY not in state
+        save.assert_called_once()
+
+    def test_known_codex_conflict_blocks_on_unreadable_machine_settings(self):
+        from ucode.mcp import ManagedMcpNativeConflict
+
+        state = {
+            "workspace": "https://ws.example.com",
+            cli_mod.MANAGED_MCP_RETRY_KEY: {"partial_conflict": True, "key": "old policy"},
+        }
+        with (
+            patch("ucode.cli.load_user_mcp_delivery", return_value=(None, [])),
+            patch("ucode.cli.managed_config_absence_confirmed", return_value=True),
+            patch(
+                "ucode.cli.codex_agent.managed_mcp_entries_present",
+                side_effect=RuntimeError("unreadable machine file"),
+            ),
+            pytest.raises(ManagedMcpNativeConflict, match="unreadable machine file"),
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, None, "codex")
+        assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["partial_conflict"] is True
+
+    def test_partial_machine_conflict_backs_off_other_agents_but_rechecks_codex(self):
+        from ucode.mcp import ManagedMcpNativeConflict
+
+        state = {"workspace": "https://ws.example.com", "available_tools": ["claude", "codex"]}
+        managed = {
+            "enabled_agents": {"claude": {}, "codex": {}},
+            "mcp_servers": {"names": ["system.ai.github"]},
+        }
+        now = [1000.0]
+        with (
+            patch("ucode.cli.time.time", side_effect=lambda: now[0]),
+            patch("ucode.cli.available_mcp_clients", return_value=["claude", "codex"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude", "codex"]),
+            patch("ucode.cli.load_user_mcp_delivery", return_value=(None, [])),
+            patch("ucode.cli.user_mcp_delivery_pending", return_value=True) as pending,
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.save_state"),
+            patch("ucode.cli.metrics.failure") as failure,
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["after"] == 1060.0
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            assert reconcile.call_count == 1
+            now[0] = 1061.0
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["after"] == 1181.0
+            assert reconcile.call_count == 2
+            reconcile.side_effect = ManagedMcpNativeConflict("machine entry still conflicts")
+            with pytest.raises(ManagedMcpNativeConflict, match="machine entry still conflicts"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert reconcile.call_count == 3
+            reconcile.side_effect = RuntimeError("discovery unavailable")
+            with pytest.raises(ManagedMcpNativeConflict, match="discovery unavailable"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["partial_conflict"] is True
+            assert failure.call_args.kwargs["continued_with_fallback"] is False
+            assert reconcile.call_count == 4
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            assert reconcile.call_count == 4
+            now[0] = state[cli_mod.MANAGED_MCP_RETRY_KEY]["after"] + 1
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["partial_conflict"] is True
+            assert failure.call_args.kwargs["continued_with_fallback"] is True
+            assert reconcile.call_count == 5
+            with pytest.raises(ManagedMcpNativeConflict, match="discovery unavailable"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert reconcile.call_count == 6
+            reconcile.side_effect = None
+            pending.return_value = False
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "codex")
+            assert cli_mod.MANAGED_MCP_RETRY_KEY not in state
+            assert reconcile.call_count == 7
+
+    def test_newly_installed_managed_agent_gets_mcp_on_next_launch(self):
+        managed = {
+            "enabled_agents": {"claude": {}, "codex": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        state = {
+            "workspace": "https://ws.example.com",
+            "available_tools": ["claude", "codex"],
+        }
+        with (
+            patch("ucode.cli.available_mcp_clients", side_effect=[["claude"], ["claude", "codex"]]),
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+            patch("ucode.cli.load_state", return_value={"managed_mcp_servers": []}),
+            patch("ucode.cli.save_state"),
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+        assert reconcile.call_args_list == [
+            call(managed, {"claude"}, user_only=True, launch_agent="claude"),
+            call(managed, {"claude", "codex"}, user_only=True, launch_agent="claude"),
+        ]
+
+    def test_existing_user_and_policy_change_reconcile(self):
+        state = {
+            "workspace": "https://ws.example.com",
+            "available_tools": ["claude"],
+            "managed_mcp_servers": [],
+        }
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+            patch("ucode.cli.load_state", return_value={"managed_mcp_servers": []}),
+            patch("ucode.cli.save_state"),
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            managed["mcp_servers"] = {"names": ["system.ai.dbsql"]}
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+        assert reconcile.call_count == 2
+
+    def test_removed_policy_clears_user_fallback(self):
+        state = {
+            "workspace": "https://ws.example.com",
+            "available_tools": ["claude"],
+            "managed_mcp_servers": [{"name": "system-ai-web_search", "clients": ["claude"]}],
+        }
+        with (
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+            patch("ucode.cli.managed_config_absence_confirmed", return_value=True),
+            patch("ucode.cli.load_state", return_value={"managed_mcp_servers": []}),
+            patch("ucode.cli.save_state"),
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, None, "claude")
+        reconcile.assert_called_once_with({}, set(), user_only=True, launch_agent="claude")
+        assert state["managed_mcp_servers"] == []
+
+    def test_unconfirmed_absence_preserves_mcp_after_failed_policy_read(self):
+        existing = [{"name": "system-ai-web_search", "clients": ["claude"]}]
+        state = {
+            "workspace": "https://ws.example.com",
+            "available_tools": ["claude"],
+            "managed_mcp_servers": existing,
+        }
+        with (
+            patch("ucode.cli.managed_config_absence_confirmed", return_value=False),
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, None, "claude")
+        reconcile.assert_not_called()
+
+    def test_managed_launch_runs_mcp_setup_before_agent(self):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        with (
+            _launch_policy_patches(managed) as calls,
+            patch("ucode.cli._reconcile_managed_mcp_on_launch") as register,
+        ):
+            result = runner.invoke(app, ["claude"])
+        assert result.exit_code == 0, result.output
+        register.assert_called_once_with(calls["state"], managed, "claude")
+        calls["launch"].assert_called_once()
+
+    def test_workspace_mcp_cleanup_precedes_destination_restore(self):
+        events = []
+        with (
+            _launch_policy_patches(None) as calls,
+            patch(
+                "ucode.cli.clear_previous_workspace_user_mcp_servers",
+                side_effect=lambda state: events.append("remove old"),
+            ),
+            patch("ucode.cli._reconcile_managed_mcp_on_launch"),
+        ):
+            calls["shared"].side_effect = lambda *args, **kwargs: (
+                events.append("configure destination") or calls["state"]
+            )
+            result = runner.invoke(app, ["claude"])
+        assert result.exit_code == 0, result.output
+        assert events == ["remove old", "configure destination"]
+
+    def test_self_managed_launch_preserves_managed_mcp_registrations(self):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        with (
+            _launch_policy_patches(managed) as calls,
+            patch("ucode.cli._launches_self_managed", return_value=True),
+            patch("ucode.cli._reconcile_managed_mcp_on_launch") as reconcile,
+            patch("ucode.cli.clear_previous_workspace_user_mcp_servers") as cleanup,
+        ):
+            existing = [{"name": "system.ai.web_search", "clients": ["claude"]}]
+            calls["state"]["managed_mcp_servers"] = existing
+            result = runner.invoke(app, ["claude"])
+        assert result.exit_code == 0, result.output
+        reconcile.assert_not_called()
+        cleanup.assert_called_once_with(calls["state"])
+        calls["launch"].assert_called_once()
+
+    def test_skip_preflight_does_not_discover_mcp_servers(self):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        with (
+            _launch_policy_patches(managed) as calls,
+            patch("ucode.cli._reconcile_managed_mcp_on_launch") as reconcile,
+            patch("ucode.cli.clear_previous_workspace_user_mcp_servers") as cleanup,
+        ):
+            result = runner.invoke(app, ["claude", "--skip-preflight"])
+        assert result.exit_code == 0, result.output
+        reconcile.assert_not_called()
+        cleanup.assert_called_once_with(calls["state"])
+        calls["launch"].assert_called_once()
+
+    @pytest.mark.parametrize("error", [TypeError("bad config"), KeyError("missing key")])
+    def test_workspace_cleanup_programming_errors_propagate(self, error):
+        with (
+            _launch_policy_patches(None) as calls,
+            patch("ucode.cli.clear_previous_workspace_user_mcp_servers", side_effect=error),
+        ):
+            result = runner.invoke(app, ["claude", "--skip-preflight"])
+        assert isinstance(result.exception, type(error))
+        calls["launch"].assert_not_called()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            RuntimeError("unavailable"),
+            OSError("unavailable"),
+            ValueError("unavailable"),
+            subprocess.TimeoutExpired("mcp setup", 30),
+        ],
+    )
+    def test_launch_mcp_failure_is_best_effort_and_retries_after_backoff(self, error):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        state = {"workspace": "https://ws.example.com"}
+        persisted = {"workspace": "https://ws.example.com"}
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=error) as reconcile,
+            patch("ucode.cli.load_state", return_value=persisted),
+            patch("ucode.cli.save_state") as save,
+            patch("ucode.cli.time.time", return_value=1000),
+            patch("ucode.cli.print_warning") as warning,
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            reconcile.assert_called_once()
+            save.assert_called_once_with(persisted)
+            assert persisted[cli_mod.MANAGED_MCP_RETRY_KEY] == state[cli_mod.MANAGED_MCP_RETRY_KEY]
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["after"] == 1060
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=error) as reconcile,
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.save_state"),
+            patch("ucode.cli.time.time", return_value=1061),
+            patch("ucode.cli.print_warning"),
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            reconcile.assert_called_once()
+        assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["after"] == 1181
+        assert cli_mod.MANAGED_MCP_RECONCILE_KEY not in state
+        assert str(error) in warning.call_args.args[0]
+
+    @pytest.mark.parametrize("error", [TypeError("bad client"), KeyError("missing key")])
+    def test_launch_mcp_programming_error_is_not_retried_as_network_failure(self, error):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        state = {"workspace": "https://ws.example.com"}
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=error),
+            patch("ucode.cli.save_state") as save,
+        ):
+            with pytest.raises(type(error)):
+                cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+        save.assert_not_called()
+
+    def test_launch_mcp_state_save_failure_reports_registration_success(self):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        state = {"workspace": "https://ws.example.com", "available_tools": ["claude"]}
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+            patch("ucode.cli.load_state", return_value={}),
+            patch("ucode.cli.save_state", side_effect=OSError("disk full")),
+            patch("ucode.cli.print_warning") as warning,
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+        reconcile.assert_called_once()
+        assert "Registered workspace MCP servers" in warning.call_args.args[0]
+        assert cli_mod.MANAGED_MCP_RETRY_KEY not in state
 
     @pytest.mark.parametrize(
         ("manifest", "expected_provider"),
@@ -9026,6 +9507,48 @@ class TestConfigureSharedStateSkipPreflight:
         assert state["codex_models"] == ["databricks-gpt-5"]
         assert saved and saved[-1]["base_urls"] == {"codex": "u/codex"}
 
+    def test_configure_switch_seeds_delivery_for_existing_user(self, monkeypatch):
+        cli_mod, _ = self._stub(monkeypatch)
+        old = "https://old.databricks.com"
+        server = {"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude"]}
+        monkeypatch.setattr(
+            cli_mod,
+            "load_state",
+            lambda: {"workspace": old, "managed_mcp_servers": [server]},
+        )
+        seeded = []
+        monkeypatch.setattr(
+            cli_mod,
+            "seed_user_mcp_delivery",
+            lambda workspace, servers: seeded.append((workspace, servers)),
+        )
+
+        cli_mod.configure_shared_state(
+            self.WS, profile="DEFAULT", tools=["codex"], skip_preflight=True
+        )
+
+        assert seeded == [(old, [server])]
+
+    def test_same_workspace_legacy_key_does_not_seed_delivery(self, monkeypatch):
+        from ucode.ui import normalize_workspace_url
+
+        cli_mod, _ = self._stub(monkeypatch)
+        monkeypatch.setattr(cli_mod, "normalize_workspace_url", normalize_workspace_url)
+        server = {"name": "tool", "url": f"{self.WS}/mcp", "clients": ["claude"]}
+        monkeypatch.setattr(
+            cli_mod,
+            "load_state",
+            lambda: {"workspace": f"{self.WS}/", "managed_mcp_servers": [server]},
+        )
+        seeded = []
+        monkeypatch.setattr(cli_mod, "seed_user_mcp_delivery", lambda *a: seeded.append(a))
+
+        cli_mod.configure_shared_state(
+            self.WS, profile="DEFAULT", tools=["codex"], skip_preflight=True
+        )
+
+        assert seeded == []
+
     def test_resolves_profile_locally_when_missing(self, monkeypatch):
         cli_mod, _ = self._stub(monkeypatch)
         monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": self.WS})
@@ -9483,6 +10006,30 @@ class TestPickerOnSharedHosts:
 
 
 class TestLaunchWorkspaceStateOnSharedHosts:
+    def test_explicit_same_workspace_does_not_seed_delivery_for_legacy_key(self):
+        saved = {"workspace": "https://old.databricks.com/", "managed_mcp_servers": []}
+        with (
+            patch("ucode.cli.load_state", return_value=saved),
+            patch("ucode.cli.resolve_workspace", return_value="https://old.databricks.com"),
+            patch("ucode.cli.managed_state_workspace", return_value=None),
+            patch("ucode.cli.seed_user_mcp_delivery") as seed,
+            patch("ucode.cli.set_current_workspace"),
+        ):
+            cli_mod._launch_workspace_state("https://old.databricks.com")
+        seed.assert_not_called()
+
+    def test_launch_switch_seeds_delivery_for_existing_user(self, monkeypatch):
+        import ucode.state as state_mod
+
+        old, new = "https://old.databricks.com", "https://new.databricks.com"
+        server = {"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude"]}
+        real_save_state({"workspace": old, "managed_mcp_servers": [server]})
+        monkeypatch.setattr(cli_mod, "resolve_workspace", lambda value: value)
+
+        cli_mod._launch_workspace_state(new)
+
+        assert state_mod.load_user_mcp_delivery() == (old, [server])
+
     def test_launch_selector_saves_the_workspace_key(self, monkeypatch):
         import ucode.workspace as workspace_mod
 
@@ -11091,7 +11638,7 @@ class TestAutoCleanupLifecycle:
                     restore_file(path, back, managed) if path == private else False
                 ),
             ),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
             patch("ucode.cli.clear_state") as clear,
         ):
@@ -11111,7 +11658,7 @@ class TestAutoCleanupLifecycle:
         with (
             patch("ucode.cli.load_state", return_value=dict(MINIMAL_STATE)),
             patch("ucode.cli.restore_file", return_value=False),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
             patch(
                 "ucode.cli.claude_agent.cleanup_auto_configuration",
@@ -11176,7 +11723,7 @@ class TestAutoCleanupLifecycle:
                     restore_file(path, back, managed) if path == private else False
                 ),
             ),
-            patch("ucode.cli.revert_mcp_configs", return_value={}),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
             patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
         ):
             first = runner.invoke(app, ["revert"])

@@ -3358,6 +3358,30 @@ class TestCodexManagedMcpUsesManagedFile:
         assert codex.read_managed_mcp_urls() == {}
 
 
+class TestCodexManagedMcpEntriesPresent:
+    @pytest.mark.parametrize(
+        "contents,expected",
+        [
+            (None, False),
+            ('model = "gpt-5"\n', False),
+            ('[mcp_servers.fixture]\nurl = "https://ws.example.com/mcp"\n', True),
+        ],
+    )
+    def test_reads_machine_entries(self, tmp_path, monkeypatch, contents, expected):
+        path = tmp_path / "managed_config.toml"
+        if contents is not None:
+            path.write_text(contents)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
+        assert codex.managed_mcp_entries_present() is expected
+
+    def test_malformed_machine_file_does_not_appear_empty(self, tmp_path, monkeypatch):
+        path = tmp_path / "managed_config.toml"
+        path.write_text("not valid = = toml")
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
+        with pytest.raises(RuntimeError, match="invalid TOML"):
+            codex.managed_mcp_entries_present()
+
+
 class TestCodexReconcileManagedMcp:
     URL = "https://w/ai-gateway/mcp-services/system.ai.github"
     ARGV = ["/opt/ug", "mcp-proxy", "--url", URL, "--host", WS]
@@ -3520,6 +3544,17 @@ class TestCodexReconcileManagedMcp:
 
 
 class TestCodexReadManagedMcpUrls:
+    def test_reads_native_http_url(self, monkeypatch):
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
+        )
+        monkeypatch.setattr(
+            codex,
+            "read_managed_file",
+            lambda path: '[mcp_servers.gh]\nurl = "https://w/mcp-services/x"\n',
+        )
+        assert codex.read_managed_mcp_urls() == {"gh": "https://w/mcp-services/x"}
+
     def test_reads_url_from_proxy_args(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
@@ -3530,6 +3565,32 @@ class TestCodexReadManagedMcpUrls:
         )
         monkeypatch.setattr(codex, "read_managed_file", lambda path: text)
         assert codex.read_managed_mcp_urls() == {"gh": "https://w/mcp-services/x"}
+
+    def test_proxy_entry_only_matches_its_selected_workspace(self, monkeypatch):
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
+        )
+        text = (
+            '[mcp_servers.gh]\ncommand = "/opt/ug"\n'
+            'args = ["mcp-proxy", "--url", "https://w/mcp-services/x", '
+            '"--host", "https://w", "--workspace-id", "111"]\n'
+        )
+        monkeypatch.setattr(codex, "read_managed_file", lambda path: text)
+        assert codex.read_managed_mcp_urls("https://w?w=111") == {"gh": "https://w/mcp-services/x"}
+        assert codex.read_managed_mcp_urls("https://w?w=222") == {}
+        assert codex.read_managed_mcp_urls("https://w") == {}
+
+    def test_native_http_entry_only_matches_its_selected_workspace(self, monkeypatch):
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
+        )
+        text = (
+            '[mcp_servers.gh]\nurl = "https://w/mcp-services/x"\n'
+            '[mcp_servers.gh.http_headers]\nX-Databricks-Workspace-Id = "111"\n'
+        )
+        monkeypatch.setattr(codex, "read_managed_file", lambda path: text)
+        assert codex.read_managed_mcp_urls("https://w?w=111") == {"gh": "https://w/mcp-services/x"}
+        assert codex.read_managed_mcp_urls("https://w?w=222") == {}
 
     def test_empty_when_file_unreadable(self, monkeypatch):
         monkeypatch.setattr(

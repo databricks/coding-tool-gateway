@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import cast
+from typing import NamedTuple, cast
 
 from ucode.config_io import APP_DIR, atomic_write_json, is_dry_run
 from ucode.constants import MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY
@@ -47,6 +47,7 @@ CONFIG_SCOPE_KEY = "config_scope"
 # Set when `ug configure --global` switches workspace without updating per-user MCP entries, so the
 # next configure without --global runs that workspace-switch reconcile even though it sees no switch.
 PENDING_USER_MCP_RECONCILE_KEY = "pending_user_mcp_reconcile"
+USER_MCP_DELIVERY_KEY = "user_mcp_delivery"
 CLAUDE_AUTO_REVERT_TARGETS_KEY = "claude_auto_revert_targets"
 DATABRICKS_CLI_KEY = "databricks_cli_path"
 # Transient key holding the developer's own values for whatever a managed config layered over them.
@@ -55,6 +56,11 @@ DATABRICKS_CLI_KEY = "databricks_cli_path"
 MANAGED_OVERLAY_KEY = "_managed_overlay"
 AUTH_COMMAND_TIMEOUT_MS = 5000
 AUTH_REFRESH_INTERVAL_MS = 900_000
+
+
+class UserMcpDelivery(NamedTuple):
+    workspace: str | None
+    servers: list[dict]
 
 
 def load_full_state() -> dict:
@@ -138,6 +144,64 @@ def set_user_mcp_reconcile_pending(pending: bool) -> None:
         STATE_PATH.write_text(json.dumps(full, indent=2), encoding="utf-8")
     except OSError as exc:
         raise RuntimeError(f"Failed to write state file: {STATE_PATH}") from exc
+
+
+def load_user_mcp_delivery() -> UserMcpDelivery:
+    """Entries written, or possibly written by an interrupted user-scope reconcile."""
+    record = load_full_state().get(USER_MCP_DELIVERY_KEY)
+    if not isinstance(record, dict) or not isinstance(record.get("workspace"), str):
+        return UserMcpDelivery(None, [])
+    servers = record.get("servers")
+    if not isinstance(servers, list) or not all(isinstance(item, dict) for item in servers):
+        return UserMcpDelivery(None, [])
+    return UserMcpDelivery(record["workspace"], servers)
+
+
+def user_mcp_delivery_pending() -> bool:
+    record = load_full_state().get(USER_MCP_DELIVERY_KEY)
+    return isinstance(record, dict) and record.get("pending") is True
+
+
+def pending_user_mcp_delivery_target() -> str | None:
+    record = load_full_state().get(USER_MCP_DELIVERY_KEY)
+    if not isinstance(record, dict) or record.get("pending") is not True:
+        return None
+    target = record.get("target")
+    return target if isinstance(target, str) else None
+
+
+def save_pending_user_mcp_delivery(
+    workspace: str, servers: list[dict], *, target: str | None = None
+) -> None:
+    """Retain every entry that may need cleanup before changing any user agent config."""
+    _write_user_mcp_delivery(workspace, servers, pending=True, target=target or workspace)
+
+
+def save_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
+    """Record shared user-scope delivery after all agent config writes succeed."""
+    _write_user_mcp_delivery(workspace, servers, pending=False)
+
+
+def _write_user_mcp_delivery(
+    workspace: str, servers: list[dict], *, pending: bool, target: str | None = None
+) -> None:
+    if is_dry_run():
+        return
+    full = load_full_state()
+    record: dict = {"workspace": workspace, "servers": servers}
+    if pending:
+        record.update({"pending": True, "target": target})
+    full[USER_MCP_DELIVERY_KEY] = record
+    try:
+        atomic_write_json(STATE_PATH, full)
+    except OSError as exc:
+        raise RuntimeError(f"Failed to write state file: {STATE_PATH}") from exc
+
+
+def seed_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
+    """Remember a pre-marker user's last delivery before changing their workspace."""
+    if load_user_mcp_delivery().workspace is None:
+        save_user_mcp_delivery(workspace, servers)
 
 
 def load_state() -> dict:
@@ -401,11 +465,12 @@ def build_agent_state(state: dict) -> dict[str, dict]:
 
 
 def clear_state() -> None:
-    """Remove the current workspace entry, the config scope, and the TLS trust store from state."""
+    """Remove the current workspace and its shared delivery record after revert."""
     full = load_full_state()
     full.pop(CONFIG_SCOPE_KEY, None)
     full.pop(TRUST_STORE_STATE_KEY, None)
     full.pop(CLAUDE_AUTO_REVERT_TARGETS_KEY, None)
+    full.pop(USER_MCP_DELIVERY_KEY, None)
     key = current_workspace_key(full)
     if key:
         workspaces = full.get("workspaces", {})
