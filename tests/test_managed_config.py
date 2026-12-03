@@ -1183,6 +1183,10 @@ class TestPolicyReadAuthentication:
             assert labels["operation"] == "databricks_token_fetch"
             assert labels["error_code"] == "authentication_failed"
             assert labels["continued_with_fallback"] is True
+            [(_, fetch_labels)] = metric_observations(
+                metrics_recorder, "databricks_token_fetch_duration_ms"
+            )
+            assert fetch_labels["token_source"] == "cli"
         else:
             stored = json.loads(mc_mod.USER_MANAGED_CONFIG_PATH.read_text(encoding="utf-8"))
             assert stored["outcome"] == "published"
