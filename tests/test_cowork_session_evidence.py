@@ -1,5 +1,6 @@
 """Offline checks prevent native Desktop task evidence from producing false passes."""
 
+import copy
 import json
 import os
 import runpy
@@ -14,6 +15,426 @@ session_evidence = runpy.run_path(
 )
 evaluate = session_evidence["evaluate"]
 inspect_sessions = session_evidence["inspect_sessions"]
+evaluate_routing = session_evidence["evaluate_routing"]
+
+
+@pytest.mark.parametrize("audit", [False, True])
+@pytest.mark.parametrize(
+    "invalid", [None, "command", "action", "model", "unbacked", "stderr", "malformed"]
+)
+def test_native_command_receipts_require_matching_local_execution(audit, invalid):
+    run = {"command": "ug:smart-router", "args": "off"}
+    output = "ug: Smart Router is off"
+    row = (
+        {
+            "type": "assistant",
+            "local_command_run": run,
+            "message": {"model": "<synthetic>", "content": [{"type": "text", "text": output}]},
+        }
+        if audit
+        else {
+            "type": "system",
+            "subtype": "local_command",
+            "commandRun": run,
+            "content": f"<local-command-stdout>{output}</local-command-stdout>",
+        }
+    )
+    if invalid in {"command", "action"}:
+        run["command" if invalid == "command" else "args"] = "other"
+    elif invalid == "model":
+        row.update(type="assistant", message={"model": "real-model", "content": output})
+    elif invalid == "unbacked":
+        row.pop("local_command_run" if audit else "commandRun")
+    elif invalid == "malformed":
+        row["local_command_run" if audit else "commandRun"] = ["invalid"]
+    elif invalid == "stderr":
+        row = {
+            "type": "system",
+            "subtype": "local_command",
+            "commandRun": run,
+            "content": f"<local-command-stderr>{output}</local-command-stderr>",
+        }
+    assert session_evidence["command_output"](row, "off") == (None if invalid else output)
+
+
+@pytest.fixture
+def routed_evidence():
+    import hashlib
+
+    haiku = "system.ai.claude-haiku-4-5"
+    sonnet = "system.ai.claude-sonnet-4-6"
+    assignment = "Read input.txt and return its value"
+    task = {
+        "expected": "hidden-value",
+        "parentModel": haiku,
+        "candidates": [haiku, sonnet],
+        "routingEnabled": True,
+    }
+    parent = [
+        {
+            "message": {
+                "role": "assistant",
+                "model": haiku,
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "spawn",
+                        "name": "Agent",
+                        "input": {"prompt": assignment},
+                    }
+                ],
+            }
+        },
+        {
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "spawn"}],
+            },
+            "toolUseResult": {
+                "agentId": "child",
+                "status": "completed",
+                "resolvedModel": sonnet,
+                "agentType": "ug:ucode-route-sonnet",
+            },
+        },
+        {
+            "message": {
+                "role": "assistant",
+                "model": haiku,
+                "stop_reason": "end_turn",
+                "content": "hidden-value",
+            }
+        },
+    ]
+    children = {
+        "child": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "model": sonnet,
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "read",
+                            "name": "Read",
+                            "input": {"file_path": "/mnt/CoworkProbe/input.txt"},
+                        }
+                    ],
+                }
+            },
+            {
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": "read", "content": "hidden-value"}
+                    ],
+                }
+            },
+            {
+                "message": {
+                    "role": "assistant",
+                    "model": sonnet,
+                    "stop_reason": "end_turn",
+                    "content": "hidden-value",
+                }
+            },
+        ]
+    }
+    decisions = [
+        {
+            "tool_use_id": "spawn",
+            "selected_model": sonnet,
+            "prompt": {"sha256": hashlib.sha256(assignment.encode()).hexdigest()},
+        }
+    ]
+    return parent, children, decisions, task
+
+
+def test_native_routing_requires_correlated_models_and_real_child_read(routed_evidence):
+    assert evaluate_routing(*routed_evidence)["status"] == "passed"
+
+
+def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp_path):
+    parent, children, decisions, task = copy.deepcopy(routed_evidence)
+    root = tmp_path / "sessions"
+    directory = root / "account/org/run/.claude/projects/session"
+    directory.mkdir(parents=True)
+    path = directory / "session-id.jsonl"
+    task.update(
+        capability="routing",
+        startedAfter="2020-01-01T00:00:00+00:00",
+        prompt="Read current invoice",
+        routingEnabled=False,
+        candidates=task["candidates"],
+        routerLogDirectory=str(tmp_path / "router"),
+        sessionId="session-id",
+        afterParentUuid="checkpoint",
+        routingHistoryOffset=1,
+    )
+    old = {
+        "uuid": "checkpoint",
+        "message": {
+            "role": "assistant",
+            "model": task["parentModel"],
+            "stop_reason": "end_turn",
+            "content": "old invoice",
+        },
+    }
+    parent.insert(0, {"message": {"role": "user", "content": task["prompt"]}})
+    parent[2]["toolUseResult"]["agentType"] = "general-purpose"
+    path.write_text("\n".join(map(json.dumps, [old, *parent])))
+    child_dir = directory / path.stem / "subagents"
+    child_dir.mkdir(parents=True)
+    (child_dir / "agent-child.jsonl").write_text(
+        "\n".join(json.dumps({**row, "agentId": "child"}) for row in children["child"])
+    )
+    logs = Path(task["routerLogDirectory"])
+    logs.mkdir()
+    history = logs / f"cowork-{path.stem}.jsonl"
+    history.write_text(json.dumps({"type": "decision", **decisions[0]}) + "\n")
+    assert inspect_sessions(root, task)["status"] == "passed"
+    history.write_text(
+        history.read_text() + json.dumps({"type": "decision", **decisions[0]}) + "\n"
+    )
+    result = inspect_sessions(root, task)
+    assert result["status"] == "failed"
+    assert result["error"] == "Disabled routing produced a classifier decision"
+
+
+def test_native_routing_waits_for_a_nonblank_answer(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    parent[-1]["message"]["content"] = []
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "pending"
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path, finished):
+    parent, children, decisions, task = routed_evidence
+    task.update(
+        capability="routing",
+        prompt="Delegate the file read",
+        startedAfter="2020-01-01T00:00:00+00:00",
+        routerLogDirectory=str(tmp_path / "logs"),
+    )
+    parent.insert(0, {"message": {"role": "user", "content": task["prompt"]}})
+    if not finished:
+        parent[-1]["message"]["content"] = []
+    root = tmp_path / "projects/session/current.jsonl"
+    child = root.parent / "current/subagents/agent-child.jsonl"
+    unrelated = root.parent / "previous/subagents/agent-other.jsonl"
+    log = tmp_path / "logs/cowork-current.jsonl"
+    for path, records in [
+        (root, parent),
+        (child, [{**row, "agentId": "child"} for row in children["child"]]),
+        (unrelated, [{"agentId": "other", "message": {"role": "assistant", "model": "unrelated"}}]),
+        (log, [{**row, "type": "decision"} for row in decisions]),
+    ]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(json.dumps(row) for row in records) + "\n")
+    result = inspect_sessions(tmp_path, task)
+    assert result["status"] == ("passed" if finished else "pending")
+    assert result["childTranscripts"] == [str(child)]
+    assert result["routingHistory"] == [{**row, "type": "decision"} for row in decisions]
+
+
+@pytest.mark.parametrize("outcome", ["denied", "failed", "running", "missing"])
+@pytest.mark.parametrize("routed", [False, True])
+def test_native_routing_accepts_recovery_without_accepting_missing_route_evidence(
+    routed_evidence, outcome, routed
+):
+    parent, children, decisions, task = routed_evidence
+    completed_decisions = copy.deepcopy(decisions)
+    extra_call = copy.deepcopy(parent[0]["message"]["content"][0])
+    extra_call["id"] = "extra"
+    parent[0]["message"]["content"].append(extra_call)
+    if outcome == "denied":
+        parent.insert(
+            1,
+            {
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": "extra", "is_error": True},
+                    ],
+                }
+            },
+        )
+    elif outcome != "missing":
+        extra_receipt = copy.deepcopy(parent[1])
+        extra_receipt["message"]["content"][0]["tool_use_id"] = "extra"
+        extra_receipt["toolUseResult"].update(agentId="incomplete", status=outcome)
+        parent.insert(1, extra_receipt)
+    if routed:
+        decisions.append({**decisions[0], "tool_use_id": "extra"})
+    result = evaluate_routing(parent, children, decisions, task)
+    expected = "failed" if routed and outcome == "missing" else "passed"
+    assert result["status"] == expected
+    if expected == "passed":
+        assert result["routingDecisions"] == completed_decisions
+        assert result["incompleteDelegations"] == ([] if outcome == "missing" else ["extra"])
+
+
+@pytest.mark.parametrize("defect", ["assignment", "unoffered", "unknown_call", "only_failed_route"])
+def test_failed_delegations_cannot_hide_invalid_decisions_or_prove_routing(routed_evidence, defect):
+    parent, children, decisions, task = routed_evidence
+    extra_call = copy.deepcopy(parent[0]["message"]["content"][0])
+    extra_call["id"] = "denied"
+    parent[0]["message"]["content"].append(extra_call)
+    parent.insert(
+        1,
+        {
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "denied", "is_error": True},
+                ],
+            }
+        },
+    )
+    denied_decision = {**decisions[0], "tool_use_id": "denied"}
+    if defect == "assignment":
+        denied_decision["prompt"] = {"sha256": "wrong"}
+    elif defect == "unoffered":
+        denied_decision["selected_model"] = "other-model"
+    elif defect == "unknown_call":
+        denied_decision["tool_use_id"] = "unknown"
+    else:
+        decisions.clear()
+    decisions.append(denied_decision)
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
+
+
+def test_disabled_routing_rejects_ug_roles_even_on_failed_extra_calls(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    task["routingEnabled"] = False
+    parent[1]["toolUseResult"]["agentType"] = "general-purpose"
+    extra = copy.deepcopy(parent[0]["message"]["content"][0])
+    extra.update(id="denied", input={"subagent_type": "ug:explorer"})
+    parent[0]["message"]["content"].append(extra)
+    parent.insert(
+        1,
+        {
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "denied", "is_error": True},
+                ],
+            }
+        },
+    )
+    assert evaluate_routing(parent, children, [], task)["status"] == "failed"
+
+
+def test_native_routing_ignores_synthetic_models_but_requires_real_model_evidence(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    for records in (parent, children["child"]):
+        records.insert(0, {"message": {"role": "assistant", "model": "<synthetic>", "content": []}})
+        records.insert(0, {"message": {"role": "assistant", "content": []}})
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "passed"
+    for row in children["child"]:
+        if row.get("message", {}).get("role") == "assistant":
+            row["message"].pop("model", None)
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "fallback",
+        "parent",
+        "parent_read",
+        "no_read",
+        "read_error",
+        "wrong_read",
+        "wrong_file",
+        "child_answer",
+        "blank_child_answer",
+        "incomplete_child",
+        "parent_answer",
+        "no_child",
+        "no_decision",
+        "assignment",
+        "unoffered",
+    ],
+)
+def test_native_routing_rejects_false_success(routed_evidence, defect):
+    parent, children, decisions, task = routed_evidence
+    if defect == "fallback":
+        parent[1]["toolUseResult"]["resolvedModel"] = task["parentModel"]
+    elif defect == "parent":
+        parent[-1]["message"]["model"] = decisions[0]["selected_model"]
+    elif defect == "parent_read":
+        parent[0]["message"]["content"].append(
+            copy.deepcopy(children["child"][0]["message"]["content"][0])
+        )
+    elif defect == "no_read":
+        children["child"][0]["message"]["content"] = []
+    elif defect == "read_error":
+        children["child"][1]["message"]["content"][0]["is_error"] = True
+    elif defect == "wrong_read":
+        children["child"][1]["message"]["content"][0]["content"] = "different-value"
+    elif defect == "wrong_file":
+        children["child"][0]["message"]["content"][0]["input"]["file_path"] = "/mnt/other.txt"
+    elif defect == "child_answer":
+        children["child"][-1]["message"]["content"] = "I could not read the file."
+    elif defect == "blank_child_answer":
+        children["child"][-1]["message"]["content"] = ""
+    elif defect == "incomplete_child":
+        children["child"][-1]["message"].pop("stop_reason")
+    elif defect == "parent_answer":
+        parent[-1]["message"]["content"] = "different-value"
+    elif defect == "no_child":
+        children.clear()
+    elif defect == "no_decision":
+        decisions.clear()
+    elif defect == "assignment":
+        decisions[0]["prompt"]["sha256"] = "wrong"
+    else:
+        task["candidates"] = [task["parentModel"]]
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
+
+
+@pytest.mark.parametrize("reader_is_routed", [False, True])
+def test_native_routing_requires_the_file_reader_to_match_a_decision(
+    routed_evidence, reader_is_routed
+):
+    parent, children, decisions, task = routed_evidence
+    children["reader"] = copy.deepcopy(children["child"])
+    children["child"][0]["message"]["content"] = []
+    children["child"][-1]["message"]["content"] = "Planning complete."
+    call = copy.deepcopy(parent[0]["message"]["content"][0])
+    call["id"] = "file-reader"
+    parent[0]["message"]["content"].append(call)
+    receipt = copy.deepcopy(parent[1])
+    receipt["message"]["content"][0]["tool_use_id"] = "file-reader"
+    receipt["toolUseResult"]["agentId"] = "reader"
+    parent.insert(2, receipt)
+    if reader_is_routed:
+        decisions.append({**decisions[0], "tool_use_id": "file-reader"})
+    result = evaluate_routing(parent, children, decisions, task)
+    assert result["status"] == ("passed" if reader_is_routed else "failed")
+
+
+@pytest.mark.parametrize("agent_type", ["ug:ucode-route-sonnet", "ug:explorer", "ug:researcher"])
+@pytest.mark.parametrize("location", ["call", "receipt"])
+def test_native_routing_disabled_control_rejects_routed_roles(
+    routed_evidence, agent_type, location
+):
+    parent, children, decisions, task = routed_evidence
+    task["routingEnabled"] = False
+    parent[1]["toolUseResult"]["agentType"] = "general-purpose"
+    agent_input = parent[0]["message"]["content"][0]["input"]
+    agent_input["subagent_type"] = "general-purpose"
+    target, key = (
+        (agent_input, "subagent_type")
+        if location == "call"
+        else (parent[1]["toolUseResult"], "agentType")
+    )
+    target[key] = agent_type
+    assert evaluate_routing(parent, children, [], task)["status"] == "failed"
+    target[key] = "general-purpose"
+    assert evaluate_routing(parent, children, [], task)["status"] == "passed"
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "failed"
 
 
 @pytest.fixture
@@ -68,6 +489,77 @@ def evidence():
         },
     ]
     return records, task
+
+
+@pytest.mark.parametrize(
+    ("expected_model", "model", "status"),
+    [
+        ("system.ai.gpt-6-luna", "system.ai.gpt-6-luna", "passed"),
+        ("system.ai.gpt-6-luna", "gpt-6-luna", "passed"),
+        ("system.ai.gpt-6-luna", None, "failed"),
+        ("system.ai.gpt-6-luna", "claude-haiku-4-5", "failed"),
+        ("system.ai.gpt-6-luna", "system.ai.glm-5-2", "failed"),
+        ("system.ai.claude-haiku-4-5", "claude-haiku-4-5-20251001", "passed"),
+        ("system.ai.claude-haiku-4-5", "claude-haiku-4-6-20251001", "failed"),
+        ("system.ai.claude-haiku-4-5", "claude-haiku-4-5-20251002", "passed"),
+        ("system.ai.glm-5-3-flash", "glm-5.3-flash", "passed"),
+        ("system.ai.glm-5-3-flash", "system.ai.glm-5-3-flash", "passed"),
+        ("system.ai.glm-5-3-flash", "glm-5-3-flash-on-sp-v1", "passed"),
+        ("system.ai.glm-5-3-flash", "glm-5-3-on-sp-v1", "failed"),
+        ("system.ai.glm-5-3-flash", "glm-5-3-flash-on-sp-v2", "failed"),
+        ("system.ai.gpt-6-luna", "glm-5-3-flash-on-sp-v1", "failed"),
+        ("system.ai.glm-5-3-flash", "glm-5.3", "failed"),
+        ("system.ai.glm-5-3-flash", "glm-5.2-flash", "failed"),
+    ],
+)
+def test_completed_tool_task_requires_requested_response_model(
+    evidence, expected_model, model, status
+):
+    records, task = evidence
+    task["expectedModel"] = expected_model
+    for record in records:
+        if record["message"]["role"] == "assistant":
+            record["message"]["model"] = model
+    result = evaluate(records, task)
+    assert result["status"] == status
+    assert result["assistantModels"] == [model, model]
+
+
+@pytest.mark.parametrize("other_model", ["claude-haiku-4-5", None])
+@pytest.mark.parametrize("wrong_index", [0, 1])
+def test_every_real_response_must_match_requested_model(evidence, other_model, wrong_index):
+    records, task = evidence
+    task["expectedModel"] = "system.ai.gpt-6-luna"
+    assistant = [
+        record["message"] for record in records if record["message"]["role"] == "assistant"
+    ]
+    for message in assistant:
+        message["model"] = "gpt-6-luna"
+    assistant[wrong_index]["model"] = other_model
+
+    result = evaluate(records, task)
+
+    assert result["status"] == "failed"
+    assert result["assistantModels"][wrong_index] == other_model
+
+
+@pytest.mark.parametrize("real_model", ["gpt-6-luna", "claude-haiku-4-5", None, "<synthetic>"])
+def test_response_identity_ignores_synthetic_recovery_records(evidence, real_model):
+    records, task = evidence
+    task["expectedModel"] = "system.ai.gpt-6-luna"
+    for record in records:
+        if record["message"]["role"] == "assistant":
+            record["message"]["model"] = real_model
+    records.insert(
+        1, {"message": {"role": "assistant", "model": "<synthetic>", "content": "API error"}}
+    )
+
+    result = evaluate(records, task)
+
+    assert result["status"] == ("passed" if real_model == "gpt-6-luna" else "failed")
+    assert result["assistantModels"] == (
+        [] if real_model == "<synthetic>" else [real_model, real_model]
+    )
 
 
 @pytest.mark.parametrize("capability", ["file", "skill"])
@@ -318,6 +810,20 @@ def test_mcp_search_requires_a_shared_official_databricks_url(mcp_evidence):
     assert result["url"] == "https://www.databricks.com"
 
 
+@pytest.mark.parametrize("model", ["gpt-6-luna", "claude-haiku-4-5", None])
+def test_mcp_search_records_verified_response_models(mcp_evidence, model):
+    records, task = mcp_evidence
+    task["expectedModel"] = "system.ai.gpt-6-luna"
+    for record in records:
+        if record["message"]["role"] == "assistant":
+            record["message"]["model"] = model
+
+    result = evaluate(records, task)
+
+    assert result["status"] == ("passed" if model == "gpt-6-luna" else "failed")
+    assert result["assistantModels"] == [model, model]
+
+
 def test_mcp_search_ignores_utm_source_attribution(mcp_evidence):
     records, task = mcp_evidence
     _search_result(records)["content"] = [
@@ -503,3 +1009,175 @@ def test_offered_connector_still_requires_a_shared_official_url(mcp_evidence):
     assert evaluate(records, task)["status"] == "passed"
     records[-1]["message"]["content"][0]["text"] = "https://databricks.com/product"
     assert evaluate(records, task)["status"] == "failed"
+
+
+def local_time(value):
+    return (
+        datetime.fromisoformat(value).replace(tzinfo=UTC).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    )
+
+
+def test_timeout_progress_preserves_only_safe_signals_from_stalled_session(tmp_path):
+    import subprocess
+    import sys
+
+    task = tmp_path / "task.json"
+    task.write_text(json.dumps({"startedAfter": "2026-12-03T09:28:00Z"}))
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(
+        "\n".join(
+            json.dumps(row)
+            for row in [
+                {
+                    "timestamp": "2026-12-03T09:29:57.531Z",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "tool_result", "content": "private tool content"}],
+                    },
+                },
+                {"timestamp": "2026-12-03T09:29:57.542Z", "type": "attachment"},
+            ]
+        )
+    )
+    logs = tmp_path / "desktop-logs"
+    logs.mkdir()
+
+    (logs / "log-AppData-Local-Claude-3p-logs-main.log").write_text(
+        f"{local_time('2026-12-03 09:29:52')} [info] Received permission response\n"
+        f"{local_time('2026-12-03 09:30:12')} [info] [process-memory] private prompt Bearer secret\n"
+        f"{local_time('2026-12-03 09:33:02')} [info] [process-memory] hidden thinking\n"
+        f"{local_time('2026-12-03 09:33:30')} [error] HTTP 500 after deadline\n"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).parents[1] / "scripts/cowork-inference/session-evidence.py"),
+            "--task",
+            str(task),
+            "--sessions-root",
+            str(tmp_path),
+            "--progress",
+            "--transcript",
+            str(transcript),
+            "--logs-dir",
+            str(logs),
+            "--ended-at",
+            "2026-12-03T09:33:19Z",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    progress = json.loads(result.stdout)
+    assert progress["lastToolResultAt"] == "2026-12-03T09:29:57.531000Z"
+    assert progress["assistantOutputAfterToolAt"] is None
+    assert progress["lastInferenceRequestAt"] is None
+    assert not progress["inferenceRequestObservedAfterTool"]
+    assert progress["inferenceOrTransportErrorsAfterTool"] == []
+    assert len(progress["desktopLogTail"]) == 2
+    assert "absence does not prove" in progress["limitations"]
+    assert not any(
+        secret in result.stdout for secret in ("private", "Bearer", "thinking", "secret")
+    )
+
+
+def test_timeout_progress_reports_later_assistant_inference_and_transport_errors(tmp_path):
+    summarize = session_evidence["summarize_progress"]
+    records = [
+        {
+            "timestamp": "2026-12-03T09:29:57Z",
+            "message": {"role": "user", "content": [{"type": "tool_result"}]},
+        },
+        {
+            "timestamp": "2026-12-03T09:30:10Z",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "thinking", "thinking": "do not reveal"}],
+            },
+        },
+    ]
+
+    log = tmp_path / "log-AppData-Local-Claude-3p-logs-main.log"
+    log.write_text(
+        f"{local_time('2026-12-03 09:29:58')} [info] inference request sent token=secret\n"
+        f"{local_time('2026-12-03 09:30:01')} [error] inference response HTTP 503 with private body\n"
+        f"{local_time('2026-12-03 09:30:02')} [error] transport connection failed private detail\n"
+    )
+    result = summarize(
+        records, tmp_path, "2026-12-03T09:28:00Z", "2026-12-03T09:33:19Z", tail_lines=2
+    )
+    assert result["assistantOutputAfterToolAt"] == "2026-12-03T09:30:10Z"
+    assert result["lastInferenceRequestAt"] == "2026-12-03T09:29:58Z"
+    assert result["lastInferenceResponseAt"] == "2026-12-03T09:30:01Z"
+    assert result["inferenceRequestObservedAfterTool"]
+    assert result["inferenceOrTransportErrorsAfterTool"] == [
+        {
+            "timestamp": "2026-12-03T09:30:01Z",
+            "httpStatus": "503",
+            "inference": False,
+            "transport": True,
+        },
+        {
+            "timestamp": "2026-12-03T09:30:02Z",
+            "httpStatus": None,
+            "inference": False,
+            "transport": True,
+        },
+    ]
+    assert len(result["desktopLogTail"]) == 2
+    assert (
+        "secret" not in str(result)
+        and "private" not in str(result)
+        and "do not reveal" not in str(result)
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "request_at", "response_at", "observed"),
+    [
+        ("inference request sent", "2026-12-03T09:29:57Z", None, None),
+        ("/v1/messages request failed, no response", None, None, False),
+        ("inference request received response", None, "2026-12-03T09:29:57Z", False),
+    ],
+)
+def test_timeout_progress_distinguishes_ambiguous_timing_and_failed_requests(
+    tmp_path, line, request_at, response_at, observed
+):
+    records = [
+        {
+            "timestamp": "2026-12-03T09:29:57.531Z",
+            "message": {"role": "user", "content": [{"type": "tool_result"}]},
+        }
+    ]
+    log = tmp_path / "log-AppData-Local-Claude-3p-logs-main.log"
+    log.write_text(f"{local_time('2026-12-03 09:29:57')} [info] {line}\n")
+    result = session_evidence["summarize_progress"](
+        records, tmp_path, "2026-12-03T09:28:00Z", "2026-12-03T09:33:19Z"
+    )
+    assert result["lastInferenceRequestAt"] == request_at
+    assert result["lastInferenceResponseAt"] == response_at
+    assert result["inferenceRequestObservedAfterTool"] is observed
+    if "failed" in line:
+        assert result["inferenceOrTransportErrorsAfterTool"][0]["inference"]
+
+
+def test_session_inspector_failure_has_nonzero_exit_and_stderr(tmp_path):
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).parents[1] / "scripts/cowork-inference/session-evidence.py"),
+            "--task",
+            str(tmp_path / "missing.json"),
+            "--sessions-root",
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode != 0
+    assert "FileNotFoundError" in result.stderr

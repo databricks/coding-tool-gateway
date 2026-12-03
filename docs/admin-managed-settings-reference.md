@@ -118,7 +118,7 @@ machine-wide files when the workspace publishes no agent configuration.
 | 0 | Written, already current, or removed | Updated |
 | 2 | Usage or setup error, such as a `ug` installation that other users can't run, or a model provider service that relays a subscription | Unchanged |
 | 3 | Not root, `sudo -n` fails, and no terminal can approve a sudo prompt (or not elevated on Windows) | Unchanged |
-| 4 | The agent configuration, or its MCP servers couldn't be read. Before the first managed run, a failed read of the configuration warns and merges instead | Unchanged |
+| 4 | The agent configuration or its MCP servers couldn't be read, including an unsupported `spec_version`. Before the first managed run, a transient read failure warns and merges instead; an unsupported spec fails | Unchanged |
 | 5 | No agent configuration is published, or coding agent configs are off, on a machine with the marker file | Unchanged |
 | 6 | A write failed, or another process changed a file during the write | Each file is replaced atomically. After a failed write, the run restores every file it changed. A file that another process changed is left as that process wrote it |
 

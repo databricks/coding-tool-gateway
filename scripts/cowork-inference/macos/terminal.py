@@ -26,6 +26,7 @@ REQUIRED_PROBE_ENVIRONMENT = (
 OPTIONAL_PROBE_ENVIRONMENT = (
     "UG_COWORK_PROVIDER",
     "UG_COWORK_MODEL",
+    "UG_COWORK_VERIFY_MODEL",
     "UG_COWORK_RELAY",
     "UG_COWORK_MCP",
     "CLAUDE_CODE_OAUTH_TOKEN",
@@ -98,7 +99,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--child", type=Path)
     parser.add_argument(
-        "--capability", choices=("inference", "file", "skill", "mcp"), default="inference"
+        "--capability",
+        choices=("inference", "file", "skill", "mcp", "routing-on", "routing-off"),
+        default="inference",
     )
     args = parser.parse_args()
     if args.child:

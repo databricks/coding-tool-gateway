@@ -839,17 +839,56 @@ class TestGlobalCli:
         assert result.exit_code == 0, result.output
         assert catalogs == [(WS, ["main.team.opaque"], "selected-token")]
 
+    @pytest.mark.parametrize(
+        ("profile", "explicit_workspace"),
+        [(None, True), ("deployment", True), ("deployment", False)],
+    )
     def test_published_config_rebuilds_and_provisions_desktop(
-        self, monkeypatch, writes, global_cli
+        self, monkeypatch, writes, global_cli, profile, explicit_workspace
     ):
         written, _ = writes
         raw = _raw_config(claude_config={}, codex_config={})
+        credentials = []
+        monkeypatch.setenv("UG_WORKSPACE", "https://env.databricks.com")
+        monkeypatch.setattr(
+            cli_mod, "list_profile_entries", lambda **kw: [{"name": "deployment", "host": WS}]
+        )
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda host, name: credentials.append((host, name)) or "token",
+        )
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
-        result = _configure("--agents", "claude,codex,gemini")
+        result = CliRunner().invoke(
+            cli_mod.app,
+            [
+                "configure",
+                "--global",
+                *(["--workspace", WS] if explicit_workspace else []),
+                "--agents",
+                "claude,codex,gemini",
+                *(["--profile", profile] if profile else []),
+            ],
+        )
         assert result.exit_code == 0, result.output
         assert claude.managed_settings_path() in written
-        assert global_cli == [{"workspace": WS, "profile": None}]
+        assert credentials and all(credential == (WS, profile) for credential in credentials)
+        assert global_cli == [{"workspace": WS, "profile": profile}]
         assert not managed_files_mod.machine_wide_only()
+
+    def test_mismatched_profile_host_stops_before_sign_in(self, monkeypatch, writes, global_cli):
+        monkeypatch.setattr(
+            cli_mod,
+            "list_profile_entries",
+            lambda **kw: [{"name": "deployment", "host": "https://other.databricks.com"}],
+        )
+        monkeypatch.setattr(
+            machine, "sign_in", lambda *a, **kw: pytest.fail("authenticated with mismatched host")
+        )
+        result = _configure("--agents", "claude", "--profile", "deployment")
+        assert result.exit_code == machine.EXIT_USAGE, result.output
+        assert "different host" in result.output
+        assert writes == ({}, [])
 
     def test_installs_enabled_agents_before_building_their_files(
         self, monkeypatch, writes, global_cli, installed
@@ -954,6 +993,9 @@ class TestGlobalCli:
         from ucode import mcp
 
         raw = _raw_config(claude_config={})
+        monkeypatch.setattr(
+            cli_mod, "list_profile_entries", lambda **kw: [{"name": "ADMIN", "host": WS}]
+        )
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
         seen: list = []
 
@@ -1125,6 +1167,32 @@ class TestGlobalCli:
             result.output.split()
         )
         assert merged and written == {}
+
+    @pytest.mark.parametrize("mdm", [True, False])
+    def test_unsupported_spec_before_first_managed_run_exits_4(
+        self, monkeypatch, writes, global_cli, mdm
+    ):
+        written, _ = writes
+        reason = (
+            "Your managed configuration needs a newer Unity Gateway "
+            "(spec_version 3; this build supports up to 2). Run `ug upgrade`."
+        )
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (None, reason))
+        monkeypatch.setattr(
+            cli_mod,
+            "configure_workspace_command",
+            lambda *a, **k: pytest.fail("unsupported spec must not fall through to merge"),
+        )
+
+        result = _configure("--agents", "claude", *(["--mdm"] if mdm else []))
+        output = " ".join(result.output.split())
+        assert result.exit_code == machine.EXIT_FETCH, output
+        if mdm:
+            assert "Update the provisioning script's `UG_REF`" in output
+        else:
+            assert "Run `ug upgrade`" in output
+        assert "Merging into the machine-wide files instead" not in output
+        assert written == {}
 
     def test_a_failed_read_after_a_managed_run_is_exit_4(self, monkeypatch, writes, global_cli):
         monkeypatch.setattr(
@@ -1473,6 +1541,8 @@ class TestOrdinaryCodexNativeConfig:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
 
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files_mod.OS.LINUX)
         monkeypatch.setattr(managed_files_mod, "_privileged_replace", replace)
         monkeypatch.setattr(
             managed_files_mod, "_privileged_remove", lambda path: path.unlink(missing_ok=True)
@@ -1899,9 +1969,19 @@ class TestOrdinaryCodexNativeConfig:
         assert parsed["approval_policy"] == "never"
         assert parsed["tui"] == {"show_tooltips": False, "animations": False}
         assert parsed["model_reasoning_effort"] == "low"
-        assert ["approval_policy"] not in state[machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY]
+        recorded_paths = [
+            entry[0] for entry in state[machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY]
+        ]
+        assert ["approval_policy"] not in recorded_paths
 
-        # Admin updates one key and drops another; dropped key is removed directly.
+        # User edits a UG-delivered default -> reconfigure and revert preserve the user edit.
+        user_config.write_text(
+            user_config.read_text().replace(
+                'model_reasoning_effort = "low"', 'model_reasoning_effort = "high"'
+            )
+        )
+
+        # Admin updates one key and drops the edited one; untouched key updates, edited key stays.
         updated = self.state(
             config={"tui": {"animations": True}},
             requirements={"allowed_sandbox_modes": ["read-only"]},
@@ -1912,13 +1992,20 @@ class TestOrdinaryCodexNativeConfig:
         updated = codex.write_tool_config(updated)
         parsed = tomllib.loads(user_config.read_text())
         assert parsed["tui"] == {"show_tooltips": False, "animations": True}
-        assert "model_reasoning_effort" not in parsed
+        assert parsed["model_reasoning_effort"] == "high"
         assert parsed["approval_policy"] == "never"
 
-        # `ug revert` strips UG-delivered entries and preserves user settings.
+        # `ug revert` strips untouched UG-delivered entries, preserves user edits, and clears state.
+        from ucode.state import load_state
+
         assert codex.revert_legacy_shared_config() is True
         parsed = tomllib.loads(user_config.read_text())
-        assert parsed == {"approval_policy": "never", "tui": {"show_tooltips": False}}
+        assert parsed == {
+            "approval_policy": "never",
+            "model_reasoning_effort": "high",
+            "tui": {"show_tooltips": False},
+        }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY not in load_state()
 
     def test_windows_global_configure_does_not_write_user_config_toml(self, monkeypatch, tmp_path):
         win_req = tmp_path / "ProgramData" / "OpenAI" / "Codex" / "requirements.toml"
@@ -2097,7 +2184,35 @@ class TestOrdinaryCodexNativeConfig:
         codex.write_tool_config({"workspace": "https://other.cloud.databricks.com"})
 
         assert managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text() == before
-        assert "ug configure --agents codex" in capsys.readouterr().err
+        assert "ug configure --agents codex" in " ".join(capsys.readouterr().err.split())
+
+    def test_user_scope_allows_requirements_toml_without_provider_lock(self, monkeypatch, tmp_path):
+        from ucode import agents as agents_mod
+
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        req_path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        req_path.parent.mkdir(parents=True, exist_ok=True)
+        req_path.write_text('allowed_sandbox_modes = ["read-only"]\n')
+        managed_files_mod.set_config_scope("user")
+        agents_mod.refuse_user_scope_over_managed_files(["codex"])
+
+    def test_claude_warns_when_legacy_agent_native_settings_ignored(self):
+        from ucode import managed_resolve
+
+        raw = _raw_config(
+            claude_config={
+                "agent_native_settings": {"foo": 1},
+                "claude_code": {"managed_settings": {"bar": 2}},
+            }
+        )
+        manifest = _manifest(raw)
+        [plan] = machine.plan_agents(manifest, WS, ["claude"], {}, None)
+        assert any("agent_native_settings" in warning for warning in plan.warnings)
+
+        overrides = managed_resolve.managed_state_overrides(manifest, "claude")
+        assert overrides.get("claude_legacy_native_settings_ignored") is True
+        assert overrides["claude_settings_passthrough"] == {"bar": 2}
 
 
 class TestWindowsPublishedAgentConfig:

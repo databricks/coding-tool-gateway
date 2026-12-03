@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+import sys
 import tomllib
 
 _CLAUDE_GATEWAY_ALIAS = re.compile(r"^anthropic-aigw-[0-9a-fA-F]{8}-(?P<model>.*)$")
@@ -23,6 +24,42 @@ def claude_discovery_model_id(model_id: str) -> str:
         return model_id
     checksum = hashlib.sha256(model_id.encode("utf-8")).hexdigest()[:8]
     return f"anthropic-aigw-{checksum}-{model_id}"
+
+
+def claude_desktop_model_id(model_id: str) -> str:
+    """Independent wire contract so a product-encoder bug cannot validate itself."""
+    supplied_id = model_id
+    numeric = re.fullmatch(r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[(?:1m|200k)\])?", model_id)
+    if numeric:
+        parts = numeric.group(1).split(".")
+        if any(len(part) % 3 for part in parts):
+            return model_id
+        try:
+            model_id = ".".join(
+                bytes(int(part[index : index + 3]) for index in range(0, len(part), 3)).decode()
+                for part in parts
+            ) + (numeric.group(2) or "")
+        except ValueError:
+            return supplied_id
+    if match := re.fullmatch(r"anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)", model_id):
+        model_id = match.group(1)
+    if not model_id.startswith(_SYSTEM_AI_PREFIX):
+        return supplied_id
+    name = re.split(r"\.(?!\d)", model_id)[-1].lower().removeprefix("databricks-")
+    if name.startswith(("claude-", "claude_")):
+        return supplied_id
+    gpt = r"(?:system\.ai\.)?(?:databricks-)?gpt-\d[a-z0-9.-]*"
+    if re.fullmatch(gpt, model_id):
+        model_id += "[1m]"
+    hint = re.search(r"\[(?:1m|200k)\]$", model_id)
+    suffix = ""
+    if hint:
+        suffix = hint.group()
+        model_id = model_id[: hint.start()]
+    encoded = "".join(
+        "." if byte == ord(".") else f"{byte:03d}" for byte in model_id.encode("utf-8")
+    )
+    return f"anthropic-aigw-{encoded}{suffix}"
 
 
 def claude_model_in_picker(screen: str, model_id: str, display_name: str | None) -> bool:
@@ -153,3 +190,7 @@ def assert_codex_default_models(session, models):
     assert models and len(models) == len(set(models)), models
     assert any(model.startswith("gpt-") for model in models), models
     assert not list((session.home / ".ucode").glob("codex-model-catalog-*.json"))
+
+
+if __name__ == "__main__":
+    print(claude_desktop_model_id(sys.argv[1]))

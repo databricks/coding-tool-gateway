@@ -585,6 +585,7 @@ def refuse_user_scope_over_managed_files(tools: list[str]) -> None:
                     _managed_files.current_os()
                     in (_managed_files.OS.LINUX, _managed_files.OS.MACOS)
                     and _managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH != primary
+                    and codex._requirements_locks_provider()
                 ):
                     managed_paths.append(_managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH)
         else:
