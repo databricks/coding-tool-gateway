@@ -402,7 +402,12 @@ when workspace or schema discovery advertises an alias, or the supplied ID is al
 otherwise retain their previous raw IDs. With support, raw/legacy Desktop `name` fields
 change to numeric IDs while `labelOverride` remains the full FQN. A schema source can check the workspace catalog for
 capability without adding those models to its list. Keep full decoded custom FQNs as labels,
-including literal brackets. Provider targets remain unchanged. Canonical, legacy and numeric
+including literal brackets. Opaque provider target IDs follow the same numeric format and capability guard; recognizable
+Claude provider IDs retain their names and `behavesAs`. Preserve catalog labels and the exact
+model-provider-service header. Provider target bytes (dots, ARNs, colons, slashes, brackets)
+are literal: do not infer hosted context hints. Use only the existing Messages-compatible
+catalog for Claude Code's supported provider types: anthropic, amazon_bedrock, bedrock_mantle,
+microsoft_foundry and custom. Do not add protocol translation or widen discovery. Canonical, legacy and numeric
 custom inputs normalize to the same numeric ID. The numeric payload pattern is reserved.
 Reuse Claude Code's GPT `[1m]` helper only for the hosted models before encoding, excluding
 GPT-OSS. Keep context hints outside the numeric payload so the harness can read them. Hosted

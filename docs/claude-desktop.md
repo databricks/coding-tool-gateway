@@ -488,8 +488,26 @@ their supplied ID is already aliased. Static lists also check the selected custo
 schemas, including services whose names contain `claude`. Existing raw IDs remain unchanged
 when neither catalog advertises support. A schema source may check the workspace catalog for
 capability; this never adds models to the selected source. Static allowlists preserve selection, order and
-duplicates. No context hints or preferences are inferred from custom names. Provider targets,
-backend discovery and Claude Code's model list stay unchanged.
+duplicates. No context hints or preferences are inferred from custom names. Backend discovery and Claude Code's model list stay unchanged.
+
+External Models use the same Messages-compatible catalog as Claude Code. Supported provider
+types are Anthropic, Amazon Bedrock Runtime, Bedrock Mantle, Microsoft Foundry and Custom.
+Targets that do not name a recognizable Claude model use the same numeric format, including
+neutral deployment names. For example, a Messages-compatible `glm-5` target becomes
+`anthropic-aigw-103108109045053`; `gpt-5.6[1m]` becomes
+`anthropic-aigw-103112116045053.054091049109093` (brackets belong to the literal target).
+The picker keeps the catalog label or its existing readable fallback.
+
+As with custom services, encoding requires advertised alias support or an already-aliased
+input. Provider catalogs containing only Claude names can use the workspace catalog to
+establish support. Without it, raw targets stay raw. The provider-service routing header,
+selected targets, ordering and duplicates remain unchanged; the backend decodes the ID before
+routing to the same upstream target. Native Claude IDs such as
+`us.anthropic.claude-sonnet-4-5-20250929-v1:0` keep their names and `behavesAs` metadata.
+
+This changes naming only. External targets must already support Anthropic Messages; OpenAI-only
+Bedrock GPT/GLM targets do not gain Messages translation. Other agents and the CLI retain their
+existing IDs. The hosted Gemini discovery rollout is separate from this client change.
 
 For the hosted `system.ai` entries, Desktop reuses Claude Code's GPT context-hint rule before
 encoding: versioned GPT models gain `[1m]`, while GPT-OSS does not. The hint stays outside
@@ -502,7 +520,7 @@ Literal brackets in custom service names are encoded inside the payload and deco
 
 The new hosted-model aliases require the backend's dual-format decoder and existing
 `enableClaudeCodeModelAliases` gate enabled in that workspace. No additional header or
-advertisement flag is required. Keep decoding enabled for existing profiles. Custom-service migration checks advertised support first; provider IDs remain unchanged.
+advertisement flag is required. Keep decoding enabled for existing profiles. Custom-service and provider-target migration check advertised support first.
 
 Interactive custom-location selections and later configure runs reuse Claude Code's saved
 model location. An explicit location, provider service, or managed static model list takes

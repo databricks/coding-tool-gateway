@@ -66,11 +66,10 @@ if (($helperArgs -ccontains '--claude-binary') -ne $relay) {
     throw "Desktop credential helper Claude CLI binary presence is $(-not $relay), expected $relay"
 }
 $modelIdHelper = Join-Path $PSScriptRoot '../../tests/integration/utils/model_discovery.py'
-$targetModelId = $targetModel
-if (-not $provider) {
-    $targetModelId = & $python $modelIdHelper $targetModel
-    if ($LASTEXITCODE -ne 0 -or -not $targetModelId) { throw 'Could not resolve the Desktop model ID' }
-}
+$modelIdArgs = @($modelIdHelper, $targetModel)
+if ($provider) { $modelIdArgs += '--provider-target' }
+$targetModelId = & $python @modelIdArgs
+if ($LASTEXITCODE -ne 0 -or -not $targetModelId) { throw 'Could not resolve the Desktop model ID' }
 $models = @($desktopProfile.inferenceModels | Where-Object { $_.name -ceq $targetModelId })
 if ($models.Count -ne 1) { throw "Expected Claude model $targetModel is missing from the configured profile" }
 $label = $models[0].labelOverride

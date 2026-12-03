@@ -810,3 +810,38 @@ def test_configure_refuses_to_overwrite_a_corrupt_policy(device):
     with pytest.raises(RuntimeError, match="not this UG deployment"):
         mdm.configure(WORKSPACE, "admin")
     assert mdm.POLICY_PATH.read_bytes() == b"not a plist"
+
+
+@pytest.mark.parametrize("advertised_alias", [False, True])
+def test_mdm_provider_targets_match_desktop_alias_capability(device, monkeypatch, advertised_alias):
+    manifest = device.manifest
+    provider = "main.providers.custom"
+    manifest["enabled_agents"][0]["config"]["models"] = {"model_provider_service": provider}
+
+    def catalog(*args, provider=None, **kwargs):
+        if provider:
+            return AnthropicModelCatalog(["glm-5", "claude-haiku-4-5"], {"glm-5": "GLM deployment"})
+        return AnthropicModelCatalog(
+            ["anthropic-aigw-73ea02b2-system.ai.glm-5-2"] if advertised_alias else [], {}
+        )
+
+    monkeypatch.setattr(setup, "list_anthropic_model_catalog", catalog)
+    for _ in range(2):
+        mdm.configure(WORKSPACE, "admin")
+        assert json.loads(plistlib.loads(mdm.POLICY_PATH.read_bytes())["inferenceModels"]) == [
+            {
+                "name": "anthropic-aigw-103108109045053" if advertised_alias else "glm-5",
+                "labelOverride": "GLM deployment",
+            },
+            {
+                "name": "claude-haiku-4-5",
+                "labelOverride": "Claude Haiku 4.5",
+                "behavesAs": "claude-haiku-4-5",
+            },
+        ]
+        assert (
+            json.loads(plistlib.loads(mdm.POLICY_PATH.read_bytes())["inferenceCustomHeaders"])[
+                "Databricks-Model-Provider-Service"
+            ]
+            == provider
+        )

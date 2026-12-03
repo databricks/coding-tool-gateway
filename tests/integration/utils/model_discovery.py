@@ -1,8 +1,8 @@
 """Validation helpers for model-discovery evidence."""
 
+import argparse
 import hashlib
 import re
-import sys
 import tomllib
 
 _CLAUDE_GATEWAY_ALIAS = re.compile(r"^anthropic-aigw-[0-9a-fA-F]{8}-(?P<model>.*)$")
@@ -26,7 +26,9 @@ def claude_discovery_model_id(model_id: str) -> str:
     return f"anthropic-aigw-{checksum}-{model_id}"
 
 
-def claude_desktop_model_id(model_id: str, *, custom_services: bool = False) -> str:
+def claude_desktop_model_id(
+    model_id: str, *, custom_services: bool = False, provider_targets: bool = False
+) -> str:
     """Independent wire contract so a product-encoder bug cannot validate itself."""
     supplied_id = model_id
     numeric = re.fullmatch(r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[(?:1m|200k)\])?", model_id)
@@ -45,6 +47,17 @@ def claude_desktop_model_id(model_id: str, *, custom_services: bool = False) -> 
             return supplied_id
     if match := re.fullmatch(r"anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)", model_id):
         model_id = match.group(1)
+    if provider_targets:
+        native_claude = re.search(
+            r"(?:^|[./])(?:databricks-)?claude-[a-z]+-\d+(?:[-.]\d{1,2})?(?:-\d{8}|@\d{8})?(?:-v\d+(?::\d+)?)?(?:\[(?:1m|200k)\])?$",
+            model_id,
+            re.IGNORECASE,
+        )
+        if native_claude:
+            return supplied_id
+        return "anthropic-aigw-" + "".join(
+            "." if byte == 46 else f"{byte:03d}" for byte in model_id.encode()
+        )
     if (
         custom_services
         and not model_id.startswith(_SYSTEM_AI_PREFIX)
@@ -203,4 +216,8 @@ def assert_codex_default_models(session, models):
 
 
 if __name__ == "__main__":
-    print(claude_desktop_model_id(sys.argv[1]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("model")
+    parser.add_argument("--provider-target", action="store_true")
+    args = parser.parse_args()
+    print(claude_desktop_model_id(args.model, provider_targets=args.provider_target))

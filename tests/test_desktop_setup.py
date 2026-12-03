@@ -1,5 +1,6 @@
 """Configure-only orchestration with real temporary Desktop profile files."""
 
+import hashlib
 import json
 import os
 import stat
@@ -253,23 +254,116 @@ def test_custom_desktop_encoding_requires_workspace_alias_support(
         assert configured_profile(desktop)["inferenceModels"] == expected
 
 
-@pytest.mark.parametrize("duplicate_labels", [False, True])
-def test_provider_model_metadata_is_preserved(desktop, monkeypatch, duplicate_labels):
-    models = [
-        "system.ai.gpt-5[1m]",
-        "anthropic-aigw-3a82a4ec-system.ai.gpt-5[1m]",
-        "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
-        "system.ai.claude-sonnet-5[1m]",
+@pytest.mark.parametrize(
+    "provider_type",
+    ["anthropic", "amazon_bedrock", "bedrock_mantle", "microsoft_foundry", "custom"],
+)
+def test_messages_provider_targets_use_desktop_aliases_without_changing_source(
+    desktop, monkeypatch, provider_type
+):
+    targets = [
+        "glm-5",
+        "gpt-5.6[1m]",
+        "arn:aws:bedrock:us-east-1:123:inference-profile/team.gpt-v1:0",
+        "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
     ]
-    labels = (
-        ["Same label"] * 4
-        if duplicate_labels
-        else ["GPT raw", "GPT alias", "GPT numeric", "Claude"]
+    labels = ["GLM deployment", "GPT deployment", "Bedrock deployment", "Claude Sonnet 4.5"]
+    expected = [
+        "anthropic-aigw-103108109045053",
+        "anthropic-aigw-103112116045053.054091049109093",
+        "anthropic-aigw-097114110058097119115058098101100114111099107058117115045101097115116045049058049050051058105110102101114101110099101045112114111102105108101047116101097109.103112116045118049058048",
+        targets[-1],
+    ]
+    provider = f"main.providers.{provider_type}"
+
+    def catalog(*args, provider=None, **kwargs):
+        if provider:
+            return AnthropicModelCatalog(targets.copy(), dict(zip(targets, labels, strict=True)))
+        return AnthropicModelCatalog(["anthropic-aigw-73ea02b2-system.ai.glm-5-2"], {})
+
+    monkeypatch.setattr(desktop_setup, "list_anthropic_model_catalog", catalog)
+    state = {
+        "workspace": "https://workspace.example",
+        "profile": "chosen-profile",
+        "provider_services": {"claude": provider},
+    }
+    for _ in range(2):
+        desktop_setup.configure_claude_desktop(state)
+        profile = configured_profile(desktop)
+        assert profile["inferenceModels"] == [
+            {
+                "name": wire,
+                "labelOverride": label,
+                **({"behavesAs": "claude-sonnet-4-5"} if wire == targets[-1] else {}),
+            }
+            for wire, label in zip(expected, labels, strict=True)
+        ]
+        assert profile["inferenceCustomHeaders"][MODEL_PROVIDER_SERVICE_HEADER] == provider
+        assert MODEL_SERVICE_PARENT_SCHEMA_HEADER not in profile["inferenceCustomHeaders"]
+    assert targets[0] == "glm-5"
+
+
+@pytest.mark.parametrize("support", ["raw", "failed"])
+def test_provider_ids_stay_raw_without_advertised_alias_support(desktop, monkeypatch, support):
+    targets = ["gpt-deployment", "claude-haiku-4-5"]
+
+    def catalog(*args, provider=None, **kwargs):
+        if provider:
+            return AnthropicModelCatalog(targets, {})
+        return (
+            AnthropicModelCatalog([], {}, error_msg="Unavailable")
+            if support == "failed"
+            else AnthropicModelCatalog(["system.ai.claude-haiku-4-5"], {})
+        )
+
+    monkeypatch.setattr(desktop_setup, "list_anthropic_model_catalog", catalog)
+    desktop_setup.configure_claude_desktop(
+        {
+            "workspace": "https://workspace.example",
+            "profile": "chosen-profile",
+            "provider_services": {"claude": "main.providers.custom"},
+        }
     )
+    assert [model["name"] for model in configured_profile(desktop)["inferenceModels"]] == targets
+
+
+def test_numeric_provider_claude_id_keeps_native_metadata(desktop, monkeypatch):
+    model = "anthropic-aigw-099108097117100101045104097105107117045052045053"
     monkeypatch.setattr(
         desktop_setup,
         "list_anthropic_model_catalog",
-        lambda *a, **kw: AnthropicModelCatalog(models, dict(zip(models, labels, strict=True))),
+        lambda *a, **kw: AnthropicModelCatalog([model], {}),
+    )
+    desktop_setup.configure_claude_desktop(
+        {
+            "workspace": "https://workspace.example",
+            "profile": "chosen-profile",
+            "provider_services": {"claude": "main.providers.custom"},
+        }
+    )
+    assert configured_profile(desktop)["inferenceModels"] == [
+        {"name": model, "labelOverride": "Claude Haiku 4.5", "behavesAs": "claude-haiku-4-5"}
+    ]
+
+
+@pytest.mark.parametrize("duplicate_labels", [False, True])
+@pytest.mark.parametrize("input_format", ["raw", "legacy", "numeric"])
+def test_provider_model_metadata_is_preserved(desktop, monkeypatch, duplicate_labels, input_format):
+    target = "gpt-5[1m]"
+    if input_format == "legacy":
+        target = "anthropic-aigw-" + hashlib.sha256(target.encode()).hexdigest()[:8] + "-" + target
+    elif input_format == "numeric":
+        target = "anthropic-aigw-103112116045053091049109093"
+    models = [target, "claude-sonnet-5[1m]"]
+    labels = ["Same label", "Same label"] if duplicate_labels else ["GPT deployment", "Claude"]
+    monkeypatch.setattr(
+        desktop_setup,
+        "list_anthropic_model_catalog",
+        lambda *a, **kw: (
+            AnthropicModelCatalog(models, dict(zip(models, labels, strict=True)))
+            if kw.get("provider")
+            else AnthropicModelCatalog(["anthropic-aigw-73ea02b2-system.ai.glm-5-2"], {})
+        ),
     )
     state = {
         "workspace": "https://workspace.example",
@@ -281,34 +375,14 @@ def test_provider_model_metadata_is_preserved(desktop, monkeypatch, duplicate_la
 
     assert configured_profile(desktop)["inferenceModels"] == [
         {
-            "name": model,
-            "labelOverride": model if duplicate_labels else label,
-            **({"behavesAs": "claude-sonnet-5"} if model == models[-1] else {}),
-        }
-        for model, label in zip(models, labels, strict=True)
-    ]
-
-
-@pytest.mark.parametrize("wire_format", ["legacy", "numeric"])
-def test_encoded_catalog_ids_are_not_used_as_display_labels(desktop, monkeypatch, wire_format):
-    entity = "system.ai.gpt-5"
-    wire_id = (
-        "anthropic-aigw-3a82a4ec-system.ai.gpt-5"
-        if wire_format == "legacy"
-        else desktop_alias(entity)
-    )
-    monkeypatch.setattr(
-        desktop_setup,
-        "list_anthropic_model_catalog",
-        lambda *args, **kwargs: AnthropicModelCatalog([wire_id], {wire_id: wire_id}),
-    )
-
-    desktop_setup.configure_claude_desktop(
-        {"workspace": "https://workspace.example", "profile": "chosen-profile"}
-    )
-
-    assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": desktop_alias(entity), "labelOverride": "GPT 5", "prefer1m": True}
+            "name": "anthropic-aigw-103112116045053091049109093",
+            "labelOverride": "gpt-5[1m]" if duplicate_labels else "GPT deployment",
+        },
+        {
+            "name": "claude-sonnet-5[1m]",
+            "labelOverride": "claude-sonnet-5[1m]" if duplicate_labels else "Claude",
+            "behavesAs": "claude-sonnet-5",
+        },
     ]
 
 
@@ -1171,7 +1245,7 @@ def test_discovery_and_native_headers_use_same_source(desktop, monkeypatch, pare
             "component-token",
             {"provider": expected_provider, "parent_schema": parent},
         )
-    ] + ([("https://workspace.example", "component-token", {})] if parent else [])
+    ] + [("https://workspace.example", "component-token", {})]
     headers = configured_profile(desktop)["inferenceCustomHeaders"]
     if parent:
         assert headers[MODEL_SERVICE_PARENT_SCHEMA_HEADER] == parent

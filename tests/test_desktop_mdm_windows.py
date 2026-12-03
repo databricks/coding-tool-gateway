@@ -476,3 +476,40 @@ def test_hard_linked_package_files_are_accepted_but_symlinks_are_not(tmp_path):
     symlink.symlink_to(cached)
     with pytest.raises(RuntimeError, match="linked machine path"):
         windows_machine_paths.reject_links(symlink)
+
+
+@pytest.mark.parametrize("advertised_alias", [False, True])
+def test_mdm_provider_targets_match_desktop_alias_capability(
+    machine, workspace, monkeypatch, advertised_alias
+):
+    manifest, _ = workspace
+    provider = "main.providers.custom"
+    manifest["enabled_agents"][0]["config"]["models"] = {"model_provider_service": provider}
+
+    def catalog(*args, provider=None, **kwargs):
+        if provider:
+            return AnthropicModelCatalog(["glm-5", "claude-haiku-4-5"], {"glm-5": "GLM deployment"})
+        return AnthropicModelCatalog(
+            ["anthropic-aigw-73ea02b2-system.ai.glm-5-2"] if advertised_alias else [], {}
+        )
+
+    monkeypatch.setattr(setup, "list_anthropic_model_catalog", catalog)
+    for _ in range(2):
+        mdm.configure("https://workspace.example", "admin")
+        assert json.loads(machine.registry.values["inferenceModels"][0]) == [
+            {
+                "name": "anthropic-aigw-103108109045053" if advertised_alias else "glm-5",
+                "labelOverride": "GLM deployment",
+            },
+            {
+                "name": "claude-haiku-4-5",
+                "labelOverride": "Claude Haiku 4.5",
+                "behavesAs": "claude-haiku-4-5",
+            },
+        ]
+        assert (
+            json.loads(machine.registry.values["inferenceCustomHeaders"][0])[
+                "Databricks-Model-Provider-Service"
+            ]
+            == provider
+        )

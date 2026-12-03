@@ -240,7 +240,7 @@ def resolve_gateway_profile(
         for model, label in catalog.model_id_to_display_name.items()
     }
     queried_schemas: set[str] = set()
-    workspace_catalog_checked = not parent_schema
+    workspace_catalog_checked = not (parent_schema or provider)
     if static_models and not aliases_supported:
         for model_id in model_ids:
             entity_name = unwrap_anthropic_gateway_model(model_id, hosted_only=False)
@@ -261,7 +261,7 @@ def resolve_gateway_profile(
     desktop_ids = []
     desktop_names = {}
     for model_id in model_ids:
-        entity_name = unwrap_anthropic_gateway_model(model_id, hosted_only=bool(provider))
+        entity_name = unwrap_anthropic_gateway_model(model_id, hosted_only=False)
         if (
             not provider
             and entity_name.startswith(SYSTEM_AI_PREFIX)
@@ -278,11 +278,15 @@ def resolve_gateway_profile(
         candidate = claude_discovery_model_id(model_id) if static_models else model_id
         if candidate != model_id and candidate not in advertised_ids:
             candidate = model_id
-        if (
+        is_custom_service = (
             not provider
             and is_valid_catalog_schema_name(entity_name)
             and not entity_name.startswith(SYSTEM_AI_PREFIX)
-        ):
+        )
+        is_opaque_provider_target = (
+            provider is not None and external_claude_model(entity_name) is None
+        )
+        if is_custom_service or is_opaque_provider_target:
             if not aliases_supported and not workspace_catalog_checked:
                 workspace_catalog_checked = True
                 workspace_catalog = list_anthropic_model_catalog(workspace, token)
@@ -290,6 +294,10 @@ def resolve_gateway_profile(
                 aliases_supported = _advertises_gateway_aliases(workspace_catalog.model_ids)
             if aliases_supported or entity_name != model_id:
                 candidate = encode_anthropic_gateway_model(entity_name)
+            desktop_names[candidate] = entity_name
+            if label := catalog_display_names.get(model_id):
+                catalog_display_names[candidate] = label
+        if provider:
             desktop_names[candidate] = entity_name
         desktop_ids.append(candidate)
     if not desktop_ids:
@@ -303,7 +311,7 @@ def resolve_gateway_profile(
     behaves_as = {
         model_id: name
         for model_id in model_ids
-        if (name := claude_model_behind_id(model_id)) is not None
+        if (name := claude_model_behind_id(desktop_names.get(model_id, model_id))) is not None
     }
 
     display_names = {}
@@ -319,8 +327,8 @@ def resolve_gateway_profile(
             custom_service_ids.add(model_id)
             continue
         label = catalog_display_names.get(model_id)
-        if not label or label == model_id:
-            label = model_picker_label(claude_model_name(model_id))
+        if not label or label in (model_id, entity_name):
+            label = model_picker_label(claude_model_name(entity_name))
         display_names[model_id] = label
     label_counts = Counter(display_names.values())
     display_names = {

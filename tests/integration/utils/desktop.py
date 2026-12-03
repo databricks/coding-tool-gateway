@@ -39,7 +39,7 @@ def assert_desktop_model_labels(
     labels = {model["name"]: model["labelOverride"] for model in models}
     session.record("desktop-model-labels.json", {"models": models, "expected": expected_labels})
     wire_labels = {
-        model if provider else claude_desktop_model_id(model): label
+        claude_desktop_model_id(model, provider_targets=bool(provider)): label
         for model, label in expected_labels.items()
     }
     assert wire_labels.items() <= labels.items(), (labels, wire_labels)

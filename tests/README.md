@@ -2663,3 +2663,10 @@ must use the same numeric ID without changing selected models or their order.
 Schema-only capability coverage also selects a single Claude-named custom service through a
 static list, including both MDM formats. An unselected sibling can advertise support without
 being added to the allowlist; absent support still preserves raw IDs.
+
+Desktop external-provider naming has component coverage for all five Claude-supported provider
+types, opaque neutral/vendor names, native Claude metadata, exact dotted/ARN/bracket target
+bytes, raw/legacy/numeric inputs, repeated configure, alias capability fallback, catalog labels,
+source headers and macOS/Windows MDM policy. Existing native probes use an independent provider
+wire-ID oracle; new opaque-target native picker/inference coverage has not been executed.
+Provider protocol filters remain unchanged; these tests do not establish new API translation.

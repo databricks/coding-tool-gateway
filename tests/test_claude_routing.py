@@ -207,6 +207,27 @@ def test_custom_desktop_aliases_preserve_literal_ids_without_changing_cli(model,
 
 
 @pytest.mark.parametrize(
+    "target,expected",
+    [
+        ("glm-5", "anthropic-aigw-103108109045053"),
+        ("gpt-5.6[1m]", "anthropic-aigw-103112116045053.054091049109093"),
+        ("claude-sonnet-4-5", "claude-sonnet-4-5"),
+        (
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        ),
+        ("anthropic.claude-opus-4.5", "anthropic.claude-opus-4.5"),
+    ],
+)
+def test_provider_desktop_wire_oracle_preserves_claude_and_literal_target_ids(target, expected):
+    assert claude_desktop_model_id(target, provider_targets=True) == expected
+    if target != expected:
+        assert routing.encode_anthropic_gateway_model(target) == expected
+        assert claude_desktop_model_id(expected, provider_targets=True) == expected
+        assert routing.unwrap_anthropic_gateway_model(expected, hosted_only=False) == target
+
+
+@pytest.mark.parametrize(
     ("tool_name", "expected"),
     [("Agent", True), ("Task", True), (" task ", True), ("Bash", False), (None, False)],
 )

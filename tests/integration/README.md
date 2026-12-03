@@ -2887,3 +2887,10 @@ custom service before and after a different schema first advertises support. Eve
 must use the same numeric ID without changing selected models or their order.
 Static-list component cases also cover schema-only alias support for a single Claude-named
 custom service in user profiles and both MDM outputs, without expanding the allowlist.
+
+Desktop external-provider naming has component coverage for all five Claude-supported provider
+types, opaque neutral/vendor names, native Claude metadata, exact dotted/ARN/bracket target
+bytes, raw/legacy/numeric inputs, repeated configure, alias capability fallback, catalog labels,
+source headers and macOS/Windows MDM policy. Existing native probes use an independent provider
+wire-ID oracle; new opaque-target native picker/inference coverage has not been executed.
+Provider protocol filters remain unchanged; these tests do not establish new API translation.

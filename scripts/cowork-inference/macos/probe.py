@@ -139,7 +139,7 @@ def check_model_source(profile):
 
 def configured_model_label(profile):
     models = profile["inferenceModels"]
-    target_id = MODEL if PROVIDER else desktop_model_id(MODEL)
+    target_id = desktop_model_id(MODEL, provider_targets=bool(PROVIDER))
     targets = [model for model in models if model["name"] == target_id]
     if len(targets) != 1:
         raise RuntimeError(f"Expected model missing or ambiguous: {MODEL}")
