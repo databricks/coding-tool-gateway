@@ -3874,6 +3874,7 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
     if (
         delivery_workspace == workspace_key
         and state.get(MANAGED_MCP_RECONCILE_KEY) == reconcile_key
+        and shared_previous == (state.get("managed_mcp_servers") or [])
     ):
         return
     retry = state.get(MANAGED_MCP_RETRY_KEY)
@@ -4532,7 +4533,7 @@ def _launch_tool(
         if tool in MCP_CLIENTS:
             try:
                 clear_previous_workspace_user_mcp_servers(existing)
-            except (RuntimeError, OSError, ValueError, TypeError, KeyError) as exc:
+            except (RuntimeError, OSError, ValueError) as exc:
                 raise RuntimeError(
                     "Could not remove MCP servers from the previous workspace; "
                     "refusing to launch with another workspace's tools."

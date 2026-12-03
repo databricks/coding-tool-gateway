@@ -5365,21 +5365,29 @@ class TestAutoConfigureOnFirstRun:
         def reconcile(*args, **kwargs):
             workspace = active[0]
             calls.append(workspace)
-            delivery[0] = (
-                workspace,
-                [{"name": "shared", "url": f"{workspace}/mcp/shared", "clients": ["claude"]}],
-            )
+            servers = [{"name": "shared", "url": f"{workspace}/mcp/shared", "clients": ["claude"]}]
+            states[workspace]["managed_mcp_servers"] = servers
+            delivery[0] = (workspace, servers)
 
         with (
             patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
             patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
             patch("ucode.cli.load_user_mcp_delivery", side_effect=lambda: delivery[0]),
+            patch("ucode.mcp.load_user_mcp_delivery", side_effect=lambda: delivery[0]),
+            patch(
+                "ucode.mcp.save_user_mcp_delivery",
+                side_effect=lambda workspace, servers: delivery.__setitem__(
+                    0, (workspace, servers)
+                ),
+            ),
+            patch("ucode.mcp.apply_mcp_server_changes"),
             patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=reconcile),
             patch("ucode.cli.load_state", side_effect=lambda: states[active[0]]),
             patch("ucode.cli.save_state"),
         ):
             for workspace in (a, b, a):
                 active[0] = workspace
+                cli_mod.clear_previous_workspace_user_mcp_servers(states[workspace])
                 cli_mod._reconcile_managed_mcp_on_launch(states[workspace], managed, "claude")
 
         assert calls == [a, b, a]
@@ -5541,6 +5549,16 @@ class TestAutoConfigureOnFirstRun:
         reconcile.assert_not_called()
         cleanup.assert_called_once_with(calls["state"])
         calls["launch"].assert_called_once()
+
+    @pytest.mark.parametrize("error", [TypeError("bad config"), KeyError("missing key")])
+    def test_workspace_cleanup_programming_errors_propagate(self, error):
+        with (
+            _launch_policy_patches(None) as calls,
+            patch("ucode.cli.clear_previous_workspace_user_mcp_servers", side_effect=error),
+        ):
+            result = runner.invoke(app, ["claude", "--skip-preflight"])
+        assert isinstance(result.exception, type(error))
+        calls["launch"].assert_not_called()
 
     @pytest.mark.parametrize(
         "error",
