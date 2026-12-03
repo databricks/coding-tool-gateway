@@ -1,5 +1,9 @@
 # Integration tests
 
+CLI/Cowork unit tests verify that CLI state-write mocks are restored before later
+tests exercise real local settings persistence. This isolation check does not run
+live agent inference.
+
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;
 policy refresh and explicit workspace overrides are checked. Configure-switch regressions
