@@ -6,6 +6,10 @@ policy refresh and explicit workspace overrides are checked. Configure-switch re
 check A-off → B-managed-on and A-on → B-explicit-off, persistence and round trips, also
 for workspace IDs sharing one host. A live Desktop journey for this configure-time
 activation path has not been run.
+Generated static/schema profiles keep numeric custom Claude aliases eligible while excluding
+custom GPT services. Router requests and hook results preserve encoded IDs. Public
+on/repeated-on/status/off controls cover custom-only and mixed custom/hosted inventories.
+Native Desktop routing through custom services remains unverified.
 Its component configure journey generates the actual plugin and checks retained hooks after
 MCP/skill refresh failures. Runtime host/selector/profile mismatches must stop before auth.
 Startup failures keep orchestration disabled until validation succeeds, without caching a
@@ -14,6 +18,21 @@ The macOS card assertion waits for asynchronous rendering while retaining per-ch
 configure component fixtures do not depend on a globally installed `ug` executable.
 The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream
 component test; live Desktop traffic recording and downstream usage remain separate verification.
+
+Cowork logs have local reader and native command coverage for overview/detail, session
+isolation, history after off and rejected arguments. Native process checks correlate
+populated list/detail output with recorded child decisions and require zero model
+turns for logs. Host checks cover reader errors, timeouts and truncated output;
+component checks exercise the generated reader argv. The macOS session journey also
+requires visible list/detail output after each toggle,
+with zero model turns. This journey passed on Intel macOS / Desktop 7.37095.0 in
+[run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577),
+including visible logs while off and after re-enabling routing.
+That run used boxed text. Current Markdown tables and detail fields have reader/native-host
+coverage, including rendering recorded Markdown/math punctuation literally and omitting internal validation diagnostics;
+fresh Desktop UI verification of the new presentation is pending.
+Component coverage verifies bounded prompt previews in Cowork list and detail views,
+with the same preview-only history and JSON details as Claude Code and Codex.
 
 Cowork session controls have component coverage for on/off/on, session isolation and
 immutable attribution per main turn and child, including resume. A small-capacity cache
@@ -224,6 +243,8 @@ execution, all turns must finish without interruption, and root history must con
 only submitted user prompts. Main metadata stays unchanged during the toggle turn
 and changes on the next user turn. Timing assertions require a single persisted
 root and match its thread ID, excluding native temporary threads used for titles.
+The repeated-on journey checks the controls contents before native exit, since
+the launcher removes its temporary session files during shutdown.
 Windows uses UG's installed Python and native
 approval dialogs, preserving the sandbox.
 Toggle approvals accept only the requested command or its exact environment-variable guard
@@ -474,8 +495,8 @@ preservation check requires the exact UG Code plugin and marketplace entries
 alongside every seeded user setting; unexpected additions or changes still fail.
 
 `test_ug_configure_claude_desktop_custom_model` configures a custom model service whose ID
-has no `claude-` marker, requires its exact gateway-discovered ID and full entity-name
-label in Desktop's profile,
+has no `claude-` marker, requires its numeric Desktop ID when discovery advertises aliases
+(raw fallback otherwise) and full entity-name label in Desktop's profile,
 and uses the generated credential helper and profile headers for ordinary and streamed
 Messages inference. Request artifacts retain the actual payload, endpoint, header names,
 and an allowlisted set of routing/protocol header values; credential values are omitted.
@@ -1452,7 +1473,8 @@ CUJ1 requires the complete static Desktop inventory, including its configured GP
 with non-Claude models encoded as dotted numeric IDs and Claude names preserved. Desktop
 labels must match the live catalog, independently of Claude Code's static picker labels.
 CUJ2 verifies provider target handling and CUJ3 verifies
-custom entity labels alongside the existing metadata/reader MCP registrations. The custom-service lifecycle
+numeric custom-service IDs and full entity labels alongside the existing metadata/reader MCP
+registrations, while the CLI catalog/picker keeps its legacy IDs. The custom-service lifecycle
 exercises interactive location selection and reconfiguration.
 
 Model-source tests locally encode only non-Claude `system.ai.*` canonical and legacy IDs for
@@ -2867,6 +2889,28 @@ The live Claude cost-line UI is not covered by this suite. It requires a native
 recording with a compatible status-line command to establish live UI behavior.
 
 See the [component and native coverage](../README.md#smart-routing-savings).
+Codex savings accounting and footer component coverage includes
+stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
+server-request IDs, invalid startup requests, exact response usage, hosted GPT base
+cache-write pricing (including dotted native aliases), registered hook
+receipts, nested v2 and legacy spawns, absent child events, idle main-model switches,
+suppression after collector startup failures, recovery after footer write failures and
+queue overflow, non-GPT price aliases and dotted `system.ai` service names,
+delayed controls reads, failed saves during idle refresh, cold-resume suppression and warnings
+during validation updates. A real routed child, completed file task, correlated usage
+and native color recording are required for live savings evidence; the ordinary
+routing journeys alone do not establish it. See the
+[footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
+Component collector cleanup joins the worker before fixture-owned accounting closes.
+The selected-credential catalog component case controls its clock; the separate
+deadline case still verifies lookup suppression after the shared budget expires.
+
+CUJ4 adds the savings preset to its existing Codex parent/child file-task journey.
+After both native tasks complete, it requires a footer estimate if routing changed
+a model, or no estimate if all routed children kept the main model. It accepts extra
+cost and zero savings for changed models without asserting an exact price, and saves
+the native ANSI screen and model evidence before exit. Its current
+live CI result must be checked separately from the component suite.
 
 ## CUJ2 request matching
 
@@ -2880,3 +2924,13 @@ component coverage described in `../README.md`. The live check uses an installed
 published configuration on a clean Linux host, without `--global`: inspect the generated Claude
 managed settings and both Codex native files, reconfigure after a published edit, and complete real
 Claude and Codex turns. This check is not an automated integration-suite case.
+
+Desktop custom-service component checks cover neutral and vendor-containing names in static,
+schema and MDM profiles, preserving raw IDs without advertised support. This does not establish
+native macOS/Windows picker or inference coverage for custom-service numeric IDs.
+
+Custom Desktop alias ordering coverage includes a static list with a duplicate Claude-named
+custom service before and after a different schema first advertises support. Every duplicate
+must use the same numeric ID without changing selected models or their order.
+Static-list component cases also cover schema-only alias support for a single Claude-named
+custom service in user profiles and both MDM outputs, without expanding the allowlist.

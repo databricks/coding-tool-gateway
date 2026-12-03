@@ -833,7 +833,7 @@ Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configurat
 Each version defines separate Claude Code and Codex flag mappings. The Claude-only
 versions disable routing for Codex:
 
-| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Claude savings |
+| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Shown | Off |
 | `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off |
@@ -892,8 +892,9 @@ that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Claude Auto, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
 in Auto, including a saved static-catalog choice. It leaves Codex routing off.
-Savings tracking, endpoint-price refresh, pricing, and the above-prompt row are
-implemented for Claude. All other presets set savings to `"0"`, overriding an
+Claude shows the estimate above the prompt; Codex shows it in the existing Smart
+Router footer. Both use accepted token usage and cached endpoint prices. All other
+presets set savings to `"0"`, overriding an
 inherited `"1"`. Without a selector, `ENABLE_SMART_ROUTING_SAVINGS=1` works with
 legacy routing flags (`ENABLE_SMART_ROUTING_V2=1` or
 `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`). `--enable-smart-routing` and managed routing
@@ -903,9 +904,16 @@ Each Claude launch has its own controls and price files, removed on normal exit.
 Usage totals persist per workspace and native session for `ug claude --resume`.
 Saving totals removes other snapshots and interrupted-write files in that workspace
 that have not been written for 30 days; resuming an expired snapshot starts fresh accounting.
+Codex keeps separate workspace/session totals and uses exact native response events.
+Cold Codex resume hides the estimate because those events cannot be enabled on that
+API in Codex 0.171.0. Interrupted turns, native errors and automatic compaction also
+leave usage incomplete, so the estimate stays hidden for that conversation. Start
+a new conversation for a fresh estimate. See
+[Codex savings and limits](docs/codex-smart-router-statusline.md#savings-estimate).
 
 ```bash
 SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug claude
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug codex
 SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0_claude_only ug claude
 ```
 

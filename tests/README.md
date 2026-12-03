@@ -13,6 +13,26 @@ auth/cache failures suppress orchestration until successful validation and still
 The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
 HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.
 
+Cowork logs reuse the local history reader with Markdown tables and detail fields
+returned through native command output. CLI terminal tables keep their existing format.
+Component checks cover history after off, session isolation, decision prefixes, and
+invalid arguments, plus literal Markdown/HTML/math characters in recorded text and validation
+details without internal diagnostics. Generated-reader arguments and authentication
+guards are checked in the existing component journeys. Native-host checks retain
+lookup errors and show retry guidance for failed, truncated or timed-out reads.
+A native-process check routes real child calls against controlled upstream responses
+and reads their populated list/detail output without inference across toggle phases.
+Live list/detail rendering passed while routing was off and after
+re-enabling it on Intel macOS / Desktop 7.37095.0 in
+[run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577),
+with no inference for either logs command.
+That live run used the earlier boxed-text presentation; current Markdown rendering
+has component/native-host coverage and awaits a fresh Desktop UI run.
+The after-off reader journey checks that long multiline assignments use the same
+bounded preview in list and detail views. JSON detail coverage across Claude Code,
+Codex and Cowork verifies that history stores only the preview, digest and length,
+without the full assignment.
+
 Cowork session controls have on/off/on component journeys checking routing decisions,
 prompt/compaction context, workspace/session isolation and no authentication for off.
 Cache-eviction coverage uses a two-verdict limit and preserves explicit on/off controls
@@ -49,6 +69,10 @@ Windows and Apple Silicon validation of this session-control path remain pending
 auth and HTTP transport: Agent/Task × Haiku/Sonnet selection, preserved assignments, immediate off,
 specialized/resumed/encrypted-task exclusions, UTF-8 assignments through Windows stdin,
 validation failures, source/workspace headers, plugin installation and cleanup.
+Generated static/schema profiles retain numeric custom Claude aliases as routing candidates,
+exclude custom GPT services, and keep encoded IDs in router requests and hook results.
+Public on/repeated-on/status/off controls cover custom-only and mixed custom/hosted profiles.
+These are component checks; native Desktop routing through custom services remains unverified.
 One CLI journey covers on/repeated-on/status/off without downloaded skills, connectors,
 routing authentication or validation, for single and multiple candidates whose eligibility
 is left to Desktop. Session checks cover
@@ -123,6 +147,11 @@ resync from the `thread/start` settings (and log the absent key when the snapsho
 a background recheck that still turns routing off after a TUI disconnect, and manual-model
 feedback cancellation and delivery monitoring. These component checks
 do not exercise a real TUI or contact the gateway.
+
+`integration/test_ug_codex_routing_metadata.py` checks empty-tree routing toggles,
+the repeated-on no-op, and the final answer in one native session. It reads the
+controls contents before exiting, since launch cleanup removes temporary session
+files. Native history and attribution checks use the retained session evidence.
 
 `test_ci_live_contract.py` checks draft and ready scheduling, conversion cancellation,
 unchanged fork and merge-group conditions, security-gate dependencies, and the required
@@ -212,6 +241,8 @@ are covered in `test_workspace_selection.py`. Provisioned endpoint identities re
 Recovery checks cover failed metadata authentication, the shared lookup-time budget, and
 credential-free custom-service draft previews. Relay and metadata parsing share the single-primary
 traffic default.
+Selected-credential lookup uses controlled time; the separate deadline case advances it
+to verify that exhausted lookups do not run.
 Manual live validation on 2026-11-18 used a separate arclet, the `eng-ml-inference` profile,
 Codex 0.169.0, and an opaque pay-per-token service targeting GPT-6 Luna. Public `ug configure`
 generated native metadata with a `medium` default; `ug codex exec` completed a shell file read
@@ -1080,7 +1111,7 @@ CUJ3's existing picker journey checks Desktop exposes its scoped
 `claude_haiku` and `claude_sonnet` routes, retains GPT/Kimi aliases, and preserves unrelated
 profiles. `test_ug_configure_claude_desktop_custom_model` configures an existing custom service
 without `claude-` in its ID and completes both ordinary and streamed Messages inference
-using its generated Desktop credential helper, URL, headers, and exact discovered model ID.
+using its generated Desktop credential helper, URL, headers, and the numeric Desktop ID when aliases are advertised (raw fallback otherwise).
 Its Desktop label must be the full custom service entity name without a gateway alias prefix.
 It selects the custom location through the interactive picker, reconfigures without a source
 flag, checks inference again, and reverts. Component tests reproduce interactive selection and
@@ -2624,13 +2655,40 @@ reader's receipt timestamp with Claude's own clock, covering timestamp units and
 compatibility. Color assertions remain in `test_claude_statusline.py`. These are component
 checks with controlled responses; the live native cost-line UI is unverified here.
 
+`test_codex_savings.py` covers native response usage, cached input, hosted GPT base
+cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
+suppression, reasoning output,
+deduplication, routed/unrouted child attribution through both v2 activity and legacy
+collaboration receipts, disabled turns, first-prompt baselines,
+nested spawns, model changes while children run, extra cost, workspace/session isolation,
+absent child events, cold-resume suppression, malformed snapshots, recovery after
+collector startup failures, footer write failures and queue overflow, delayed controls
+reads, and missing/expired rates. `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,
+preserved native subscriptions, colliding server-request IDs, invalid startup requests
+and continued forwarding while accounting or its controls read stalls. Savings-off cases
+cover each native subscription once, since neither accounting stall applies while disabled.
+`test_codex_statusline.py` checks savings/extra-cost colors, amounts and percentages,
+including the main-model comparison label,
+warning priority, toggles, expiry, wrong-thread suppression and a validation update
+during rendering. These checks use controlled native events; they do not establish
+live Codex savings or Windows rendering coverage.
+Collector tests join their background worker before fixture teardown releases the shared locks.
+
+CUJ4 extends its existing parent/child file-task journey with the opted-in Codex savings
+preset. After both tasks complete, matched native child models determine whether the
+footer must show an estimate or omit it because routing kept the main model. The journey
+retains the native ANSI output and model evidence before exit. Its offline check covers
+savings, extra cost, zero savings and unchanged models, rejecting quoted text and routing OFF. Live CI is required
+to establish the result; this is not a fixed-dollar or full billing-reconciliation test.
+
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
-Launch tests check the reused token/model list, workspace-scoped per-launch prices,
-exit cleanup and durable per-session totals. First-prompt and subagent-only launches
-clear inherited estimates from the child process without putting them in settings that
-native model saves reapply, and restore the parent's environment; disabled savings gets
-no status-line receipt path. Late price/validation results cannot
+Launch tests check the reused token/model list, non-GPT aliases, dotted `system.ai`
+service names, workspace-scoped per-launch prices, exit cleanup and durable per-session totals.
+First-prompt and subagent-only launches clear inherited estimates from the child process
+without putting them in settings that native model saves reapply, and restore the
+parent's environment; disabled savings gets no status-line receipt path.
+Late price/validation results cannot
 recreate removed launch files. Snapshot tests cover 30-day inactivity retention,
 workspace isolation and write/cleanup failures. Windows read-denial cases preserve
 the validation result reader's three-second deadline and persistent-failure signal.
@@ -2670,3 +2728,18 @@ override legacy values without mutating input; Codex defaults and requirements r
 system files through the real writer; refresh, withdrawal, revert, reserved gateway keys, null
 values, failed privileged writes, and MDM/user/platform exclusions are checked with the privileged
 filesystem boundary replaced. Live validation on a clean Linux host is separate.
+
+Desktop custom-service aliases have component coverage for static and schema sources,
+neutral/GPT/Claude-like names, literal brackets and Unicode, reconfigure, allowlist order
+and duplicates, raw fallback when alias support is absent, and macOS/Windows MDM output.
+CUJ3 checks numeric custom-service IDs in the complete generated Desktop profile while
+retaining legacy CLI catalog/picker expectations. Shared CLI alias behavior remains covered
+separately. New native custom-service GUI coverage
+has not been executed; installed-CLI ordinary/streamed inference is a separate journey.
+
+Custom Desktop alias ordering coverage includes a static list with a duplicate Claude-named
+custom service before and after a different schema first advertises support. Every duplicate
+must use the same numeric ID without changing selected models or their order.
+Schema-only capability coverage also selects a single Claude-named custom service through a
+static list, including both MDM formats. An unselected sibling can advertise support without
+being added to the allowlist; absent support still preserves raw IDs.

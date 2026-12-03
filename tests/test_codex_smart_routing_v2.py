@@ -804,7 +804,8 @@ class TestLaunchCodex:
                 )
                 catalogs[name] = path
         monkeypatch.setattr(v2, "custom_catalog_path", lambda: catalogs.get(catalog_source))
-        session_env_path = tmp_path / "session.env"
+        session_env_path = tmp_path / "launch" / "env.json"
+        session_env_path.parent.mkdir()
         monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: session_env_path)
         monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
 
@@ -825,8 +826,13 @@ class TestLaunchCodex:
 
             monkeypatch.setattr(v2, "write_json_file", fail_write)
 
+        launch_catalogs = {}
+
         def hand_off(argv):
             launches.append(argv)
+            config = tomllib.loads("\n".join(argv[1:-1][1::2]))
+            if catalog := config.get("model_catalog_json"):
+                launch_catalogs[catalog] = json.loads(Path(catalog).read_text())
             raise SystemExit(0)
 
         monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
@@ -862,6 +868,7 @@ class TestLaunchCodex:
             "config": config,
             "empty_discovery": empty_discovery,
             "output": session_env_path.with_suffix(".models.json"),
+            "launch_catalogs": launch_catalogs,
             "token_calls": token_calls,
             "warnings": warnings,
         }
@@ -896,7 +903,7 @@ class TestLaunchCodex:
 
         if expected_source:
             assert Path(result["config"]["model_catalog_json"]) == result["output"]
-            assert json.loads(result["output"].read_text(encoding="utf-8")) == {
+            assert result["launch_catalogs"][str(result["output"])] == {
                 "models": [
                     {
                         "slug": f"{expected_source}-model",
@@ -911,7 +918,7 @@ class TestLaunchCodex:
 
         if result["empty_discovery"]:
             assert Path(result["config"]["model_catalog_json"]) == result["output"]
-            assert json.loads(result["output"].read_text(encoding="utf-8")) == {
+            assert result["launch_catalogs"][str(result["output"])] == {
                 "models": [
                     {"slug": name, "multi_agent_tools_in_code_mode": True}
                     for name in ("gpt-start", "gpt-alternative")
@@ -921,6 +928,7 @@ class TestLaunchCodex:
             assert "model metadata is unavailable" in result["warnings"][0]
         else:
             assert result["warnings"] == []
+        assert not result["output"].parent.exists()
 
     def test_app_server_launch_builder_failure_keeps_launch_config(
         self, tmp_path, monkeypatch, native_catalog
@@ -1243,6 +1251,7 @@ class TestCustomCatalogModels:
         monkeypatch.setattr(codex, "agent_version", lambda _binary: "0.156.0")
         monkeypatch.setattr(codex, "ug_version", lambda: "test")
         launched = []
+        launch_catalogs = {}
         warnings = []
         monkeypatch.setattr(v2, "print_warning", warnings.append)
         if write_fails:
@@ -1255,6 +1264,10 @@ class TestCustomCatalogModels:
         class FakeProcess:
             def __init__(self, argv, **kwargs):
                 launched.append(argv)
+                for arg in argv:
+                    if arg.startswith("model_catalog_json="):
+                        path = json.loads(arg.split("=", 1)[1])
+                        launch_catalogs[path] = json.loads(Path(path).read_text())
 
             def wait(self, timeout=None):
                 return 0
@@ -1296,7 +1309,8 @@ class TestCustomCatalogModels:
             expected = json.loads(source_catalog.read_text())
             for model in expected["models"]:
                 model["multi_agent_tools_in_code_mode"] = True
-            assert json.loads(session_catalog.read_text()) == expected
+            assert launch_catalogs[str(session_catalog)] == expected
+            assert not session_catalog.parent.exists()
             assert warnings == []
         assert all(
             "multi_agent_tools_in_code_mode" not in row

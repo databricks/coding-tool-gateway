@@ -2057,6 +2057,7 @@ class TestSavingsModelServices:
             {
                 "env": {
                     "ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-5-5",
+                    "ANTHROPIC_MODEL": "system.ai.gpt-6.1-sol[1m]",
                     "UNRELATED": "system.ai.not-a-main-model",
                 }
             },
@@ -2067,6 +2068,7 @@ class TestSavingsModelServices:
             "system.ai.claude-opus-5-5",
             "system.ai.claude-sonnet-5",
             "system.ai.glm-5-2",
+            "system.ai.gpt-6.1-sol",
         ]
 
 
