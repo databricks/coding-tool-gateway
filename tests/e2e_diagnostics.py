@@ -31,7 +31,7 @@ _SECRET_FIELD = re.compile(
 )
 # An Authorization value carries a scheme plus the credential, so redact both.
 _AUTHORIZATION_VALUE = re.compile(
-    r"(?i)(\bauthorization[\"']?\s*[:=]\s*[\"']?)(?:bearer\s+)?[^\s,\"'}]+(?:\s+[^\s,\"'}]+)*"
+    r"(?i)(\bauthorization[\"']?[ \t]*[:=][ \t]*[\"']?)(?:bearer[ \t]+)?[^\s,\"'}]+(?:[ \t]+[^\s,\"'}]+)*"
 )
 
 
