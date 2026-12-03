@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import subprocess
 import tempfile
 from copy import deepcopy
@@ -101,12 +102,16 @@ class TuiRequestRecorder(RequestRecorder):
             if not path.is_file():
                 continue
             original = path.read_text(encoding="utf-8")
-            if upstream not in original:
+            # Match a complete workspace URL, not another host with the same prefix.
+            updated = re.sub(
+                rf"{re.escape(upstream)}(?=$|[/?:\"'\s])", lambda _: self.url, original
+            )
+            if updated == original:
                 continue
             with tempfile.NamedTemporaryFile(
                 "w", suffix=path.suffix, dir=home, delete=False
             ) as staged:
-                staged.write(original.replace(upstream, self.url))
+                staged.write(updated)
             try:
                 subprocess.run(["sudo", "cp", staged.name, str(path)], check=True)
             finally:
@@ -126,7 +131,6 @@ class TuiRequestRecorder(RequestRecorder):
             assert isinstance(snapshot_name, str) and Path(snapshot_name).name == snapshot_name
             snapshot_path = backup_dir / snapshot_name
             assert snapshot_path.read_text(encoding="utf-8") == original
-            updated = original.replace(upstream, self.url)
             snapshot_path.write_text(updated, encoding="utf-8")
             # Text writes translate newlines on Windows; hash the bytes that revert will read.
             entry["last_applied_sha256"] = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()

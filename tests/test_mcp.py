@@ -3401,6 +3401,22 @@ class TestRevertMcpConfigs:
         assert result.cleanup_failed
         assert state_mod.load_user_mcp_delivery() == (WS, [server])
 
+    def test_revert_reports_failed_cleanup_once(self, monkeypatch, capsys):
+        from ucode import state as state_mod
+
+        server = {"name": "partial-tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state_mod.save_pending_user_mcp_delivery(WS, [server])
+
+        def locked(_add, _remove):
+            raise RuntimeError("Claude config is locked")
+
+        monkeypatch.setattr(mcp.claude, "write_user_mcp_servers", locked)
+
+        result = mcp.revert_mcp_configs({"workspace": WS})
+
+        assert result.cleanup_failed
+        assert _unwrap(capsys.readouterr().out).count("Claude config is locked") == 1
+
     def test_removes_cli_registered_servers_from_every_client(self, monkeypatch):
         removed: list[tuple[str, str]] = []
 
@@ -4315,10 +4331,10 @@ class TestReconcileManagedMcpServers:
         with pytest.raises(OSError, match="write denied"):
             mcp.clear_previous_workspace_user_mcp_servers({"workspace": new})
 
-    def test_cross_workspace_cleanup_restores_destination_user_name(self, monkeypatch):
+    def test_cross_workspace_cleanup_restores_destination_name_for_other_agent(self, monkeypatch):
         old, new = "https://old.example.com", "https://new.example.com"
         previous = [{"name": "shared", "url": f"{old}/mcp", "clients": ["claude"]}]
-        selected = {"name": "shared", "url": f"{new}/mcp", "clients": ["claude"]}
+        selected = {"name": "shared", "url": f"{new}/mcp", "clients": ["codex"]}
         writes = []
         delivery = []
         monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: (old, previous))
@@ -4327,7 +4343,7 @@ class TestReconcileManagedMcpServers:
             "apply_mcp_server_changes",
             lambda before, after, *a, **kw: writes.append((before, after)),
         )
-        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude"])
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
         monkeypatch.setattr(mcp, "managed_mcp_server_names", lambda *a: set())
         monkeypatch.setattr(
             mcp,
@@ -4434,6 +4450,35 @@ class TestReconcileManagedMcpServers:
                 prev=prev, working=working, clients=clients
             ),
         )
+
+    def test_missing_delivery_record_reapplies_saved_user_entries(self, monkeypatch):
+        server = {"name": "tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": [server]}
+        applied: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["claude"],
+            resolved=[server],
+            applied=applied,
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: (None, []))
+        monkeypatch.setattr(
+            mcp,
+            "apply_mcp_server_changes",
+            lambda *args, **kwargs: applied.update(force_reapply=kwargs["force_reapply"]),
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github"]}},
+            {"claude"},
+            user_only=True,
+            launch_agent="claude",
+        )
+
+        assert applied["force_reapply"] is True
 
     def test_registers_for_enabled_mcp_clients(self, monkeypatch):
         # Both selector shapes reach reconcile the same way (resolution is unit-tested separately),

@@ -65,7 +65,10 @@ def test_recorder_retargets_only_current_workspace_mcp_delivery(
 def test_recorder_retargets_machine_mcp_urls_with_session(tmp_path, monkeypatch):
     upstream = "https://ws.example.com"
     managed = tmp_path / "managed_config.toml"
-    original = f'[mcp_servers.fixture]\nurl = "{upstream}/mcp"\n'
+    original = (
+        f'[mcp_servers.fixture]\nurl = "{upstream}/mcp"\n'
+        f'[mcp_servers.other]\nurl = "{upstream}.evil/mcp"\n'
+    )
     managed.write_text(original)
     state_path = tmp_path / ".ucode" / "state.json"
     state_path.parent.mkdir(exist_ok=True)
@@ -113,7 +116,8 @@ def test_recorder_retargets_machine_mcp_urls_with_session(tmp_path, monkeypatch)
     with tui_request_recorder.TuiRequestRecorder(upstream) as recorder:
         recorder.retarget_session(tmp_path)
         assert f'url = "{recorder.url}/mcp"' in managed.read_text()
-        assert upstream not in managed.read_text()
+        assert f'url = "{upstream}.evil/mcp"' in managed.read_text()
+        assert f'url = "{upstream}/mcp"' not in managed.read_text()
         assert snapshot.read_text() == managed.read_text()
         assert snapshot.read_bytes() == managed.read_bytes()
         assert json.loads(manifest_path.read_text())["files"]["codex"]["last_applied_sha256"] == (

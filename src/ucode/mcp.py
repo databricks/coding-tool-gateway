@@ -1691,8 +1691,7 @@ def reconcile_managed_mcp_servers(
         batch_agents=frozenset(batch_agents),
         oauth_clients=oauth_clients,
         login_required=login_required,
-        force_reapply=retry_pending
-        or (delivery_workspace is not None and delivery_workspace != delivery_key),
+        force_reapply=retry_pending or delivery_workspace != delivery_key,
     )
     state["managed_mcp_servers"] = apply_working
     save_state(state)
@@ -2146,7 +2145,7 @@ def clear_previous_workspace_user_mcp_servers(state: dict) -> None:
         name for server in (state.get("mcp_servers") or []) if (name := _server_name(server))
     }
     if collisions := old_names & current_names:
-        restore_workspace_mcp_servers(state, clients, only_names=collisions)
+        restore_workspace_mcp_servers(state, set(MCP_CLIENTS), only_names=collisions)
     save_user_mcp_delivery(workspace, [])
 
 
@@ -2249,9 +2248,10 @@ def _batch_remove_stale_servers(
             if fail_closed:
                 with lock:
                     failures.append(exc)
-            print_warning(
-                f"Failed to remove stale MCP entries from {MCP_CLIENTS[client]['display']}: {exc}"
-            )
+            else:
+                print_warning(
+                    f"Failed to remove stale MCP entries from {MCP_CLIENTS[client]['display']}: {exc}"
+                )
             return
         with lock:
             removed.update(client_removed or set())
@@ -2264,7 +2264,7 @@ def _batch_remove_stale_servers(
             work[client] = [lambda c=client, n=names: remove_for(c, n)]
     _run_client_work(work)
     if failures:
-        raise RuntimeError("Failed to remove stale MCP entries") from failures[0]
+        raise RuntimeError(f"Failed to remove stale MCP entries: {failures[0]}") from failures[0]
     return removed
 
 
