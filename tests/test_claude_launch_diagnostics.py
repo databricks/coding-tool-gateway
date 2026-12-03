@@ -11,7 +11,7 @@ import pytest
 
 from tests import test_e2e
 from ucode.agents import claude
-from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
+from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 
 
 def _prepare_launch(monkeypatch, code):
@@ -64,6 +64,29 @@ def test_refusal_is_failure_with_correlated_redacted_native_diagnostics(tmp_path
 def test_successful_launch_still_requires_nonempty_output(tmp_path, monkeypatch):
     _prepare_launch(monkeypatch, "print('hello')")
     _invoke_launch(tmp_path, monkeypatch, "synthetic-token")
+
+
+@pytest.mark.parametrize(
+    ("inherited", "expected"),
+    [
+        ('{"source":"ci","ug_ci_case":"old"}', {"source": "ci"}),
+        ("invalid json", {}),
+        ('["not an object"]', {}),
+        ('{\n"source":"ci"\n}', {}),
+    ],
+)
+def test_launch_preserves_valid_inherited_tags(tmp_path, monkeypatch, inherited, expected):
+    monkeypatch.setenv(AI_GATEWAY_REQUEST_TAGS_ENV_VAR, inherited)
+    _prepare_launch(monkeypatch, "print('hello')")
+    _invoke_launch(tmp_path, monkeypatch, "synthetic-token")
+
+    settings = json.loads((tmp_path / "claude_config" / "settings.json").read_text())
+    headers = settings["env"]["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
+    prefix = f"{AI_GATEWAY_REQUEST_TAGS_HEADER}: "
+    tags = json.loads(next(line[len(prefix) :] for line in headers if line.startswith(prefix)))
+    case_id = tags.pop("ug_ci_case")
+    assert re.fullmatch(r"[0-9a-f]{24}", case_id)
+    assert tags == expected
 
 
 def test_empty_output_is_still_a_failure(tmp_path, monkeypatch):
