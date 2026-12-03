@@ -1437,15 +1437,14 @@ def launch_codex(
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
     session_env_path = _prepare_smart_router_session("codex")
-    auto_picker = selected_version() == SUBAGENT_AUTO_V0 and not app_server_launch
-    try:
-        if auto_picker and (has_explicit_model_arg(tool_args) or tool_args[:1] == ["resume"]):
-            from ucode.smart_routing.session_env import set_session_environment
-
-            set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
-    except (OSError, RuntimeError, ValueError) as exc:
-        print_warning(f"Could not initialize Codex Auto session routing: {exc}")
-        auto_picker = False
+    # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
+    # and orchestration stay on as the version set them.
+    auto_picker = (
+        selected_version() == SUBAGENT_AUTO_V0
+        and not app_server_launch
+        and not has_explicit_model_arg(tool_args)
+        and tool_args[:1] != ["resume"]
+    )
     try:
         catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()
         if catalog_path is not None:

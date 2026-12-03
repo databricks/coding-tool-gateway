@@ -15,6 +15,7 @@ _CLAUDE_NATIVE_PICKER_LABELS = {
 _CLAUDE_DEFAULT_PICKER_ROW = re.compile(
     r"^Default(?: \(recommended\))?[ \t]+Use the default model\b"
 )
+_CLAUDE_AUTO_PICKER_ROW = re.compile(r"^Auto[ \t]+Delivers frontier-model quality\b")
 _SYSTEM_AI_PREFIX = "system.ai."
 
 
@@ -136,15 +137,29 @@ def _picker_row_matches(label: str, model_id: str, display_name: str | None) -> 
     )
 
 
-def assert_picker_inventory(screen: str, agent: str, display_names: dict[str, str | None]) -> None:
-    """Require exactly one unambiguous numbered native row per expected model."""
+def assert_picker_inventory(
+    screen: str,
+    agent: str,
+    display_names: dict[str, str | None],
+    *,
+    auto_row: bool = False,
+) -> None:
+    """Require exactly one unambiguous numbered native row per expected model.
+
+    ``auto_row`` is for Claude launches with managed smart routing, which add one Auto row to
+    the picker; it must then appear exactly once, and without it no Auto row may appear.
+    """
     assert agent in {"claude", "codex"}, agent
     assert display_names, "Expected a nonempty provider model inventory"
     rows = re.findall(r"(?m)^[ \t]*(?:[❯›>][ \t]*)?\d+[.)](?:[ \t]+([^\n]*))?$", screen)
     assert rows, f"No numbered {agent} picker rows:\n{screen}"
     observed: list[str] = []
+    auto_rows = 0
     for label in rows:
         if agent == "claude" and _CLAUDE_DEFAULT_PICKER_ROW.match(label):
+            continue
+        if auto_row and agent == "claude" and _CLAUDE_AUTO_PICKER_ROW.match(label):
+            auto_rows += 1
             continue
         matched = {
             model
@@ -157,6 +172,7 @@ def assert_picker_inventory(screen: str, agent: str, display_names: dict[str, st
         model = matched.pop()
         assert model not in observed, f"Duplicate {agent} picker model row: {model}"
         observed.append(model)
+    assert auto_rows == (1 if auto_row else 0), f"Expected {int(auto_row)} Auto row: {rows!r}"
     assert set(observed) == set(display_names), {
         "agent": agent,
         "expected": sorted(display_names),

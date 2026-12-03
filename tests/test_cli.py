@@ -1234,9 +1234,10 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("version", "legacy_flag", "enabled", "disabled"),
         [
-            (None, "1", False, False),
-            ("", "1", False, False),
-            ("unknown_v99", "1", False, False),
+            # No known version: managed routing applies the default, subagent_auto_v0 (Auto).
+            (None, "1", True, False),
+            ("", "1", True, False),
+            ("unknown_v99", "1", True, False),
             (smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY, "1", False, False),
             (smart_routing_config.SUBAGENT_AUTO_V0_CLAUDE_ONLY, "0", True, False),
             (smart_routing_config.SUBAGENT_AUTO_V0_CLAUDE_ONLY, "1", False, True),
@@ -1271,7 +1272,9 @@ class TestSubcommandRouting:
             monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
             result = runner.invoke(app, [] if bare else ["claude"])
             assert result.exit_code == 0, result.output
-            assert observed == [enabled, False]
+            # The second launch resolves its own default; nothing carries over from the first.
+            assert observed == [enabled, True]
+            assert smart_routing_config.selected_version() == ""
 
     @pytest.mark.parametrize(
         "installed_version", ["0.156.0", "0.164.0", "0.170.0", "0.171.0-alpha.12"]

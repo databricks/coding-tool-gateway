@@ -143,6 +143,11 @@ def _run_calculation(
     )
     task.assert_completed(session, agent)
     task.assert_completed(session, agent, child=True)
+    if routed and not subagent_display:
+        # Hidden-display versions must keep the child's model row off the screen.
+        assert not _routing_display_for_task(
+            tui.visible, task.marker, agent=agent, orchestrator_on=True
+        ), tui.visible
 
     after = _routing_decisions(session, agent)
     new_decisions = after[len(before) :]
@@ -988,9 +993,14 @@ def test_smart_router_managed_default_matches_codex_version_at_launch(
         assert ("smart-router-orchestrator" in installed_skills) is routing_supported, (
             installed_skills
         )
-        # The managed default is subagent_auto_v0, which hides the subagent model box.
         _run_calculation(
-            tui, session, "codex", "1+1", "2", routed=routing_supported, subagent_display=False
+            tui,
+            session,
+            "codex",
+            "1+1",
+            "2",
+            routed=routing_supported,
+            subagent_display=_subagent_display_shown(MANAGED_DEFAULT),
         )
         tui.exit_normally()
         transcript = "".join(tui.output)
@@ -1017,8 +1027,8 @@ def test_smart_router_managed_default_routes_supported_codex_at_launch(
     """Scenario: launch supported Codex with managed smart routing and no explicit selector.
 
     Expected: both routing skills are installed, and a tagged native child and parent complete
-    the calculation with a correlated live routing decision and orchestration notice. The
-    shared default routes subagents only, so no first-prompt routing request is made.
+    the calculation with a correlated live routing decision. The shared default routes
+    subagents only, so no first-prompt routing request is made.
     """
     session = live_session
     _select_smart_router_version(session, "codex", workspace, tmp_path, MANAGED_DEFAULT)
@@ -1039,8 +1049,15 @@ def test_smart_router_managed_default_routes_supported_codex_at_launch(
         installed_skills = _installed_skills(session, "codex")
         assert "smart-router" in installed_skills, installed_skills
         assert "smart-router-orchestrator" in installed_skills, installed_skills
-        # The managed default is subagent_auto_v0, which hides the subagent model box.
-        _run_calculation(tui, session, "codex", "1+1", "2", routed=True, subagent_display=False)
+        _run_calculation(
+            tui,
+            session,
+            "codex",
+            "1+1",
+            "2",
+            routed=True,
+            subagent_display=_subagent_display_shown(MANAGED_DEFAULT),
+        )
         tui.exit_normally()
         transcript = "".join(tui.output)
     assert SMART_ROUTING_BANNER not in transcript, transcript

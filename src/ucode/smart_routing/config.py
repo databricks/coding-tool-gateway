@@ -341,11 +341,17 @@ def apply_enabled_version(
     """Turn routing on through a version, returning the values needed to restore the input.
 
     A known version is kept; otherwise the selector is set to ``DEFAULT_ENABLED_VERSION``. Either
-    way the version then overwrites every routing env var.
+    way the version then overwrites every routing env var. Call it inside ``version_scope`` when
+    applying to the process environment, which restores the version identity on exit.
     """
     target = os.environ if env is None else env
     previous = {key: target.get(key) for key in _RESTORE_KEYS}
     if not known_version(target):
         target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = DEFAULT_ENABLED_VERSION
+    version = target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR].strip()
     apply_config(target, agent=agent)
+    if target is os.environ:
+        # apply_config consumes the selector, so record the applied version for the enclosing
+        # version_scope; otherwise a launch that fell back to the default would report none.
+        _selected_version.set(version)
     return previous

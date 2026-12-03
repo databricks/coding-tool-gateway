@@ -1700,3 +1700,66 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
         ("gpt-5.6-sol", "codex"),
         ("system.ai.gpt-5-6-luna", "codex"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("tool_args", "picker"),
+    [([], True), (["resume"], False), (["--model", "gpt-pinned"], False)],
+    ids=["fresh", "resume", "pinned-model"],
+)
+@pytest.mark.parametrize("explicit_version", [False, True])
+def test_codex_session_routing_under_the_auto_version(
+    tmp_path, monkeypatch, tool_args, picker, explicit_version
+):
+    """Under subagent_auto_v0 (the default or selected), a fresh Codex launch gets the Auto
+    picker; a resumed or model-pinned one skips it but keeps subagent routing on."""
+    from ucode.smart_routing import codex_interposer, config, session_env
+
+    monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    if explicit_version:
+        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_AUTO_V0)
+    monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")
+    monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
+    monkeypatch.setattr(v2, "launch_token", lambda *a, **k: "token")
+    monkeypatch.setattr(v2, "_codex_routing_catalog", lambda *a, **k: str(tmp_path / "c.json"))
+    session_updates = []
+    monkeypatch.setattr(session_env, "set_session_environment", session_updates.append)
+    interposers = []
+
+    def start_interposer(*_args, **kwargs):
+        interposers.append(kwargs)
+        return 1234, lambda: None
+
+    monkeypatch.setattr(codex_interposer, "start_interposer_thread", start_interposer)
+
+    class Child:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
+    with config.version_scope():
+        config.apply_enabled_version(agent="codex")
+        assert config.auto_mode_enabled()
+        try:
+            v2.launch_codex(
+                {"workspace": WS},
+                tool_args,
+                binary="codex",
+                start_model="gpt-start",
+                render_overlay=lambda *_a, **_k: {"model_provider": "Databricks"},
+                available_models=["gpt-start"],
+            )
+        except SystemExit:
+            pass
+    [launch] = interposers
+    assert launch.get("auto_picker", False) is picker
+    # Routing is never switched off for the session; subagent routing and orchestration stay on.
+    assert session_updates == []
+    assert os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY") != "0"
