@@ -1,7 +1,7 @@
 - date: 2026-12-02
 - test: `tests/test_published_agent_config.py::TestWindowsPublishedAgentConfig::test_windows_after_managed_run_per_user_reads_saved_policy_and_delivers_codex_defaults`
 - kind: caught regression
-- PR: pending
+- PR: #2032
 
 `managed_files._set_path_value()` assigned a fresh `{}` dict to `node[key]` and continued writing
 into that local dict variable instead of re-reading `node[key]`. On a `tomlkit.TOMLDocument`,
