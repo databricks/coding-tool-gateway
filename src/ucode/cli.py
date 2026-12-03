@@ -3227,8 +3227,9 @@ def cowork_smart_routing_cmd(
         raise typer.Exit(1)
     state[cowork_routing.ENABLED_STATE_KEY] = action == "on"
     if action == "off":
-        save_state(state)  # Existing sessions stop routing before the plugin refreshes.
-        cowork_routing.clear_session_cache(state["workspace"], state.get("workspace_id"))
+        with cowork_routing.session_controls_lock():
+            save_state(state)  # Existing sessions stop routing before the plugin refreshes.
+            cowork_routing.clear_session_cache(state["workspace"], state.get("workspace_id"))
     try:
         servers = [
             *(state.get("mcp_servers") or []),
