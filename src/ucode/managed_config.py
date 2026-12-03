@@ -38,6 +38,7 @@ from typing import NamedTuple, cast
 
 import ucode.config_io as config_io
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
     fetch_databricks_token_untimed,
     fetch_managed_coding_agent_configs,
@@ -1059,28 +1060,18 @@ def _record_refresh(
         print_warning(f"Could not save the workspace policy refresh record: {exc}")
 
 
-def _auth_profile(state: dict) -> str | None:
-    """The CLI profile a policy read authenticates with.
-
-    A ``--client-id`` configure saves its own profile under ``custom_oauth``; that profile, not
-    the workspace's default one, holds this machine's credentials. Reading through the default
-    profile attempts a re-auth that cannot succeed while the custom profile is valid.
-    """
-    custom_oauth = state.get("custom_oauth")
-    if isinstance(custom_oauth, dict) and custom_oauth.get("profile"):
-        return custom_oauth["profile"]
-    return state.get("profile")
-
-
-def _policy_read_token(host: str, state: dict, *, force_refresh: bool) -> str:
+def _policy_read_token(
+    host: str, state: dict, *, force_refresh: bool, fail_on_incompatible_spec: bool
+) -> str:
     """The token a policy read authenticates with.
 
     A best-effort launch read never re-authenticates: without usable credentials it falls back
     to the saved policy instead of blocking on ``databricks auth login``. Explicit configure
-    keeps the full timed fetch, re-auth included.
+    keeps the full timed fetch, re-auth included; ``fail_on_incompatible_spec`` is set only by
+    explicit configure, so it selects the full fetch too.
     """
-    profile = _auth_profile(state)
-    if force_refresh:
+    profile = state_cli_profile(state)
+    if force_refresh or fail_on_incompatible_spec:
         return get_databricks_token(host, profile)
     return fetch_databricks_token_untimed(host, profile)
 
@@ -1134,10 +1125,15 @@ def refresh_managed_config(
         cached = _saved_result(workspace)
         if cached is not None:
             if fail_on_incompatible_spec:
-                _reject_incompatible_spec_on_cached_read(host, _auth_profile(state))
+                _reject_incompatible_spec_on_cached_read(host, state_cli_profile(state))
             return cached
     try:
-        token = _policy_read_token(host, state, force_refresh=force_refresh)
+        token = _policy_read_token(
+            host,
+            state,
+            force_refresh=force_refresh,
+            fail_on_incompatible_spec=fail_on_incompatible_spec,
+        )
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
@@ -1245,9 +1241,11 @@ def _can_install_policy(explicit_configure: bool) -> bool:
 
 
 def _reject_incompatible_spec_on_cached_read(host: str, profile: str | None) -> None:
-    """Check a cached explicit configure against the current spec without installing policy."""
+    """Check a cached explicit configure against the current spec without installing policy.
+
+    Only explicit configure reaches this check, so it keeps the full fetch with re-auth."""
     try:
-        token = fetch_databricks_token_untimed(host, profile)
+        token = get_databricks_token(host, profile)
     except RuntimeError:
         return  # An unavailable read keeps the existing cached-policy fallback.
     _, reason = get_managed_config(host, token)
@@ -1269,10 +1267,15 @@ def _refresh_user_cache(
         cached = _saved_user_result(workspace)
         if cached is not None:
             if fail_on_incompatible_spec:
-                _reject_incompatible_spec_on_cached_read(host, _auth_profile(state))
+                _reject_incompatible_spec_on_cached_read(host, state_cli_profile(state))
             return cached
     try:
-        token = _policy_read_token(host, state, force_refresh=force_refresh)
+        token = _policy_read_token(
+            host,
+            state,
+            force_refresh=force_refresh,
+            fail_on_incompatible_spec=fail_on_incompatible_spec,
+        )
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)

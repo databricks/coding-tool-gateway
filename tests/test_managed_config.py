@@ -15,8 +15,7 @@ import ucode.config_io as config_io_mod
 import ucode.databricks as db_mod
 import ucode.managed_config as mc_mod
 import ucode.managed_files as mf_mod
-from tests.conftest import metric_observations
-from tests.test_databricks import _write_fake_executable
+from tests.conftest import _write_fake_executable, metric_observations
 from ucode.managed_config import (
     get_managed_config,
     load_managed_configuration,
@@ -1235,6 +1234,59 @@ class TestPolicyReadAuthentication:
         )
         assert [token for _, token in http_calls] == ["reauthorized-token"]
         assert metric_observations(metrics_recorder, "databricks_token_fetch_duration_ms")
+
+    def _reauth_recovery_cli(self, tmp_path, monkeypatch) -> tuple[Path, Path]:
+        """A fake CLI whose `auth token` fails until `auth login --no-browser` signs in."""
+        signed_in = tmp_path / "signed-in"
+        log = self._fake_databricks(
+            tmp_path,
+            monkeypatch,
+            "if sys.argv[1:3] == ['auth', 'login'] and '--help' in sys.argv:\n"
+            "    print('      --no-browser   Do not open a browser')\n"
+            "    sys.exit(0)\n"
+            "if sys.argv[1:3] == ['auth', 'login']:\n"
+            f"    Path({str(signed_in)!r}).touch()\n"
+            "    sys.exit(0)\n"
+            "if sys.argv[1:3] == ['auth', 'token']:\n"
+            f"    if Path({str(signed_in)!r}).exists():\n"
+            '        print(json.dumps({"access_token": "reauthorized-token"}))\n'
+            "        sys.exit(0)\n" + self._credential_failure(),
+        )
+        return log, signed_in
+
+    def test_spec_check_on_cached_configure_keeps_reauth(self, tmp_path, monkeypatch):
+        # `_read_policy_for_other_agent` reads without force_refresh but always with the spec
+        # check; an expired session must still be able to recover and refuse a too-new policy.
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        log, signed_in = self._reauth_recovery_cli(tmp_path, monkeypatch)
+        self._http_get(
+            monkeypatch,
+            {"coding_agent_configs": [{**RAW_MANIFEST, "spec_version": 3}]},
+        )
+        mc_mod._save_user_cache(WORKSPACE, RAW_MANIFEST, outcome="published")
+
+        with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version 3"):
+            refresh_managed_config(self._custom_oauth_state(), fail_on_incompatible_spec=True)
+
+        assert signed_in.exists()
+        assert f"auth login --host {WORKSPACE} --profile {self.CUSTOM_PROFILE} --no-browser" in (
+            log.read_text().splitlines()
+        )
+
+    def test_explicit_configure_without_a_saved_read_keeps_reauth(self, tmp_path, monkeypatch):
+        # The same configure shape with nothing cached: its fresh read also re-authenticates
+        # instead of reporting no policy for an expired session.
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        log, signed_in = self._reauth_recovery_cli(tmp_path, monkeypatch)
+        http_calls = self._http_get(monkeypatch)
+
+        result = refresh_managed_config(self._custom_oauth_state(), fail_on_incompatible_spec=True)
+
+        assert result == (normalize_managed_config(RAW_MANIFEST), False)
+        assert signed_in.exists()
+        assert [token for _, token in http_calls] == ["reauthorized-token"]
+        stored = json.loads(mc_mod.USER_MANAGED_CONFIG_PATH.read_text(encoding="utf-8"))
+        assert stored["outcome"] == "published"
 
     def test_launch_without_custom_oauth_keeps_the_workspace_profile(self, tmp_path, monkeypatch):
         log = self._fake_databricks(

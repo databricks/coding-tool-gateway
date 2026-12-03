@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -474,6 +475,20 @@ def e2e_state(e2e_workspace):
 
 def metric_observations(recorder, name):
     return [(value, labels) for _, metric, value, labels in recorder.pending if metric == name]
+
+
+def _write_fake_executable(directory: Path, name: str, python_body: str) -> str:
+    """Write a python-backed fake CLI (a `.cmd` shim on Windows) and return the path to invoke."""
+    script = directory / f"{name}.py"
+    script.write_text("import json, os, sys\nfrom pathlib import Path\n" + python_body)
+    if os.name == "nt":
+        shim = directory / f"{name}.cmd"
+        shim.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
+        return str(shim)
+    wrapper = directory / name
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+    wrapper.chmod(0o755)
+    return str(wrapper)
 
 
 @pytest.fixture

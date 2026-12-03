@@ -18,7 +18,7 @@ import pytest
 
 import ucode.custom_oauth as custom_oauth_mod
 import ucode.databricks as db_mod
-from tests.conftest import metric_observations
+from tests.conftest import _write_fake_executable, metric_observations
 from ucode import metrics
 from ucode.databricks import (
     _format_subprocess_result,
@@ -76,20 +76,6 @@ class _FakeResponse:
 
     def read(self):
         return self._body
-
-
-def _write_fake_executable(directory: Path, name: str, python_body: str) -> str:
-    """Write a python-backed fake CLI (a `.cmd` shim on Windows) and return the path to invoke."""
-    script = directory / f"{name}.py"
-    script.write_text("import json, os, sys\nfrom pathlib import Path\n" + python_body)
-    if os.name == "nt":
-        shim = directory / f"{name}.cmd"
-        shim.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
-        return str(shim)
-    wrapper = directory / name
-    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
-    wrapper.chmod(0o755)
-    return str(wrapper)
 
 
 class TestFetchCodexMpsModelCatalog:

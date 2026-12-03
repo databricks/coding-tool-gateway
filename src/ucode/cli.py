@@ -85,6 +85,7 @@ from ucode.custom_oauth import (
     CUSTOM_OAUTH_CLI_ENV_VAR,
     custom_oauth_cli_enabled,
     ensure_custom_oauth_cli_token,
+    state_cli_profile,
 )
 from ucode.databricks import (
     SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION,
@@ -4393,18 +4394,9 @@ def _skip_model_discovery(
 
 
 def _get_catalog_profile(state: dict) -> str | None:
-    """The Databricks CLI profile used to fetch the Claude model catalog.
-
-    Custom OAuth CLI setup (e.g. Isaac) authenticates a separate CLI profile and saves it in
-    ``state["custom_oauth"]["profile"]``. Use that profile when it exists; otherwise use the
-    workspace profile.
-    """
-    custom_oauth_config = state.get("custom_oauth")
-    if isinstance(custom_oauth_config, dict):
-        custom_profile = custom_oauth_config.get("profile")
-        if custom_profile:
-            return custom_profile
-    return state.get("profile")
+    """The Databricks CLI profile used to fetch the Claude model catalog: the saved custom-OAuth
+    profile when one exists (e.g. Isaac), otherwise the workspace profile."""
+    return state_cli_profile(state)
 
 
 @dataclass
