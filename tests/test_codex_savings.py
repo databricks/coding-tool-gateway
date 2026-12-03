@@ -730,6 +730,14 @@ def wait_until(predicate):
         time.sleep(0.01)
 
 
+def stop_collector(collector):
+    # These tests share accounting with the events fixture. Its teardown must
+    # wait for the worker, even when the production stop's short join returns.
+    collector.stop()
+    collector.worker.join(timeout=5)
+    assert not collector.worker.is_alive(), "Accounting worker did not stop"
+
+
 def test_collector_start_failure_hides_previous_savings(events, monkeypatch):
     events.spawn()
     events.child_turn()
@@ -748,7 +756,7 @@ def test_collector_start_failure_hides_previous_savings(events, monkeypatch):
             )
         )
     finally:
-        collector.stop()
+        stop_collector(collector)
 
 
 def test_footer_write_failure_recovers_without_losing_valid_usage(events, monkeypatch):
@@ -779,7 +787,7 @@ def test_footer_write_failure_recovers_without_losing_valid_usage(events, monkey
             )
         )
     finally:
-        collector.stop()
+        stop_collector(collector)
 
 
 def test_queue_overflow_does_not_poison_a_fresh_session(events, monkeypatch):
@@ -856,4 +864,4 @@ def test_queue_overflow_does_not_poison_a_fresh_session(events, monkeypatch):
         }
     finally:
         release.set()
-        collector.stop()
+        stop_collector(collector)

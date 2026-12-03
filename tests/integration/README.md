@@ -2822,6 +2822,9 @@ during validation updates. A real routed child, completed file task, correlated 
 and native color recording are required for live savings evidence; the ordinary
 routing journeys alone do not establish it. See the
 [footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
+Component collector cleanup joins the worker before fixture-owned accounting closes.
+The selected-credential catalog component case controls its clock; the separate
+deadline case still verifies lookup suppression after the shared budget expires.
 
 CUJ4 adds the savings preset to its existing Codex parent/child file-task journey.
 After both native tasks complete, it requires a positive footer amount, without
