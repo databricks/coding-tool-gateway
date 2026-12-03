@@ -1087,7 +1087,7 @@ export function register(on: On, options: PluginOptions): void {
             dismissAutoChooser();
             return result;
           }
-          if (await offFeedbackRequired($)) {
+          if (offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING'))) {
             await $.ui.open({id:'auto-main', title:'Smart Router feedback'});
             await $.ui.close({id:'auto-main'});
           }
@@ -1155,7 +1155,7 @@ export function register(on: On, options: PluginOptions): void {
       const manualModel = setModel && !internalSwitch ? await selectedModel($, auto) : undefined;
       const requested: ManualOffRequest | undefined = manualModel && previousAuto && auto.models.some(row => row.autoModel === previousAuto)
         && !auto.models.some(row => row.autoModel === manualModel)
-        && await offFeedbackRequired($)
+        && offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING'))
         && isRoutingEnabled(await readSessionEnvironment($))
         ? {autoModel: previousAuto, manualModel, phase:'restoring'} : undefined;
       const restored = internalSwitch && manualOffRequest?.phase === 'restoring'
