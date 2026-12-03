@@ -4034,8 +4034,12 @@ class TestReconcileManagedMcpServers:
 
         def resolve(selector, workspace, profile, clients):
             return [
-                {"name": name, "url": f"{workspace}/mcp/{name}", "clients": clients}
-                for name in ("shared", "a-only" if workspace == a else "b-only")
+                {"name": "shared", "url": "https://shared.example.com/mcp", "clients": clients},
+                {
+                    "name": "a-only" if workspace == a else "b-only",
+                    "url": f"{workspace}/mcp/unique",
+                    "clients": clients,
+                },
             ]
 
         monkeypatch.setattr(mcp, "_resolve_managed_mcp_servers", resolve)
@@ -4046,7 +4050,7 @@ class TestReconcileManagedMcpServers:
             )
             servers = json.loads(path.read_text())["mcpServers"]
             assert set(servers) == {"shared", "a-only" if workspace == a else "b-only"}
-            assert f"{workspace}/mcp/shared" in str(servers["shared"])
+            assert workspace in str(servers["shared"])
             assert other not in servers
             assert delivery[0][0] == workspace
 

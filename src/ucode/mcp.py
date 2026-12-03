@@ -1591,6 +1591,8 @@ def reconcile_managed_mcp_servers(
         batch_agents=frozenset(batch_agents),
         oauth_clients=oauth_clients,
         login_required=login_required,
+        force_reapply=delivery_workspace is not None
+        and delivery_workspace != (state_workspace_key(state) or workspace),
     )
     state["managed_mcp_servers"] = working_fallback
     save_state(state)
@@ -1871,6 +1873,7 @@ def apply_mcp_server_changes(
     batch_agents: frozenset[str] = frozenset(),
     oauth_clients: Mapping[str, str | None] | None = None,
     login_required: Mapping[str, bool] | None = None,
+    force_reapply: bool = False,
 ) -> bool:
     original_by_name = _servers_by_name(original_servers)
     working_by_name = _servers_by_name(working_servers)
@@ -1915,7 +1918,7 @@ def apply_mcp_server_changes(
         url = server.get("url")
         if not isinstance(url, str) or not url:
             continue
-        if original == server:
+        if original == server and not force_reapply:
             # The selection is unchanged, but an older ug may have left a proxy
             # or an unpinned Claude HTTP entry. Reapply only when the native CIMD
             # entry is usable and the on-disk entry differs.
