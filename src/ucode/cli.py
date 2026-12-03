@@ -242,9 +242,11 @@ from ucode.state import (
     load_config_scope,
     load_full_state,
     load_state,
+    load_user_mcp_delivery,
     remove_self_managed_agent,
     save_config_scope,
     save_state,
+    save_user_mcp_delivery,
     set_claude_auto_revert_targets,
     set_current_workspace,
     set_managed_model_source_expansions,
@@ -669,6 +671,8 @@ def configure_shared_state(
     else:
         state.pop("workspace_id", None)
     # After `load_state`, which selected the previous workspace.
+    if previous_key and previous_key != key and load_user_mcp_delivery()[0] is None:
+        save_user_mcp_delivery(previous_key, state.get("managed_mcp_servers") or [])
     activate(workspace, workspace_id)
     if previous_key != key:
         # Model discovery below refreshes the selected workspace. MCP selections are different:
@@ -1085,6 +1089,7 @@ def _launch_workspace_state(workspace: str | None) -> dict:
     """
     state = load_state()
     saved = state_workspace_key(state)
+    prior_key = saved
     requested = resolve_workspace(workspace) if workspace else None
     if requested and requested == state.get("workspace"):
         # The bare host of a multi-workspace host keeps its saved workspace.
@@ -1106,6 +1111,8 @@ def _launch_workspace_state(workspace: str | None) -> dict:
     target = managed_launch_workspace(requested or saved)
     # An explicit --workspace always saves the selection, as on main.
     if target and (requested or not saved or normalize_workspace_url(saved) != target):
+        if prior_key and prior_key != target and load_user_mcp_delivery()[0] is None:
+            save_user_mcp_delivery(prior_key, state.get("managed_mcp_servers") or [])
         set_current_workspace(target)
         state = load_state()
         if state_workspace_key(state) != target:
@@ -3831,11 +3838,20 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
     """
     if tool not in MCP_CLIENTS:
         return
-    previous = state.get("managed_mcp_servers") or []
+    workspace_key = state_workspace_key(state) or state["workspace"]
+    delivery_workspace, shared_previous = load_user_mcp_delivery()
+    previous = (
+        shared_previous
+        if delivery_workspace is not None
+        else state.get("managed_mcp_servers") or []
+    )
+    cross_workspace = delivery_workspace is not None and delivery_workspace != workspace_key
     if managed is None and not previous:
         return
-    if managed is None and not managed_config_absence_confirmed(
-        state_workspace_key(state) or state["workspace"]
+    if (
+        managed is None
+        and not managed_config_absence_confirmed(workspace_key)
+        and not cross_workspace
     ):
         return
     selector = (managed or {}).get("mcp_servers")
@@ -3847,14 +3863,17 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
     ready_agents = agents & set(configured_mcp_clients(state, available_mcp_clients()))
     reconcile_key = json.dumps(
         {
-            "workspace": state_workspace_key(state),
+            "workspace": workspace_key,
             "selector": selector,
             "update_time": (managed or {}).get("update_time"),
             "agents": sorted(ready_agents),
         },
         sort_keys=True,
     )
-    if state.get(MANAGED_MCP_RECONCILE_KEY) == reconcile_key:
+    if (
+        delivery_workspace == workspace_key
+        and state.get(MANAGED_MCP_RECONCILE_KEY) == reconcile_key
+    ):
         return
     retry = state.get(MANAGED_MCP_RETRY_KEY)
     if isinstance(retry, dict) and retry.get("key") == reconcile_key:
@@ -3865,7 +3884,7 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         with metrics.measure(
             metrics.MANAGED_MCP_RECONCILE_DURATION_MS,
             operation=metrics.MANAGED_MCP_RECONCILE_OPERATION,
-            workspace=state_workspace_key(state),
+            workspace=workspace_key,
             continued_with_fallback=True,
         ):
             with spinner("Registering workspace MCP servers..."):
@@ -3878,6 +3897,11 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         KeyError,
         subprocess.TimeoutExpired,
     ) as exc:
+        if cross_workspace:
+            raise RuntimeError(
+                "Could not replace MCP servers from the previous workspace; "
+                "refusing to launch with another workspace's tools."
+            ) from exc
         previous_failures = (
             retry.get("failures", 0)
             if isinstance(retry, dict) and retry.get("key") == reconcile_key

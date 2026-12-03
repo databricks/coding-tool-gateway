@@ -22,10 +22,12 @@ from ucode.state import (
     load_config_scope,
     load_full_state,
     load_state,
+    load_user_mcp_delivery,
     mark_tool_managed,
     remove_self_managed_agent,
     save_config_scope,
     save_state,
+    save_user_mcp_delivery,
     self_managed_agents,
     set_applied_managed_update_time,
     set_current_workspace,
@@ -104,6 +106,17 @@ class TestLoadFullState:
         state_mod.STATE_PATH.write_text(json.dumps(data), encoding="utf-8")
         result = load_full_state()
         assert result["current_workspace"] == FAKE_WS
+
+
+def test_user_mcp_delivery_survives_workspace_state_writes():
+    other = "https://other.databricks.com"
+    server = {"name": "shared", "url": f"{FAKE_WS}/mcp", "clients": ["claude"]}
+    save_state({"workspace": FAKE_WS})
+    save_user_mcp_delivery(FAKE_WS, [server])
+    save_state({"workspace": other})
+    assert load_user_mcp_delivery() == (FAKE_WS, [server])
+    save_user_mcp_delivery(other, [])
+    assert load_user_mcp_delivery() == (other, [])
 
 
 # ---------------------------------------------------------------------------

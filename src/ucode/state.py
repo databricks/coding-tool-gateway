@@ -47,6 +47,7 @@ CONFIG_SCOPE_KEY = "config_scope"
 # Set when `ug configure --global` switches workspace without updating per-user MCP entries, so the
 # next configure without --global runs that workspace-switch reconcile even though it sees no switch.
 PENDING_USER_MCP_RECONCILE_KEY = "pending_user_mcp_reconcile"
+USER_MCP_DELIVERY_KEY = "user_mcp_delivery"
 CLAUDE_AUTO_REVERT_TARGETS_KEY = "claude_auto_revert_targets"
 DATABRICKS_CLI_KEY = "databricks_cli_path"
 # Transient key holding the developer's own values for whatever a managed config layered over them.
@@ -136,6 +137,29 @@ def set_user_mcp_reconcile_pending(pending: bool) -> None:
     try:
         APP_DIR.mkdir(parents=True, exist_ok=True)
         STATE_PATH.write_text(json.dumps(full, indent=2), encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(f"Failed to write state file: {STATE_PATH}") from exc
+
+
+def load_user_mcp_delivery() -> tuple[str | None, list[dict]]:
+    """The last managed MCP fallback actually written to shared user agent settings."""
+    record = load_full_state().get(USER_MCP_DELIVERY_KEY)
+    if not isinstance(record, dict) or not isinstance(record.get("workspace"), str):
+        return None, []
+    servers = record.get("servers")
+    if not isinstance(servers, list) or not all(isinstance(item, dict) for item in servers):
+        return None, []
+    return record["workspace"], servers
+
+
+def save_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
+    """Record shared user-scope delivery after all agent config writes succeed."""
+    if is_dry_run():
+        return
+    full = load_full_state()
+    full[USER_MCP_DELIVERY_KEY] = {"workspace": workspace, "servers": servers}
+    try:
+        atomic_write_json(STATE_PATH, full)
     except OSError as exc:
         raise RuntimeError(f"Failed to write state file: {STATE_PATH}") from exc
 

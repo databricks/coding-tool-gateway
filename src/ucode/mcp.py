@@ -63,7 +63,14 @@ from ucode.skills_api import (
     SkillRef,
     list_all_skills,
 )
-from ucode.state import ALIAS_OF_KEY, load_full_state, load_state, save_state
+from ucode.state import (
+    ALIAS_OF_KEY,
+    load_full_state,
+    load_state,
+    load_user_mcp_delivery,
+    save_state,
+    save_user_mcp_delivery,
+)
 from ucode.ui import (
     _BACK,
     _Back,
@@ -1383,9 +1390,16 @@ def reconcile_managed_mcp_servers(
     selector = managed.get("mcp_servers")
     selector = selector if isinstance(selector, dict) else {}
     state = load_state()
-    previous = [
-        server for server in (state.get("managed_mcp_servers") or []) if isinstance(server, dict)
-    ]
+    delivery_workspace, shared_previous = load_user_mcp_delivery()
+    previous = (
+        shared_previous
+        if delivery_workspace is not None
+        else [
+            server
+            for server in (state.get("managed_mcp_servers") or [])
+            if isinstance(server, dict)
+        ]
+    )
     configured = set(configured_mcp_clients(state, available_mcp_clients()))
     scope = {agent for agent in agents if agent in configured}
     # A managed file can hold a prior workspace's entries even when the fallback state is empty, so
@@ -1561,6 +1575,12 @@ def reconcile_managed_mcp_servers(
     # write each instead of a `claude mcp`/`codex mcp`/`gemini mcp` subprocess (or per-server file
     # write) per server. Interactive `ug mcp` commands keep the per-server path (they change few
     # servers and their output narrates each).
+    batch_agents = set(fallback_clients) | {
+        client
+        for server in previous_fallback
+        for client in _mcp_server_clients(server)
+        if client in _MCP_CLIENT_MODULES
+    }
     apply_mcp_server_changes(
         previous_fallback,
         working_fallback,
@@ -1568,12 +1588,13 @@ def reconcile_managed_mcp_servers(
         workspace,
         profile,
         use_pat=use_pat,
-        batch_agents=frozenset(fallback_clients),
+        batch_agents=frozenset(batch_agents),
         oauth_clients=oauth_clients,
         login_required=login_required,
     )
     state["managed_mcp_servers"] = working_fallback
     save_state(state)
+    save_user_mcp_delivery(state_workspace_key(state) or workspace, working_fallback)
     return working
 
 
@@ -1863,7 +1884,7 @@ def apply_mcp_server_changes(
     # per-agent ``write_user_mcp_servers`` (the MCP analogue of models' `write_tool_config`). Every
     # agent by default, and any agent not listed, keeps the per-server CLI/config path.
     work: dict[str, list[Callable[[], object]]] = {client: [] for client in clients}
-    batched = {c for c in clients if c in batch_agents and c in _MCP_CLIENT_MODULES}
+    batched = {c for c in batch_agents if c in _MCP_CLIENT_MODULES}
     batch_add: dict[str, dict[str, dict]] = {c: {} for c in batched}
     batch_remove: dict[str, set[str]] = {c: set() for c in batched}
     # The HTTP+OAuth choice is URL-independent, so read CIMD metadata once per batched
@@ -1873,6 +1894,7 @@ def apply_mcp_server_changes(
         if oauth_clients is not None and c in oauth_clients
         else _oauth_http_client(c, workspace, use_pat=use_pat)
         for c in batched
+        if c in clients
     }
     migration_http_client: dict[str, str | None] = {}
     changed = False
@@ -1968,7 +1990,9 @@ def apply_mcp_server_changes(
         if not adds and not removes:
             continue
         module = _MCP_CLIENT_MODULES[client]
-        work[client].append(lambda m=module, a=adds, r=removes: m.write_user_mcp_servers(a, r))
+        work.setdefault(client, []).append(
+            lambda m=module, a=adds, r=removes: m.write_user_mcp_servers(a, r)
+        )
 
     _run_client_work(work)
     return changed

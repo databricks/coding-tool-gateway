@@ -3996,6 +3996,72 @@ class TestResolveManagedMcpServers:
 
 
 class TestReconcileManagedMcpServers:
+    def test_user_scope_tracks_shared_delivery_across_workspace_switches(
+        self, tmp_path, monkeypatch
+    ):
+        import copy
+
+        a = "https://a.example.com"
+        b = "https://b.example.com"
+        states = {
+            a: {"workspace": a, "profile": None, "managed_mcp_servers": []},
+            b: {"workspace": b, "profile": None, "managed_mcp_servers": []},
+        }
+        active = [a]
+        delivery: list[tuple[str | None, list[dict]]] = [(None, [])]
+        path = tmp_path / "claude.json"
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+        monkeypatch.setattr(mcp, "load_state", lambda: states[active[0]])
+        monkeypatch.setattr(mcp, "save_state", lambda state: None)
+        monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: delivery[0])
+        monkeypatch.setattr(
+            mcp,
+            "save_user_mcp_delivery",
+            lambda workspace, servers: delivery.__setitem__(0, (workspace, copy.deepcopy(servers))),
+        )
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude"])
+        monkeypatch.setattr(mcp, "configured_mcp_clients", lambda *args: ["claude"])
+        monkeypatch.setattr(
+            mcp,
+            "setup_mcp_clients",
+            lambda state, *args, **kwargs: (state["workspace"], None, ["claude"]),
+        )
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *args: {})
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *args: {})
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mcp, "machine_wide_only", lambda: False)
+
+        def resolve(selector, workspace, profile, clients):
+            return [
+                {"name": name, "url": f"{workspace}/mcp/{name}", "clients": clients}
+                for name in ("shared", "a-only" if workspace == a else "b-only")
+            ]
+
+        monkeypatch.setattr(mcp, "_resolve_managed_mcp_servers", resolve)
+        for workspace, other in ((a, "b-only"), (b, "a-only"), (a, "b-only")):
+            active[0] = workspace
+            mcp.reconcile_managed_mcp_servers(
+                {"mcp_servers": {"names": ["shared"]}}, {"claude"}, user_only=True
+            )
+            servers = json.loads(path.read_text())["mcpServers"]
+            assert set(servers) == {"shared", "a-only" if workspace == a else "b-only"}
+            assert f"{workspace}/mcp/shared" in str(servers["shared"])
+            assert other not in servers
+            assert delivery[0][0] == workspace
+
+        project_file = tmp_path / ".mcp.json"
+        project_file.write_text(
+            json.dumps({"mcpServers": {"shared": {"url": "https://project/mcp"}}})
+        )
+        active[0] = b
+        mcp.reconcile_managed_mcp_servers({}, set(), user_only=True)
+        assert json.loads(path.read_text())["mcpServers"] == {}
+        assert json.loads(project_file.read_text())["mcpServers"]["shared"] == {
+            "url": "https://project/mcp"
+        }
+        assert delivery[0] == (b, [])
+
     def _wire(self, monkeypatch, *, state, configured, resolved, applied, saved, setup_calls):
         monkeypatch.setattr(mcp, "load_state", lambda: state)
         monkeypatch.setattr(mcp, "save_state", lambda s: saved.update(s))

@@ -5332,6 +5332,10 @@ class TestAutoConfigureOnFirstRun:
         with (
             patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
             patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+            patch(
+                "ucode.cli.load_user_mcp_delivery",
+                side_effect=[(None, []), (state["workspace"], [])],
+            ),
             patch("ucode.cli.load_state", return_value={"managed_mcp_servers": []}),
             patch("ucode.cli.save_state") as save,
         ):
@@ -5343,6 +5347,60 @@ class TestAutoConfigureOnFirstRun:
             state[cli_mod.MANAGED_MCP_RECONCILE_KEY]
             == save.call_args.args[0][cli_mod.MANAGED_MCP_RECONCILE_KEY]
         )
+
+    def test_workspace_switch_invalidates_cached_mcp_success(self):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.github"]},
+        }
+        a, b = "https://a.example.com", "https://b.example.com"
+        states = {
+            a: {"workspace": a, "available_tools": ["claude"]},
+            b: {"workspace": b, "available_tools": ["claude"]},
+        }
+        active = [a]
+        delivery = [(None, [])]
+        calls = []
+
+        def reconcile(*args, **kwargs):
+            workspace = active[0]
+            calls.append(workspace)
+            delivery[0] = (
+                workspace,
+                [{"name": "shared", "url": f"{workspace}/mcp/shared", "clients": ["claude"]}],
+            )
+
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.load_user_mcp_delivery", side_effect=lambda: delivery[0]),
+            patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=reconcile),
+            patch("ucode.cli.load_state", side_effect=lambda: states[active[0]]),
+            patch("ucode.cli.save_state"),
+        ):
+            for workspace in (a, b, a):
+                active[0] = workspace
+                cli_mod._reconcile_managed_mcp_on_launch(states[workspace], managed, "claude")
+
+        assert calls == [a, b, a]
+
+    def test_workspace_switch_cleanup_failure_blocks_launch(self):
+        a, b = "https://a.example.com", "https://b.example.com"
+        state = {"workspace": a, "available_tools": ["claude"]}
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
+            patch("ucode.cli.configured_mcp_clients", return_value=["claude"]),
+            patch(
+                "ucode.cli.load_user_mcp_delivery",
+                return_value=(b, [{"name": "from-b", "url": f"{b}/mcp", "clients": ["claude"]}]),
+            ),
+            patch("ucode.cli.managed_config_absence_confirmed", return_value=False),
+            patch(
+                "ucode.cli.reconcile_managed_mcp_servers", side_effect=RuntimeError("write failed")
+            ),
+        ):
+            with pytest.raises(RuntimeError, match="refusing to launch"):
+                cli_mod._reconcile_managed_mcp_on_launch(state, None, "claude")
 
     def test_newly_installed_managed_agent_gets_mcp_on_next_launch(self):
         managed = {
