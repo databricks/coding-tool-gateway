@@ -14,7 +14,6 @@ import atexit
 import dataclasses
 import json
 import os
-import re
 import secrets
 import shutil
 import subprocess
@@ -70,13 +69,12 @@ def _real_command_resolution(_isolate_ucode_state, monkeypatch):
     monkeypatch.setattr(subprocess_cross_os, "shutil", shutil)
 
 
-@pytest.fixture(autouse=True)
-def _launch_case_tag(request, monkeypatch):
-    if (
-        request.node.originalname not in _PER_MODEL_CASES
-        and request.node.cls is not TestOpencodeLaunch
-    ):
-        return
+def _set_launch_case_tag(monkeypatch) -> str:
+    """Set one fresh per-attempt case tag, preserving valid inherited tags.
+
+    The single case-tag mechanism for every launch test: the tag sent to the
+    gateway equals the ID printed in diagnostics and failure messages.
+    """
     case_id = secrets.token_hex(12)
     inherited_tags = json.loads(request_tags_header_value(os.environ) or "{}")
     monkeypatch.setenv(
@@ -85,6 +83,16 @@ def _launch_case_tag(request, monkeypatch):
     )
     print(f"ug_ci_case={case_id}", flush=True)
     return case_id
+
+
+@pytest.fixture(autouse=True)
+def _launch_case_tag(request, monkeypatch):
+    if (
+        request.node.originalname not in _PER_MODEL_CASES
+        and request.node.cls is not TestOpencodeLaunch
+    ):
+        return
+    return _set_launch_case_tag(monkeypatch)
 
 
 def _run_agent(
@@ -665,7 +673,7 @@ class TestClaudeLaunch:
         e2e_state,
         e2e_workspace,
         e2e_token,
-        _launch_case_tag,
+        _launch_case_tag=None,
     ):
         import ucode.config_io as config_io_mod
         from ucode.agents import claude
@@ -683,7 +691,7 @@ class TestClaudeLaunch:
         monkeypatch.setattr(claude, "CLAUDE_BACKUP_PATH", tmp_path / "claude-settings.backup.json")
 
         base_url = build_tool_base_url("claude", e2e_workspace)
-        case_id = _launch_case_tag
+        case_id = _launch_case_tag or _set_launch_case_tag(monkeypatch)
 
         with pytest.MonkeyPatch().context() as mp:
             mp.setattr("ucode.state.save_state", lambda s: None)

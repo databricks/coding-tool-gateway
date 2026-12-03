@@ -52,6 +52,13 @@ def test_sanitize_strips_ansi_before_matching():
     assert actual.count("<redacted>") == 1
 
 
+def test_sanitize_authorization_does_not_redact_across_lines():
+    text = "Authorization: Basic dXNlcjpwYXNz\nrc=1 ug_ci_case=0123456789abcdef012345 keep"
+    actual = sanitize(text, {})
+    assert "dXNlcjpwYXNz" not in actual
+    assert "ug_ci_case=0123456789abcdef012345 keep" in actual
+
+
 def test_sanitize_ignores_short_and_numeric_env_values():
     text = "case rc=0 ttl=3600000ms retry-after 86400000"
     actual = sanitize(
