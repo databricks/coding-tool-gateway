@@ -98,7 +98,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--child", type=Path)
     parser.add_argument(
-        "--capability", choices=("inference", "file", "skill", "mcp"), default="inference"
+        "--capability",
+        choices=("inference", "file", "skill", "mcp", "routing-on", "routing-off"),
+        default="inference",
     )
     args = parser.parse_args()
     if args.child:

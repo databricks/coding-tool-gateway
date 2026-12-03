@@ -1,6 +1,8 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('file', 'skill', 'mcp')][string]$Capability,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][ValidateSet('file', 'skill', 'mcp', 'routing')][string]$Capability,
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$RoutingDisabled,
+    [string]$RoutingParentModel
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,21 +74,22 @@ function Get-SessionEvidence {
 }
 
 function Find-Control {
-    param([string[]]$Names, $Root = $script:window)
+    param([string[]]$Names, $Root = $script:window, [string]$ControlType = '')
     foreach ($name in $Names) {
         $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name)
         foreach ($control in $Root.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
-            if ($control.Current.IsEnabled -and -not $control.Current.IsOffscreen) { return $control }
+            if ($control.Current.IsEnabled -and -not $control.Current.IsOffscreen -and
+                (-not $ControlType -or $control.Current.ControlType.ProgrammaticName -eq $ControlType)) { return $control }
         }
     }
     return $null
 }
 
 function Wait-Control {
-    param([string[]]$Names, [int]$Seconds = 60, $Root = $script:window)
+    param([string[]]$Names, [int]$Seconds = 60, $Root = $script:window, [string]$ControlType = '')
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
-        $control = Find-Control -Names $Names -Root $Root
+        $control = Find-Control -Names $Names -Root $Root -ControlType $ControlType
         if ($control) { return $control }
         Start-Sleep -Milliseconds 500
     } until ([DateTime]::UtcNow -ge $deadline)
@@ -96,12 +99,22 @@ function Wait-Control {
 
 function Invoke-Control {
     param($Control)
+    if ($Control.Current.Name -eq 'Add folder' -and $Control.Current.ControlType.ProgrammaticName -eq 'ControlType.ListItem') {
+        $point = $Control.GetClickablePoint()
+        [Windows.Forms.Cursor]::Position = [Drawing.Point]::new([int]$point.X, [int]$point.Y)
+        [CapabilityWindow]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+        [CapabilityWindow]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+        return
+    }
     $pattern = $null
     if ($Control.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
         $pattern.Invoke()
     } elseif ($Control.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
         $pattern.Select()
-    } elseif ($Control.Current.Name -eq 'Select Folder' -and $Control.Current.ControlType.ProgrammaticName -eq 'ControlType.Pane') {
+    } elseif ($Control.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Expand()
+    } elseif (($Control.Current.Name -eq 'Select Folder' -and $Control.Current.ControlType.ProgrammaticName -eq 'ControlType.Pane') -or
+        ($Control.Current.Name -eq 'Project or folder' -and $Control.Current.ControlType.ProgrammaticName -eq 'ControlType.Button')) {
         $point = $Control.GetClickablePoint()
         [Windows.Forms.Cursor]::Position = [Drawing.Point]::new([int]$point.X, [int]$point.Y)
         [CapabilityWindow]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
@@ -130,7 +143,7 @@ function Save-UI {
 }
 
 function Select-Folder {
-    $folderButton = Wait-Control -Names @('Project or folder', 'Work in a folder', 'Choose a folder', 'Select a folder', 'Add folder')
+    $folderButton = Wait-Control -Names @('Project or folder', 'Work in a folder', 'Choose a folder', 'Select a folder', 'Add folder') -ControlType 'ControlType.Button'
     $folderButtonName = $folderButton.Current.Name
     Invoke-Control $folderButton
     Start-Sleep -Seconds 1
@@ -140,7 +153,7 @@ function Select-Folder {
         $_.Current.IsEnabled -and -not $_.Current.IsOffscreen -and
         $_.Current.Name -ne $folderButtonName -and
         $_.Current.Name -match '(?i)(choose|select|add|open|work in).{0,30}folder' -and
-        $_.Current.ControlType.ProgrammaticName -in @('ControlType.MenuItem', 'ControlType.Button')
+        $_.Current.ControlType.ProgrammaticName -in @('ControlType.MenuItem', 'ControlType.Button', 'ControlType.ListItem')
     } | Select-Object -First 1
     if ($folderChoice) { Invoke-Control $folderChoice }
     $desktop = [Windows.Automation.AutomationElement]::RootElement
@@ -218,7 +231,7 @@ try {
         & $python "$PSScriptRoot/desktop-policy.py" apply $profilePath $policyBackup
         if ($LASTEXITCODE -ne 0) { throw 'Could not restrict native web search for the MCP task' }
     }
-    $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence
+    $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence -RoutingEnabled (-not $RoutingDisabled) -RoutingParentModel $RoutingParentModel
     $task.startedAfter = $started.ToUniversalTime().ToString('o')
     $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
     Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' | Out-Null
@@ -244,11 +257,22 @@ try {
     $newTask = Find-Control -Names @('New', 'New task', 'New Task')
     if ($newTask) { Invoke-Control $newTask }
     $configuration = Get-Content (Join-Path (Split-Path $evidence -Parent) 'configuration.json') -Raw | ConvertFrom-Json
-    $report.initialModel = Select-CoworkModel -Root $script:window -Label $configuration.targetModelLabel
-    $report.model = $configuration.targetModel
+    $targetModel = $configuration.targetModel
+    $targetModelLabel = $configuration.targetModelLabel
+    if ($Capability -eq 'routing' -and $RoutingParentModel) {
+        $desktopProfile = Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json
+        $models = @($desktopProfile.inferenceModels | Where-Object { $_.name -eq $RoutingParentModel })
+        if ($models.Count -ne 1) { throw "Expected routing parent $RoutingParentModel is missing from the configured profile" }
+        $targetModel = $RoutingParentModel
+        $targetModelLabel = $models[0].labelOverride
+        if (-not $targetModelLabel) { $targetModelLabel = $targetModel }
+        Assert-CoworkModelLabel -Models $desktopProfile.inferenceModels -Label $targetModelLabel
+    }
+    $report.initialModel = Select-CoworkModel -Root $script:window -Label $targetModelLabel
+    $report.model = $targetModel
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     Save-UI 'new-task'
-    if ($task.capability -eq 'file') { Select-Folder }
+    if ($task.capability -in @('file', 'routing')) { Select-Folder }
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     $valuePattern = $null
     if ($editor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
@@ -271,7 +295,7 @@ try {
     $toolPermissionLabels = @('Allow once', 'Allow for this task', 'Allow for this chat', 'Always allow')
     do {
         Start-Sleep -Seconds 3
-        if ($task.capability -eq 'mcp') {
+        if ($task.capability -in @('mcp', 'routing')) {
             $allow = Find-Control -Names $toolPermissionLabels
             if ($allow) {
                 $report.toolPermission = $allow.Current.Name
@@ -324,6 +348,16 @@ try {
             $text = Get-Content $report.session.transcript -Raw
             Protect-DiagnosticText $text | Set-Content (Join-Path $evidence 'session.jsonl')
         } catch { $report.captureError = $_.Exception.Message }
+    }
+    if ($Capability -eq 'routing') {
+        $index = 0
+        foreach ($transcript in $report.session.childTranscripts) {
+            try {
+                $text = Get-Content -LiteralPath $transcript -Raw
+                Protect-DiagnosticText $text | Set-Content (Join-Path $evidence "child-$index.jsonl")
+                $index++
+            } catch { $report.captureError = $_.Exception.Message }
+        }
     }
     if ($Capability -eq 'mcp') {
         # Desktop's own logs show whether it started each connector; MSIX may virtualize AppData.
