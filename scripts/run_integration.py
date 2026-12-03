@@ -10,13 +10,17 @@ import argparse
 import base64
 import contextlib
 import datetime as dt
+import errno
 import hashlib
+import http.client
 import json
 import os
 import platform
 import re
 import shutil
 import signal
+import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -236,6 +240,24 @@ def npm_executable(bin_dir: Path, name: str) -> Path:
     return bin_dir / (f"{name}.cmd" if os.name == "nt" else name)
 
 
+def _is_transient_transport(error):
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return False
+    if isinstance(reason, socket.gaierror):
+        return reason.errno == socket.EAI_AGAIN
+    if isinstance(reason, (ConnectionError, TimeoutError, ssl.SSLError)):
+        return True
+    if isinstance(reason, http.client.IncompleteRead):
+        return True
+    return isinstance(reason, OSError) and reason.errno in (
+        errno.ENETUNREACH,
+        errno.EHOSTUNREACH,
+        errno.ENETDOWN,
+        errno.ETIMEDOUT,
+    )
+
+
 def mint_m2m_token(workspace: str, client_id: str, client_secret: str) -> str:
     """Mint a short-lived workspace token for a service principal via OAuth client credentials.
 
@@ -254,17 +276,30 @@ def mint_m2m_token(workspace: str, client_id: str, client_secret: str) -> str:
             "Content-Type": "application/x-www-form-urlencoded",
         },
     )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 (https workspace URL)
-            token = json.load(response).get("access_token", "")
-    except urllib.error.HTTPError as exc:
-        detail = redact_secrets(
-            exc.read().decode("utf-8", errors="replace"), (client_secret, basic)
-        )[:2000]
-        raise RuntimeError(
-            f"Service-principal OAuth token request to {request.full_url} failed "
-            f"(HTTP {exc.code}): {detail}"
-        ) from None
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 (https workspace URL)
+                token = json.load(response).get("access_token", "")
+            break
+        except urllib.error.HTTPError as exc:
+            retry = exc.code in (502, 503, 504)
+            detail = f"HTTPError (HTTP {exc.code})"
+            exc.close()
+        except (
+            urllib.error.URLError,
+            OSError,
+            http.client.IncompleteRead,
+        ) as exc:
+            retry = _is_transient_transport(exc)
+            if isinstance(exc, urllib.error.URLError):
+                detail = f"URLError ({type(exc.reason).__name__})"
+            else:
+                detail = type(exc).__name__
+        if not retry or attempt == 3:
+            raise RuntimeError(
+                f"Service-principal OAuth token request failed after {attempt} attempt(s): {detail}"
+            ) from None
+        time.sleep(2 * attempt)
     if not token:
         raise RuntimeError("Service-principal client credentials returned no access token.")
     return token

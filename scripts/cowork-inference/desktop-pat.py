@@ -7,9 +7,15 @@ DATABRICKS_BEARER_COMMAND and writes the profile; `revoke` deletes it. Only the 
 """
 
 import argparse
+import errno
+import http.client
 import json
 import os
+import queue
+import socket
+import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -20,9 +26,15 @@ from ucode.databricks import get_databricks_token
 LIFETIME_SECONDS = 2 * 60 * 60
 COMMENT = "ug-ci-cowork-desktop"
 REVOKE_ATTEMPTS = 3
+REVOKE_TOTAL_TIMEOUT = 45.0
+REVOKE_ATTEMPT_TIMEOUT = 10.0
 
 
-def call(path, payload):
+class RevokeRequestError(Exception):
+    pass
+
+
+def call(path, payload, *, deadline=None):
     workspace = os.environ["UCODE_TEST_WORKSPACE"].rstrip("/")
     request = urllib.request.Request(
         f"{workspace}{path}",
@@ -32,7 +44,10 @@ def call(path, payload):
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
+    timeout = 30.0 if deadline is None else min(REVOKE_ATTEMPT_TIMEOUT, deadline - time.monotonic())
+    if timeout <= 0:
+        raise TimeoutError("Revoke deadline expired")
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -51,39 +66,105 @@ def create(config, profile, state):
     print(created["token_value"])
 
 
-def _token_not_found(error):
-    if error.code == 404:
+def _is_transient_transport(error):
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return False
+    if isinstance(reason, socket.gaierror):
+        return reason.errno == socket.EAI_AGAIN
+    if isinstance(reason, (ConnectionError, TimeoutError, ssl.SSLError)):
         return True
+    if isinstance(reason, http.client.IncompleteRead):
+        return True
+    return isinstance(reason, OSError) and reason.errno in (
+        errno.ENETUNREACH,
+        errno.EHOSTUNREACH,
+        errno.ENETDOWN,
+        errno.ETIMEDOUT,
+    )
+
+
+def _token_not_found(error, token_id):
+    if error.code not in (400, 404):
+        return False
     try:
         body = json.loads(error.read() or b"{}")
     except ValueError:
         return False
-    return isinstance(body, dict) and body.get("error_code") == "RESOURCE_DOES_NOT_EXIST"
+    return (
+        isinstance(body, dict)
+        and body.get("error_code") == "RESOURCE_DOES_NOT_EXIST"
+        and body.get("message") == f"No valid token with ID {token_id} found."
+    )
+
+
+def _revoke_with_retries(token_id, deadline, progress):
+    detail = "TimeoutError (deadline)"
+    for attempt in range(1, REVOKE_ATTEMPTS + 1):
+        if time.monotonic() >= deadline:
+            break
+        progress[0] = attempt
+        try:
+            call("/api/2.0/token/delete", {"token_id": token_id}, deadline=deadline)
+            return
+        except urllib.error.HTTPError as error:
+            # An earlier attempt may have deleted the token before its response was dropped.
+            missing = attempt > 1 and _token_not_found(error, token_id)
+            retry = error.code == 429 or 500 <= error.code < 600
+            detail = f"HTTPError (HTTP {error.code})"
+            error.close()
+            if missing:
+                return
+        except (urllib.error.URLError, OSError, http.client.IncompleteRead) as error:
+            retry = _is_transient_transport(error)
+            if isinstance(error, urllib.error.URLError):
+                detail = f"URLError ({type(error.reason).__name__})"
+            else:
+                detail = type(error).__name__
+        if not retry or attempt == REVOKE_ATTEMPTS:
+            raise RevokeRequestError(
+                f"Revoking the Desktop PAT failed after {attempt} attempt(s): {detail}"
+            ) from None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(2 * attempt, remaining))
+    raise RevokeRequestError(
+        f"Revoking the Desktop PAT failed after {progress[0]} attempt(s): {detail}"
+    ) from None
 
 
 def revoke(state):
     if not state.exists():
         return
     token_id = state.read_text().strip()
-    for attempt in range(1, REVOKE_ATTEMPTS + 1):
+    deadline = time.monotonic() + REVOKE_TOTAL_TIMEOUT
+    progress = [0]
+    result = queue.Queue(maxsize=1)
+
+    def request():
         try:
-            call("/api/2.0/token/delete", {"token_id": token_id})
-            break
-        except urllib.error.HTTPError as error:
-            # An earlier attempt may have deleted the token before its response was dropped.
-            if attempt > 1 and _token_not_found(error):
-                break
-            raise
-        except urllib.error.URLError as error:
-            # Windows runners intermittently drop the TLS handshake to the workspace
-            # (SSL UNEXPECTED_EOF); the token id is unchanged, so retrying is safe.
-            if attempt == REVOKE_ATTEMPTS:
-                raise
-            print(
-                f"Revoking the Desktop PAT failed ({error.reason}); retrying.",
-                file=sys.stderr,
+            _revoke_with_retries(token_id, deadline, progress)
+            result.put(None)
+        except RevokeRequestError as error:
+            result.put(str(error))
+        except Exception as error:
+            result.put(
+                f"Revoking the Desktop PAT failed after {progress[0]} attempt(s): "
+                f"{type(error).__name__}"
             )
-            time.sleep(2 * attempt)
+
+    # Socket timeouts alone do not bound DNS, bearer lookup, or a slow response body.
+    worker = threading.Thread(target=request, daemon=True)
+    worker.start()
+    worker.join(max(0, deadline - time.monotonic()))
+    if worker.is_alive():
+        raise RuntimeError(
+            f"Revoking the Desktop PAT failed after {progress[0]} attempt(s): TimeoutError (deadline)"
+        )
+    failure = result.get_nowait()
+    if failure is not None:
+        raise RuntimeError(failure)
     state.unlink()
 
 
