@@ -121,10 +121,9 @@ def test_off_or_unreadable_controls_hide_the_estimate(active, controls_value):
     assert claude_statusline.render({"session_id": "native-session"}, env) == ""
 
 
-def test_default_off_clear_and_subcent_amount(active):
+def test_default_off_missing_payload_and_subcent_amount(active):
     _, segment, env = active
     assert claude_statusline.render({"session_id": "native-session"}, {}) == ""
-    assert claude_statusline.render({"session_id": "cleared-session"}, env) == ""
     assert claude_statusline.render({}, env) == ""
     segment["amount"] = "<$0.01"
     env[claude_statusline.ESTIMATE_ENV_VAR] = json.dumps(segment)

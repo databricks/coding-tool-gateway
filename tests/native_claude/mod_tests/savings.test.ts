@@ -345,11 +345,14 @@ for (const background of [false, true]) {
     read();
     await clock.advance(1000);
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+    state.routeModel = 'claude-sonnet-4-6';
+    const child = background ? await spawnChild($, 'background-child', state.selectedModel) : undefined;
     let release!: () => void;
     state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
     const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
-    const request = $.turn.step({ turnId: 'long-request', index: 0, messageCount: 1, model: state.selectedModel,
-      ...(background ? { agentId: 'background-child' } : {}),
+    const request = $.turn.step({ turnId: 'long-request', index: 0, messageCount: 1,
+      model: child ? state.routeModel : state.selectedModel,
+      ...(child ? { agentId: child.agentId } : {}),
     }).next();
     await started;
     try {
@@ -371,7 +374,7 @@ for (const background of [false, true]) {
     if (!background) await $.turn.complete({ answer: 'done', isAborted: false });
     await clock.advance(1);
     expect(state.usage.pending_steps).toBe(0);
-    expect(state.usage.entries.some((entry: any) => entry.agent === (background ? 'background-child' : 'main'))).toBe(true);
+    expect(state.usage.entries.find((entry: any) => entry.agent === (child ? child.agentId : 'main')).usage.output_tokens).toBe(1);
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
     expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).amount).toBe('$0.18');
     expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).pending).toBe(false);
@@ -402,6 +405,35 @@ test('off then on restores the banner when the compact reader has stopped', { op
   expect(JSON.stringify(await row.drawn())).toContain('$0.18');
   expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).pending).toBe(false);
 });
+
+for (const interruption of ['off', 'missing estimate']) {
+  test('a ' + interruption + ' interval requires a fresh reader before hiding savings', { options: costLineOptions }, async ($, on) => {
+    const { state, clock, row, env, files } = await savingsRow($, on, { launchOptions: costLineOptions });
+    await $.prompt.submit({ text: 'next' });
+    await clock.advance(1000);
+    files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now()));
+    await clock.advance(1000);
+    expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+    if (interruption === 'off') {
+      state.controls = { ENABLE_SMART_ROUTING_SAVINGS: '0' };
+    } else {
+      state.showEstimate = false;
+      await $.turn.step({ turnId: 'no-estimate', index: 0, messageCount: 1, model: state.selectedModel }).next();
+      await $.turn.complete({ answer: 'done', isAborted: false });
+    }
+    await clock.advance(6000);
+    expect(env.UCODE_CLAUDE_SAVINGS).toBeUndefined();
+    state.controls = {};
+    state.showEstimate = true;
+    await $.turn.step({ turnId: 'recovered', index: 0, messageCount: 2, model: state.selectedModel }).next();
+    await $.turn.complete({ answer: 'done', isAborted: false });
+    await clock.advance(1);
+    expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+    files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now()));
+    await clock.advance(1000);
+    expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+  });
+}
 
 test('the full banner retains the last completed estimate during a request', { options }, async ($, on) => {
   const { state, clock } = await savingsRow($, on);
@@ -559,16 +591,17 @@ test('a request model override keeps the selected main model and child baseline'
 });
 
 test('a failed usage write removes the stale estimate until a later write succeeds', { options: costLineOptions }, async ($, on) => {
-  const { state, clock, row, env } = await savingsRow($, on, { launchOptions: costLineOptions });
+  const { state, clock, row, env, files } = await savingsRow($, on, { launchOptions: costLineOptions });
   const priced = state.prices;
   const writes = state.writes;
-  const persisted = state.usage;
+  const usagePath = `${options.savings_usage_dir}/session.json`;
+  const savedUsage = files.get(usagePath);
   state.failWrites = true;
   await $.turn.step({ turnId: 'turn', index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
   expect(state.writes).toBeGreaterThan(writes);
-  expect(state.usage).toEqual(persisted);
+  expect(files.get(usagePath)).toBe(savedUsage);
   expect(state.prices).toBe(priced);
   expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
   expect(env.UCODE_CLAUDE_SAVINGS).toBeUndefined();
@@ -577,6 +610,7 @@ test('a failed usage write removes the stale estimate until a later write succee
   await $.turn.complete({ answer: 'retry', isAborted: false });
   await clock.advance(1);
   expect(state.prices).toBe(priced + 1);
+  expect(JSON.parse(files.get(usagePath)!).entries.find((entry: any) => entry.agent === 'main').usage.output_tokens).toBe(1);
   expect(JSON.stringify(await row.drawn())).toContain('$0.18');
   expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).amount).toBe('$0.18');
 });

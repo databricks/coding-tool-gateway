@@ -2517,8 +2517,9 @@ acknowledgement renewal, fallback after reader loss, fresh receipts after same-s
 or cross-session resume, and suppression after failed saves or clear. During pending
 requests the compact amount is hidden while reader acknowledgements continue; the
 fallback banner retains the last completed estimate. A background response finishing
-after the parent turn refreshes the cost line without another prompt. OFF/ON restores
-the fallback immediately if the reader has stopped. Redraws reuse the cached reader
+after the parent turn refreshes the cost line without another prompt. Recovery from OFF
+or a missing estimate shows the full banner until a fresh reader acknowledgement permits
+collapse. Redraws reuse the cached reader
 state without filesystem reads. Tool-loop requests defer saves and pricing until turn
 completion. The real reader's receipt is checked against native Claude's clock.
 These are component checks with controlled responses; the live native cost-line UI
