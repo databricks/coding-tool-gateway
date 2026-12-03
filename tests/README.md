@@ -148,6 +148,11 @@ a background recheck that still turns routing off after a TUI disconnect, and ma
 feedback cancellation and delivery monitoring. These component checks
 do not exercise a real TUI or contact the gateway.
 
+`integration/test_ug_codex_routing_metadata.py` checks empty-tree routing toggles,
+the repeated-on no-op, and the final answer in one native session. It reads the
+controls contents before exiting, since launch cleanup removes temporary session
+files. Native history and attribution checks use the retained session evidence.
+
 `test_ci_live_contract.py` checks draft and ready scheduling, conversion cancellation,
 unchanged fork and merge-group conditions, security-gate dependencies, and the required
 `e2e` rollup's response to passing, failed, skipped, and cancelled results. These are
@@ -236,6 +241,8 @@ are covered in `test_workspace_selection.py`. Provisioned endpoint identities re
 Recovery checks cover failed metadata authentication, the shared lookup-time budget, and
 credential-free custom-service draft previews. Relay and metadata parsing share the single-primary
 traffic default.
+Selected-credential lookup uses controlled time; the separate deadline case advances it
+to verify that exhausted lookups do not run.
 Manual live validation on 2026-11-18 used a separate arclet, the `eng-ml-inference` profile,
 Codex 0.169.0, and an opaque pay-per-token service targeting GPT-6 Luna. Public `ug configure`
 generated native metadata with a `medium` default; `ug codex exec` completed a shell file read
@@ -2629,10 +2636,37 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
+`test_codex_savings.py` covers native response usage, cached input, hosted GPT base
+cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
+suppression, reasoning output,
+deduplication, routed/unrouted child attribution through both v2 activity and legacy
+collaboration receipts, disabled turns, first-prompt baselines,
+nested spawns, model changes while children run, extra cost, workspace/session isolation,
+absent child events, cold-resume suppression, malformed snapshots, recovery after
+collector startup failures, footer write failures and queue overflow, delayed controls
+reads, and missing/expired rates. `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,
+preserved native subscriptions, colliding server-request IDs, invalid startup requests
+and continued forwarding while accounting or its controls read stalls. Savings-off cases
+cover each native subscription once, since neither accounting stall applies while disabled.
+`test_codex_statusline.py` checks savings/extra-cost colors, amounts and percentages,
+including the main-model comparison label,
+warning priority, toggles, expiry, wrong-thread suppression and a validation update
+during rendering. These checks use controlled native events; they do not establish
+live Codex savings or Windows rendering coverage.
+Collector tests join their background worker before fixture teardown releases the shared locks.
+
+CUJ4 extends its existing parent/child file-task journey with the opted-in Codex savings
+preset. After both tasks complete, matched native child models determine whether the
+footer must show an estimate or omit it because routing kept the main model. The journey
+retains the native ANSI output and model evidence before exit. Its offline check covers
+savings, extra cost, zero savings and unchanged models, rejecting quoted text and routing OFF. Live CI is required
+to establish the result; this is not a fixed-dollar or full billing-reconciliation test.
+
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
-Launch tests check the reused token/model list, workspace-scoped per-launch prices,
-exit cleanup and durable per-session totals. Late price/validation results cannot
+Launch tests check the reused token/model list, non-GPT aliases, dotted `system.ai`
+service names, workspace-scoped per-launch prices, exit cleanup and durable per-session totals.
+Late price/validation results cannot
 recreate removed launch files. Snapshot tests cover 30-day inactivity retention,
 workspace isolation and write/cleanup failures. Windows read-denial cases preserve
 the validation result reader's three-second deadline and persistent-failure signal.

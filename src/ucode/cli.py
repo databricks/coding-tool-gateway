@@ -3666,6 +3666,7 @@ def codex_router_hook_cmd(
     if event != "route-subagent":
         return
     from ucode.smart_routing.codex_metadata import stamp_spawn
+    from ucode.smart_routing.codex_savings import record_spawn
 
     if not is_spawn_agent_tool(payload.get("tool_name")):
         return
@@ -3684,6 +3685,7 @@ def codex_router_hook_cmd(
                 show_notice=show_subagent_model,
                 **({"provider": provider} if provider else {}),
             )
+    record_spawn(payload, output, environment)
     output = stamp_spawn(payload, enabled=enabled, output=output)
     if output is not None:
         sys.stdout.write(json.dumps(output))

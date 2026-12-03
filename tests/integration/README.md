@@ -243,6 +243,8 @@ execution, all turns must finish without interruption, and root history must con
 only submitted user prompts. Main metadata stays unchanged during the toggle turn
 and changes on the next user turn. Timing assertions require a single persisted
 root and match its thread ID, excluding native temporary threads used for titles.
+The repeated-on journey checks the controls contents before native exit, since
+the launcher removes its temporary session files during shutdown.
 Windows uses UG's installed Python and native
 approval dialogs, preserving the sandbox.
 Toggle approvals accept only the requested command or its exact environment-variable guard
@@ -2884,6 +2886,28 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 ## Smart Routing savings
 
 See the [component and native coverage](../README.md#smart-routing-savings).
+Codex savings accounting and footer component coverage includes
+stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
+server-request IDs, invalid startup requests, exact response usage, hosted GPT base
+cache-write pricing (including dotted native aliases), registered hook
+receipts, nested v2 and legacy spawns, absent child events, idle main-model switches,
+suppression after collector startup failures, recovery after footer write failures and
+queue overflow, non-GPT price aliases and dotted `system.ai` service names,
+delayed controls reads, failed saves during idle refresh, cold-resume suppression and warnings
+during validation updates. A real routed child, completed file task, correlated usage
+and native color recording are required for live savings evidence; the ordinary
+routing journeys alone do not establish it. See the
+[footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
+Component collector cleanup joins the worker before fixture-owned accounting closes.
+The selected-credential catalog component case controls its clock; the separate
+deadline case still verifies lookup suppression after the shared budget expires.
+
+CUJ4 adds the savings preset to its existing Codex parent/child file-task journey.
+After both native tasks complete, it requires a footer estimate if routing changed
+a model, or no estimate if all routed children kept the main model. It accepts extra
+cost and zero savings for changed models without asserting an exact price, and saves
+the native ANSI screen and model evidence before exit. Its current
+live CI result must be checked separately from the component suite.
 
 ## CUJ2 request matching
 

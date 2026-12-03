@@ -21,12 +21,34 @@ from tests.e2e_cuj.helpers.evidence import (
 )
 from tests.e2e_cuj.helpers.tui_request_recorder import RecordedRequest, RecordedResponse
 from tests.e2e_cuj.test_cuj4_smart_routing import (
+    _codex_savings_matches_selection,
     _smart_router_band_hidden,
     _smart_router_band_shown,
     _smart_router_hint_shown,
 )
 from tests.integration.utils.evidence import FileTask, read_jsonl
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
+
+
+def test_cuj4_savings_matches_the_selection_in_the_native_footer_not_quoted_prose():
+    prompt = "› Ask Codex to do anything\n\n"
+    estimate = "smart router ON · est. saved $0.53 (53% vs main model) · Main model"
+    for footer in (
+        estimate,
+        estimate.replace("$0.53", "$0.00"),
+        estimate.replace("est. saved", "est. extra cost"),
+        "smart router ON ·\n est. saved <$0.01 (0% vs main\n model) · Main model",
+    ):
+        assert _codex_savings_matches_selection(prompt + footer, model_changed=True)
+        assert not _codex_savings_matches_selection(prompt + footer, model_changed=False)
+    unchanged = estimate + "\n\n" + prompt + "smart router ON · Main model"
+    assert _codex_savings_matches_selection(unchanged, model_changed=False)
+    assert not _codex_savings_matches_selection(unchanged, model_changed=True)
+    for model_changed in (False, True):
+        assert not _codex_savings_matches_selection(estimate, model_changed=model_changed)
+        assert not _codex_savings_matches_selection(
+            prompt + estimate.replace("ON", "OFF"), model_changed=model_changed
+        )
 
 
 @pytest.mark.parametrize("enabled, first_prompt", [(True, True), (True, False), (False, False)])
