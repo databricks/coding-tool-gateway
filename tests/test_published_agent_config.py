@@ -1124,8 +1124,9 @@ class TestGlobalCli:
         )
         assert merged and written == {}
 
+    @pytest.mark.parametrize("mdm", [True, False])
     def test_unsupported_spec_before_first_managed_run_exits_4(
-        self, monkeypatch, writes, global_cli
+        self, monkeypatch, writes, global_cli, mdm
     ):
         written, _ = writes
         reason = (
@@ -1139,10 +1140,13 @@ class TestGlobalCli:
             lambda *a, **k: pytest.fail("unsupported spec must not fall through to merge"),
         )
 
-        result = _configure("--agents", "claude")
+        result = _configure("--agents", "claude", *(["--mdm"] if mdm else []))
         output = " ".join(result.output.split())
         assert result.exit_code == machine.EXIT_FETCH, output
-        assert "Update the provisioning script's `UG_REF`" in output
+        if mdm:
+            assert "Update the provisioning script's `UG_REF`" in output
+        else:
+            assert "Run `ug upgrade`" in output
         assert "Merging into the machine-wide files instead" not in output
         assert written == {}
 

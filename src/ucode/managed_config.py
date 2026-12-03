@@ -47,6 +47,7 @@ from ucode.managed_files import (
     OS,
     SKIP_OS_SETTINGS_ENV,
     UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
+    config_scope,
     current_os,
     machine_wide_only,
     managed_file_fingerprint,
@@ -75,6 +76,7 @@ NO_MANAGED_CONFIG_MESSAGE = "No coding-agent config has been set up by your work
 _MDM_OS_NAMES = {OS.MACOS: "Mac", OS.WINDOWS: "Windows", OS.LINUX: "Linux"}
 # None outside `ug configure`; otherwise what this configure saves (`MDM_OS_NONE` clears it).
 _requested_mdm_os: str | None = None
+_mdm_requested = False
 # `MDM_OS` as this process inherited it, used when nothing is saved.
 _inherited_mdm_os: str | None = None
 
@@ -801,7 +803,8 @@ def request_mdm_os(enabled: bool | None) -> None:
     Only the machine-wide managed settings hold ``mdm_os``, so a run that can't install them
     (``--user``, ``UG_SKIP_OS_SETTINGS``) ignores ``--mdm`` and leaves the saved value alone.
     """
-    global _requested_mdm_os
+    global _requested_mdm_os, _mdm_requested
+    _mdm_requested = bool(enabled)
     if enabled is None or not _machine_policy_installable():
         if enabled:
             print_warning(
@@ -816,7 +819,7 @@ def request_mdm_os(enabled: bool | None) -> None:
 
 def mdm_os_requested() -> bool:
     """Whether this configure explicitly requested MDM provisioning."""
-    return _requested_mdm_os not in (None, MDM_OS_NONE)
+    return _mdm_requested and config_scope() != "user"
 
 
 def saved_mdm_os() -> str | None:

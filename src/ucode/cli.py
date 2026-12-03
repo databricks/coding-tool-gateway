@@ -6297,10 +6297,10 @@ def _configure_global_from_agent_config(
             try:
                 raw = published_agent_config.fetch_published(host, token)
             except published_agent_config.ManagedRunError as exc:
-                if mdm_os_requested() and is_unsupported_spec_reason(str(exc)):
+                if is_unsupported_spec_reason(str(exc)):
                     raise published_agent_config.ManagedRunError(
                         published_agent_config.EXIT_FETCH,
-                        _mdm_spec_upgrade_guidance(str(exc)),
+                        _mdm_spec_upgrade_guidance(str(exc)) if mdm_os_requested() else str(exc),
                     ) from exc
                 if published_agent_config_used():
                     raise
