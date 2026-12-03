@@ -38,6 +38,7 @@ Tests live in `tests/`.
 - Use `launcher.exec_or_spawn` when handing the terminal to an agent. Shell strings and explicit executable overrides keep their existing subprocess semantics.
 - Every child process inherits `UG_HEADERS`, including an agent started from another agent's session. The gateway records `Databricks-Custom-Coding-Agent` ahead of `User-Agent`, so the root callback drops an inherited one when it launches an agent (bare `ug` or `_AGENT_LAUNCH_COMMANDS` in `cli.py`); helper subcommands such as `mcp-proxy` keep it, since they run under the agent their parent launched. Add a new agent command outside `TOOL_ALIASES` to `_AGENT_LAUNCH_COMMANDS`, or it reports the parent's agent.
 - Add or update focused tests for behavior changes.
+- If a fixture and its tests replace the same symbol, use the same `monkeypatch` fixture for both so teardown restores replacements in reverse order. Do not mix independent `unittest.mock.patch` teardown with `monkeypatch` on that symbol. Cover a leaked mock with a subprocess regression that runs the replacing test before an affected test.
 - In live agent tests, assert completed outcomes and correlated request/response semantics.
   Do not require an exact number or order of model, tool, subagent, or routing calls merely
   because a prompt requests it. Native recovery and agent planning can produce extra calls.

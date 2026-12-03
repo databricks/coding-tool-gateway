@@ -81,7 +81,16 @@ def no_state_writes(monkeypatch):
     monkeypatch.setattr("ucode.agents.claude._managed_settings_path", MagicMock(return_value=None))
 
 
-def test_state_write_mock_does_not_leak_to_cowork_controls():
+@pytest.mark.parametrize(
+    "preceding_test",
+    [
+        "test_cli.py::TestAntigravityAllowAllProviderModel::"
+        "test_asks_for_a_start_model_when_the_service_declares_none",
+        "test_agents_commands.py::TestConfigureSharedStateWorkspaceIsolation::"
+        "test_destination_does_not_inherit_source_list",
+    ],
+)
+def test_state_write_mock_does_not_leak_to_cowork_controls(preceding_test):
     env = dict(os.environ)
     for name in ("UG_TEST_SHARD", "UG_TEST_SHARD_REPORT", "PYTEST_ADDOPTS"):
         env.pop(name, None)
@@ -94,8 +103,7 @@ def test_state_write_mock_does_not_leak_to_cowork_controls():
             "-n",
             "0",
             "-q",
-            f"{__file__}::TestAntigravityAllowAllProviderModel::"
-            "test_asks_for_a_start_model_when_the_service_declares_none",
+            str(tests_dir / preceding_test),
             f"{tests_dir / 'test_cowork_routing.py'}::"
             "test_cli_controls_without_workspace_skills_or_connectors[single-model]",
         ],
