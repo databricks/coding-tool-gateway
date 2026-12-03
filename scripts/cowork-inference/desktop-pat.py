@@ -91,6 +91,14 @@ def _token_not_found(error, token_id):
     )
 
 
+def _transport_failure(error):
+    if isinstance(error, urllib.error.URLError):
+        detail = f"URLError ({type(error.reason).__name__})"
+    else:
+        detail = type(error).__name__
+    return _is_transient_transport(error), detail
+
+
 def _revoke_with_retries(token_id, deadline, progress):
     detail = "TimeoutError (deadline)"
     for attempt in range(1, REVOKE_ATTEMPTS + 1):
@@ -101,19 +109,20 @@ def _revoke_with_retries(token_id, deadline, progress):
             call("/api/2.0/token/delete", {"token_id": token_id}, deadline=deadline)
             return
         except urllib.error.HTTPError as error:
-            # An earlier attempt may have deleted the token before its response was dropped.
-            missing = attempt > 1 and _token_not_found(error, token_id)
-            retry = error.code == 429 or 500 <= error.code < 600
-            detail = f"HTTPError (HTTP {error.code})"
-            error.close()
-            if missing:
-                return
-        except (urllib.error.URLError, OSError, http.client.IncompleteRead) as error:
-            retry = _is_transient_transport(error)
-            if isinstance(error, urllib.error.URLError):
-                detail = f"URLError ({type(error.reason).__name__})"
+            try:
+                # An earlier attempt may have deleted the token before its response was dropped.
+                missing = attempt > 1 and _token_not_found(error, token_id)
+            except (urllib.error.URLError, OSError, http.client.IncompleteRead) as read_error:
+                retry, detail = _transport_failure(read_error)
             else:
-                detail = type(error).__name__
+                if missing:
+                    return
+                retry = error.code == 429 or 500 <= error.code < 600
+                detail = f"HTTPError (HTTP {error.code})"
+            finally:
+                error.close()
+        except (urllib.error.URLError, OSError, http.client.IncompleteRead) as error:
+            retry, detail = _transport_failure(error)
         if not retry or attempt == REVOKE_ATTEMPTS:
             raise RevokeRequestError(
                 f"Revoking the Desktop PAT failed after {attempt} attempt(s): {detail}"

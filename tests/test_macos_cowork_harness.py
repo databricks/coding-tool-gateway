@@ -1391,23 +1391,25 @@ def test_desktop_pat_revoke_retries_a_dropped_connection(monkeypatch, tmp_path):
     assert not state.exists()
 
 
-def test_desktop_pat_revoke_does_not_retry_an_api_rejection(monkeypatch, tmp_path):
+@pytest.mark.parametrize("status", [401, 403])
+def test_desktop_pat_revoke_does_not_retry_an_api_rejection(monkeypatch, tmp_path, status):
     pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
     error = pat_script["urllib"].error
     calls = []
 
     def workspace_api(path, payload, **kwargs):
         calls.append(path)
-        raise error.HTTPError(path, 403, "Forbidden", {}, None)
+        raise error.HTTPError(path, status, "secret", {}, None)
 
     monkeypatch.setitem(pat_script["revoke"].__globals__, "call", workspace_api)
-    monkeypatch.setattr(pat_script["time"], "sleep", lambda seconds: None)
     state = tmp_path / "pat-id"
     state.write_text("token-1")
-    with pytest.raises(RuntimeError, match=r"HTTPError \(HTTP 403\)"):
+    with pytest.raises(RuntimeError) as failure:
         pat_script["revoke"](state)
     assert calls == ["/api/2.0/token/delete"]
-    assert state.exists()
+    assert state.read_text() == "token-1"
+    assert f"HTTP {status}" in str(failure.value) and "1 attempt(s)" in str(failure.value)
+    assert "secret" not in str(failure.value)
 
 
 @pytest.mark.parametrize(
@@ -1421,25 +1423,40 @@ def test_desktop_pat_revoke_does_not_retry_an_api_rejection(monkeypatch, tmp_pat
         for code in (400, 404)
     ],
 )
+@pytest.mark.parametrize("truncated", [False, True])
 def test_desktop_pat_revoke_retry_accepts_a_token_already_deleted(
-    monkeypatch, tmp_path, code, body
+    monkeypatch, tmp_path, code, body, truncated
 ):
     pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
     error = pat_script["urllib"].error
     calls = []
+    responses = []
+    state = tmp_path / "pat-id"
+
+    class TruncatedBody(io.BytesIO):
+        def read(self, size=-1):
+            raise pat_script["http"].client.IncompleteRead(b"partial-secret")
 
     def workspace_api(path, payload, **kwargs):
         calls.append(path)
+        assert state.exists()
         if len(calls) == 1:
             raise error.URLError(ssl.SSLEOFError("EOF"))
-        raise error.HTTPError(path, code, "Not found", {}, io.BytesIO(body))
+        if truncated and len(calls) == 2:
+            response = TruncatedBody()
+        else:
+            if truncated:
+                assert responses[0].closed
+            response = io.BytesIO(body)
+        responses.append(response)
+        raise error.HTTPError(path, code, "Not found", {}, response)
 
     monkeypatch.setitem(pat_script["revoke"].__globals__, "call", workspace_api)
     monkeypatch.setattr(pat_script["time"], "sleep", lambda seconds: None)
-    state = tmp_path / "pat-id"
     state.write_text("token-1")
     pat_script["revoke"](state)
-    assert calls == ["/api/2.0/token/delete"] * 2
+    assert calls == ["/api/2.0/token/delete"] * (3 if truncated else 2)
+    assert all(response.closed for response in responses)
     assert not state.exists()
 
 
@@ -1825,24 +1842,6 @@ def test_bearer_retries_503_then_succeeds(monkeypatch, capsys):
     assert len(calls) == 2 and output.out == "fresh-token\n" and not output.err
 
 
-def test_desktop_pat_retries_503_then_revokes(monkeypatch, tmp_path):
-    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
-    calls = []
-
-    def request(path, payload, **kwargs):
-        calls.append(path)
-        if len(calls) == 1:
-            raise pat["urllib"].error.HTTPError(path, 503, "secret", {}, None)
-        return {}
-
-    monkeypatch.setitem(pat["revoke"].__globals__, "call", request)
-    monkeypatch.setattr(pat["time"], "sleep", lambda _: None)
-    state = tmp_path / "state"
-    state.write_text("id")
-    pat["revoke"](state)
-    assert len(calls) == 2 and not state.exists()
-
-
 def test_desktop_pat_create_never_retries_ambiguous_failure(monkeypatch, tmp_path):
     pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
     calls = []
@@ -1903,25 +1902,6 @@ def test_bearer_deadline_interrupts_a_stuck_network_call(monkeypatch, capsys):
         release.set()
 
 
-@pytest.mark.parametrize("status", [401, 403])
-def test_desktop_pat_auth_rejection_is_not_retried(monkeypatch, tmp_path, status):
-    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
-    calls = []
-
-    def request(path, payload, **kwargs):
-        calls.append(path)
-        raise pat["urllib"].error.HTTPError(path, status, "secret", {}, None)
-
-    monkeypatch.setitem(pat["revoke"].__globals__, "call", request)
-    state = tmp_path / "state"
-    state.write_text("id")
-    with pytest.raises(RuntimeError) as error:
-        pat["revoke"](state)
-    assert len(calls) == 1 and state.exists()
-    assert f"HTTP {status}" in str(error.value) and "1 attempt(s)" in str(error.value)
-    assert "secret" not in str(error.value)
-
-
 @pytest.mark.parametrize(
     ("code", "body"),
     [
@@ -1958,7 +1938,7 @@ def test_desktop_pat_revoke_keeps_state_for_ambiguous_missing_resource(
     assert len(calls) == 2 and state.read_text() == "token-1"
 
 
-@pytest.mark.parametrize("status", [429, 500, 599])
+@pytest.mark.parametrize("status", [429, 500, 503, 599])
 def test_desktop_pat_revoke_retries_rate_limiting_and_server_errors(monkeypatch, tmp_path, status):
     pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
     calls = []
@@ -2043,3 +2023,87 @@ def test_bearer_non_retryable_http_status_fails_immediately(monkeypatch, capsys,
     assert len(calls) == 1 and output.out == ""
     assert f"HTTP {status}" in output.err and "1 attempt(s)" in output.err
     assert "secret" not in output.err
+
+
+def test_desktop_pat_truncated_absence_exhausts_retries_and_keeps_state(monkeypatch, tmp_path):
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    calls = []
+    responses = []
+
+    class TruncatedBody(io.BytesIO):
+        def read(self, size=-1):
+            raise pat["http"].client.IncompleteRead(b"partial-secret")
+
+    def request(path, payload, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise pat["urllib"].error.URLError(ConnectionResetError("dropped"))
+        response = TruncatedBody()
+        responses.append(response)
+        raise pat["urllib"].error.HTTPError(path, 404, "missing", {}, response)
+
+    monkeypatch.setitem(pat["revoke"].__globals__, "call", request)
+    monkeypatch.setattr(pat["time"], "sleep", lambda _: None)
+    state = tmp_path / "state"
+    state.write_text("token-1")
+    with pytest.raises(RuntimeError) as error:
+        pat["revoke"](state)
+    assert calls == ["/api/2.0/token/delete"] * 3
+    assert state.read_text() == "token-1" and all(response.closed for response in responses)
+    assert "3 attempt(s)" in str(error.value) and "IncompleteRead" in str(error.value)
+    assert "partial-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize(("bearer_seconds", "expected_timeout"), [(3, 3), (7, None)])
+def test_desktop_pat_call_bounds_timeout_after_bearer_lookup(
+    monkeypatch, bearer_seconds, expected_timeout
+):
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    now = [39.0]
+    timeouts = []
+
+    def token(workspace):
+        now[0] += bearer_seconds
+        return "issuer"
+
+    def response(request, timeout):
+        timeouts.append(timeout)
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
+    monkeypatch.setitem(pat["call"].__globals__, "get_databricks_token", token)
+    monkeypatch.setitem(pat["call"].__globals__, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(pat["urllib"].request, "urlopen", response)
+    if expected_timeout is None:
+        with pytest.raises(TimeoutError):
+            pat["call"]("/api/2.0/token/delete", {"token_id": "token-1"}, deadline=45)
+        assert not timeouts
+    else:
+        assert pat["call"]("/api/2.0/token/delete", {"token_id": "token-1"}, deadline=45) == {}
+        assert timeouts == [expected_timeout]
+
+
+def test_desktop_pat_non_transient_absence_body_failure_is_not_retried(monkeypatch, tmp_path):
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    calls = []
+
+    class UnreadableBody(io.BytesIO):
+        def read(self, size=-1):
+            raise PermissionError("private detail")
+
+    response = UnreadableBody()
+
+    def request(path, payload, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise pat["urllib"].error.URLError(ConnectionResetError("dropped"))
+        raise pat["urllib"].error.HTTPError(path, 404, "missing", {}, response)
+
+    monkeypatch.setitem(pat["revoke"].__globals__, "call", request)
+    monkeypatch.setattr(pat["time"], "sleep", lambda _: None)
+    state = tmp_path / "state"
+    state.write_text("token-1")
+    with pytest.raises(RuntimeError) as error:
+        pat["revoke"](state)
+    assert len(calls) == 2 and state.read_text() == "token-1" and response.closed
+    assert "PermissionError" in str(error.value) and "private detail" not in str(error.value)
