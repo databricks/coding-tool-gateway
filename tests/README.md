@@ -3,6 +3,7 @@
 `native_claude/mod_tests/background-wait.test.ts` covers opt-in headless inactivity
 waiting: explicit native settings, interactive/off behavior, quiet tool deadlines,
 per-child progress, nested waiting, completion before a check, bounded inspection with native prompt provenance,
+healthy children after an automatic inspection cutoff and preserved caller cancellation,
 host failures and clear-time cleanup. These use native mod events with a controlled
 clock and provider boundary; they do not measure live model quality or latency.
 

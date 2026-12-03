@@ -142,7 +142,7 @@ test('no check is sent during parent work or after the child completes', async (
   expect(state.prompts).toEqual([]);
 });
 
-test('the automatic inspection cannot exceed two model requests or leak into a later turn', async ($, on) => {
+test('the automatic inspection cannot exceed two model steps or leak into a later turn', async ($, on) => {
   const { state, clock } = setup(on);
   await start($);
   await clock.advance(5000);
@@ -164,6 +164,38 @@ test('a stalled inspection has a finite wall-clock bound', async ($, on) => {
   await inspection($, state.prompts[0]);
   await clock.advance(60_000);
   expect(state.aborted).toEqual(['inspection']);
+});
+
+test('an automatic inspection cutoff keeps healthy children waiting beyond ten minutes', async ($, on) => {
+  const { env, state, clock } = setup(on, { [IDLE]: '90000' });
+  await start($);
+  await clock.advance(91_000);
+  await inspection($, state.prompts[0]);
+  await clock.advance(60_000);
+  expect(state.aborted).toEqual(['inspection']);
+  await $.turn.complete({ answer: '', isAborted: true });
+  for (let i = 0; i < 12; i++) {
+    await step($, 'slow');
+    await clock.advance(60_000);
+  }
+  expect(Number(env[CEILING])).toBeGreaterThan(720_000);
+  expect(state.prompts.length).toBe(1);
+});
+
+test('a caller cancellation still stops supervision', async ($, on) => {
+  const { env, state, clock } = setup(on);
+  await start($);
+  await clock.advance(5000);
+  await inspection($, state.prompts[0]);
+  const ceiling = env[CEILING];
+  await $.turn.complete({ answer: '', isAborted: true });
+  for (let i = 0; i < 12; i++) {
+    await step($, 'slow');
+    await clock.advance(60_000);
+  }
+  expect(state.aborted).toEqual([]);
+  expect(env[CEILING]).toBe(ceiling);
+  expect(state.prompts.length).toBe(1);
 });
 
 test('inspection text copied by a person never acquires the automatic turn limit', async ($, on) => {

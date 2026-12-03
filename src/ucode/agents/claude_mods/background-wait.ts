@@ -23,6 +23,7 @@ export class WaitState {
   inspectionText?: string;
   inspectionAdmitted = false;
   inspection?: { turnId: string; started: number; steps: number };
+  stoppingInspection = false;
   inspected = false;
   inspectionAt?: number;
 
@@ -47,6 +48,7 @@ export class WaitState {
     this.inspection = undefined;
     this.inspectionText = undefined;
     this.inspectionAdmitted = false;
+    this.stoppingInspection = false;
     this.inspected = false;
     this.inspectionAt = undefined;
   }
@@ -87,6 +89,7 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
   on('turn.start', async ($, e, next) => {
     if (!e.agentId && state.active) {
       state.idleSince = undefined;
+      state.stoppingInspection = false;
       try {
         state.inspection = state.inspectionAdmitted && state.inspectionText && e.text?.includes(state.inspectionText)
           ? { turnId: e.turnId, started: await $.clock.now(), steps: 0 }
@@ -106,7 +109,7 @@ export async function* trackBackgroundStep<T extends { kind: string }, R>(
   state.progress(id);
   if (!id && state.inspection && state.active) {
     if (++state.inspection.steps > MAX_INSPECTION_STEPS) {
-      await $.turn.abort({ turnId: state.inspection.turnId });
+      await stopInspection($, state);
     }
   }
   try {
@@ -163,7 +166,7 @@ async function tick($: EngineInterface, state: WaitState, epoch: number): Promis
   }
   state.activity.clear();
   if (state.inspection && now - state.inspection.started >= GRACE_MS) {
-    await $.turn.abort({ turnId: state.inspection.turnId });
+    await stopInspection($, state);
     state.inspection = undefined;
   }
   if (state.idleSince === undefined) return;
@@ -195,18 +198,29 @@ async function tick($: EngineInterface, state: WaitState, epoch: number): Promis
   state.inspectionText = `Background work has made no observed progress within its inactivity window: ${due.map(d => d.id).join(', ')}. `
     + 'Inspect these existing agents once and report any incomplete work. If a result has arrived, use it. '
     + 'Do not restart work, spawn a monitor, or poll repeatedly. Preserve permissions, stops and the caller\'s budget. '
-    + 'This inspection has at most two model requests and 60 seconds; the native finite wait limit remains active.';
+    + 'This inspection has at most two parent model steps and 60 seconds; the native finite wait limit remains active.';
   void $.prompt.submit({ text: state.inspectionText }).catch(() => {});
 }
 
 export async function completeBackgroundWait($: EngineInterface, state: WaitState, agentId: string | undefined, aborted: boolean): Promise<void> {
   if (!state.active) return;
   if (agentId) { state.progress(agentId); return; }
+  const stoppedInspection = state.stoppingInspection;
+  state.stoppingInspection = false;
   state.inspection = undefined;
-  if (aborted) { state.reset(); return; }
+  if (aborted && !stoppedInspection) { state.reset(); return; }
   const epoch = state.epoch;
   const now = await $.clock.now();
   if (epoch === state.epoch) state.idleSince = now;
+}
+
+async function stopInspection($: EngineInterface, state: WaitState): Promise<void> {
+  if (!state.inspection) return;
+  // Our inspection budget must not end protection for healthy children. A
+  // cancellation from the caller still stops supervision in turn.complete.
+  state.stoppingInspection = true;
+  try { await $.turn.abort({ turnId: state.inspection.turnId }); }
+  catch (error) { state.stoppingInspection = false; throw error; }
 }
 
 export async function endBackgroundWait($: EngineInterface, state: WaitState): Promise<void> {
