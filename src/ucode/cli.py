@@ -2203,6 +2203,9 @@ def revert() -> int:
     if desktop_result == "failed":
         print_warning("ug state retained. Fix the Claude Desktop error and run ug revert again.")
         return 1
+    if mcp_results.get("_pending_failed"):
+        print_warning("ug state retained. Fix the MCP config error and run `ug revert` again.")
+        return 1
     clear_state()
     print_success("ug state cleared")
     return 0
@@ -3888,7 +3891,9 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
             continued_with_fallback=bool(previous),
         ):
             with spinner("Registering workspace MCP servers..."):
-                reconcile_managed_mcp_servers(managed or {}, ready_agents, user_only=True)
+                reconcile_managed_mcp_servers(
+                    managed or {}, ready_agents, user_only=True, launch_agent=tool
+                )
     except ManagedMcpNativeConflict:
         raise
     except (

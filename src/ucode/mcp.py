@@ -551,6 +551,20 @@ def remove_client_mcp_server(client: str, name: str) -> list[str]:
 
 def revert_mcp_configs(state: dict) -> dict[str, bool]:
     results: dict[str, bool] = {}
+    if user_mcp_delivery_pending():
+        # A failed reconcile may have written entries not yet present in workspace state.
+        pending: dict[str, set[str]] = {}
+        for server in load_user_mcp_delivery().servers:
+            name = _server_name(server)
+            if name:
+                for client in _mcp_server_clients(server):
+                    if client in _MCP_CLIENT_MODULES:
+                        pending.setdefault(client, set()).add(name)
+        try:
+            _batch_remove_stale_servers(pending, fail_closed=True)
+        except RuntimeError as exc:
+            print_warning(f"Could not remove pending MCP entries: {exc}")
+            results["_pending_failed"] = True
     # Both the developer's own servers and any registered from the workspace's managed config, so a
     # revert leaves no ucode-added MCP server behind in an agent's config.
     all_servers = list(state.get("mcp_servers") or []) + list(
@@ -1368,7 +1382,7 @@ def resolve_machine_mcp_entries(
 
 
 def reconcile_managed_mcp_servers(
-    managed: dict, agents: set[str], *, user_only: bool = False
+    managed: dict, agents: set[str], *, user_only: bool = False, launch_agent: str | None = None
 ) -> list[dict]:
     """Register the managed config's ``mcp_servers`` for ``agents`` and reconcile removals.
 
@@ -1393,6 +1407,9 @@ def reconcile_managed_mcp_servers(
     can skip MCP setup for the run without treating it as a hard failure; any other discovery
     failure raises plain ``RuntimeError``. Either way the caller keeps it best-effort, except that
     ``ug configure`` fails on a denied machine-wide write (:class:`ManagedFileWriteUnavailable`).
+    ``launch_agent`` identifies which agent must fail closed on a conflicting machine MCP entry;
+    other agents can complete their own user-scope registrations while cleanup ownership stays
+    pending for a later retry.
     """
     selector = managed.get("mcp_servers")
     selector = selector if isinstance(selector, dict) else {}
@@ -1580,6 +1597,7 @@ def reconcile_managed_mcp_servers(
     # each server's own clients, so a client that is no longer configured is still unregistered.
     previous_fallback = _servers_without_clients(previous, delivered)
     working_fallback = _servers_without_clients(working, delivered)
+    ignored_user_pairs: set[tuple[str, str]] = set()
     if user_only and "codex" in configured:
         machine_urls = codex.read_managed_mcp_urls()
         current_machine_urls = codex.read_managed_mcp_urls(delivery_key)
@@ -1592,14 +1610,20 @@ def reconcile_managed_mcp_servers(
             and current_machine_urls.get(name) != server.get("url")
         )
         if conflicts:
-            raise ManagedMcpNativeConflict(
+            message = (
                 "Codex's machine-wide MCP settings conflict with this workspace for "
                 f"{', '.join(conflicts)}. Run `ug configure` to update them before launching Codex."
             )
+            if launch_agent is None or launch_agent == "codex":
+                raise ManagedMcpNativeConflict(message)
+            print_warning(message)
+            ignored_user_pairs = {(name, "codex") for name in conflicts}
+    apply_previous = _servers_without_clients(previous_fallback, ignored_user_pairs)
+    apply_working = _servers_without_clients(working_fallback, ignored_user_pairs)
     # A client write may succeed before another client fails. Record all names and clients that
     # could exist on disk before the first write, so a workspace switch can remove either set.
     pending_by_name: dict[str, dict] = {}
-    for server in (*previous, *working_fallback):
+    for server in (*previous, *apply_working):
         name = _server_name(server)
         if not name:
             continue
@@ -1610,13 +1634,15 @@ def reconcile_managed_mcp_servers(
         for client in _mcp_server_clients(server):
             if client not in clients_for_name:
                 clients_for_name.append(client)
-    save_pending_user_mcp_delivery(delivery_key, list(pending_by_name.values()))
+    save_pending_user_mcp_delivery(
+        delivery_workspace or delivery_key, list(pending_by_name.values())
+    )
     _batch_remove_stale_servers(user_removals, fail_closed=True)
     # A managed-file agent stays a fallback target only while it still has an undelivered server here
     # (e.g. a non-mcp-services Claude server on the proxy); a fully-delivered agent drops out.
     fallback_agents = {
         client
-        for server in working_fallback
+        for server in apply_working
         for client in _mcp_server_clients(server)
         if client in _MANAGED_FILE_AGENTS
     }
@@ -1627,13 +1653,13 @@ def reconcile_managed_mcp_servers(
     # servers and their output narrates each).
     batch_agents = set(fallback_clients) | {
         client
-        for server in previous_fallback
+        for server in apply_previous
         for client in _mcp_server_clients(server)
         if client in _MCP_CLIENT_MODULES
     }
     apply_mcp_server_changes(
-        previous_fallback,
-        working_fallback,
+        apply_previous,
+        apply_working,
         fallback_clients,
         workspace,
         profile,
@@ -1644,9 +1670,10 @@ def reconcile_managed_mcp_servers(
         force_reapply=retry_pending
         or (delivery_workspace is not None and delivery_workspace != delivery_key),
     )
-    state["managed_mcp_servers"] = working_fallback
+    state["managed_mcp_servers"] = apply_working
     save_state(state)
-    save_user_mcp_delivery(delivery_key, working_fallback)
+    if not ignored_user_pairs:
+        save_user_mcp_delivery(delivery_key, working_fallback)
     return working
 
 
@@ -1965,6 +1992,15 @@ def apply_mcp_server_changes(
 
     for name, server in working_by_name.items():
         original = original_by_name.get(name)
+        if original is not None:
+            for client in set(_mcp_server_clients(original)) - set(_mcp_server_clients(server)):
+                if client in batched:
+                    batch_remove[client].add(name)
+                else:
+                    work.setdefault(client, []).append(
+                        lambda c=client, n=name: remove_client_mcp_server(c, n)
+                    )
+                changed = True
         url = server.get("url")
         if not isinstance(url, str) or not url:
             continue
@@ -2019,6 +2055,8 @@ def apply_mcp_server_changes(
         # discoverable without an explicit mention; other clients ignore it.
         always_load = server.get("kind") == SKILLS_MCP_KIND
         for client in clients:
+            if client not in _mcp_server_clients(server):
+                continue
             if client in batched:
                 batch_add[client][name] = _managed_mcp_entry(
                     client,

@@ -5341,7 +5341,9 @@ class TestAutoConfigureOnFirstRun:
         ):
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
-        reconcile.assert_called_once_with(managed, {"claude"}, user_only=True)
+        reconcile.assert_called_once_with(
+            managed, {"claude"}, user_only=True, launch_agent="claude"
+        )
         assert state["managed_mcp_servers"] == []
         assert (
             state[cli_mod.MANAGED_MCP_RECONCILE_KEY]
@@ -5447,8 +5449,8 @@ class TestAutoConfigureOnFirstRun:
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
         assert reconcile.call_args_list == [
-            call(managed, {"claude"}, user_only=True),
-            call(managed, {"claude", "codex"}, user_only=True),
+            call(managed, {"claude"}, user_only=True, launch_agent="claude"),
+            call(managed, {"claude", "codex"}, user_only=True, launch_agent="claude"),
         ]
 
     def test_existing_user_and_policy_change_reconcile(self):
@@ -5486,7 +5488,7 @@ class TestAutoConfigureOnFirstRun:
             patch("ucode.cli.save_state"),
         ):
             cli_mod._reconcile_managed_mcp_on_launch(state, None, "claude")
-        reconcile.assert_called_once_with({}, set(), user_only=True)
+        reconcile.assert_called_once_with({}, set(), user_only=True, launch_agent="claude")
         assert state["managed_mcp_servers"] == []
 
     def test_unconfirmed_absence_preserves_mcp_after_failed_policy_read(self):
