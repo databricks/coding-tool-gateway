@@ -13,6 +13,20 @@ auth/cache failures suppress orchestration until successful validation and still
 The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
 HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.
 
+Cowork session controls have on/off/on component journeys checking routing decisions,
+prompt/compaction context, workspace/session isolation and no authentication for off.
+Cache-eviction coverage uses a two-verdict limit and preserves explicit on/off controls
+after an open task's validation result is evicted, including subsequent child routing.
+Concurrent status initialization cannot undo `ug cowork-smart-routing off`. Invalid
+task controls disable routing and orchestration until explicitly enabled again; native
+recipe tests cover the same malformed/unreadable inputs and disabled attribution.
+Native extension tests exercise local commands, immutable main-turn/child attribution and
+resumed children. A real native process with controlled upstream responses checks actual
+Messages request bodies across on/off/on, including first-request attribution. These are
+protocol checks, not live workspace or Desktop UI proof. The macOS routing-on journey also
+exercises local off/on commands in the same Desktop task, with separate hidden-file tasks
+and checkpointed transcript/decision assertions; live results must be checked per run.
+
 Cowork native stream display has component coverage for independent child labels,
 parent-context fallback after a confirmed child launch, local display traces,
 permission-review guards, denied calls, failed selections and unchanged assignments.
@@ -27,10 +41,9 @@ the shortened model name without `system.ai.` and requiring no reason. This is a
 strict child-model, hidden-file and disabled-control assertions. Native display
 validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
 [run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
-Desktop 7.37095.0 / agent 2.1.331 on Intel verified routing and the disabled
-control in [run 46667318836](https://github.com/databricks/unity-gateway/actions/runs/46667318836),
-but failed the visible model/reason assertion. Windows and Apple Silicon validation
-of this native-module path remain pending.
+Desktop 7.37095.0 / agent 2.1.331 on Intel macOS 15.7.9 passed model-only labels
+and same-task on/off/on with completed hidden-file work in [run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577).
+Windows and Apple Silicon validation of this session-control path remain pending.
 
 `test_cowork_routing.py` covers the real Cowork hook/generator with controlled external
 auth and HTTP transport: Agent/Task × Haiku/Sonnet selection, preserved assignments, immediate off,
@@ -133,7 +146,9 @@ PowerShell 7 on `PATH`, as do the existing Windows UIA helper contracts; missing
 fail rather than silently dropping cross-platform coverage.
 
 `test_integration_contract.py::test_claude_launch_smoke_does_not_inherit_repo_instructions`
-checks the smoke probe's working-directory isolation with a real child process. It does not
+checks the smoke probe's working-directory isolation with a real child process.
+`test_claude_launch_diagnostics.py` checks that the Claude smoke probe adds a fresh case tag,
+retains valid inherited tags, and ignores malformed values. These component checks do not
 exercise Claude or gateway inference.
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
@@ -389,12 +404,17 @@ services other than `system.ai.web_search`, and file writes remain uncovered.
 `test_macos_cowork_harness.py` checks sanitized evidence, private raw logs, multiline prompt
 fields, exact enabled controls, bounded Accessibility retries, unambiguous model labels,
 provider-service and relay-helper profile checks, model-picker switching from Desktop's
-default, relay-only token forwarding, and rejection of wrong/partial/unfinished responses. Navigation coverage includes the
+default, relay-only token forwarding, explicit expected-model forwarding through Terminal,
+and rejection of wrong/partial/unfinished responses. Forwarding checks cover present and absent
+model expectations and exclude unrelated secrets. Navigation coverage includes the
 Cowork tab, the task screen under Claude, sidebar auto-opening, and refusal to proceed
 without Scheduled, the prompt field, and Start task together. Failure-path component tests cover
 launch, cleanup, and evidence-write errors, signal-handler restoration, temporary credential
 removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capture errors,
-and graceful timeout termination of a real isolated subprocess. Native app/OS
+and graceful timeout termination of a real isolated subprocess. Component tests also cover
+transient OAuth and PAT-revocation retries, bounded bearer-command deadlines, and
+fail-closed authentication errors. `test_integration_runner.py` covers the CI OAuth
+bootstrap retry and redacted failure paths. Native app/OS
 boundaries are controlled in these component tests; they do not establish live inference.
 
 Windows first-launch configuration has component coverage in
@@ -512,13 +532,50 @@ Claude mod entry-point coverage lives in `test_claude_mod.py` (generated plugin 
 `native_claude/test_mod.py` suite. Claude 2.1.290 validates the module and runs its
 TypeScript event-forwarding and launch-option tests in CI. Auto picker tests cover
 selecting the last model in a large catalog, silent saves, and restoring a kept per-model alias.
-`mod_tests/auto-validation.test.ts` covers Auto with the route validation: Auto routes while the
+`mod_tests/auto-validation.test.ts` and `native_claude/auto_validation.py` cover Auto with route validation: Auto routes while the
 startup check is pending and stops on an unsupported, failed or missing result (a missing result
-after 11 seconds records a timeout row). Off Auto, a failed result stays quiet and offers Auto
-again, while an unsupported list shows a plain OFF band. A later Auto pick reuses the saved result,
+after 11 seconds records a timeout row). Rejection switches to Auto's underlying model at main
+turn completion, or immediately while idle, with one reason-specific transcript warning before
+the native model change. Session-control writes keep routing OFF after native model selection
+reapplies launch environment settings. The command fixture enforces manual-disable feedback;
+a failed explicit Auto retry turns routing back OFF and falls back without a feedback form or
+upload, while preserving the session's feedback requirement. Manual submit/cancel cases remain
+covered. Subagent completion does not trigger fallback, and a
+newer manual pick wins. A saved unsupported verdict refuses Auto without changing the model or
+checking again. Manual-model launches stay selected without a fallback warning. Their failed checks
+stay quiet and offer Auto again, while an unsupported list shows a plain OFF band.
+A later Auto pick reuses the saved result,
 or routes until a pending check fails. Choosing Auto after a failed check routes while the check
-reruns (or stays off with no validate command), and reselecting Auto retries, as does saving a
-main model in `/model auto` (`mod_tests/auto-static.test.ts`).
+reruns (or stays off with no validate command), and explicit `/model auto` entry retries before
+opening its main-model chooser (`auto_validation.py`, with validation held asynchronously). Rejected validation closes
+an open chooser and cancels its pending focus callbacks. A saved unsupported verdict
+keeps that chooser closed even when a managed native hook bypasses the selection refusal.
+HTTP 400 timing cases check that validation failure does not implicitly retry a pending Auto
+selection, and that a later native picker confirmation still synchronizes routing after rejection
+has closed the chooser. A failed explicit retry falls back immediately while idle, or when an
+active turn completes. Unsupported and failed validation warnings survive native fallback
+confirmations. Explicit manual selection clears the band warning, including native Set and Kept
+confirmations for the current model. Explicit Auto reselection retries even when an earlier native
+fallback was blocked. Failure cleanup preserves the main model captured by an open static picker.
+A saved failed verdict keeps a narrow-terminal chooser reservation for an explicit retry without
+leaving the chooser visible. Unsupported and failed checks leave optional manual-selection feedback
+open with routing OFF: submitting finishes the requested manual selection, while cancelling runs
+the pending fallback. Failed checks arriving before Auto restoration or before the feedback form
+opens preserve that request and its fallback after cancellation. A newer direct `/auto` chooser
+supersedes queued manual-selection feedback. A session restart clears an unfinished turn's
+fallback deferral. A feedback form placement failure after rejection offers retry guidance
+without a routing-state claim and allows the pending fallback to finish.
+Confirmation-dependent Auto validation runs through real Claude 2.1.290 and 2.1.325 pickers,
+feedback forms, and command receipts. Watcher errors, narrow retries, feedback timing, and newer
+manual/static selections retain their behavioral assertions. Task matching excludes native title requests.
+Engine/plugin fallback-warning checks remain in TypeScript; native Set receipts cover manual clearing.
+Native cases reuse `messages_api.py` for HTTP responses and `AgentTerminal` for onboarding and input.
+Generic failed-retry and turn-completion fallback checks remain in the TypeScript component suite.
+Messages, route validation, and feedback upload use fixtures, so this is not live Gateway E2E.
+A stale active selection may require Claude's normal cache-change consent after its prior manual response.
+That case verifies one retry, routing OFF, the fallback request/warning, and no ug feedback before Yes;
+it then requires a fresh native receipt. It does not prove unattended fallback across native cache consent.
+
 `mod_tests/routing-logs.test.ts` checks that only a failed check's detail in Auto with a validate
 command adds the retry hint. These control the validation result and
 the validate command's reply; the live journeys use the real Gateway.
@@ -1011,10 +1068,10 @@ and revert. Inference requires HTTP 200 and nonempty assistant text; MCP calls u
 to find Databricks' official website without SQL compute. See
 [integration coverage](integration/README.md) for prerequisites and evidence.
 CUJ1/CUJ2 compare complete Desktop profile/metadata JSON for system.ai models and non-relay
-Anthropic MPS. CUJ1 excludes hosted GPT routes from Desktop while keeping them in Claude Code.
-The hosted lifecycle checks that Desktop lists only Claude models; component cases cover
-raw and aliased non-Claude hosted IDs in discovery/static lists and preserve existing files
-when no eligible models remain. CUJ3's existing picker journey checks Desktop exposes its scoped
+Anthropic MPS. CUJ1 includes hosted GPT routes with numeric Desktop aliases while Claude Code
+keeps its existing IDs. The hosted lifecycle checks the complete mixed inventory;
+component cases cover raw and aliased non-Claude hosted IDs in discovery/static lists.
+CUJ3's existing picker journey checks Desktop exposes its scoped
 `claude_haiku` and `claude_sonnet` routes, retains GPT/Kimi aliases, and preserves unrelated
 profiles. `test_ug_configure_claude_desktop_custom_model` configures an existing custom service
 without `claude-` in its ID and completes both ordinary and streamed Messages inference
@@ -1235,15 +1292,41 @@ complete profile assertion includes its existing metadata/reader MCP registratio
 The custom-service lifecycle exercises `--model-location` reaching Desktop for selected
 agents; component checks cover both single-agent and selected-agent configure paths.
 
-Model-source tests require Desktop profiles to preserve discovered IDs, including OSS
-aliases and names that Desktop may reject. Static lists use Claude Code's alias format
-only when the gateway advertises that exact alias; unavailable aliases retain the original
-ID. Other advertised services are not added to the admin's list. Tests preserve ordering,
-duplicates, labels, and input lists. Component checks do not verify which model backs a
-service or establish live inference; the native Desktop app owns model-name validation.
+Model-source component tests cover numeric aliases only for non-Claude `system.ai.*` models
+outside provider catalogs, across static allowlists, schema discovery and simulated macOS,
+Windows and Linux. Static custom services retain advertised workspace/schema legacy aliases,
+with the original raw-ID fallback; discovery and provider IDs retain their existing behavior.
+Repeated configure covers both advertised and absent aliases, duplicates and literal brackets.
+Both MDM policy writers retain that custom-service selection alongside encoded hosted GPT
+entries. Provider labels, duplicate-label fallback and context metadata remain unchanged.
+Claude names and existing context hints remain recognizable.
+The shared GPT rule adds an outer `[1m]` before hosted-model encoding, excluding GPT-OSS.
+Hinted hosted GPT entries set `prefer1m: true`; Claude and explicit `[200k]` hints retain their
+settings. Frozen wire vectors check hosted canonical/legacy/numeric normalization and
+custom/provider preservation in the independent native-runner helper too.
+Tests preserve static selection, ordering, duplicates, labels, input lists and disabled live
+discovery. The decoder and existing workspace alias flag are prerequisites for newly encoded
+hosted models. Shared decoder tests reject malformed byte groups, invalid UTF-8, control
+bytes, whitespace, other namespaces, and unknown outer hints. Literal hosted Unicode
+vectors check the UTF-8 contract; existing Claude hash aliases remain unchanged.
+These checks do not establish native inference, native context-window recognition,
+or prove which model backs a service.
+`test_cowork_session_evidence.py` also rejects missing or mismatched response model IDs for
+explicit-model native file/skill tasks, including successful tasks that silently used Claude.
+It recognizes dated Claude response IDs and the provider's dotted numeric versions, such as
+`glm-5.3-flash`, while rejecting different versions and variants. Every real response must
+match, even when another response in the same task matches.
+The known `glm-5-3-flash-on-sp-v1` response spelling maps to GLM 5.3 Flash;
+other versions, variants, and unknown deployment spellings remain mismatches.
+Synthetic recovery records do not count as inference; missing or wrong real model identities
+still fail. MCP task results retain the same verified
+identity ledger. Native runner model lookups encode hosted names through the independent
+evidence helper and retain provider targets unchanged.
+All native CI jobs enable expected-model checks. Additional macOS file-task legs select
+hosted GPT and OSS numeric aliases and require correlated inference and file-read evidence.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
-routing IDs and order/duplicates, and readable fallback labels for missing/empty names
+decoded model identity and order/duplicates, and readable fallback labels for missing/empty names
 or display names that echo the routing ID.
 Cases include Anthropic release IDs, Bedrock regional/global IDs, Mantle-style IDs,
 and Databricks/UC names. Distinct IDs with colliding labels show full IDs, including

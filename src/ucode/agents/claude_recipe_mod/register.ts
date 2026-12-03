@@ -6,7 +6,7 @@ import { mergeExtraBody } from './extra-body.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 
 // Writes the launch's smart-router recipe into `CLAUDE_CODE_EXTRA_BODY`, which Claude's
-// security default denies to the user-tier session mod; flags are re-read every turn step,
+// security default denies to the user-tier session mod. Flags are re-read every turn step,
 // so a `/smart-router` toggle reaches the next request. ug owns the recipe field and
 // `default_model`; every other field is preserved.
 // The launch model is read once, at session start — routing off included — and kept for
@@ -75,15 +75,35 @@ async function routingFlags($: EngineInterface): Promise<Record<string, unknown>
       for (const key of Object.keys(environment)) {
         if (typeof controls?.[key] === 'string') environment[key] = controls[key];
       }
+      if (sessionFile.endsWith('.cowork.json')) {
+        environment.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = controls?.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '1' ? '1' : '0';
+      }
     } catch {
+      if (sessionFile.endsWith('.cowork.json')) {
+        environment.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '0';
+      }
       // Match the routing hooks' inherited-environment fallback for unreadable controls.
     }
   }
+  if (sessionFile?.endsWith('.cowork.json')) environment.ENABLE_SMART_ROUTING_V2 = '0';
   return environment;
 }
 
-async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
-  const flags = await routingFlags($);
+async function isCowork($: EngineInterface): Promise<boolean> {
+  return (await $.env.get('UCODE_SESSION_ENV_FILE'))?.endsWith('.cowork.json') === true;
+}
+
+async function childStateKey($: EngineInterface, agentId: string): Promise<string> {
+  return `cowork:${await $.session.id()}:${agentId}`;
+}
+
+async function apply(
+  $: EngineInterface,
+  launch: LaunchModel,
+  flags?: Record<string, unknown> | null,
+  cowork = false,
+): Promise<void> {
+  if (flags === undefined) flags = await routingFlags($);
   const launchModel = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
   // A ug launch carries routing flags or its launch-model marker; neither means the
   // session is not ug's, and its body is left alone.
@@ -93,6 +113,8 @@ async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
   if (flags !== null && isRoutingEnabled(flags)) {
     const configured = await $.env.get('SMART_ROUTER_NAME');
     recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
+  } else if (cowork) {
+    recipe = DISABLED_RECIPE;
   } else if (flags !== null) {
     // A body carrying neither of ug's fields is not ours: a session that never routed keeps
     // it. A default-model-only body is still ours to clean — the stale field would reach
@@ -106,7 +128,6 @@ async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
       return;
     }
   }
-  // A non-routed ug launch never carries a recipe; only its model field is sent.
   const fields: Record<string, unknown> = {};
   if (recipe !== undefined) fields[RECIPE_FIELD] = recipe;
   // Only a gated launch sends the field; an undefined value is dropped by the JSON merge,
@@ -116,13 +137,41 @@ async function apply($: EngineInterface, launch: LaunchModel): Promise<void> {
   try {
     merged = mergeExtraBody(current, fields);
   } catch {
-    return; // A caller body that is not a JSON object is left alone.
+    return;
   }
   if (merged !== current) await $.env.set('CLAUDE_CODE_EXTRA_BODY', merged);
 }
 
 export function register(on: On): void {
   const launch: LaunchModel = {};
+  const mainTurns = new Map<string, Record<string, unknown>>();
+  const children = new Map<string, Record<string, unknown>>();
+  let currentMainTurn: string | undefined;
+  let coworkInitialized = false;
+  on('env.set', {name: 'SMART_ROUTER_NAME'}, async ($, e, next) => {
+    const result = await next(e);
+    // Cowork can load its module after session.start and after the policy's first turn.step.
+    if (!coworkInitialized && await isCowork($)) {
+      const flags = await routingFlags($);
+      if (flags) {
+        if (currentMainTurn) mainTurns.set(currentMainTurn, flags);
+        await apply($, launch, flags, true);
+        coworkInitialized = true;
+      }
+    }
+    return result;
+  });
+  on('agent.spawn', async ($, e, next) => {
+    if (!await isCowork($)) return next(e);
+    const flags = await routingFlags($);
+    const result = await next(e);
+    if (flags && result.agentId && !result.deny && !e.resume) {
+      children.set(result.agentId, flags);
+      await $.store.set(await childStateKey($, result.agentId), flags).catch(() => undefined);
+    }
+    return result;
+  });
+
   on('session.start', async ($, e, next) => {
     // The gate is a launch property with no mid-session writer (unlike the routing flags),
     // so it is read once here, ahead of apply's early returns, together with the model.
@@ -155,7 +204,33 @@ export function register(on: On): void {
   // Claude rebuilds its client per request and a settings reload resets the variable, so add the
   // recipe again before each one.
   on('turn.step', async function* ($, e, next) {
-    await apply($, launch);
+    if (!e.agentId) currentMainTurn = e.turnId;
+    if (await isCowork($)) {
+      coworkInitialized = true;
+      const states = e.agentId ? children : mainTurns;
+      const key = e.agentId ?? e.turnId;
+      let flags = states.get(key);
+      if (!flags && e.agentId) {
+        const saved = await $.store.get(await childStateKey($, e.agentId)).catch(() => undefined);
+        if (saved && typeof saved === 'object' && !Array.isArray(saved)) flags = saved as Record<string, unknown>;
+      }
+      if (!flags) {
+        flags = await routingFlags($) ?? undefined;
+        if (flags && e.agentId) await $.store.set(await childStateKey($, e.agentId), flags).catch(() => undefined);
+      }
+      if (flags) states.set(key, flags);
+      if (!e.agentId && states.size > 128) states.delete(states.keys().next().value!);
+      await apply($, launch, flags ?? null, true);
+    } else {
+      await apply($, launch);
+    }
     return yield* next(e);
+  });
+  on('session.end', ($, e, next) => {
+    mainTurns.clear();
+    children.clear();
+    currentMainTurn = undefined;
+    coworkInitialized = false;
+    return next(e);
   });
 }

@@ -281,6 +281,7 @@ jobs:
       PYTHONUTF8: 1
       UG_COWORK_PROVIDER: ${{ matrix.source.provider }}
       UG_COWORK_MODEL: ${{ matrix.source.model }}
+      UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}
       UG_COWORK_RELAY: ${{ matrix.source.relay }}
       # configure selects this lane's MCP service (task-fixture.json mcpService).
       UG_COWORK_MCP: true
@@ -414,6 +415,7 @@ jobs:
         shell: pwsh
         env:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
@@ -488,11 +490,29 @@ jobs:
             provider: main.ucode.ci_e2e_anthropic_relay_mps
             model: claude-haiku-4-5-20251001
             relay: true
+        include:
+          - check: file
+            source:
+              id: databricks-gpt
+              name: Databricks Hosted GPT
+              budget_name: Databricks Hosted
+              provider: ''
+              model: system.ai.gpt-6-luna
+              relay: false
+          - check: file
+            source:
+              id: databricks-oss
+              name: Databricks Hosted OSS
+              budget_name: Databricks Hosted
+              provider: ''
+              model: system.ai.glm-5-3-flash
+              relay: false
     env:
       BUDGET_WORKFLOW: integration
-      BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}
+      BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}
       UG_COWORK_PROVIDER: ${{ matrix.source.provider }}
       UG_COWORK_MODEL: ${{ matrix.source.model }}
+      UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}
       UG_COWORK_RELAY: ${{ matrix.source.relay }}
       # configure selects this lane's MCP service (task-fixture.json mcpService).
       UG_COWORK_MCP: true
@@ -674,6 +694,7 @@ jobs:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           UG_COWORK_MODEL: system.ai.claude-sonnet-4-6
+          UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
@@ -748,6 +769,7 @@ jobs:
       UG_CACHE_PINNED_NODE: ${{ inputs.ref == '' }}
       UG_COWORK_PROVIDER: main.ucode.dont_delete_ci_company_anthropic_mps
       UG_COWORK_MODEL: claude-haiku-4-5-20251001
+      UG_COWORK_VERIFY_MODEL: claude-haiku-4-5-20251001
       UG_COWORK_RELAY: false
       # configure selects this lane's MCP service (task-fixture.json mcpService).
       UG_COWORK_MCP: true

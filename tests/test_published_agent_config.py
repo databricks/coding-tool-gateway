@@ -1166,6 +1166,32 @@ class TestGlobalCli:
         )
         assert merged and written == {}
 
+    @pytest.mark.parametrize("mdm", [True, False])
+    def test_unsupported_spec_before_first_managed_run_exits_4(
+        self, monkeypatch, writes, global_cli, mdm
+    ):
+        written, _ = writes
+        reason = (
+            "Your managed configuration needs a newer Unity Gateway "
+            "(spec_version 3; this build supports up to 2). Run `ug upgrade`."
+        )
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (None, reason))
+        monkeypatch.setattr(
+            cli_mod,
+            "configure_workspace_command",
+            lambda *a, **k: pytest.fail("unsupported spec must not fall through to merge"),
+        )
+
+        result = _configure("--agents", "claude", *(["--mdm"] if mdm else []))
+        output = " ".join(result.output.split())
+        assert result.exit_code == machine.EXIT_FETCH, output
+        if mdm:
+            assert "Update the provisioning script's `UG_REF`" in output
+        else:
+            assert "Run `ug upgrade`" in output
+        assert "Merging into the machine-wide files instead" not in output
+        assert written == {}
+
     def test_a_failed_read_after_a_managed_run_is_exit_4(self, monkeypatch, writes, global_cli):
         monkeypatch.setattr(
             managed_files_mod, "published_agent_config_marker", lambda: {"workspace": WS}

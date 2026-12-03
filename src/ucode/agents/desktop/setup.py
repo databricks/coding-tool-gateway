@@ -41,6 +41,7 @@ from ucode.constants import (
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
 from ucode.smart_routing.routing import (
+    claude_desktop_model_id,
     claude_discovery_model_id,
     unwrap_anthropic_gateway_model,
 )
@@ -225,8 +226,13 @@ def resolve_gateway_profile(
 
     advertised_ids = set(catalog.model_ids)
     catalog_display_names = dict(catalog.model_id_to_display_name)
+    hosted_display_names = {
+        unwrap_anthropic_gateway_model(model): label
+        for model, label in catalog.model_id_to_display_name.items()
+    }
     queried_schemas: set[str] = set()
     desktop_ids = []
+    desktop_names = {}
     for model_id in model_ids:
         entity_name = unwrap_anthropic_gateway_model(model_id)
         if (
@@ -234,6 +240,13 @@ def resolve_gateway_profile(
             and entity_name.startswith(SYSTEM_AI_PREFIX)
             and not entity_name.startswith(f"{SYSTEM_AI_PREFIX}claude-")
         ):
+            desktop_id = claude_desktop_model_id(model_id)
+            desktop_ids.append(desktop_id)
+            desktop_names[desktop_id] = entity_name
+            label = hosted_display_names.get(entity_name)
+            if not label or unwrap_anthropic_gateway_model(label) == entity_name:
+                label = model_picker_label(claude_model_name(entity_name))
+            catalog_display_names[desktop_id] = label
             continue
         candidate = claude_discovery_model_id(model_id) if static_models else model_id
         if candidate != model_id:
@@ -281,7 +294,7 @@ def resolve_gateway_profile(
         display_names[model_id] = label
     label_counts = Counter(display_names.values())
     display_names = {
-        model_id: model_id
+        model_id: desktop_names.get(model_id, model_id)
         if label_counts[label] > 1 and model_id not in custom_service_ids
         else label
         for model_id, label in display_names.items()
