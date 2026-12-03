@@ -5330,6 +5330,7 @@ class TestAutoConfigureOnFirstRun:
         }
         state = {"workspace": "https://ws.example.com", "available_tools": ["claude"]}
         with (
+            patch("ucode.cli.available_mcp_clients", return_value=["claude"]),
             patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
             patch("ucode.cli.load_state", return_value={"managed_mcp_servers": []}),
             patch("ucode.cli.save_state") as save,
@@ -5342,6 +5343,28 @@ class TestAutoConfigureOnFirstRun:
             state[cli_mod.MANAGED_MCP_RECONCILE_KEY]
             == save.call_args.args[0][cli_mod.MANAGED_MCP_RECONCILE_KEY]
         )
+
+    def test_newly_installed_managed_agent_gets_mcp_on_next_launch(self):
+        managed = {
+            "enabled_agents": {"claude": {}, "codex": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        state = {
+            "workspace": "https://ws.example.com",
+            "available_tools": ["claude", "codex"],
+        }
+        with (
+            patch("ucode.cli.available_mcp_clients", side_effect=[["claude"], ["claude", "codex"]]),
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+            patch("ucode.cli.load_state", return_value={"managed_mcp_servers": []}),
+            patch("ucode.cli.save_state"),
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+        assert reconcile.call_args_list == [
+            call(managed, {"claude"}, user_only=True),
+            call(managed, {"claude", "codex"}, user_only=True),
+        ]
 
     def test_existing_user_and_policy_change_reconcile(self):
         state = {
@@ -5466,6 +5489,7 @@ class TestAutoConfigureOnFirstRun:
             reconcile.assert_called_once()
             save.assert_called_once_with(persisted)
             assert persisted[cli_mod.MANAGED_MCP_RETRY_KEY] == state[cli_mod.MANAGED_MCP_RETRY_KEY]
+            assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["after"] == 1060
         with (
             patch("ucode.cli.reconcile_managed_mcp_servers", side_effect=error) as reconcile,
             patch("ucode.cli.load_state", return_value=state),
@@ -5475,8 +5499,26 @@ class TestAutoConfigureOnFirstRun:
         ):
             cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
             reconcile.assert_called_once()
+        assert state[cli_mod.MANAGED_MCP_RETRY_KEY]["after"] == 1181
         assert cli_mod.MANAGED_MCP_RECONCILE_KEY not in state
         assert str(error) in warning.call_args.args[0]
+
+    def test_launch_mcp_state_save_failure_reports_registration_success(self):
+        managed = {
+            "enabled_agents": {"claude": {}},
+            "mcp_servers": {"names": ["system.ai.web_search"]},
+        }
+        state = {"workspace": "https://ws.example.com", "available_tools": ["claude"]}
+        with (
+            patch("ucode.cli.reconcile_managed_mcp_servers") as reconcile,
+            patch("ucode.cli.load_state", return_value={}),
+            patch("ucode.cli.save_state", side_effect=OSError("disk full")),
+            patch("ucode.cli.print_warning") as warning,
+        ):
+            cli_mod._reconcile_managed_mcp_on_launch(state, managed, "claude")
+        reconcile.assert_called_once()
+        assert "Registered workspace MCP servers" in warning.call_args.args[0]
+        assert cli_mod.MANAGED_MCP_RETRY_KEY not in state
 
     @pytest.mark.parametrize(
         ("manifest", "expected_provider"),

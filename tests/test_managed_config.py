@@ -745,25 +745,12 @@ def _state(**overrides) -> dict:
 
 
 class TestManagedConfigAbsenceConfirmation:
-    def test_published_marker_for_another_workspace_is_not_absence(self, monkeypatch):
+    def test_published_marker_with_missing_saved_copy_is_not_absence(self, monkeypatch):
         monkeypatch.setattr(mc_mod, "published_agent_config_used", lambda: True)
         monkeypatch.setattr(mc_mod, "machine_wide_only", lambda: False)
-        monkeypatch.setattr(
-            mc_mod,
-            "published_agent_config_marker",
-            lambda: {"workspace": "https://other.example.com"},
-        )
         monkeypatch.setattr(mc_mod, "load_managed_state", lambda _ws: None)
+        assert refresh_managed_config(_state()) == (None, False)
         assert not mc_mod.managed_config_absence_confirmed(WORKSPACE)
-
-    def test_published_marker_normalizes_the_workspace(self, monkeypatch):
-        monkeypatch.setattr(mc_mod, "published_agent_config_used", lambda: True)
-        monkeypatch.setattr(mc_mod, "machine_wide_only", lambda: False)
-        monkeypatch.setattr(
-            mc_mod, "published_agent_config_marker", lambda: {"workspace": WORKSPACE + "/"}
-        )
-        monkeypatch.setattr(mc_mod, "load_managed_state", lambda _ws: None)
-        assert mc_mod.managed_config_absence_confirmed(WORKSPACE)
 
     def test_user_cache_distinguishes_confirmed_none_from_failed_first_read(self, monkeypatch):
         monkeypatch.setattr(mc_mod, "published_agent_config_used", lambda: False)

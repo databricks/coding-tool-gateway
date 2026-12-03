@@ -78,6 +78,7 @@ def state_workspace_key(state: dict) -> str | None:
 def mcp_entry_matches_workspace(entry: dict, workspace: str) -> bool:
     """Only treat an MCP entry as delivered when its workspace selector matches."""
     expected = split_workspace_key(workspace)[1]
+    selector_headers = {name.casefold() for name in SELECTOR_HEADER_NAMES}
     selectors: list[str] = []
     args = entry.get("args")
     if isinstance(args, list) and "--workspace-id" in args:
@@ -90,10 +91,7 @@ def mcp_entry_matches_workspace(entry: dict, workspace: str) -> bool:
         if not isinstance(headers, dict):
             continue
         for name, value in headers.items():
-            if isinstance(name, str) and name.lower() in (
-                "x-databricks-workspace-id",
-                "x-databricks-org-id",
-            ):
+            if isinstance(name, str) and name.casefold() in selector_headers:
                 if not isinstance(value, str):
                     return False
                 selectors.append(value)

@@ -3820,13 +3820,14 @@ def _auto_configure_tool(
 MANAGED_MCP_RECONCILE_KEY = "managed_mcp_reconcile_key"
 MANAGED_MCP_RETRY_KEY = "managed_mcp_retry"
 MANAGED_MCP_RETRY_SECONDS = 60
+MANAGED_MCP_MAX_RETRY_SECONDS = 3600
 
 
 def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: str) -> None:
     """Keep user MCP entries current without touching machine files or blocking launch.
 
-    Only a confirmed policy removal may clear previous entries. Failed attempts retry after
-    a short pause, or immediately when the policy, workspace, or agent set changes.
+    Only a confirmed policy removal may clear previous entries. Failed attempts back off, or
+    retry immediately when the policy, workspace, or agent set changes.
     """
     if tool not in MCP_CLIENTS:
         return
@@ -3841,12 +3842,15 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
     if not selector and not previous:
         return
     agents = {a for a in managed_enabled_tools(managed or {}) if a in MCP_CLIENTS}
+    # Match the clients that can receive the registration now. A newly installed client changes
+    # this key and gets its MCP servers on its next launch.
+    ready_agents = agents & set(configured_mcp_clients(state, available_mcp_clients()))
     reconcile_key = json.dumps(
         {
             "workspace": state_workspace_key(state),
             "selector": selector,
             "update_time": (managed or {}).get("update_time"),
-            "agents": sorted(agents & set(state.get("available_tools") or [])),
+            "agents": sorted(ready_agents),
         },
         sort_keys=True,
     )
@@ -3865,14 +3869,7 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
             continued_with_fallback=True,
         ):
             with spinner("Registering workspace MCP servers..."):
-                reconcile_managed_mcp_servers(managed or {}, agents, user_only=True)
-        persisted = load_state()
-        persisted[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
-        persisted.pop(MANAGED_MCP_RETRY_KEY, None)
-        save_state(persisted)
-        state["managed_mcp_servers"] = persisted.get("managed_mcp_servers", [])
-        state[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
-        state.pop(MANAGED_MCP_RETRY_KEY, None)
+                reconcile_managed_mcp_servers(managed or {}, ready_agents, user_only=True)
     except (
         RuntimeError,
         OSError,
@@ -3881,7 +3878,19 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         KeyError,
         subprocess.TimeoutExpired,
     ) as exc:
-        retry = {"key": reconcile_key, "after": time.time() + MANAGED_MCP_RETRY_SECONDS}
+        previous_failures = (
+            retry.get("failures", 0)
+            if isinstance(retry, dict) and retry.get("key") == reconcile_key
+            else 0
+        )
+        failures = min(
+            previous_failures + 1
+            if type(previous_failures) is int and previous_failures >= 0
+            else 1,
+            7,
+        )
+        delay = min(MANAGED_MCP_RETRY_SECONDS * 2 ** (failures - 1), MANAGED_MCP_MAX_RETRY_SECONDS)
+        retry = {"key": reconcile_key, "after": time.time() + delay, "failures": failures}
         state[MANAGED_MCP_RETRY_KEY] = retry
         try:
             persisted = load_state()
@@ -3890,6 +3899,19 @@ def _reconcile_managed_mcp_on_launch(state: dict, managed: dict | None, tool: st
         except (RuntimeError, OSError, ValueError, TypeError, KeyError):
             pass  # A failed bookkeeping write must not block the agent launch.
         print_warning(f"Could not register your workspace's MCP servers: {exc}")
+        return
+
+    try:
+        persisted = load_state()
+        persisted[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
+        persisted.pop(MANAGED_MCP_RETRY_KEY, None)
+        save_state(persisted)
+    except (RuntimeError, OSError, ValueError, TypeError, KeyError) as exc:
+        print_warning(f"Registered workspace MCP servers, but could not save launch state: {exc}")
+        return  # Reconciliation is idempotent, so the next launch can retry the state write.
+    state["managed_mcp_servers"] = persisted.get("managed_mcp_servers", [])
+    state[MANAGED_MCP_RECONCILE_KEY] = reconcile_key
+    state.pop(MANAGED_MCP_RETRY_KEY, None)
 
 
 CAN_USE_CACHED_CONFIG_AGENTS = frozenset({"claude", "codex"})

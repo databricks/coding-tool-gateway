@@ -64,8 +64,8 @@ def canonical_model(model, known_models):
         names = {bare}
         # Codex reports a dotted minor version (gpt-6.1-sol), while UC model
         # service names use a hyphen (system.ai.gpt-6-1-sol).
-        if match := re.fullmatch(r"(gpt-\d+)-(\d+)(-.+)", bare):
-            names.add(f"{match[1]}.{match[2]}{match[3]}")
+        if match := re.fullmatch(r"(gpt-\d+)-(\d+)(-.+)?", bare):
+            names.add(f"{match[1]}.{match[2]}{match[3] or ''}")
         return names
 
     matches = [candidate for candidate in known_models if bare_model in reported_names(candidate)]

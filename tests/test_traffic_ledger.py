@@ -651,6 +651,7 @@ def test_native_slug_match_must_be_unambiguous():
     known = {"system.ai.gpt-6-1-sol", "system.ai.gpt-6.1-sol"}
     assert ledger.canonical_model("gpt-6.1-sol", known) == "system.ai.gpt-6.1-sol"
     assert ledger.canonical_model("gpt-6-1-sol", known) == "system.ai.gpt-6-1-sol"
+    assert ledger.canonical_model("gpt-5.5", {"system.ai.gpt-5-5"}) == "system.ai.gpt-5-5"
     assert ledger.canonical_model("gpt-6.1.sol", known) is None
     assert ledger.canonical_model("gpt-6.2-sol", known) is None
 

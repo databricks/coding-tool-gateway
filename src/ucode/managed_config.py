@@ -1280,12 +1280,9 @@ def managed_config_absence_confirmed(workspace: str) -> bool:
     registrations left by an earlier managed setup.
     """
     if published_agent_config_used() and not machine_wide_only():
-        marker_workspace = (published_agent_config_marker() or {}).get("workspace")
-        return (
-            isinstance(marker_workspace, str)
-            and normalize_workspace_url(marker_workspace) == normalize_workspace_url(workspace)
-            and load_managed_state(workspace) is None
-        )
+        # The marker is written only for a published policy. A missing saved copy means the file
+        # is gone or unreadable, not that the administrator removed the policy.
+        return False
     result = (
         _saved_user_result(workspace)
         if not _machine_policy_installable() and _installed_config(workspace) is None
