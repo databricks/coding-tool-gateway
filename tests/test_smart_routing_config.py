@@ -384,7 +384,7 @@ def test_enabled_version_selects_shared_preset_over_legacy_flags(agent, selector
 
     previous = config.apply_enabled_version(applied, agent=agent)
 
-    expected = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0]
+    expected = _EXPECTED_PRESETS[config.SUBAGENT_AUTO_V0]
     assert applied == {
         **expected,
         "INHERITED_SETTING": "preserved",
@@ -738,3 +738,7 @@ def test_only_savings_presets_enable_accounting_over_inherited_flags(version):
         config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
     }
     assert v2.savings_enabled(source) is enabled
+
+
+def test_default_enabled_version_is_subagent_auto_v0():
+    assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_AUTO_V0
