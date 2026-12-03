@@ -23,6 +23,15 @@ from utils.managed import MANAGED_CONFIGS_PATH, assert_no_managed_config
 AGENT_BINARIES = {"antigravity": "agy", "vscode": "code"}
 
 
+def pytest_configure(config):
+    # The confcutdir excludes the root conftest, so load the CI quarantine plugin here; the
+    # suite runs with only this directory on sys.path, so add the repository root first.
+    root = str(Path(__file__).resolve().parents[2])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    config.pluginmanager.import_plugin("tests.quarantine")
+
+
 def pytest_collection_modifyitems(config, items):
     agents = os.environ.get("UG_INTEGRATION_AGENTS", "claude,codex").split(",")
     selected, deselected = [], []
