@@ -143,9 +143,10 @@ They do not launch Desktop or execute the credential helper.
 
 CUJ3's existing Claude picker journey also configures beside a personal Desktop profile and
 compares the complete generated profile and metadata after configure. It checks scoped custom
-service IDs, including `ug_e2e.models.claude_haiku` and gateway aliases, with full entity names
-as labels and the existing MCP registrations. The personal profile is preserved. Desktop
-validates custom service names itself; these checks do not launch its native GUI.
+numeric Desktop service IDs, including `ug_e2e.models.claude_haiku` and `ug_e2e.models.gpt_luna`,
+with full entity names as labels and the existing MCP registrations. Claude Code's gateway
+catalog/picker still uses its existing discovery IDs. The personal profile is preserved;
+these checks do not launch Desktop's native GUI.
 
 CUJ2's Claude and Codex MPS inference cases ask for a short greeting. Each requires a completed
 native parent turn matching that prompt, a nonempty answer, the expected provider/model and
@@ -214,6 +215,16 @@ and verifies its correlated routing decision, real model IDs, and completed answ
 The selector journey has its own class-scoped user session so its saved main-model
 preference cannot change later preset journeys. Its native evidence baseline is captured
 before Claude starts, including sessions whose transcript begins with model commands.
+The existing parent/child journey also runs Codex with
+`subagent_orch_savings_v0_blind_subagent_model`. After the hidden-file tasks complete,
+it requires an estimate with the main-model comparison in the native footer when
+routing changes a model. If every routed child keeps the main model, it requires
+the ON footer without an estimate. Changed models can save money, cost more, or
+cost the same; the journey accepts each outcome without fixing a dollar amount.
+It rejects transcript quotations and retains the native ANSI screen and model evidence before exit.
+This uses the workspace's published main model and the router's actual child choice;
+no model response or price is injected.
+
 Component tests independently verify the preset values. The resulting expectations are:
 
 | Selector | First prompt routed | Orchestrator context | Child on first prompt | Explicitly requested child |

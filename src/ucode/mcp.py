@@ -346,6 +346,7 @@ def _native_oauth_http_entry(
     profile: str | None,
     *,
     login_required: Mapping[str, bool] | None = None,
+    token: str | None = None,
 ) -> str | None:
     """The OAuth app id to register ``url`` as a native HTTP+OAuth entry, or ``None`` for the proxy.
 
@@ -364,10 +365,11 @@ def _native_oauth_http_entry(
         return None
     if login_required is not None:
         return oauth_client if login_required.get(url, False) else None
-    try:
-        token = get_databricks_token(workspace, profile)
-    except RuntimeError:
-        return None
+    if token is None:
+        try:
+            token = get_databricks_token(workspace, profile)
+        except RuntimeError:
+            return None
     if not mcp_service_needs_connection_login(workspace, token, connection):
         return None
     return oauth_client
@@ -1326,6 +1328,7 @@ def _agent_managed_file_entries(
     *,
     oauth_clients: Mapping[str, str | None] | None = None,
     login_required: Mapping[str, bool] | None = None,
+    token: str | None = None,
 ) -> dict[str, dict]:
     """Build the OS-managed-file entry map (name -> entry) for ``agent`` from the resolved set.
 
@@ -1351,7 +1354,12 @@ def _agent_managed_file_entries(
             # (web_search) or non-mcp-services URL stays on the stdio proxy, so both delivery
             # paths resolve identically and no-login services aren't forced into an OAuth flow.
             native_client = _native_oauth_http_entry(
-                oauth_client, url, workspace, profile, login_required=login_required
+                oauth_client,
+                url,
+                workspace,
+                profile,
+                login_required=login_required,
+                token=token,
             )
             if native_client is None:
                 if agent == "claude":
@@ -1367,7 +1375,12 @@ def _agent_managed_file_entries(
 
 
 def resolve_machine_mcp_entries(
-    manifest: dict, workspace: str, *, profile: str | None = None, token: str | None = None
+    manifest: dict,
+    workspace: str,
+    *,
+    profile: str | None = None,
+    token: str | None = None,
+    use_pat: bool = False,
 ) -> tuple[dict[str, dict[str, dict]], set[str]]:
     """The managed config's ``mcp_servers`` as machine-wide entries, for a managed run.
 
@@ -1385,7 +1398,7 @@ def resolve_machine_mcp_entries(
         selector, workspace, profile, ["claude", "codex"], token=token
     )
     entries = {
-        agent: _agent_managed_file_entries(agent, servers, workspace, None, False)
+        agent: _agent_managed_file_entries(agent, servers, workspace, None, use_pat, token=token)
         for agent in ("claude", "codex")
     }
     claude_names = {

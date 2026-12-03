@@ -86,6 +86,11 @@ Gemini models under the names Antigravity knows them by (`system.ai.gemini-3-8-f
 sessions. A local proxy refreshes the Databricks token
 for the whole session and maps each name back to its Databricks model. `--model` accepts
 either name, or one of Antigravity's thinking tiers such as `gemini-3.8-flash-high`.
+Antigravity drops a request and retries it when no response headers arrive within 60 seconds,
+which long-thinking turns can exceed. If the gateway has not answered after 30 seconds, the
+proxy replies `200 text/event-stream` itself, sends an SSE keepalive comment every 15 seconds,
+and reports a later gateway error as an in-stream `error` event. Set
+`UG_ANTIGRAVITY_EARLY_HEADERS_AFTER_S` to change the 30 seconds, or to `0` to turn this off.
 `--provider` routes through a Gemini Enterprise Model Provider Service, as with
 `ug gemini`; choosing External Models in `ug configure` saves one. When the service declares
 several models, configure starts on the newest; when it serves any model without declaring
@@ -220,6 +225,17 @@ and rejects both flags.
 By default, `ug configure` writes both the per-user settings and the machine-wide Claude Code and
 Codex managed settings with sudo, with or without a terminal: run headless as root (or with
 passwordless sudo), since a write that can't be authorized fails the command.
+`ug configure` (without `--global`) also applies published agent native settings pass-through
+(`agent_native_config`). When Claude Code sets `agent_native_config.claude_code.managed_settings`,
+it takes over completely and ignores legacy `agent_native_settings`. On Linux and macOS, Codex
+writes native defaults to `/etc/codex/config.toml` and native requirements to
+`/etc/codex/requirements.toml` using the same ownership rules as `--global` (omitting the provider
+lock for relayed and tracing setups). On Windows, Codex writes native requirements to
+`C:\ProgramData\OpenAI\Codex\requirements.toml` and merges native defaults into
+`~/.codex/config.toml` without overwriting keys the user already configured. Reconfigure refreshes
+these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
+removes them. Machines already provisioned with `--global` continue to use their installed policy;
+an administrator updates those machines with `--global`.
 `--global` writes only the machine-wide managed settings and leaves every per-user setting alone:
 `~/.claude/ucode-settings.json`, `~/.codex/ucode.config.toml` and `~/.codex/config.toml`, user MCP
 servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code and Codex
@@ -817,7 +833,7 @@ Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configurat
 Each version defines separate Claude Code and Codex flag mappings. The Claude-only
 versions disable routing for Codex:
 
-| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Claude savings |
+| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Shown | Off |
 | `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off |
@@ -876,8 +892,9 @@ that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Claude Auto, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
 in Auto, including a saved static-catalog choice. It leaves Codex routing off.
-Savings tracking, endpoint-price refresh, pricing, and the above-prompt row are
-implemented for Claude. All other presets set savings to `"0"`, overriding an
+Claude shows the estimate above the prompt; Codex shows it in the existing Smart
+Router footer. Both use accepted token usage and cached endpoint prices. All other
+presets set savings to `"0"`, overriding an
 inherited `"1"`. Without a selector, `ENABLE_SMART_ROUTING_SAVINGS=1` works with
 legacy routing flags (`ENABLE_SMART_ROUTING_V2=1` or
 `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`). `--enable-smart-routing` and managed routing
@@ -887,9 +904,16 @@ Each Claude launch has its own controls and price files, removed on normal exit.
 Usage totals persist per workspace and native session for `ug claude --resume`.
 Saving totals removes other snapshots and interrupted-write files in that workspace
 that have not been written for 30 days; resuming an expired snapshot starts fresh accounting.
+Codex keeps separate workspace/session totals and uses exact native response events.
+Cold Codex resume hides the estimate because those events cannot be enabled on that
+API in Codex 0.171.0. Interrupted turns, native errors and automatic compaction also
+leave usage incomplete, so the estimate stays hidden for that conversation. Start
+a new conversation for a fresh estimate. See
+[Codex savings and limits](docs/codex-smart-router-statusline.md#savings-estimate).
 
 ```bash
 SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug claude
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug codex
 SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0_claude_only ug claude
 ```
 
@@ -1040,6 +1064,17 @@ tests remain available separately:
 
 ```bash
 UCODE_TEST_WORKSPACE=<db_workspace_url> uv run pytest tests/test_e2e.py -v
+```
+
+Known-flaky tests are quarantined from CI via a Lakebase table (skipped with a
+`quarantined (flaky)` reason; the hourly schedule still runs them). To see or edit
+the list by hand, query it directly and see
+[docs/flaky-test-quarantine.md](docs/flaky-test-quarantine.md) for the quarantine
+and un-quarantine upserts:
+
+```bash
+databricks psql --project ug-ci -- -c \
+  "SELECT test_id, reason FROM quarantined_tests WHERE repo = 'databricks/unity-gateway' AND active;"
 ```
 
 To add a new CLI agent, implement `src/ucode/agents/<name>.py`, register it in

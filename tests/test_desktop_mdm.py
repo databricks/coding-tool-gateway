@@ -15,6 +15,7 @@ from unittest.mock import Mock
 import pytest
 from typer.testing import CliRunner
 
+from tests.integration.utils.model_discovery import claude_desktop_model_id
 from tests.test_desktop_bundle import system_source as system_source
 from ucode import (
     cli,
@@ -75,7 +76,7 @@ def device(system_source, monkeypatch, tmp_path):
         setup,
         "list_anthropic_model_catalog",
         lambda *a, **kw: AnthropicModelCatalog(
-            model_ids=["system.ai.claude-sonnet-4-6", "system.ai.gpt-5"],
+            model_ids=["system.ai.claude-sonnet-4-6", "system.ai.gpt-5", "main.models.custom"],
             model_id_to_display_name={},
         ),
     )
@@ -96,6 +97,42 @@ def _snapshot(device):
     }
 
 
+@pytest.mark.parametrize("alias_source", ["none", "workspace", "schema"])
+@pytest.mark.parametrize(
+    "custom", ["main.models.custom", "main.mcao.my_gpt_model_service", "main.mcao.claude_gpt"]
+)
+def test_mdm_preserves_static_custom_alias_selection(device, monkeypatch, alias_source, custom):
+    alias = f"anthropic-aigw-12345678-{custom.rsplit('.', 1)[0]}.other"
+    device.manifest["enabled_agents"][0]["config"]["models"] = {
+        "model_services": [custom, "system.ai.gpt-5"]
+    }
+
+    def catalog(*args, parent_schema=None, **kwargs):
+        advertised = (alias_source == "workspace" and parent_schema is None) or (
+            alias_source == "schema" and parent_schema == custom.rsplit(".", 1)[0]
+        )
+        return AnthropicModelCatalog([alias] if advertised else [custom], {})
+
+    monkeypatch.setattr(setup, "list_anthropic_model_catalog", catalog)
+
+    for _ in range(2):
+        mdm.configure(WORKSPACE, "admin")
+        policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
+        assert json.loads(policy["inferenceModels"]) == [
+            {
+                "name": claude_desktop_model_id(custom, custom_services=True)
+                if alias_source != "none"
+                else custom,
+                "labelOverride": custom,
+            },
+            {
+                "name": "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
+                "labelOverride": "GPT 5",
+                "prefer1m": True,
+            },
+        ]
+
+
 def test_provision_without_account_has_no_admin_credentials_or_user_writes(device, tmp_path):
     shutil.rmtree(tmp_path / "Desktop")
     mdm.configure(WORKSPACE, "ADMIN_PROFILE")
@@ -104,10 +141,16 @@ def test_provision_without_account_has_no_admin_credentials_or_user_writes(devic
     assert policy["inferenceGatewayBaseUrl"] == f"{WORKSPACE}/ai-gateway/anthropic"
     assert json.loads(policy["inferenceModels"]) == [
         {
-            "name": "system.ai.claude-sonnet-4-6",
+            "name": claude_desktop_model_id("system.ai.claude-sonnet-4-6"),
             "labelOverride": "Claude Sonnet 4.6",
             "behavesAs": "claude-sonnet-4-6",
         },
+        {
+            "name": claude_desktop_model_id("system.ai.gpt-5"),
+            "labelOverride": "GPT 5",
+            "prefer1m": True,
+        },
+        {"name": "main.models.custom", "labelOverride": "main.models.custom"},
     ]
     assert policy["modelDiscoveryEnabled"] == "false"
     assert policy["toolSearchEnabled"] == "true"
@@ -227,10 +270,16 @@ def test_provision_without_managed_config(device, monkeypatch, reason):
     policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
     assert json.loads(policy["inferenceModels"]) == [
         {
-            "name": "system.ai.claude-sonnet-4-6",
+            "name": claude_desktop_model_id("system.ai.claude-sonnet-4-6"),
             "labelOverride": "Claude Sonnet 4.6",
             "behavesAs": "claude-sonnet-4-6",
         },
+        {
+            "name": claude_desktop_model_id("system.ai.gpt-5"),
+            "labelOverride": "GPT 5",
+            "prefer1m": True,
+        },
+        {"name": "main.models.custom", "labelOverride": "main.models.custom"},
     ]
     assert not (device.source / ".mcp.json").exists()
 
