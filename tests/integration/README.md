@@ -2139,6 +2139,10 @@ It uploads `integration-headless-windows-claude` evidence and is part of the
 required gate. Codex's Windows CI
 journey is deferred while the npm proxy rejects its package metadata; the runner
 still supports explicitly selecting it once the requested package is available.
+Desktop model-service subscription relay has component coverage for the login service and
+credential selection. The macOS and Windows GUI inference jobs do not configure a subscription
+relay. There is no live Desktop GUI relay journey.
+
 The required **Codex desktop inference · macOS** job installs the ChatGPT desktop app from
 OpenAI's versioned appcast zip, pinned by version and SHA256 in `integration.yml`, and runs the
 `macos_desktop` marker against the managed e2e workspace. GitHub's macOS image pre-grants
@@ -3034,3 +3038,9 @@ subsequent configure, for both new files and pre-existing managed settings.
 Logout/re-login does not restore the lock or require sudo during launch. Login/privilege failures,
 external policy and incomplete ownership records preserve existing authentication. Browser consent,
 live privileged migration and gateway fallback remain separate checks.
+
+Desktop model services now use the same existing subscription relay as direct providers;
+no native credential-export support is required. Lifecycle and native-settings/provider-lock
+checks are component-level only; schema relay configuration retains unrelated requirements.
+Component checks also cover token, discovery and validation failures preserving an installed
+Desktop relay and its authentication settings, followed by a successful configure retry.

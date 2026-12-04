@@ -2340,8 +2340,9 @@ class TestOrdinaryCodexNativeConfig:
         assert not user_config.exists()
         assert tomllib.loads(win_req.read_text())["allowed_sandbox_modes"] == ["read-only"]
 
+    @pytest.mark.parametrize("schema", [None, "main.team"])
     def test_relayed_writes_requirements_without_provider_lock_while_tracing_keeps_it(
-        self, monkeypatch, tmp_path
+        self, monkeypatch, tmp_path, schema
     ):
         managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
@@ -2354,7 +2355,17 @@ class TestOrdinaryCodexNativeConfig:
             config={"tui": {"animations": False}},
             requirements={"allowed_sandbox_modes": ["read-only"]},
         )
-        codex.write_tool_config(state, relayed=True)
+        if schema:
+            monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+            monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+            monkeypatch.setattr(
+                codex,
+                "_fetch_codex_model_catalog",
+                lambda *args, **kwargs: {"models": [{"slug": "main.team.seat"}]},
+            )
+            monkeypatch.setattr(codex, "relay_model_services", lambda *a, **kw: ["main.team.seat"])
+            monkeypatch.setattr(codex, "validate_codex_catalog", lambda *args: None)
+        codex.write_tool_config(state, parent_schema=schema, relayed=schema is None)
 
         req = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
         assert req["allowed_sandbox_modes"] == ["read-only"]
