@@ -2872,7 +2872,9 @@ class TestWindowsPublishedAgentConfig:
         win_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
         win_req.parent.mkdir(parents=True, exist_ok=True)
         win_req.write_text('model_provider = "Databricks"\n', encoding="utf-8")
-        # Legacy marker from an older managed run that wrote only requirements.toml.
+        # Legacy marker from an older managed run that wrote only requirements.toml (even if an
+        # admin independently placed a ProgramData config.toml).
+        win_cfg.write_text("[notice]\nhide_rate_limit_model_nudge = true\n", encoding="utf-8")
         marker.write_text(
             json.dumps({"workspace": WS, "agents": {"codex": {"paths": [str(win_req)]}}}),
             encoding="utf-8",

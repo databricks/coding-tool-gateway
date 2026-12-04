@@ -1660,7 +1660,8 @@ def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
     ``url`` field; proxy entries carry the gateway URL in their ``--url`` argument."""
     system_path = codex_system_config_path()
     urls: dict[str, str] = {}
-    for path in _codex_mcp_machine_paths():
+    seen: set[str] = set()
+    for path in reversed(_codex_mcp_machine_paths()):
         try:
             text = read_managed_file(path)
             doc = _parse_managed_config(text) if text else {}
@@ -1670,8 +1671,11 @@ def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
         if not isinstance(servers, dict):
             continue
         for name, entry in servers.items():
+            if name in seen:
+                continue
             if path == system_path and not _is_ug_system_mcp_entry(entry):
                 continue
+            seen.add(name)
             if workspace is not None and (
                 not isinstance(entry, dict) or not mcp_entry_matches_workspace(entry, workspace)
             ):

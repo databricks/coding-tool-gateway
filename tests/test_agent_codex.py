@@ -3647,6 +3647,26 @@ class TestCodexReadManagedMcpUrls:
         assert codex.read_managed_mcp_urls() == {}
         assert codex.managed_mcp_entries_present() is False
 
+    def test_managed_config_entry_shadows_system_config_for_other_workspace(
+        self, tmp_path, monkeypatch
+    ):
+        sys_cfg = tmp_path / "config.toml"
+        sys_cfg.write_text(
+            '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/x"\n'
+            '[mcp_servers.gh.http_headers]\nX-Databricks-Workspace-Id = "222"\n'
+        )
+        managed_cfg = tmp_path / "managed_config.toml"
+        managed_cfg.write_text(
+            '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/x"\n'
+            '[mcp_servers.gh.http_headers]\nX-Databricks-Workspace-Id = "111"\n'
+        )
+        monkeypatch.setattr(codex, "codex_system_config_path", lambda: sys_cfg)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_cfg)
+        assert codex.read_managed_mcp_urls("https://w?w=222") == {}
+        assert codex.read_managed_mcp_urls("https://w?w=111") == {
+            "gh": "https://w/ai-gateway/mcp-services/x"
+        }
+
     def test_malformed_system_config_toml_fails_strict_presence_check(self, tmp_path, monkeypatch):
         sys_cfg = tmp_path / "config.toml"
         sys_cfg.write_text("not valid = = toml")

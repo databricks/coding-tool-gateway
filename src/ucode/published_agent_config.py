@@ -459,8 +459,6 @@ def _windows_managed_run_owns_codex_config(marker: dict | None) -> bool:
     if not isinstance(marker, dict):
         return False
     cfg_path = managed_files.windows_codex_system_config_path()
-    if cfg_path.is_file():
-        return True
     codex_paths = (((marker.get("agents") or {}).get("codex") or {}).get("paths")) or []
     return any(isinstance(raw, str) and Path(raw) == cfg_path for raw in codex_paths)
 

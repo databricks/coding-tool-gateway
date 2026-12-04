@@ -93,9 +93,17 @@ def test_managed_fixture_codex_global_mcp_in_system_config(live_session, workspa
     session = live_session
     sudo = shutil.which("sudo")
     assert sudo, "The --global managed MCP journey needs sudo."
+    system_cfg_path = Path(CODEX_SYSTEM_CONFIG_PATH)
+    marker_path = Path("/etc/unitygateway/agents-state.json")
+    if system_cfg_path.exists():
+        existing = tomllib.loads(system_cfg_path.read_text(encoding="utf-8"))
+        assert "system-ai-github" not in (existing.get("mcp_servers") or {}), existing
+    assert not marker_path.exists(), f"{marker_path} must not exist before the journey"
+
     use_managed_config_fixture(session, "codex_mcp")
     session.binary = shared_ug
     session.env["PATH"] = os.pathsep.join([str(shared_ug.parent), session.env["PATH"]])
+    revert = None
     try:
         session.run(
             "configure",
@@ -108,7 +116,7 @@ def test_managed_fixture_codex_global_mcp_in_system_config(live_session, workspa
             timeout=300,
         )
 
-        system_cfg = tomllib.loads(Path(CODEX_SYSTEM_CONFIG_PATH).read_text(encoding="utf-8"))
+        system_cfg = tomllib.loads(system_cfg_path.read_text(encoding="utf-8"))
         servers = system_cfg.get("mcp_servers") or {}
         url = f"{workspace.rstrip('/')}/ai-gateway/mcp-services/system.ai.github"
         assert servers.get("system-ai-github") == {
@@ -122,11 +130,28 @@ def test_managed_fixture_codex_global_mcp_in_system_config(live_session, workspa
         personal_servers = personal.get("mcp_servers") or {}
         assert not any("github" in name.lower() for name in personal_servers), personal_servers
 
+        # `live_session` sets CODEX_HOME=$HOME/.codex, and `--global` writes no user files.
+        (session.home / ".codex").mkdir(exist_ok=True)
         listed = session.run("mcp", "list", binary=session.which("codex"), timeout=60).stdout
         github_lines = [line for line in listed.splitlines() if "system-ai-github" in line]
         assert github_lines and any("enabled" in line.lower() for line in github_lines), listed
     finally:
-        session.run("-n", str(shared_ug), "revert", binary=Path(sudo), timeout=120, ok=False)
+        revert = session.run(
+            "-n", str(shared_ug), "revert", binary=Path(sudo), timeout=120, ok=False
+        )
+        if revert.returncode != 0:
+            for leftover in (
+                str(marker_path),
+                "/etc/unitygateway/managed-settings.json",
+                "/etc/codex/requirements.toml",
+                CODEX_SYSTEM_CONFIG_PATH,
+                CODEX_MANAGED_CONFIG_PATH,
+                "/etc/codex/ug-model-catalog.json",
+            ):
+                session.run("-n", "rm", "-f", leftover, binary=Path(sudo), timeout=30, ok=False)
+    assert revert.returncode == 0, f"sudo ug revert failed:\n{revert.stdout}\n{revert.stderr}"
+    assert not system_cfg_path.exists()
+    assert not marker_path.exists()
 
 
 @pytest.mark.managed_fixture
