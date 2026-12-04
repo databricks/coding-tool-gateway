@@ -752,13 +752,6 @@ a `--global` workspace switch followed by a normal configure of the same workspa
 unit checks mock the sudo write. `integration/test_ug_configure_scope.py` covers the files a real
 `--global` run writes from a shared installation, and the later launch (see `integration/README.md`).
 
-`TestConfigureAgentsSelection` in `test_cli.py` covers managed `--agents` selection: a subset,
-admin-disabled names, no overlap with and without `--skip-unavailable`, and the default of all enabled
-agents. Component checks cover the install, model expansion, configure and summary inputs, and that
-MCP and skills reconciliation retain the full policy, including preserving an unselected Codex MCP
-registration in a temporary config. They also check model-source overrides remain rejected. These
-checks do not exercise live workspaces or the shared skills effects on disk.
-
 `test_mcp.py` and `test_cli.py` cover Claude/Codex MCP setup without their CLIs:
 finding an existing config, creating one with `--agents`, and reporting status
 from the file. They also check malformed config errors and stale client choices.
