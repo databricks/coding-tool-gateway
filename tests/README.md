@@ -1459,14 +1459,21 @@ profile/token preservation, and replay without refreshing workspace credentials.
 PAT and non-401 errors retain their behavior.
 These checks do not establish live login or launch-time savings.
 
-`TestConfigureSharedStateOverlapsProbeAndListing` in `test_cli.py` checks that the
-model-service listing starts on a daemon thread before the gateway probe returns, that a
-probe failure raises its own error while the listing is still blocked, that a listing error
-propagates without saving state, that `skip_model_discovery` keeps its web-search lookup
-synchronous, and that the overlap reuses the process-local probe and listing
-caches. The skip-preflight tests also reject starting a background worker. These component
-checks control the HTTP boundary with events; they do not establish live gateway timing,
-agent launch, or launch-time savings.
+`TestConfigureSharedStateOverlapsProbeAndListing` in `test_cli.py` uses a loopback HTTP
+server and the real pooled client for three paths: a skip-discovery Claude launch overlaps
+its web-search listing with the probe and returns the selected model; ordinary discovery
+overlaps the calls and reuses both process caches on a second configure; and a skip-discovery
+Codex-only launch sends only the probe.
+`test_skip_model_discovery_overlaps_web_search_listing_with_probe` also asserts the bearer
+token, JSON Accept header, and a single listing GET on the wire. A fake of `_http_get_json`
+holds the listing open while a failed probe abandons a skip-discovery launch. A separate
+exception injection checks that a listing error propagates without saving state.
+The pooled-client helpers and fixture live in `conftest.py` and are shared by `test_cli.py`
+and `test_databricks.py`.
+The empty-UC-listing fallback to legacy Codex endpoints remains covered by
+`TestConfigureSharedStateSkipDiscovery::test_fetches_web_search_model_without_replacing_agent_models`.
+The skip-preflight tests also reject starting a background worker. These are component
+checks, not live gateway timing, agent launch, or launch-time savings evidence.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled
 HTTP and authentication boundaries. It covers concurrent results and catalog requests,

@@ -8852,27 +8852,60 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
     # Bounds every wait so a regression fails the test instead of hanging the suite.
     WAIT_SECONDS = 5
 
-    def test_listing_runs_while_probe_is_in_flight(self, monkeypatch):
-        cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
-        listing_started = threading.Event()
+    @contextlib.contextmanager
+    def _loopback_model_services(self, listing_names):
+        """When models are expected, hold the probe until the listing arrives."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from types import SimpleNamespace
 
-        def discover(workspace, token):
-            assert (workspace, token) == (self.WS, "token")
-            listing_started.set()
-            return {"opus": "system.ai.claude-opus-4-8"}, ["system.ai.gpt-5"], [], [], None
+        listing_served = threading.Event()
+        wait_seconds = self.WAIT_SECONDS
+        requests: list[dict] = []
 
-        def probe(workspace, token):
-            # Returns only once the listing has started, so a sequential implementation fails.
-            assert listing_started.wait(self.WAIT_SECONDS), "listing did not overlap the probe"
-            return MODEL_SERVICE_PROBE
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
 
-        monkeypatch.setattr(cli_mod, "discover_model_services", discover)
-        monkeypatch.setattr(cli_mod, "probe_unity_gateway_capabilities", probe)
+            def do_GET(self):
+                if "parent=" in self.path:
+                    body = json.dumps(
+                        {
+                            "model_services": [
+                                {"name": f"model-services/{name}"} for name in listing_names
+                            ]
+                        }
+                    ).encode()
+                    listing_served.set()
+                elif not listing_names or listing_served.wait(wait_seconds):
+                    body = json.dumps(
+                        {"model_services": [{"name": "model-services/system.ai.gpt-5"}]}
+                    ).encode()
+                else:
+                    self.send_error(500, "listing did not overlap the probe")
+                    return
+                requests.append(
+                    {
+                        "path": self.path,
+                        "authorization": self.headers.get("Authorization"),
+                        "accept": self.headers.get("Accept"),
+                    }
+                )
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
 
-        state = cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=["claude"])
+            def log_message(self, *args):
+                pass
 
-        assert state["claude_models"] == {"opus": "system.ai.claude-opus-4-8"}
-        assert state["codex_models"] == ["system.ai.gpt-5"]
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_port}", requests=requests)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
     def test_probe_failure_raises_without_waiting_for_listing(self, monkeypatch):
         cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
@@ -8881,26 +8914,30 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
         listing_finished = threading.Event()
         listing_threads: list[threading.Thread] = []
 
-        def discover(workspace, token):
-            listing_threads.append(threading.current_thread())
-            listing_started.set()
-            release_listing.wait(self.WAIT_SECONDS)
-            listing_finished.set()
-            return {}, [], [], [], None
-
-        def probe_get(url, token, **kwargs):
+        def fake_get(url, token, **kwargs):
+            if "parent=" in url:
+                listing_threads.append(threading.current_thread())
+                listing_started.set()
+                release_listing.wait(self.WAIT_SECONDS)
+                listing_finished.set()
+                return {}, None
             assert listing_started.wait(self.WAIT_SECONDS), "listing did not overlap the probe"
             return None, "HTTP 404 Not Found: model service unavailable"
 
-        monkeypatch.setattr(cli_mod, "discover_model_services", discover)
-        monkeypatch.setattr(db_mod, "_http_get_json", probe_get)
+        monkeypatch.setattr(cli_mod, "discover_model_services", db_mod.discover_model_services)
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
         monkeypatch.setattr(
             cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
         )
 
         try:
             with pytest.raises(RuntimeError, match="not enabled"):
-                cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=["claude"])
+                cli_mod.configure_shared_state(
+                    self.WS,
+                    profile="DEFAULT",
+                    tools=["claude"],
+                    skip_model_discovery=True,
+                )
             # The listing is still blocked, so the probe's error did not wait for it.
             assert not listing_finished.is_set()
             # Interpreter exit does not wait for a daemon thread either.
@@ -8924,56 +8961,62 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
             cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=["claude"])
         assert saved == []
 
-    def test_skip_model_discovery_keeps_web_search_lookup_synchronous(self, monkeypatch):
+    def test_skip_model_discovery_overlaps_web_search_listing_with_probe(
+        self, monkeypatch, fresh_pooled_client
+    ):
         cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
-        started: list[object] = []
-        listings: list[str] = []
-        monkeypatch.setattr(cli_mod, "_start_in_background", lambda fn, *args: started.append(fn))
-        monkeypatch.setattr(
-            cli_mod,
-            "discover_model_services",
-            lambda w, t: listings.append(w) or ({}, ["system.ai.gpt-5"], [], [], None),
-        )
-        monkeypatch.setattr(
-            cli_mod, "discover_codex_models", lambda w, t: (["system.ai.gpt-5"], None)
-        )
-
-        state = cli_mod.configure_shared_state(
-            self.WS, profile="DEFAULT", tools=["claude"], skip_model_discovery=True
-        )
-
-        assert started == []
-        assert listings == [self.WS]
-        # Provider mode keeps its separate single-call web-search lookup.
-        assert state["web_search_model"] == "system.ai.gpt-5"
-
-    def test_overlapped_listing_composes_with_process_caches(self, monkeypatch):
-        cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
+        monkeypatch.setattr(cli_mod, "discover_model_services", db_mod.discover_model_services)
         monkeypatch.setattr(
             cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
         )
+        with self._loopback_model_services(["system.ai.gpt-5"]) as server:
+            state = cli_mod.configure_shared_state(
+                server.url, profile="DEFAULT", tools=["claude"], skip_model_discovery=True
+            )
+            requests = list(server.requests)
+
+        assert state["web_search_model"] == "system.ai.gpt-5"
+        # One probe GET and one listing GET: the web-search fetch joins the overlapped
+        # background call instead of making a second, serial one.
+        assert len(requests) == 2
+        assert sum("parent=" in request["path"] for request in requests) == 1
+        assert all("unity-catalog/model-services" in request["path"] for request in requests)
+        # Both threads share the pooled client; the token and Accept reach the wire.
+        for request in requests:
+            assert request["authorization"] == "Bearer token"
+            assert request["accept"] == "application/json"
+
+    def test_skip_model_discovery_without_claude_never_lists_models(
+        self, monkeypatch, fresh_pooled_client
+    ):
+        cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
         monkeypatch.setattr(cli_mod, "discover_model_services", db_mod.discover_model_services)
-        listing_requested = threading.Event()
-        requests: list[str] = []
-        listing_page = {
-            "model_services": [
-                {"name": "model-services/system.ai.claude-opus-4-8"},
-                {"name": "model-services/system.ai.gpt-5"},
-            ]
-        }
+        monkeypatch.setattr(
+            cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
+        )
+        with self._loopback_model_services([]) as server:
+            state = cli_mod.configure_shared_state(
+                server.url, profile="DEFAULT", tools=["codex"], skip_model_discovery=True
+            )
 
-        def fake_get(url, token, **kwargs):
-            requests.append(url)
-            if "parent=" in url:
-                listing_requested.set()
-                return listing_page, None
-            assert listing_requested.wait(self.WAIT_SECONDS), "listing did not overlap the probe"
-            return {"model_services": [{"name": "model-services/system.ai.gpt-5"}]}, None
+        assert len(server.requests) == 1
+        assert "parent=" not in server.requests[0]["path"]
+        assert "web_search_model" not in state
 
-        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
-
-        first = cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=["claude"])
-        second = cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=["claude"])
+    def test_overlapped_listing_composes_with_process_caches(
+        self, monkeypatch, fresh_pooled_client
+    ):
+        cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
+        monkeypatch.setattr(cli_mod, "discover_model_services", db_mod.discover_model_services)
+        monkeypatch.setattr(
+            cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
+        )
+        with self._loopback_model_services(
+            ["system.ai.claude-opus-4-8", "system.ai.gpt-5"]
+        ) as server:
+            first = cli_mod.configure_shared_state(server.url, profile="DEFAULT", tools=["claude"])
+            second = cli_mod.configure_shared_state(server.url, profile="DEFAULT", tools=["claude"])
+            requests = list(server.requests)
 
         for state in (first, second):
             assert state["claude_models"] == {"opus": "system.ai.claude-opus-4-8"}
