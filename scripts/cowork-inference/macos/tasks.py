@@ -213,10 +213,10 @@ def type_followup(desktop, text, *, task_page):
     task_label = task_page.removesuffix(" - Claude")
     snapshot = desktop.wait_for((task_page, task_label, "New task - Claude", "Show sidebar"))
     on_task = matches_labels(snapshot, task_page, role="AXWebArea")
-    if not on_task and matches_labels(snapshot, "Show sidebar", enabled=True, role="AXButton"):
-        pointer_click(desktop, "AXButton", "Show sidebar")
-        snapshot = desktop.wait_for(task_label, enabled=True, role="AXButton")
     if not on_task:
+        if matches_labels(snapshot, "Show sidebar", enabled=True, role="AXButton"):
+            pointer_click(desktop, "AXButton", "Show sidebar")
+        snapshot = desktop.wait_for(task_label, enabled=True, role="AXButton")
         candidates = [
             row
             for row in json.loads(snapshot)
@@ -381,6 +381,22 @@ def runtime_task(task, root):
     return {**task, "expectedFile": str(copies[0])} if copies else None
 
 
+def capture_task_page(desktop, report):
+    try:
+        snapshot = desktop.ui("snapshot")
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        report["taskPageCaptureError"] = str(exc)
+        return
+    pages = {
+        row[1]
+        for row in json.loads(snapshot)
+        if row[0] == "AXWebArea" and row[1].endswith(" - Claude") and row[1] != "New task - Claude"
+    }
+    if len(pages) == 1:
+        report["taskPage"] = pages.pop()
+        desktop.save("task-page-ui.json", snapshot)
+
+
 def run_task(desktop, task, report, deadline=None):
     if task["capability"] in {"file", "routing"} and not task.get("followup"):
         select_folder(desktop, task)
@@ -411,6 +427,8 @@ def run_task(desktop, task, report, deadline=None):
     result = {"status": "pending"}
     captured_decisions = set()
     while time.monotonic() < deadline:
+        if task["capability"] == "routing" and not task.get("followup"):
+            capture_task_page(desktop, report)
         if task["capability"] == "mcp":
             approve_tool_permission(desktop, report)
         runtime = runtime_task(task, Path(tempfile.gettempdir()) / "claude-hostloop-plugins")
@@ -503,14 +521,9 @@ def run_session_toggles(desktop, task, report):
     phases = []
     report["togglePhases"] = phases
     original_evidence = desktop.EVIDENCE
-    task_pages = {
-        row[1]
-        for row in json.loads((original_evidence / "response-ui.json").read_text())
-        if row[0] == "AXWebArea" and row[1].endswith(" - Claude") and row[1] != "New task - Claude"
-    }
-    if len(task_pages) != 1:
-        raise RuntimeError("Could not identify the completed Cowork task's page")
-    task_page = task_pages.pop()
+    task_page = report.get("taskPage")
+    if not task_page:
+        raise RuntimeError("Could not identify the original Cowork task's page while it was open")
     for action in ("off", "on"):
         phase_dir = original_evidence / f"session-{action}"
         phase_dir.mkdir()

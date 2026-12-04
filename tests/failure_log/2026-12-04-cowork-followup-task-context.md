@@ -9,7 +9,7 @@ on its new-task page before the next logs command. Both that composer and the or
 task's composer have the same Accessibility label, so the harness typed into the new
 task and then waited for a Send message button that was absent there.
 
-Bind follow-ups to the original task page captured after its completed response. If
+Bind follow-ups to the original task page captured while its initial task runs. If
 Desktop has returned home, open that task through its visible Recents entry and wait
 for its page before typing once. Native command/transcript identity, hidden-file,
 parent/child model, routing and logs-output checks remain unchanged. Component checks

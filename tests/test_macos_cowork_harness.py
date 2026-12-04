@@ -1056,8 +1056,9 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
     )
 
 
+@pytest.mark.parametrize("capability", ["file", "routing"])
 def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
-    harness, tasks, monkeypatch, capsys
+    harness, tasks, monkeypatch, capsys, capability
 ):
     now = 0
 
@@ -1070,7 +1071,9 @@ def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
     monkeypatch.setattr(harness.probe, "time", clock)
     monkeypatch.setattr(tasks, "select_folder", lambda *_: None)
     task = {
-        "capability": "file",
+        "capability": capability,
+        "routingEnabled": True,
+        "routerLogDirectory": str(harness.root / "routing-logs"),
         "prompt": "read the hidden file test-bearer",
         "startedAfter": "2020-01-01T00:00:00+00:00",
     }
@@ -1078,7 +1081,7 @@ def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
     transcript.parent.mkdir(parents=True)
     transcript.write_text(json.dumps({"message": {"role": "user", "content": task["prompt"]}}))
     desktop = SimpleNamespace(
-        ui=lambda *args, **kwargs: "[]",
+        ui=lambda *args, **kwargs: json.dumps([["AXWebArea", "Invoice - Claude"]]),
         wait_for=lambda *args, **kwargs: "[]",
         save=harness.probe.save,
         record_wait=harness.probe.record_wait,
@@ -1087,6 +1090,9 @@ def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
     with pytest.raises(RuntimeError, match="successful tool evidence after"):
         tasks.run_task(desktop, task, report, deadline=3)
     assert now == 3 and report["submitted"]
+    if capability == "routing":
+        assert report["taskPage"] == "Invoice - Claude"
+        assert (harness.probe.EVIDENCE / "task-page-ui.json").exists()
     assert report["session"]["status"] == "pending"
     assert report["session"]["transcript"] == str(transcript)
     state = json.loads((harness.probe.EVIDENCE / "wait-state.json").read_text())
@@ -1110,8 +1116,12 @@ def test_toggle_command_failure_keeps_phase_evidence(harness, tasks, monkeypatch
 
     monkeypatch.setattr(tasks, "run_session_command", unavailable)
     original = harness.probe.EVIDENCE
-    (original / "response-ui.json").write_text(json.dumps([["AXWebArea", page] for page in pages]))
     report = {"session": {"transcript": str(harness.root / "parent.jsonl")}}
+    monkeypatch.setattr(
+        harness.probe, "ui", lambda *args: json.dumps([["AXWebArea", page] for page in pages])
+    )
+    tasks.capture_task_page(harness.probe, report)
+    (original / "response-ui.json").write_text(json.dumps([["AXWebArea", "New task - Claude"]]))
     ambiguous = len([p for p in pages if p != "New task - Claude"]) != 1
     with pytest.raises(
         RuntimeError, match="Could not identify" if ambiguous else "Claude process is unavailable"
@@ -1186,10 +1196,11 @@ def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks,
         "routerLogDirectory": str(harness.root),
     }
     report = {
+        "taskPage": "Invoice - Claude",
         "session": {
             "transcript": str(transcript),
             "routingDecisions": [{"decision_id": "abcdefgh", "selected_model": "system.ai.model"}],
-        }
+        },
     }
     tasks.run_session_toggles(harness.probe, task, report)
     assert all(phase["passed"] for phase in report["togglePhases"])
@@ -2488,10 +2499,10 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
 
 
 @pytest.mark.parametrize(
-    "current_page, recent_count, collapsed, snapshot_failure, invalid",
+    "current_page, recent_count, collapsed, snapshot_failure, invalid, recent_delay",
     [
         pytest.param(
-            "File reading subagent task - Claude", 0, False, False, False, id="already-open"
+            "File reading subagent task - Claude", 0, False, False, False, False, id="already-open"
         ),
         pytest.param(
             "File reading subagent task - Claude",
@@ -2499,18 +2510,30 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
             False,
             False,
             False,
+            False,
             id="already-open-duplicate-recents",
         ),
-        pytest.param("New task - Claude", 1, False, False, False, id="restore-from-home"),
-        pytest.param("Other task - Claude", 1, False, False, False, id="restore-from-other-task"),
-        pytest.param("New task - Claude", 1, True, False, False, id="reveal-sidebar"),
-        pytest.param("New task - Claude", 2, False, False, True, id="ambiguous-recents"),
-        pytest.param("New task - Claude", 0, False, False, True, id="missing-recent"),
-        pytest.param("New task - Claude", 1, False, True, False, id="transient-ax-failure"),
+        pytest.param("New task - Claude", 1, False, False, False, False, id="restore-from-home"),
+        pytest.param(
+            "Other task - Claude", 1, False, False, False, False, id="restore-from-other-task"
+        ),
+        pytest.param("New task - Claude", 1, True, False, False, False, id="reveal-sidebar"),
+        pytest.param("New task - Claude", 2, False, False, True, False, id="ambiguous-recents"),
+        pytest.param("New task - Claude", 0, False, False, True, False, id="missing-recent"),
+        pytest.param("New task - Claude", 1, False, True, False, False, id="transient-ax-failure"),
+        pytest.param("New task - Claude", 1, False, False, False, True, id="recents-still-loading"),
     ],
 )
 def test_followup_keeps_the_completed_task_after_desktop_returns_home(
-    harness, tasks, monkeypatch, current_page, recent_count, collapsed, snapshot_failure, invalid
+    harness,
+    tasks,
+    monkeypatch,
+    current_page,
+    recent_count,
+    collapsed,
+    snapshot_failure,
+    invalid,
+    recent_delay,
 ):
     task_page = "File reading subagent task - Claude"
     selected = current_page
@@ -2518,11 +2541,13 @@ def test_followup_keeps_the_completed_task_after_desktop_returns_home(
     delivered = []
     sidebar_open = not collapsed
     fail_snapshot = snapshot_failure
+    snapshots = 0
     now = [0]
 
     def native_input(args, **kwargs):
-        nonlocal selected, sidebar_open, fail_snapshot
+        nonlocal selected, sidebar_open, fail_snapshot, snapshots
         if Path(args[0]).name == "desktop-ui" and args[1] == "snapshot":
+            snapshots += 1
             if fail_snapshot:
                 fail_snapshot = False
                 return subprocess.CompletedProcess(args, 1, stderr="Transient AX snapshot failure")
@@ -2541,7 +2566,11 @@ def test_followup_keeps_the_completed_task_after_desktop_returns_home(
                     ["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"],
                     *(
                         [["AXButton", "File reading subagent task", "", "", "", "1", "0"]]
-                        * (recent_count if sidebar_open else 0)
+                        * (
+                            recent_count
+                            if sidebar_open and (not recent_delay or snapshots > 2)
+                            else 0
+                        )
                     ),
                     *([] if sidebar_open else [["AXButton", "Show sidebar", "", "", "", "1", "0"]]),
                 ]
