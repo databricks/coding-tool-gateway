@@ -5689,6 +5689,11 @@ class TestEnsureDatabricksCliVersion:
 
 
 class TestInstallDatabricksCli:
+    @pytest.fixture(autouse=True)
+    def _restore_path(self, monkeypatch):
+        # Windows bootstrap refreshes PATH directly, outside monkeypatch's tracking.
+        monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
+
     @pytest.mark.parametrize(
         ("path_source", "cached_missing"),
         [("persisted_user_path", False), ("winget_alias", True), ("persisted_user_path", True)],

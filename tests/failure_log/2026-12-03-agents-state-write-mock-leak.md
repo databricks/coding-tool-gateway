@@ -9,4 +9,5 @@
 persisting them, so Cowork status read the source preferences. All four cases fail
 when run after `test_destination_does_not_inherit_source_list`, and pass alone.
 Use the same `monkeypatch` stack for the fixture and test so teardown is LIFO.
-Extend the existing subprocess ordering regression to cover this fixture too.
+The generic teardown guard now catches this fixture directly; its arbitrary-symbol
+meta-tests preserve the regression check without another cross-file subprocess case.

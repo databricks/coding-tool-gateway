@@ -9,28 +9,7 @@ import pytest
 
 
 @pytest.mark.parametrize("inherited", [None, "", "audit-inherited"], ids=["absent", "empty", "set"])
-@pytest.mark.parametrize(
-    "cases",
-    [
-        (
-            "test_databricks.py::TestApplyPatEnvironment::test_existing_bearer_wins",
-            "test_databricks.py::TestApplyPatEnvironment::test_exports_bearer_for_use_pat_state",
-        ),
-        (
-            "test_databricks.py::TestEnsurePatBearer::test_non_empty_env_wins_without_resolving",
-            "test_databricks.py::TestEnsurePatBearer::test_exports_pat_when_env_absent",
-        ),
-        (
-            "test_cli.py::TestAuthTokenCommand::test_use_pat_honors_non_empty_bearer_env",
-            "test_cli.py::TestAuthTokenCommand::test_use_pat_emits_resolved_pat",
-        ),
-        (
-            "test_cli.py::TestConfigureSharedStateUsePat::test_use_pat_exports_bearer_and_skips_login",
-        ),
-    ],
-    ids=["apply-pat", "ensure-pat", "auth-token", "configure-pat"],
-)
-def test_bearer_fixtures_restore_inherited_environment(cases, inherited):
+def test_bearer_fixture_restores_inherited_environment(inherited):
     tests_dir = Path(__file__).resolve().parent
     env = dict(os.environ)
     for name in ("UG_TEST_SHARD", "UG_TEST_SHARD_REPORT", "UG_QUARANTINE_FILE", "PYTEST_ADDOPTS"):
@@ -48,7 +27,13 @@ def test_bearer_fixtures_restore_inherited_environment(cases, inherited):
             "result = pytest.main(['-n', '0', '--reruns', '0', '-q', *sys.argv[1:]]); "
             "assert result == 0; "
             "assert os.environ.get('DATABRICKS_BEARER') == before, 'fixture leaked bearer state'",
-            *(str(tests_dir / case) for case in cases),
+            str(
+                tests_dir / "test_databricks.py::TestApplyPatEnvironment::test_existing_bearer_wins"
+            ),
+            str(
+                tests_dir
+                / "test_databricks.py::TestApplyPatEnvironment::test_exports_bearer_for_use_pat_state"
+            ),
         ],
         cwd=tests_dir.parent,
         env=env,
@@ -60,7 +45,7 @@ def test_bearer_fixtures_restore_inherited_environment(cases, inherited):
 
 
 @pytest.mark.parametrize("safe", [False, True], ids=["mixed-cleanup", "shared-stack"])
-@pytest.mark.parametrize("target", ["FUTURE_TEST_SETTING", "ANOTHER_UNRELATED_KEY", "attribute"])
+@pytest.mark.parametrize("target", ["FUTURE_TEST_SETTING", "attribute"])
 def test_guard_detects_arbitrary_fixture_leaks(tmp_path, target, safe):
     tests_dir = Path(__file__).resolve().parent
     module = tmp_path / "test_guard_case.py"

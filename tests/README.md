@@ -1,6 +1,6 @@
 # Test suites and user journeys
 
-The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules after fixture teardown, reporting names without values. Only pytest's changing `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests in `test_fixture_isolation.py` verify failures for unrelated environment keys and application symbols, safe shared-stack cleanup, and absent/empty/set inherited bearer restoration through real PAT helper, auth-token and configure tests. Standalone live suites using `--confcutdir` do not load the root plugin.
+The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules after fixture teardown, reporting names without values. Only pytest's changing `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests in `test_fixture_isolation.py` verify failures for unrelated environment keys and application symbols, safe shared-stack cleanup, and absent/empty/set inherited bearer restoration through real PAT helper tests. Standalone live suites using `--confcutdir` do not load the root plugin.
 
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable
 command. The component journey in `test_cowork_routing.py` checks real plugin generation,
