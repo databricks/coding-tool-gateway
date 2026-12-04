@@ -3055,6 +3055,7 @@ class TestCodexManagedConfig:
         def _write(target, text):
             assert target in (
                 managed_path,
+                managed_path.with_name(codex.MANAGED_MODEL_CATALOG_NAME),
                 managed_files.CODEX_SYSTEM_CONFIG_PATH,
                 managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH,
             )
@@ -3064,6 +3065,11 @@ class TestCodexManagedConfig:
 
         monkeypatch.setattr(managed_files, "_sudo_replace", _write)
         monkeypatch.setattr(managed_files, "_privileged_remove", lambda path: path.unlink())
+        monkeypatch.setitem(
+            managed_files._SUDO_REPLACE_TARGETS,
+            managed_files.OS.LINUX,
+            frozenset({managed_path.with_name(codex.MANAGED_MODEL_CATALOG_NAME)}),
+        )
         return managed_path, sudo_writes
 
     def test_reapply_unchanged_config_invokes_no_sudo(self, tmp_path, monkeypatch):
@@ -3438,7 +3444,8 @@ class TestCodexManagedConfig:
             return codex.write_tool_config(dict(state), parent_schema=schema, relayed=not schema)
 
         assert bool(configure().get("codex_relayed")) is (schema is None)
-        cli_provider = read_toml_safe(codex.CODEX_CONFIG_PATH)["model_providers"]["Databricks"]
+        cli_config = read_toml_safe(codex.CODEX_CONFIG_PATH)
+        cli_provider = cli_config["model_providers"][cli_config["model_provider"]]
         assert ("auth" in cli_provider) is bool(schema)
         assert cli_provider.get("requires_openai_auth", False) is (schema is None)
         app_path = codex._legacy_config_path()
@@ -3456,7 +3463,9 @@ class TestCodexManagedConfig:
             discover.assert_not_called()
         path = Path(doc["model_catalog_json"])
         assert json.loads(path.read_text()) == catalog
-        assert not managed.exists()
+        managed_doc = read_toml_safe(managed)
+        assert "model_provider" not in managed_doc
+        assert "auth" in managed_doc["model_providers"]["Databricks"]
         assert (
             "--model-service-relay-port 43198 --port 43199"
             in codex._otel_service_path().read_text()
@@ -3465,13 +3474,23 @@ class TestCodexManagedConfig:
         assert read_toml_safe(app_path) == doc
 
         monkeypatch.setattr(codex, "_explicit_configure", False)
+        configured = managed.read_bytes()
+        with pytest.MonkeyPatch.context() as launch_patch:
+            launch_patch.setattr(
+                managed_files,
+                "_privileged_replace",
+                lambda *args: pytest.fail("launch must not write machine auth"),
+            )
+            codex.write_tool_config(dict(state), parent_schema=schema)
+        assert managed.read_bytes() == configured
         unit = codex._otel_service_path().read_text()
         monkeypatch.setattr(codex, "workspace_headers", lambda _ws: {"X-Databricks-Org-Id": "222"})
         assert not codex._sync_desktop_tracing(WS)
         assert codex._otel_service_path().read_text() == unit
         codex.sync_app_model_catalog({"models": [{"slug": "another-workspace"}]})
         codex.write_tool_config({"workspace": "https://other.example"})
-        assert not managed.exists()
+        assert "model_provider" not in read_toml_safe(managed)
+        assert "auth" in read_toml_safe(managed)["model_providers"]["Databricks"]
         codex.detach_app_model_catalog()
         assert read_toml_safe(app_path)["model_catalog_json"] == str(path)
         assert json.loads(path.read_text()) == catalog
@@ -3482,6 +3501,8 @@ class TestCodexManagedConfig:
 
     def test_schema_reconfigure_keeps_existing_managed_auth(self, tmp_path, monkeypatch):
         managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.LINUX)
+        monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug")
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
         monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
@@ -3489,17 +3510,24 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(codex, "_fetch_codex_model_catalog", discover)
         lookup = Mock(return_value=["main.andy.mixed"])
         monkeypatch.setattr(codex, "relay_model_services", lookup)
+        monkeypatch.setattr(codex, "validate_codex_catalog", Mock())
+        monkeypatch.setattr(codex, "_run_systemctl", Mock())
         state = codex.write_tool_config({"workspace": WS})
         assert read_toml_safe(managed)["model_provider"] == "Databricks"
+        gateway = read_toml_safe(managed)["model_providers"]["Databricks"]
 
         state = codex.write_tool_config(state, parent_schema="main.andy")
 
         assert discover.called
         assert lookup.called
         assert not state.get("codex_relayed")
-        assert "auth" in read_toml_safe(managed)["model_providers"]["Databricks"]
-        assert not codex._desktop_relay_catalog_path().exists()
-        assert not codex._service_port("model-service-relay-port")
+        assert "model_provider" not in read_toml_safe(managed)
+        updated = read_toml_safe(managed)["model_providers"]["Databricks"]
+        assert updated["auth"] == gateway["auth"]
+        assert updated["base_url"] == gateway["base_url"]
+        assert updated["http_headers"][codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.andy"
+        assert codex._desktop_relay_catalog_path().exists()
+        assert codex._service_port("model-service-relay-port")
 
     def test_invalid_desktop_schema_catalog_keeps_cli_workspace_auth(
         self, tmp_path, monkeypatch, capsys
