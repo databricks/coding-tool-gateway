@@ -99,6 +99,10 @@ journey with hidden-file tasks requiring actual classifier decisions, completed 
 calls and model identity. Desktop restarts between phases; each keeps its own evidence.
 The macOS task harness uses installed CLI controls and retains parent/child transcripts
 and decision logs; component checks cover preparation failures and evidence isolation.
+The macOS probe logs wait conditions and elapsed time to CI, retains the last observation
+in `wait-state.json`, and captures recent Desktop logs for routing as well as MCP failures.
+Timeout diagnostics preserve pending session identity and failed same-session toggle phases;
+component checks cover deadline preservation, redaction and Terminal log forwarding.
 
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks

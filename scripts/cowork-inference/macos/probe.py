@@ -55,8 +55,25 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     return result.stdout
 
 
+def record_wait(condition, started, observation):
+    state = {
+        "condition": condition,
+        "elapsedSeconds": round(time.monotonic() - started, 1),
+        "lastObservation": observation,
+    }
+    save("wait-state.json", json.dumps(state, indent=2))
+    print("Cowork wait: " + redact(json.dumps(state))[:1000], flush=True)
+
+
 def wait_for(label, timeout=60, require_all=False, enabled=False):
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
+    next_log = started
+    condition = {
+        "labels": sorted(label) if not isinstance(label, str) else label,
+        "requireAll": require_all,
+        "enabled": enabled,
+    }
     last = ""
     while (remaining := deadline - time.monotonic()) > 0:
         try:
@@ -65,7 +82,11 @@ def wait_for(label, timeout=60, require_all=False, enabled=False):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
+        if time.monotonic() >= next_log:
+            record_wait(condition, started, last)
+            next_log = time.monotonic() + 30
         time.sleep(min(2, max(0, deadline - time.monotonic())))
+    record_wait(condition, started, last)
     save("last-ui.json", last)
     raise RuntimeError(f"Timed out waiting for {label}")
 
@@ -327,6 +348,7 @@ def main(private, capability="inference"):
     except Exception as exc:
         report["error"] = str(exc)
         report["responseAsserted"] = False
+        print("Cowork probe error: " + redact(str(exc)), flush=True)
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
