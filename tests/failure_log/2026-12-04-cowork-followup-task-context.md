@@ -13,5 +13,6 @@ Bind follow-ups to the original task page captured after its completed response.
 Desktop has returned home, open that task through its visible Recents entry and wait
 for its page before typing once. Native command/transcript identity, hidden-file,
 parent/child model, routing and logs-output checks remain unchanged. Component checks
-cover the already-open task, returning home and an unavailable original task without
-typing; fresh macOS validation remains pending. The reason Desktop restarted is unknown.
+cover the already-open task, returning from home or another task, collapsed sidebars,
+transient Accessibility failures, and missing or ambiguous Recents without typing.
+Initial macOS prompts also require the new-task page. Fresh macOS validation remains pending. The reason Desktop restarted is unknown.

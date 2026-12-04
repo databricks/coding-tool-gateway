@@ -49,6 +49,8 @@ def save(name, text):
 
 
 def ui(*args, wait_until_enabled=True, timeout=45):
+    if args[:2] == ("type", "Write your prompt to Claude"):
+        wait_for("New task - Claude", role="AXWebArea")
     if wait_until_enabled and args[0] in ("click", "type"):
         wait_for(args[1], enabled=True)
     result = process.run(
@@ -134,6 +136,7 @@ def open_cowork():
     save("navigation-ui.json", navigation)
     if matches_labels(navigation, "Cowork", enabled=True):
         ui("click", "Cowork")
+    wait_for("New task - Claude", role="AXWebArea")
     return wait_for(("Scheduled", "Write your prompt to Claude", "Start task"), require_all=True)
 
 

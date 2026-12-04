@@ -50,8 +50,9 @@ exercises local off/on commands in the same Desktop task, with separate hidden-f
 and checkpointed transcript/decision assertions; live results must be checked per run.
 
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
-page before typing. Component checks cover returning from the new-task page through
-Recents and failure before input if the original task is unavailable. This does not
+page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
+same-task recovery refuses duplicate Recents titles. Component checks cover returning through
+Recents and failure before input if the original task is unavailable or ambiguous. This does not
 establish fresh macOS UI coverage or explain a Desktop restart.
 
 Cowork native stream display has component coverage for independent child labels,

@@ -264,6 +264,12 @@ Navigation supports the Cowork tab and the task screen exposed under Claude in t
 updated UI. It requires Scheduled, the prompt field, and Start task together before
 proceeding; a tab name alone does not establish readiness. Start task may remain
 disabled until the prompt is entered, and submission still waits for it to be enabled.
+Every initial macOS prompt additionally requires the exact `New task - Claude` AXWebArea
+before input. Same-task follow-ups require the original task page; recovery through Recents
+fails on missing or duplicate titles, while native session-ID/checkpoint evidence still
+determines whether the command or task completed in the intended conversation. Renamed
+tasks are not guessed. Windows currently runs only independent new-task cases through its
+own visible-control checks; it has no corresponding same-task restore path.
 JSON snapshots preserve multiline control values. Controls wait for an enabled exact label;
 individual Accessibility timeouts retry only within the current wait's remaining budget.
 Response assertions wait up to four minutes. The target model must have a unique display

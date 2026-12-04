@@ -226,12 +226,14 @@ def test_configure_reads_profile_from_current_home(harness, monkeypatch):
         ("claude-tab", "Scheduled"),
         ("claude-tab", "Write your prompt to Claude"),
         ("claude-tab", "Start task"),
+        ("claude-tab", "New task - Claude"),
     ],
 )
 def test_cowork_navigation_requires_complete_task_screen(
     harness, monkeypatch, layout, missing_control
 ):
     task_rows = [
+        ["AXWebArea", "New task - Claude", "", "", "", "1", "0"],
         ["AXRadioButton", "", "Claude", "1", "", "1", "0"],
         ["AXButton", "Scheduled", "", "", "", "1", "0"],
         ["AXTextArea", "", "Write your prompt to Claude", "\n", "", "1", "0"],
@@ -1091,17 +1093,32 @@ def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
     assert "Cowork wait:" in capsys.readouterr().out
 
 
-def test_toggle_command_failure_keeps_phase_evidence(harness, tasks, monkeypatch):
+@pytest.mark.parametrize(
+    "pages",
+    [
+        ["Invoice - Claude"],
+        ["New task - Claude", "Invoice - Claude"],
+        ["Invoice - Claude", "Other - Claude"],
+        ["New task - Claude"],
+    ],
+)
+def test_toggle_command_failure_keeps_phase_evidence(harness, tasks, monkeypatch, pages):
     def unavailable(*args, **kwargs):
         raise RuntimeError("Claude process is unavailable test-bearer")
 
     monkeypatch.setattr(tasks, "run_session_command", unavailable)
     original = harness.probe.EVIDENCE
-    (original / "response-ui.json").write_text(json.dumps([["AXWebArea", "Invoice - Claude"]]))
+    (original / "response-ui.json").write_text(json.dumps([["AXWebArea", page] for page in pages]))
     report = {"session": {"transcript": str(harness.root / "parent.jsonl")}}
-    with pytest.raises(RuntimeError, match="Claude process is unavailable"):
+    ambiguous = len([p for p in pages if p != "New task - Claude"]) != 1
+    with pytest.raises(
+        RuntimeError, match="Could not identify" if ambiguous else "Claude process is unavailable"
+    ):
         tasks.run_session_toggles(harness.probe, {"routerLogDirectory": str(harness.root)}, report)
     assert harness.probe.EVIDENCE == original
+    if ambiguous:
+        assert report["togglePhases"] == []
+        return
     phase = json.loads((original / "session-off/result.json").read_text())
     assert not phase["passed"] and not phase["nativeCommandVerified"]
     assert phase["error"] == "Claude process is unavailable [REDACTED]"
@@ -2459,7 +2476,9 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
             if args == ("pid",)
             else json.dumps([["AXWebArea", "Invoice - Claude", "", "", "", "1", "0"]])
         ),
-        wait_for=lambda *args, **kwargs: None,
+        wait_for=lambda *args, **kwargs: json.dumps(
+            [["AXWebArea", "Invoice - Claude", "", "", "", "1", "0"]]
+        ),
         wait_for_followup_prompt=lambda: None,
     )
     tasks.type_followup(desktop, prompt, task_page="Invoice - Claude")
@@ -2467,62 +2486,128 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
 
 
 @pytest.mark.parametrize(
-    "current_page", ["File reading subagent task - Claude", "New task - Claude"]
+    "current_page",
+    ["File reading subagent task - Claude", "New task - Claude", "Other task - Claude"],
 )
-@pytest.mark.parametrize("recent_available", [True, False])
+@pytest.mark.parametrize("recent_count", [0, 1, 2])
+@pytest.mark.parametrize("collapsed", [False, True])
+@pytest.mark.parametrize("snapshot_failure", [False, True])
 def test_followup_keeps_the_completed_task_after_desktop_returns_home(
-    tasks, monkeypatch, current_page, recent_available
+    harness, tasks, monkeypatch, current_page, recent_count, collapsed, snapshot_failure
 ):
     task_page = "File reading subagent task - Claude"
     selected = current_page
     navigation = []
     delivered = []
+    sidebar_open = not collapsed
+    fail_snapshot = snapshot_failure
+    now = [0]
 
-    def ui(*args):
-        if args == ("snapshot",):
-            # These controls coexist in the failed job's logs-before-ui.json: the
-            # new-task composer has the same label as the original task's editor.
+    def native_input(args, **kwargs):
+        nonlocal selected, sidebar_open, fail_snapshot
+        if Path(args[0]).name == "desktop-ui" and args[1] == "snapshot":
+            if fail_snapshot:
+                fail_snapshot = False
+                return subprocess.CompletedProcess(args, 1, stderr="Transient AX snapshot failure")
             return json.dumps(
                 [
-                    ["AXWindow", task_page, "", "", "", "1", "0"],
+                    [
+                        "AXWindow",
+                        task_page if selected == "New task - Claude" else selected,
+                        "",
+                        "",
+                        "",
+                        "1",
+                        "0",
+                    ],
                     ["AXWebArea", selected, "", "", "", "1", "0"],
                     ["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"],
                     *(
                         [["AXButton", "File reading subagent task", "", "", "", "1", "0"]]
-                        if recent_available
-                        else []
+                        * (recent_count if sidebar_open else 0)
                     ),
+                    *([] if sidebar_open else [["AXButton", "Show sidebar", "", "", "", "1", "0"]]),
                 ]
             )
-        if args == ("pid",):
-            return "123"
-        raise AssertionError(args)
-
-    def native_input(args, **kwargs):
-        nonlocal selected
+        if Path(args[0]).name == "desktop-ui" and args[1] == "pid":
+            return subprocess.CompletedProcess(args, 0, stdout="123")
         if Path(args[0]).name == "desktop-pointer" and args[3] == "AXButton":
-            assert args[4] == "File reading subagent task" and recent_available
             navigation.append(args[4])
-            selected = task_page
+            if args[4] == "Show sidebar":
+                sidebar_open = True
+            else:
+                assert args[4] == "File reading subagent task" and recent_count == 1
+                selected = task_page
         elif args[0] == "/usr/bin/osascript":
             delivered.append((selected, args[-1]))
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
-    def wait_for(label, **kwargs):
-        if label == "File reading subagent task" and not recent_available:
-            raise RuntimeError("Original task is unavailable")
-        assert matches_labels(ui("snapshot"), label, **kwargs)
+    def native_process(args, **kwargs):
+        result = native_input(args, **kwargs)
+        return (
+            subprocess.CompletedProcess(args, 0, stdout=result)
+            if isinstance(result, str)
+            else result
+        )
+
+    def advance(seconds):
+        now[0] += seconds
 
     # Only macOS Accessibility/keyboard boundaries are external; task selection and input stay real.
-    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
-    desktop = SimpleNamespace(
-        TEMP=Path("/runtime"), ui=ui, wait_for=wait_for, wait_for_followup_prompt=lambda: None
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_process))
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_process))
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=advance)
     )
-    if current_page != task_page and not recent_available:
-        with pytest.raises(RuntimeError, match="Original task is unavailable"):
-            tasks.type_followup(desktop, "/smart-router logs", task_page=task_page)
+    invalid = (recent_count > 1 and (not collapsed or current_page != task_page)) or (
+        current_page != task_page and recent_count == 0
+    )
+    if invalid:
+        with pytest.raises(RuntimeError, match="original Cowork task|Timed out waiting"):
+            tasks.type_followup(harness.probe, "/smart-router logs", task_page=task_page)
         assert not delivered
     else:
-        tasks.type_followup(desktop, "/smart-router logs", task_page=task_page)
+        tasks.type_followup(harness.probe, "/smart-router logs", task_page=task_page)
         assert delivered == [(task_page, "/smart-router logs")]
-        assert navigation == ([] if current_page == task_page else ["File reading subagent task"])
+        assert navigation == (
+            []
+            if current_page == task_page
+            else (["Show sidebar"] if collapsed else []) + ["File reading subagent task"]
+        )
+
+
+@pytest.mark.parametrize("page", ["New task - Claude", "Existing task - Claude"])
+def test_initial_cowork_input_requires_the_new_task_web_area(harness, monkeypatch, page):
+    snapshot = json.dumps(
+        [
+            ["AXWindow", "New task - Claude", "", "", "", "1", "0"],
+            ["AXWebArea", page, "", "", "", "1", "0"],
+            ["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"],
+            ["AXButton", "", "Start task", "", "", "0", "0"],
+        ]
+    )
+    delivered = []
+    now = [0]
+
+    def native_ui(args, **kwargs):
+        if args[1] == "snapshot":
+            return subprocess.CompletedProcess(args, 0, stdout=snapshot)
+        assert args[1:] == ["type", "Write your prompt to Claude", "Read the task file"]
+        delivered.append(args[-1])
+        return subprocess.CompletedProcess(args, 0, stdout="typed")
+
+    def advance(seconds):
+        now[0] += seconds
+
+    # Both initial-input callsites use this real wrapper; only macOS AX transport is external.
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_ui))
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=advance)
+    )
+    if page == "New task - Claude":
+        harness.probe.ui("type", "Write your prompt to Claude", "Read the task file")
+        assert delivered == ["Read the task file"]
+    else:
+        with pytest.raises(RuntimeError, match="Timed out waiting for New task - Claude"):
+            harness.probe.ui("type", "Write your prompt to Claude", "Read the task file")
+        assert not delivered

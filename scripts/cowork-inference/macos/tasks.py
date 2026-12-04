@@ -210,8 +210,21 @@ end run"""
 
 
 def type_followup(desktop, text, *, task_page):
-    if not matches_labels(desktop.ui("snapshot"), task_page, role="AXWebArea"):
-        pointer_click(desktop, "AXButton", task_page.removesuffix(" - Claude"))
+    task_label = task_page.removesuffix(" - Claude")
+    snapshot = desktop.wait_for((task_page, task_label, "New task - Claude", "Show sidebar"))
+    on_task = matches_labels(snapshot, task_page, role="AXWebArea")
+    if not on_task and matches_labels(snapshot, "Show sidebar", enabled=True, role="AXButton"):
+        pointer_click(desktop, "AXButton", "Show sidebar")
+        snapshot = desktop.wait_for(task_label, enabled=True, role="AXButton")
+    candidates = [
+        row
+        for row in json.loads(snapshot)
+        if len(row) == 7 and row[0] == "AXButton" and row[-2] == "1" and task_label in row[1:4]
+    ]
+    if len(candidates) > 1 or (not on_task and len(candidates) != 1):
+        raise RuntimeError("Could not uniquely identify the original Cowork task")
+    if not on_task:
+        pointer_click(desktop, "AXButton", task_label)
     desktop.wait_for(task_page, role="AXWebArea")
     pointer_click(desktop, "AXTextArea", "Write your prompt to Claude")
     if text.startswith("/"):
@@ -489,16 +502,14 @@ def run_session_toggles(desktop, task, report):
     phases = []
     report["togglePhases"] = phases
     original_evidence = desktop.EVIDENCE
-    task_page = next(
-        (
-            row[1]
-            for row in json.loads((original_evidence / "response-ui.json").read_text())
-            if row[0] == "AXWebArea" and row[1].endswith(" - Claude")
-        ),
-        None,
-    )
-    if task_page in (None, "New task - Claude"):
+    task_pages = {
+        row[1]
+        for row in json.loads((original_evidence / "response-ui.json").read_text())
+        if row[0] == "AXWebArea" and row[1].endswith(" - Claude") and row[1] != "New task - Claude"
+    }
+    if len(task_pages) != 1:
         raise RuntimeError("Could not identify the completed Cowork task's page")
+    task_page = task_pages.pop()
     for action in ("off", "on"):
         phase_dir = original_evidence / f"session-{action}"
         phase_dir.mkdir()
