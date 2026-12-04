@@ -319,6 +319,24 @@ def test_accessibility_timeout_uses_remaining_wait_budget(harness, monkeypatch, 
         assert "timed out" in state["lastObservation"]
 
 
+def test_short_successful_wait_does_not_overwrite_wait_evidence(harness, monkeypatch):
+    now = 0
+    snapshots = iter(["[]", json.dumps([["AXButton", "Ready", "", "", "", "1", "0"]])])
+    previous = harness.probe.EVIDENCE / "wait-state.json"
+    previous.write_text("previous failure")
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(harness.probe, "ui", lambda *args, **kwargs: next(snapshots))
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    )
+    harness.probe.wait_for("Ready", timeout=60)
+    assert previous.read_text() == "previous failure"
+
+
 def _row(label, enabled="1"):
     return ["AXButton", "", label, "", "", enabled, "0"]
 
@@ -1089,11 +1107,64 @@ def test_toggle_command_failure_keeps_phase_evidence(harness, tasks, monkeypatch
 
 
 def test_wait_diagnostics_redact_ui_and_console(harness, capsys):
-    harness.probe.record_wait("prompt editor", 0, "last UI test-bearer")
+    snapshot = json.dumps(
+        [["AXTextArea", "Authorization: Bearer\nfake-value", "Bearer quoted-value", "test-bearer"]]
+    )
+    harness.probe.record_wait("prompt editor", 0, snapshot)
     state = (harness.probe.EVIDENCE / "wait-state.json").read_text()
     console = capsys.readouterr().out
-    assert "test-bearer" not in state + console
-    assert "[REDACTED]" in state and "[REDACTED]" in console
+    for value in ("fake-value", "quoted-value", "test-bearer"):
+        assert value not in state + console
+    observation = json.loads(json.loads(state)["lastObservation"])
+    assert observation[0][1:] == [
+        "Authorization: Bearer [REDACTED]",
+        "Bearer [REDACTED]",
+        "[REDACTED]",
+    ]
+    assert json.loads(console.removeprefix("Cowork wait: "))["lastObservation"]
+    harness.probe.save("last-ui.json", snapshot)
+    saved_snapshot = (harness.probe.EVIDENCE / "last-ui.json").read_text()
+    assert json.loads(saved_snapshot) == observation
+    assert "fake-value" not in saved_snapshot and "quoted-value" not in saved_snapshot
+
+
+def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks, monkeypatch):
+    logs = harness.root / "Library/Logs/Claude-3p"
+    logs.mkdir(parents=True)
+    unreadable = logs / "a.log"
+    unreadable.write_text("unreadable")
+    (logs / "b.log").write_text("available")
+    read_bytes = Path.read_bytes
+
+    def read_log(path):
+        if path == unreadable:
+            raise PermissionError("unreadable log")
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_log)
+    monkeypatch.setattr(tasks, "run_session_command", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "run_task", lambda desktop, task, report: report.update(passed=True))
+    transcript = harness.root / "parent.jsonl"
+    transcript.write_text(json.dumps({"uuid": "checkpoint"}) + "\n")
+    expected_file = harness.root / "input.txt"
+    task = {
+        "capability": "routing",
+        "startedAfter": "2020-01-01T00:00:00+00:00",
+        "prompt": "read file",
+        "expectedFile": str(expected_file),
+        "routerLogDirectory": str(harness.root),
+    }
+    report = {
+        "session": {
+            "transcript": str(transcript),
+            "routingDecisions": [{"decision_id": "abcdefgh", "selected_model": "system.ai.model"}],
+        }
+    }
+    tasks.run_session_toggles(harness.probe, task, report)
+    assert all(phase["passed"] for phase in report["togglePhases"])
+    assert (
+        harness.probe.EVIDENCE / "session-off/desktop-log-Library-Logs-Claude-3p-b.log"
+    ).read_text() == "available"
 
 
 def test_routing_capture_retains_matching_parent_child_and_decision(harness, tasks):

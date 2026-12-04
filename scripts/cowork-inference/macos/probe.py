@@ -37,7 +37,14 @@ EVIDENCE = TEMP / "macos-cowork-evidence"
 
 
 def save(name, text):
-    (EVIDENCE / name).write_text(redact(text))
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        safe_text = redact(text)
+    else:
+        safe_value = redact_json_value(value)
+        safe_text = text if safe_value == value else json.dumps(safe_value)
+    (EVIDENCE / name).write_text(safe_text)
 
 
 def ui(*args, wait_until_enabled=True, timeout=45):
@@ -55,20 +62,36 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     return result.stdout
 
 
+def redact_json_value(value):
+    if isinstance(value, dict):
+        return {redact(key): redact_json_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_json_value(item) for item in value]
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except (ValueError, RecursionError):
+            return redact(value)
+        return json.dumps(redact_json_value(decoded))
+    return value
+
+
 def record_wait(condition, started, observation):
-    state = {
-        "condition": condition,
-        "elapsedSeconds": round(time.monotonic() - started, 1),
-        "lastObservation": observation,
-    }
-    save("wait-state.json", json.dumps(state, indent=2))
-    print("Cowork wait: " + redact(json.dumps(state))[:1000], flush=True)
+    state = redact_json_value(
+        {
+            "condition": condition,
+            "elapsedSeconds": round(time.monotonic() - started, 1),
+            "lastObservation": observation,
+        }
+    )
+    (EVIDENCE / "wait-state.json").write_text(json.dumps(state, indent=2))
+    print("Cowork wait: " + json.dumps(state)[:1000], flush=True)
 
 
 def wait_for(label, timeout=60, require_all=False, enabled=False):
     started = time.monotonic()
     deadline = started + timeout
-    next_log = started
+    next_log = started + 30
     condition = {
         "labels": sorted(label) if not isinstance(label, str) else label,
         "requireAll": require_all,

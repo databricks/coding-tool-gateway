@@ -102,7 +102,8 @@ and decision logs; component checks cover preparation failures and evidence isol
 The macOS probe logs wait conditions and elapsed time to CI, retains the last observation
 in `wait-state.json`, and captures recent Desktop logs for routing as well as MCP failures.
 Timeout diagnostics preserve pending session identity and failed same-session toggle phases;
-component checks cover deadline preservation, redaction and Terminal log forwarding.
+component checks cover deadline preservation, structured UI redaction, Terminal log forwarding,
+and successful toggles when an optional Desktop log is unreadable.
 
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks

@@ -588,10 +588,10 @@ def capture_desktop_logs(desktop, started):
             if path.stat().st_mtime < started:
                 continue
             data = path.read_bytes()[-DESKTOP_LOG_TAIL_BYTES:]
-        except FileNotFoundError:
+            name = "-".join(path.relative_to(Path.home()).parts)
+            desktop.save(f"desktop-log-{name}", data.decode("utf-8", errors="replace"))
+        except OSError:
             continue
-        name = "-".join(path.relative_to(Path.home()).parts)
-        desktop.save(f"desktop-log-{name}", data.decode("utf-8", errors="replace"))
 
 
 def capture_routing_activity(desktop, result):
