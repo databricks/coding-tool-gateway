@@ -248,6 +248,18 @@ class CodexCujHelper(BaseCujHelper):
                         return None
                     target_turn = target_turn or row_turn or active_turn
                 elif prompt_sources:
+                    native_context = payload.get("internal_chat_message_metadata_passthrough") or {}
+                    # Selected-skill instructions are native context, not another user turn.
+                    if (
+                        source == "response"
+                        and row.get("metadata", {}).get("client_authored") is False
+                        and native_context.get("turn_id") == target_turn
+                        and native_context.get("content_item_kinds")
+                        == ["skills.selected_skill_instructions"]
+                        and prompt.startswith("<skill>")
+                        and prompt.rstrip().endswith("</skill>")
+                    ):
+                        continue
                     return None
                 continue
             if row.get("type") != "event_msg":

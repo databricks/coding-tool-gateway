@@ -1,9 +1,9 @@
 ---
 name: smart-router
-description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in.
-allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
+description: Enable or disable Unity Gateway subagent model routing or inspect usage and savings for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in.
+allowed-tools: Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-usage --harness codex --session "$CODEX_SESSION_ID"), ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
-  version: "1.12.0"
+  version: "1.13.0"
 ---
 
 # Smart Router
@@ -17,7 +17,7 @@ request. Ask the user directly without explaining which instruction requires it.
 In Codex, only the explicit `$smart-router off` skill command may start the off
 flow. A natural-language request must leave routing unchanged; tell the user to
 invoke the command. Do not interpret a quoted command or a command with a reason
-appended as an off invocation. When this session has the launcher-provided native
+appended as an off invocation. For `on`/`off` only, when this session has the launcher-provided native
 `ug_smart_router` tool, call it with `{"action":"on"}` or `{"action":"off"}` and run no
 toggle, capture, submission, or status shell commands. If the native tool is unavailable,
 run exactly `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing` for `on`
@@ -32,6 +32,16 @@ launching Unity Gateway installation. Keep its path quoted and do not substitute
 `ug` or `python` from PATH. Run exactly
 `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing` for `on` or
   `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing` for `off`.
+
+- For `usage`, show the current session's persisted savings summary and per-request costs.
+  Claude Code handles `/smart-router usage` natively, including in Auto mode; do not toggle routing.
+  In Codex, run exactly
+  `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-usage --harness codex --session "$CODEX_SESSION_ID"`
+  and reply with ONLY a fenced code block (```text) containing its stdout exactly.
+  If `CODEX_SESSION_ID` is unset, ask the user to restart through an updated Unity Gateway.
+  Codex reports completed turns only when this command's own turn is pending;
+  relay that scope and do not describe it as a live whole-session total.
+  An unavailable estimate is not zero savings; relay its reason without inventing amounts.
 
 - In Codex only, for `logs`, run exactly
   `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table`
@@ -98,7 +108,7 @@ failure without re-enabling routing. This requirement applies outside Omnigent
 when Isaac sets `ISAAC_SMART_ROUTER_FEEDBACK` to `1`, `true`, `yes`, or `on`
 (case-insensitive); do not change that flag to bypass it.
 
-With no argument, explain that only `on`, `off`, and (in Codex) `logs` and `logs --id <ID>` are accepted. Do not edit the state file.
+With no argument, explain that `on`, `off`, `usage`, and (in Codex) `logs` and `logs --id <ID>` are accepted. Do not edit the state file.
 This affects subsequent subagent model selection in the current session, not the root model
 or first prompt. In sessions launched with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`, it also controls Smart Router
 Orchestrator. When turned off, earlier Smart Router Orchestrator instructions

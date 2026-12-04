@@ -287,7 +287,7 @@ def overview(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _age(at: object, now: float) -> str:
+def format_age(at: object, now: float) -> str:
     if not isinstance(at, int | float) or not _is_number(at) or abs(at) > MAX_EPOCH_SECONDS:
         return "?"
     seconds = max(0, int(now - at))
@@ -316,7 +316,7 @@ def _truncate(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
-def _short_model(model: object) -> str:
+def format_model(model: object) -> str:
     if not isinstance(model, str):
         return "?"
     for prefix in MODEL_PREFIXES:
@@ -376,7 +376,7 @@ def _table_row(record: dict[str, Any], now: float) -> tuple[str, ...]:
     if _is_validation(record):
         return (
             _short_id(record["validation_id"]),
-            _age(record["at"], now),
+            format_age(record["at"], now),
             _validation_task(record),
             "—",
             f"{round(record['validation_ms'])} ms",
@@ -384,9 +384,9 @@ def _table_row(record: dict[str, Any], now: float) -> tuple[str, ...]:
     summary = overview(record)
     return (
         _short_id(summary["decision_id"]),
-        _age(summary["at"], now),
+        format_age(summary["at"], now),
         _clean(" ".join((summary["preview"] or PROMPT_PLACEHOLDER).split())),
-        _short_model(summary["selected_model"]),
+        format_model(summary["selected_model"]),
         f"{round(summary['routing_ms'])} ms",
     )
 
@@ -527,9 +527,7 @@ def render_detail(
         subagent = None  # names a model, not a task type, so it would contradict the selection
     selected = record["selected_model"]
     rationale = (record["rationale"] or "").strip() or "No rationale returned."
-    title = (
-        f"Routing decision {_short_id(record.get('decision_id'))} · {_age(record.get('at'), now)}"
-    )
+    title = f"Routing decision {_short_id(record.get('decision_id'))} · {format_age(record.get('at'), now)}"
     fields = [
         (
             "Prompt preview:",
@@ -539,7 +537,7 @@ def render_detail(
     if isinstance(subagent, str):
         fields.append(("Agent type:", _clean(subagent)))
     fields += [
-        ("Selected:", _short_model(selected)),
+        ("Selected:", format_model(selected)),
         ("Routing time:", f"{record['routing_ms'] / 1000:.1f}s"),
         ("Rationale:", _clean(" ".join(rationale.split()))),
     ]
@@ -554,9 +552,9 @@ def render_detail(
             is_selected = candidate["model"] == selected
             suffix = "  (selected)" if is_selected else ""
             if markdown:
-                lines.append(f"- {_markdown_text(_short_model(candidate['model']))}{suffix}")
+                lines.append(f"- {_markdown_text(format_model(candidate['model']))}{suffix}")
                 continue
-            line = f"  {'●' if is_selected else '○'} {_short_model(candidate['model'])}{suffix}"
+            line = f"  {'●' if is_selected else '○'} {format_model(candidate['model'])}{suffix}"
             lines.append(_truncate(line, ROUTING_BOX_WIDTH))
     if markdown:
         return "\n".join([*lines, "", "Back to the list: `/smart-router logs`"])
@@ -617,9 +615,9 @@ def render_validation_detail(record: dict[str, Any], *, markdown: bool = False) 
     if eligible or ineligible:
         lines += ["", "**Models**", ""] if markdown else ["", "Models"]
         lines += [
-            f"- {_markdown_text(_short_model(option['model']))} (eligible)"
+            f"- {_markdown_text(format_model(option['model']))} (eligible)"
             if markdown
-            else f"✓ {_short_model(option['model'])}"
+            else f"✓ {format_model(option['model'])}"
             for option in eligible
         ]
         for option in ineligible:
@@ -627,16 +625,16 @@ def render_validation_detail(record: dict[str, Any], *, markdown: bool = False) 
             suffix = f"  {reason}" if reason else ""
             markdown_suffix = f": {_markdown_text(reason)}" if reason else ""
             lines.append(
-                f"- {_markdown_text(_short_model(option['model']))} (ineligible){markdown_suffix}"
+                f"- {_markdown_text(format_model(option['model']))} (ineligible){markdown_suffix}"
                 if markdown
-                else f"✗ {_short_model(option['model'])}{suffix}"
+                else f"✗ {format_model(option['model'])}{suffix}"
             )
     if record["available_route_options"]:
         lines += ["", "**Supported models**", ""] if markdown else ["", "Supported models"]
         lines += [
-            f"- {_markdown_text(_short_model(option['model']))}"
+            f"- {_markdown_text(format_model(option['model']))}"
             if markdown
-            else f"  {_short_model(option['model'])}"
+            else f"  {format_model(option['model'])}"
             for option in record["available_route_options"]
         ]
     if markdown:

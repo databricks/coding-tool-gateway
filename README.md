@@ -704,7 +704,8 @@ provider launches without routing support, and Isaac's feedback-gated controls
 retain their existing flows. `--disable-smart-routing` launches without the Auto routing mod. The configured row
 is supplied by routed UG launches; a saved alias outside that flow maps to its
 configured real model without enabling routing.
-The Auto flow hides the old `/smart-router` command. The Smart Router band and
+The Auto flow hides the old `/smart-router` toggle command from suggestions;
+`/smart-router usage` still reads usage without changing Auto. The Smart Router band and
 footer show ON in Auto and OFF after an ordinary model selection.
 Codex uses the same default version; its Auto picker is described below.
 
@@ -917,13 +918,25 @@ legacy routing flags (`ENABLE_SMART_ROUTING_V2=1` or
 `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`). `--enable-smart-routing` and managed routing
 select a preset, so choose one of the savings presets to include the estimate.
 
+Run `/smart-router usage` in Claude or `$smart-router usage` in Codex to inspect
+a savings summary followed by one row per newly recorded request: completion
+age (using the routing logs' time format), model, baseline model, counterfactual
+cost, actual cost and savings. Both agents retain the latest 200 request rows;
+session totals still include older requests, and the report notes omitted history.
+It reads local files without changing routing, contacting the gateway, or refreshing
+prices, and explains why an estimate is unavailable instead of showing zero.
+These are token-cost estimates against captured baseline rates, not billing totals.
+In Codex, the report prices completed turns only; its own in-flight turn is excluded.
+
 Each Claude launch has its own controls and price files, removed on normal exit.
 Usage totals persist per workspace and native session for `ug claude --resume`.
 Saving totals removes other snapshots and interrupted-write files in that workspace
 that have not been written for 30 days; resuming an expired snapshot starts fresh accounting.
 Codex keeps separate workspace/session totals and uses exact native response events.
-Cold Codex resume hides the estimate because those events cannot be enabled on that
-API in Codex 0.171.0. Interrupted turns, native errors and automatic compaction also
+Cold Codex resume hides the footer estimate because those events cannot be enabled on
+that API in Codex 0.171.0. The usage report labels saved totals historical when the
+current collector cannot account for resumed work; it warns when that scope cannot
+be verified. Interrupted turns, native errors and automatic compaction also
 leave usage incomplete, so the estimate stays hidden for that conversation. Start
 a new conversation for a fresh estimate. See
 [Codex savings and limits](docs/codex-smart-router-statusline.md#savings-estimate).

@@ -249,6 +249,8 @@ def test_savings_mod_resolves_the_starting_alias(native_binary, tmp_path, alias,
         "pending_steps": 0,
         "routed_agents": [],
         "entries": [],
+        "requests": [],
+        "request_history_complete": True,
     }
 
 

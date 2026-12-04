@@ -74,6 +74,7 @@ type SavingsFixture = {
   savedMainModel?: string;
   savedVersion?: 1 | 2;
   beforeUserSwitch?: boolean | 'missing';
+  savedRequests?: any[];
 };
 
 async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
@@ -151,6 +152,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     first_prompt_seen: true,
     incomplete_usage: incompleteUsage,
     pending_steps: pendingSteps,
+    ...(fixture.savedRequests ? { requests: fixture.savedRequests, request_history_complete: true } : {}),
     entries: [{
       agent: 'child', baseline: legacyBaseline ? 'claude-sonnet-4-6' : 'claude-opus-4-8', served: 'claude-sonnet-4-6',
       before_user_switch: fixture.beforeUserSwitch === 'missing' ? undefined : fixture.beforeUserSwitch ?? true,
@@ -1078,6 +1080,7 @@ for (const reason of ['clear', 'resume'] as const) {
       version: 2, session_id: 'new-session', start_model: state.selectedModel,
       main_model: null, first_main_model: null, first_prompt_seen: true,
       user_switched: false, incomplete_usage: false, pending_steps: 0, routed_agents: [], entries: [],
+      requests: [], request_history_complete: true,
     });
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
     await $.turn.step({ turnId: 'new', index: 0, messageCount: 1, model: state.selectedModel }).next();
@@ -1701,4 +1704,45 @@ test('saving a static Auto model away and back retains the intervening switch', 
   const recorded = state.usage.entries.find((entry: any) => entry.agent === child.agentId);
   expect(recorded.baseline).toBe(autoModels[0].model);
   expect(recorded.before_user_switch).toBe(false);
+});
+
+test('request history keeps individual timestamps beside cumulative totals', { options }, async ($, on) => {
+  const { state, clock } = await savingsRow($, on);
+  await $.prompt.submit({ text: 'next' });
+  for (const index of [0, 1]) {
+    await $.turn.step({ turnId: 'history', index, messageCount: 1, model: 'claude-opus-4-8' }).next();
+    await clock.advance(1000);
+  }
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.entries.find((entry: any) => entry.agent === 'main').usage.input_tokens).toBe(2);
+  expect(state.usage.requests.length).toBe(2);
+  expect(state.usage.request_history_complete).toBe(false);
+  expect(state.usage.requests[1].at).toBeGreaterThan(state.usage.requests[0].at);
+  for (const request of state.usage.requests) {
+    expect(request.entry.served).toBe('claude-opus-4-8');
+    expect(request.entry.usage.input_tokens).toBe(1);
+  }
+});
+
+
+test('request history retains the latest 200 without losing aggregate usage', { options }, async ($, on) => {
+  const savedRequests = Array.from({ length: 201 }, (_, index) => ({
+    at: index, entry: { agent: 'child', baseline: 'claude-opus-4-8', served: 'claude-sonnet-4-6', usage: { input_tokens: index + 1 } },
+  }));
+  const { state, clock } = await savingsRow($, on, { savedRequests });
+  await $.prompt.submit({ text: 'next' });
+  for (const index of [0, 1]) {
+    state.responseUsage.input_tokens = 202 + index;
+    await $.turn.step({ turnId: 'history-cap', index, messageCount: 1, model: 'claude-opus-4-8' }).next();
+    await clock.advance(1);
+  }
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.entries.find((entry: any) => entry.agent === 'child').usage.input_tokens).toBe(100);
+  expect(state.usage.entries.find((entry: any) => entry.agent === 'main').usage.input_tokens).toBe(405);
+  expect(state.usage.requests.length).toBe(200);
+  expect(state.usage.requests[0].entry.usage.input_tokens).toBe(4);
+  expect(state.usage.requests[199].entry.usage.input_tokens).toBe(203);
+  expect(state.usage.request_history_complete).toBe(false);
 });

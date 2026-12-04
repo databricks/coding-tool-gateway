@@ -2814,3 +2814,44 @@ TLS/refused-connect recovery sends one POST, while write/read EOF, resets, certi
 and HTTP errors never replay it. Proxy selection/bypass and restored response timeouts remain
 covered; `test_mcp_web_search_concurrency.py` retains dispatch/cancellation coverage.
 These checks do not establish live staging recovery or native MCP proxy retry coverage.
+
+Smart Router usage reports: `test_smart_router_usage.py` checks both harnesses' CLI
+costs against cached prices, cost increases, missing rates/snapshots, pending and
+incomplete usage, session isolation, Codex launch discovery and read-only behavior. The native event
+journey in `test_codex_savings.py` starts the usage command's next turn, receives
+an in-flight response and verifies that the report keeps completed-turn costs
+while the footer still hides its whole-session estimate.
+`native_claude/mod_tests/routing-logs.test.ts` checks native usage dispatch and
+reader failures without a routing toggle. These are local component checks;
+live Claude/Codex usage command rendering remains unverified.
+
+Usage request history now has component coverage for distinct native Codex responses
+beside aggregate totals, request-level served/baseline cost comparisons, shared log
+age formatting and legacy snapshots without request history. Claude's
+native `savings.test.ts` checks separate response records and timestamps across two
+steps without changing cumulative totals. Live UI rendering remains unverified.
+
+CUJ4 Auto savings command coverage extends the completed native delegation journey
+for both agents with logs and usage output. `test_cuj_evidence.py` checks its display
+predicates against echoed input, stale/header-only output, malformed/unavailable
+costs, inconsistent arithmetic, zero/negative savings and wrapping. The real CUJ
+checks both native completed command turns (Codex) and current rendered reports;
+these offline controls do not establish a live workspace pass. See `e2e_cuj/README.md`.
+
+Codex completed-turn evidence recognizes native selected-skill context using its
+non-client-authored metadata, selected-skill kind, wrapper and matching turn ID.
+Offline logs/usage regressions retain genuine subsequent-prompt boundaries and
+reject pasted skill-like text, mismatched turns and mixed/incorrect context kinds.
+Replaying both recorded CUJ4 Codex logs attempts now identifies their real completed
+logs turns; the subsequent live Codex usage command still needs a new CI run.
+
+Savings history retention checks cover both agents trimming to the latest 200
+request records while retaining session totals and marking omitted history.
+Shared public pricing keeps request rows and summary validation consistent,
+including invalid routing attribution and negative savings. Native Claude usage
+coverage includes unrouted launches, Auto mode, dedicated reader arguments and
+usage/cache paths containing spaces.
+
+Codex usage scope tests distinguish a current collector from a cold-resumed frozen
+ledger and reject expired or cross-session status. Native usage-reader failure
+coverage includes nonzero exit, truncated output and process exceptions.

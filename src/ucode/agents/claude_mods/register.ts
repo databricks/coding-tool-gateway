@@ -749,6 +749,7 @@ export function register(on: On, options: PluginOptions): void {
       let completed = false;
       try {
         const result = yield* forward(request);
+        const requestCompleted = trackSavings ? await savingsNow($) : undefined;
         completed = true;
         try {
           const usage = (result as any)?.usage;
@@ -762,6 +763,24 @@ export function register(on: On, options: PluginOptions): void {
                 markUsageIncomplete($, state);
               } else {
                 accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
+                const counts = Object.fromEntries(TOKEN_KEYS.map(key => [key, num(usage[key])])) as Totals;
+                const split = usage.cache_creation;
+                if (split && typeof split === 'object') {
+                  // Keep only the TTL keys accumulate records, so rows and totals price alike.
+                  const sums: NonNullable<Totals['cache_creation']> = {};
+                  addCacheSplit(sums, split);
+                  counts.cache_creation = sums;
+                }
+                if (usage.cache_creation_input_tokens === undefined) counts.cache_creation_input_tokens =
+                  CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(usage.cache_creation?.[key]), 0);
+                state.requests.push({
+                  entry: { agent: agent ?? 'main', baseline: base, served, before_user_switch: beforeUserSwitch, routed, usage: counts },
+                  at: requestCompleted === undefined ? undefined : requestCompleted / 1000,
+                });
+                if (state.requests.length > REQUEST_HISTORY_LIMIT) {
+                  state.requests.splice(0, state.requests.length - REQUEST_HISTORY_LIMIT);
+                  state.requestHistoryComplete = false;
+                }
                 state.dirty = true;
               }
             }
@@ -1340,12 +1359,27 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   // The installed smart-router skill already supplies the slash command.
-  registerRoutingLogs(on, options, launchedEnabled, Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
+  registerRoutingLogs(on, options, launchedEnabled, Boolean(auto), Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
   // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
+    if (e.args.trim() === 'usage') {
+      if (!launchedEnabled && !auto) return { text: 'Smart Router was not enabled for this session.' };
+      try {
+        const command = options.usageCommand;
+        if (!Array.isArray(command) || !command.length || !command.every(arg => typeof arg === 'string' && arg.length)) throw new Error('Invalid usage command');
+        // Read the latest completed work, not the snapshot from the last idle save.
+        await flush($);
+        const session = await $.session.id();
+        const result = await $.process.run([...command, '--session', session], { timeoutMs: LOGS_COMMAND_TIMEOUT_MS });
+        if (result.exitCode !== 0 || result.isStdoutTruncated || !result.stdout) return { text: USAGE_FAILURE_TEXT };
+        return { text: result.stdout };
+      } catch {
+        return { text: USAGE_FAILURE_TEXT };
+      }
+    }
     const command = parseSmartRouterCommand(e.args);
     if (auto) return { text: 'Choose Auto in /model to enable Smart Routing, or choose a model to turn it off. Use /model auto to customize the main agent model.' };
-    if (!command) return {text: 'Usage: /smart-router on|off|logs'};
+    if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
     if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
@@ -1418,6 +1452,9 @@ export function register(on: On, options: PluginOptions): void {
 const USAGE_VERSION = 2;
 // Match the idle snapshot cleanup in smart_routing/savings.py.
 const USAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const REQUEST_HISTORY_LIMIT = 200;
+const USAGE_FAILURE_TEXT =
+  'Could not read Smart Router usage. Retry or restart through an updated Unity Gateway.';
 const PRICER_TIMEOUT_MS = 20_000;
 const USAGE_SAVE_TIMEOUT_MS = 5_000;
 const TOKEN_KEYS = [
@@ -1476,6 +1513,8 @@ type SessionUsage = {
   sessionId: string;
   usagePath: string;
   entries: Map<string, Entry>;
+  requests: { entry: Entry; at?: number }[];
+  requestHistoryComplete: boolean;
   routedAgents: Set<string>;
   // Captured before first-prompt routing; a preceding /model choice is honored.
   startModel: string | null;
@@ -1551,9 +1590,14 @@ function accumulate(
   }
   if (split && typeof split === 'object') {
     const sums = entry.usage.cache_creation ?? {};
-    for (const k of CACHE_SPLIT_KEYS) if (k in split) sums[k] = (sums[k] ?? 0) + num(split[k]);
+    addCacheSplit(sums, split);
     entry.usage.cache_creation = sums;
   }
+}
+
+function addCacheSplit(target: NonNullable<Totals['cache_creation']>, split: any): void {
+  if (!split || typeof split !== 'object') return;
+  for (const k of CACHE_SPLIT_KEYS) if (k in split) target[k] = (target[k] ?? 0) + num(split[k]);
 }
 
 function validTokenUsage(usage: any): boolean {
@@ -1571,6 +1615,11 @@ function validTokenUsage(usage: any): boolean {
       || CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(split[key]), 0) <= usage.cache_creation_input_tokens);
 }
 
+function validEntry(item: any): boolean {
+  if (!str(item?.agent) || !str(item?.baseline) || !str(item?.served) || !validTokenUsage(item?.usage)) return false;
+  return !['routed', 'before_user_switch'].some(key => item[key] !== undefined && typeof item[key] !== 'boolean');
+}
+
 function validSavedUsage(saved: any): boolean {
   if (!saved || ![1, USAGE_VERSION].includes(saved.version) || !Array.isArray(saved.entries)) return false;
   if (saved.pending_steps !== undefined
@@ -1583,11 +1632,7 @@ function validSavedUsage(saved: any): boolean {
     saved[key] != null && str(saved[key]) === null)) return false;
   if (['first_prompt_seen', 'user_switched', 'incomplete_usage'].some(key =>
     saved[key] !== undefined && typeof saved[key] !== 'boolean')) return false;
-  return saved.entries.every((item: any) => {
-    const usage = item?.usage;
-    if (!str(item?.agent) || !str(item?.baseline) || !str(item?.served) || !validTokenUsage(usage)) return false;
-    return !['routed', 'before_user_switch'].some(key => item[key] !== undefined && typeof item[key] !== 'boolean');
-  });
+  return saved.entries.every(validEntry);
 }
 
 async function loadUsage($: any, state: SessionUsage): Promise<void> {
@@ -1610,6 +1655,17 @@ async function loadUsage($: any, state: SessionUsage): Promise<void> {
     if (state !== sessionUsage || !validSavedUsage(saved)) return;
     if (typeof saved.session_id === 'string' && saved.session_id !== state.sessionId) return;
     state.canPersist = true;
+    state.requestHistoryComplete &&= saved.request_history_complete === true || saved.entries.length === 0;
+    if (Array.isArray(saved.requests)) {
+      const kept = saved.requests.filter((item: any) => validEntry(item?.entry)
+        && (item.at === undefined || (typeof item.at === 'number' && Number.isFinite(item.at))));
+      if (kept.length !== saved.requests.length) state.requestHistoryComplete = false;
+      state.requests = [...kept, ...state.requests];
+    }
+    if (state.requests.length > REQUEST_HISTORY_LIMIT) {
+      state.requests = state.requests.slice(-REQUEST_HISTORY_LIMIT);
+      state.requestHistoryComplete = false;
+    }
     for (const agent of saved.routed_agents ?? []) state.routedAgents.add(agent);
     // Older snapshots cannot establish which session owns their recorded usage.
     if (saved.session_id !== state.sessionId && saved.entries.length) state.incompleteUsage = true;
@@ -1708,12 +1764,12 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
         // Reuse the owner while saves or requests are pending. An unfinished load
         // gets a fresh object so its old callback cannot populate the resumed state.
         sessionUsage = previous.canPersist ? previous
-          : { ...previous, entries: new Map(), routedAgents: new Set(), seeding: undefined };
+          : { ...previous, entries: new Map(), requests: [], requestHistoryComplete: true, routedAgents: new Set(), seeding: undefined };
         sessionUsage.dirty = true;
       } else {
         sessionUsage = {
           sessionId, usagePath: `${usageDirectory}/${encodeURIComponent(sessionId)}.json`,
-          entries: new Map(), routedAgents: new Set(), startModel: null, firstPromptSeen: false,
+          entries: new Map(), requests: [], requestHistoryComplete: true, routedAgents: new Set(), startModel: null, firstPromptSeen: false,
           lastMainModel: null, firstMainModel: null, userSwitched: false,
           incompleteUsage: false, pendingSteps: 0, turnCompleted: false,
           canPersist: false, dirty: false, writeRevision: 0,
@@ -1801,6 +1857,8 @@ async function writeUsage($: any, state: SessionUsage): Promise<void> {
         pending_steps: state.pendingSteps,
         routed_agents: Array.from(state.routedAgents),
         entries: Array.from(state.entries.values()),
+        requests: state.requests,
+        request_history_complete: state.requestHistoryComplete,
       }),
     });
     if (run?.exitCode !== 0) throw new Error('Could not persist savings usage.');

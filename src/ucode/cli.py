@@ -3801,6 +3801,32 @@ def smart_router_describe_cmd() -> None:
     sys.stdout.write(json.dumps(asdict(smart_routing_v2.describe_routing())) + "\n")
 
 
+@app.command("smart-router-usage", hidden=True)
+def smart_router_usage_cmd(
+    session: Annotated[str, typer.Option("--session")],
+    harness: Annotated[str, typer.Option("--harness")] = AGENT_CLAUDE,
+    usage: Annotated[Path | None, typer.Option("--usage")] = None,
+    price_cache: Annotated[Path | None, typer.Option("--price-cache")] = None,
+    usage_dir: Annotated[Path | None, typer.Option("--usage-dir")] = None,
+) -> None:
+    """Show persisted savings and per-request cost comparisons."""
+    from ucode.smart_routing.usage import render_usage
+
+    if harness not in (AGENT_CLAUDE, AGENT_CODEX) or not session.strip():
+        raise typer.BadParameter("a Claude or Codex harness and nonempty session are required")
+    if usage_dir is not None and harness == AGENT_CODEX:
+        raise typer.BadParameter(
+            "--usage-dir is Claude-specific; Codex resolves usage from the launch config"
+        )
+    if usage_dir is not None and usage is None:
+        from urllib.parse import quote
+
+        usage = usage_dir / (quote(session, safe="-_.!~*'()") + ".json")
+    sys.stdout.write(
+        render_usage(harness, session, usage_path=usage, price_cache=price_cache) + "\n"
+    )
+
+
 @app.command("smart-router-logs", hidden=True)
 def smart_router_logs_cmd(
     session: Annotated[str, typer.Option("--session")],

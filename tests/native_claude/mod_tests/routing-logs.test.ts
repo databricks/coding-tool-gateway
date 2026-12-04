@@ -3,7 +3,7 @@ import {
   AUTO_RETRY_HINT, ROUTE_VALIDATION_FAILED_REASON, ROUTE_VALIDATION_FAILED_ROW, ROUTE_VALIDATION_ON_ROW, ROUTE_VALIDATION_ROW, modelReason, routeValidationReason,
 } from '../hooks/routing-logs.ts';
 
-const options = { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1', logsCommand: ['/bin/ug', 'smart-router-logs'] };
+const options = { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1', logsCommand: ['/bin/ug', 'smart-router-logs'], usageCommand: ['/bin/ug', 'smart-router-usage', '--harness', 'claude'] };
 const pane = {
   plugin: 'ug-smart-router', component: 'Pane', requestId: 'smart-router-logs', surface: 'terminal',
   props: { title: 'Smart Router logs', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
@@ -771,7 +771,8 @@ test('turn completion and status cleanup do not wait for the open-pane reader', 
 
 test('unrouted launch declines logs and usage includes logs', { options: { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($) => {
   expect((await $.command.run(command)).text).toContain('was not enabled');
-  expect((await $.command.run({ command: 'smart-router', args: 'wrong' })).text).toBe('Usage: /smart-router on|off|logs');
+  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('was not enabled');
+  expect((await $.command.run({ command: 'smart-router', args: 'wrong' })).text).toContain('on|off|logs|usage');
 });
 
 test('a UG route agent type is not shown as the prompt label', { options }, async ($, on) => {
@@ -803,3 +804,45 @@ for (const [routingDisabled, row] of [[true, ROUTE_VALIDATION_ROW], [false, ROUT
     await ui.unmount();
   });
 }
+
+test('usage reads the current savings snapshot without toggling routing', {
+  options: { ...options, usageCommand: ['/path with spaces/ug', 'smart-router-usage', '--harness', 'claude', '--usage-dir', '/usage data', '--price-cache', '/rates data.json'] },
+}, async ($, on) => {
+  on('session.id', () => ({ value: 'session-one' }));
+  on('process.run', ($, e) => {
+    expect(e.argv).toEqual(['/path with spaces/ug', 'smart-router-usage', '--harness', 'claude', '--usage-dir', '/usage data', '--price-cache', '/rates data.json', '--session', 'session-one']);
+    return { value: { exitCode: 0, stdout: 'Estimated savings: $4.00 (80%)', stderr: '' } };
+  });
+  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('$4.00');
+});
+
+for (const failure of ['nonzero exit', 'truncated output', 'empty output', 'process error'] as const) {
+  test(`usage reports ${failure} instead of showing partial amounts`, { options }, async ($, on) => {
+    on('session.id', () => ({ value: 'session-one' }));
+    on('process.run', () => {
+      if (failure === 'process error') throw new Error('process unavailable');
+      return { value: { exitCode: failure === 'nonzero exit' ? 1 : 0, stdout: failure === 'empty output' ? '' : 'partial', stderr: '', isStdoutTruncated: failure === 'truncated output' } };
+    });
+    const text = (await $.command.run({ command: 'smart-router', args: 'usage' })).text;
+    expect(text).toContain('Could not read');
+    expect(text).not.toContain('partial');
+  });
+}
+
+const usageAutoPicker = {
+  model: 'ug-auto-opus', mainModel: 'claude-opus-4-8', storeKey: 'usage-auto-main', description: 'Auto',
+  models: [
+    { model: 'claude-opus-4-8', label: 'Opus', autoModel: 'ug-auto-opus' },
+    { model: 'claude-sonnet-4-6', label: 'Sonnet', autoModel: 'ug-auto-sonnet' },
+  ],
+};
+test('usage remains available in Auto with no configured savings', {
+  options: { ...options, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', ENABLE_SMART_ROUTER_AUTO_MODE: '1', autoPicker: JSON.stringify(usageAutoPicker) },
+}, async ($, on) => {
+  on('session.id', () => ({ value: 'auto-session' }));
+  on('process.run', ($, e) => {
+    expect(e.argv).toEqual(['/bin/ug', 'smart-router-usage', '--harness', 'claude', '--session', 'auto-session']);
+    return { value: { exitCode: 0, stdout: 'Savings unavailable: collection is not configured.', stderr: '' } };
+  });
+  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Savings unavailable');
+});

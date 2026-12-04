@@ -374,7 +374,7 @@ function explanationSection(
   return children;
 }
 
-export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnabled: boolean, canRetryInAuto: boolean): void {
+export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnabled: boolean, auto: boolean, canRetryInAuto: boolean): void {
   // The open decision and its request token: a newer open or a logs rerun retires a load.
   let detail: Detail | null = null;
   let validationDetail: RouteValidation | null = null;

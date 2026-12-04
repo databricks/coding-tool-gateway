@@ -29,6 +29,8 @@ from tests.e2e_cuj.test_cuj4_smart_routing import (
     _smart_router_band_hidden,
     _smart_router_band_shown,
     _smart_router_hint_shown,
+    _smart_router_logs_shown,
+    _smart_router_usage_shown,
 )
 from tests.integration.utils.evidence import FileTask, read_jsonl
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
@@ -779,3 +781,275 @@ def test_cuj4_hint_row_requires_the_current_state(enabled):
         f"  ⏵⏵ auto mode on (shift+tab to cycle) · smart router {other}",
     ]
     assert not _smart_router_hint_shown(tui, enabled=enabled)
+
+
+@pytest.mark.parametrize("agent", [CLAUDE, CODEX])
+def test_cuj4_logs_requires_populated_current_output_and_observed_model(agent):
+    command = "/smart-router logs" if agent == CLAUDE else "$smart-router logs"
+    output = (
+        "Smart Router logs\n1 routed prompt this session\n"
+        "just now  Search the repository  claude-sonnet-5\n"
+        if agent == CLAUDE
+        else "1 routed subagents this session (showing last 1)\n"
+        "ID WHEN TASK MODEL ROUTING\n"
+        "0123abcd just now Search the repository claude-sonnet-5 123 ms\n"
+    )
+    models = {"system.ai.claude-sonnet-5"}
+    assert _smart_router_logs_shown(output, agent=agent, models=models)
+    assert _smart_router_logs_shown(
+        command + "\n" + output, agent=agent, models=models, command=command
+    )
+    for screen in (
+        command,
+        output + "\n" + command,
+        "Smart Router logs\nID WHEN TASK MODEL ROUTING",
+        output.replace("1 routed", "0 routed"),
+        output.replace("claude-sonnet-5", "unobserved-model"),
+    ):
+        assert not _smart_router_logs_shown(screen, agent=agent, models=models, command=command)
+    for incomplete in (
+        output.replace("claude-sonnet-5", "unobserved-model"),
+        output.replace("1 routed", "0 routed"),
+        "Smart Router logs\n1 routed prompt this session\nclaude-sonnet-5",
+        "1 routed subagents this session\nID WHEN TASK MODEL ROUTING\nclaude-sonnet-5",
+    ):
+        assert not _smart_router_logs_shown(incomplete, agent=agent, models=models)
+
+
+_USAGE_COMMAND_OUTPUT = """Smart Router savings
+Estimated savings: $4.00 (80%)
+Actual estimated cost: $1.00
+Baseline estimated cost: $5.00
+Requests (completed responses; newest last)
+WHEN MODEL BASELINE WOULD COST ACTUAL SAVED
+2m ago claude-sonnet-5 claude-opus-4-8 $5.00 $1.00 $4.00
+When = response completed, as in routing logs; — = unavailable.
+"""
+
+
+@pytest.mark.parametrize("command", ["/smart-router usage", "$smart-router usage"])
+def test_cuj4_usage_requires_current_numeric_summary_and_correlated_request_rows(command):
+    models = {"system.ai.claude-sonnet-5"}
+    assert _smart_router_usage_shown(_USAGE_COMMAND_OUTPUT, models=models)
+    assert _smart_router_usage_shown(
+        command + "\n" + _USAGE_COMMAND_OUTPUT, models=models, command=command
+    )
+    wrapped = _USAGE_COMMAND_OUTPUT.replace("sonnet-5", "sonn\n  et-5").replace(
+        "$5.00", "$5.\n  00"
+    )
+    assert _smart_router_usage_shown(command + "\n" + wrapped, models=models, command=command)
+    for screen in (
+        command,
+        _USAGE_COMMAND_OUTPUT + "\n" + command,
+        "Smart Router savings\nWHEN MODEL BASELINE WOULD COST ACTUAL SAVED",
+    ):
+        assert not _smart_router_usage_shown(screen, models=models, command=command)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        _USAGE_COMMAND_OUTPUT.replace(
+            "2m ago claude-sonnet-5 claude-opus-4-8 $5.00 $1.00 $4.00", ""
+        ),
+        _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "— — —"),
+        _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "$5.00 $1.00 $9.00"),
+        _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "$5.00 -$1.00 $6.00"),
+        _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "$5.00 $1.00 $NaN"),
+        _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "$5.00 $1.00 $1,,4.00"),
+        _USAGE_COMMAND_OUTPUT.replace("claude-sonnet-5", "unobserved-model"),
+        _USAGE_COMMAND_OUTPUT.replace(
+            "claude-sonnet-5 claude-opus-4-8", "unobserved-model claude-sonnet-5"
+        ),
+        _USAGE_COMMAND_OUTPUT.replace(
+            "Estimated savings: $4.00 (80%)", "Savings unavailable: incomplete usage"
+        ),
+        _USAGE_COMMAND_OUTPUT.replace("Actual estimated cost: $1.00", "Actual estimated cost: —"),
+        _USAGE_COMMAND_OUTPUT.replace(
+            "$5.00 $1.00 $4.00", "$5.00 $1.00 $4.00\njust now model baseline — — —"
+        ),
+    ],
+)
+def test_cuj4_usage_rejects_missing_unavailable_or_malformed_costs(output):
+    assert not _smart_router_usage_shown(output, models={"system.ai.claude-sonnet-5"})
+
+
+def test_cuj4_usage_accepts_zero_and_negative_savings_without_fixed_request_counts():
+    for actual, saved, summary in (
+        ("5.00", "0.00", "Estimated savings: $0.00 (0%)"),
+        ("6.00", "-1.00", "Estimated cost increase: $1.00 (20%)"),
+    ):
+        output = _USAGE_COMMAND_OUTPUT.replace("Estimated savings: $4.00 (80%)", summary)
+        output = output.replace("Actual estimated cost: $1.00", f"Actual estimated cost: ${actual}")
+        output = output.replace(
+            "$5.00 $1.00 $4.00",
+            f"$5.00 ${actual} " + (f"-${saved[1:]}" if saved.startswith("-") else f"${saved}"),
+        )
+        assert _smart_router_usage_shown(output, models={"system.ai.claude-sonnet-5"})
+
+
+def test_cuj4_usage_correlates_native_aliases_and_dotted_codex_models():
+    for native, routed in (
+        ("anthropic-aigw-1234abcd-system.ai.claude-sonnet-5[1m]", "system.ai.claude-sonnet-5"),
+        ("gpt-6.1-sol", "system.ai.gpt-6-1-sol"),
+    ):
+        output = _USAGE_COMMAND_OUTPUT.replace("claude-sonnet-5", native)
+        assert _smart_router_usage_shown(output, models={routed})
+
+
+@pytest.mark.parametrize("command", ["$smart-router logs", "$smart-router usage"])
+def test_cuj_codex_selected_skill_context_preserves_its_completed_turn(command):
+    report = (
+        _USAGE_COMMAND_OUTPUT
+        if command.endswith("usage")
+        else "1 routed subagents this session (showing last 1)\n"
+        "│ ID WHEN TASK MODEL ROUTING │\n"
+        "│ 6e8bb059 just now Read-only assignment claude-sonnet-5 1838 ms │"
+    )
+    task = SimpleNamespace(prompt=command, value=report)
+    rows = records(CODEX, task, "gpt-6.1-sol")
+    task.value = None
+    rows[3]["metadata"] = {"client_authored": True}
+    rows[3]["payload"]["internal_chat_message_metadata_passthrough"] = {
+        "turn_id": "turn",
+        "content_item_kinds": ["text"],
+    }
+    context = {
+        "type": "response_item",
+        "metadata": {"history_sequence": 26, "client_authored": False},
+        "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [
+                {
+                    "type": "input_text",
+                    "text": "<skill>\n<name>smart-router</name>\n<path>/isolated/.codex/skills/smart-router/SKILL.md</path>\nReport local usage.\n</skill>",
+                }
+            ],
+            "internal_chat_message_metadata_passthrough": {
+                "turn_id": "turn",
+                "content_item_kinds": ["skills.selected_skill_instructions"],
+                "content_item_metadata": [{"provenance": {"type": "skills"}}],
+            },
+        },
+    }
+    rows.insert(4, context)
+    turn = completed_turn(CODEX, rows, task)
+    assert turn is not None
+    assert (turn.session_id, turn.turn_id, turn.answer) == ("session", "turn", report)
+    if command.endswith("usage"):
+        assert _smart_router_usage_shown(turn.answer, models={"system.ai.claude-sonnet-5"})
+    else:
+        assert _smart_router_logs_shown(
+            turn.answer, agent=CODEX, models={"system.ai.claude-sonnet-5"}
+        )
+    # A real subsequent user prompt still separates the completion from this command.
+    rows.insert(
+        -1,
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "a different user request"}],
+            },
+        },
+    )
+    assert completed_turn(CODEX, rows, task) is None
+
+
+@pytest.mark.parametrize(
+    "case", ["client_authored", "wrong_turn", "wrong_kind", "mixed_kind", "plain_text", "event"]
+)
+def test_cuj_codex_does_not_ignore_arbitrary_followups_as_skill_context(case):
+    task = SimpleNamespace(prompt="$smart-router logs", value="report")
+    rows = records(CODEX, task, "gpt-6-sol")
+    context = {
+        "type": "response_item",
+        "metadata": {"client_authored": False},
+        "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "<skill>instructions</skill>"}],
+            "internal_chat_message_metadata_passthrough": {
+                "turn_id": "turn",
+                "content_item_kinds": ["skills.selected_skill_instructions"],
+            },
+        },
+    }
+    if case == "client_authored":
+        context["metadata"]["client_authored"] = True
+    elif case == "wrong_turn":
+        context["payload"]["internal_chat_message_metadata_passthrough"]["turn_id"] = "later"
+    elif case == "wrong_kind":
+        context["payload"]["internal_chat_message_metadata_passthrough"]["content_item_kinds"] = [
+            "text"
+        ]
+    elif case == "mixed_kind":
+        context["payload"]["internal_chat_message_metadata_passthrough"][
+            "content_item_kinds"
+        ].append("text")
+    elif case == "plain_text":
+        context["payload"]["content"][0]["text"] = "ordinary followup"
+    elif case == "event":
+        context.update(
+            type="event_msg",
+            payload={"type": "user_message", "message": "<skill>instructions</skill>"},
+        )
+    rows.insert(4, context)
+    assert completed_turn(CODEX, rows, task) is None
+
+
+def test_cuj4_usage_preserves_multiple_numeric_age_rows():
+    row = "2m ago claude-sonnet-5 claude-opus-4-8 $5.00 $1.00 $4.00"
+    output = _USAGE_COMMAND_OUTPUT.replace(row, row + "\n" + row.replace("2m ago", "3m ago"))
+    assert _smart_router_usage_shown(output, models={"system.ai.claude-sonnet-5"})
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "2m ago claude-sonnet-5 $5.00 $1.00 $4.00",
+        "2m ago claude-sonnet-5-unobserved claude-opus-4-8 $5.00 $1.00 $4.00",
+    ],
+)
+def test_cuj4_usage_requires_baseline_and_exact_selected_model(row):
+    output = _USAGE_COMMAND_OUTPUT.replace(
+        "2m ago claude-sonnet-5 claude-opus-4-8 $5.00 $1.00 $4.00", row
+    )
+    assert not _smart_router_usage_shown(output, models={"system.ai.claude-sonnet-5"})
+
+
+def test_cuj4_usage_accepts_a_negative_submicro_cost_difference():
+    output = _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "$0.000001 $0.000001 -<$0.000001")
+    assert _smart_router_usage_shown(output, models={"system.ai.claude-sonnet-5"})
+
+
+def test_cuj4_codex_logs_footer_does_not_shadow_the_current_prompt():
+    command = "$smart-router logs"
+    report = (
+        "1 routed subagents this session (showing last 1)\n"
+        "│ ID WHEN TASK MODEL ROUTING │\n"
+        "│ 127b03eb just now Read-only task gpt-6-luna 2002 ms │\n"
+        "Show one: $smart-router logs --id <ID>"
+    )
+    screen = f"› {command}\n• Ran logs\n{report}\n• {report}\n› Ask Codex to do anything"
+    assert _smart_router_logs_shown(
+        screen, agent=CODEX, models={"system.ai.gpt-6-luna"}, command=command
+    )
+    assert not _smart_router_logs_shown(
+        report, agent=CODEX, models={"system.ai.gpt-6-luna"}, command=command
+    )
+    assert not _smart_router_logs_shown(
+        screen + f"\n› {command}", agent=CODEX, models={"system.ai.gpt-6-luna"}, command=command
+    )
+
+
+@pytest.mark.parametrize(
+    "prompt", ["/smart-router usage", "❯ /smart-router usage", "› $smart-router usage"]
+)
+def test_cuj4_usage_accepts_native_or_plain_command_lines(prompt):
+    command = "$smart-router usage" if "$" in prompt else "/smart-router usage"
+    assert _smart_router_usage_shown(
+        prompt + "\n" + _USAGE_COMMAND_OUTPUT, models={"system.ai.claude-sonnet-5"}, command=command
+    )
