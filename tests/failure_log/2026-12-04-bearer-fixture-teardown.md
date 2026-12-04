@@ -16,5 +16,5 @@ attributes after teardown, with subprocess meta-tests for unrelated keys/symbols
 It exposed direct product writes that the selector fixture never recorded when
 keys were initially absent. Seed-and-delete records those baselines; additional
 observed launch/telemetry keys are isolated, and Cowork's PAT test uses the shared
-bearer fixture. The guard reports names only and restores leaked environment
-before failing, so errors do not contaminate following tests.
+bearer fixture. The guard reports names only at scope boundaries and deliberately leaves leaked
+environment and Mocks unchanged; CI failure is the enforcement mechanism.

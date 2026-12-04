@@ -102,7 +102,10 @@ def test_guard_detects_arbitrary_fixture_leaks(tmp_path, target, safe):
             "key = sys.argv[1]; before = os.environ.get(key); "
             "result = pytest.main(['-p', 'tests.fixture_isolation', '-n', '0', "
             "'--reruns', '0', '-q', sys.argv[2]]); "
-            "assert os.environ.get(key) == before, 'guard did not restore environment'; "
+            "from unittest.mock import NonCallableMock; "
+            "actual = sys.modules['ucode.fixture_audit_target'].operation if key == 'attribute' else None; "
+            f"assert (not isinstance(actual, NonCallableMock)) == {safe!r} if key == 'attribute' "
+            f"else (os.environ.get(key) == before) == {safe!r}; "
             "sys.exit(result)",
             target,
             str(module),
@@ -119,3 +122,173 @@ def test_guard_detects_arbitrary_fixture_leaks(tmp_path, target, safe):
         assert expected in output
     assert "audit-sensitive-original" not in output
     assert "audit-sensitive-replacement" not in output
+
+
+def _run_scope_journey(tmp_path, files):
+    import textwrap
+
+    for name, source in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(source), encoding="utf-8")
+    env = dict(os.environ)
+    for name in (
+        "UG_TEST_SHARD",
+        "UG_TEST_SHARD_REPORT",
+        "UG_QUARANTINE_FILE",
+        "PYTEST_ADDOPTS",
+        "SCOPE_LEAK_KEY",
+    ):
+        env.pop(name, None)
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(Path(__file__).resolve().parents[1]), env.get("PYTHONPATH")])
+    )
+    return subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os, pytest, sys; from unittest.mock import NonCallableMock; "
+            "result=pytest.main(['-p','tests.fixture_isolation','-n','0','--reruns','0','-q','-rs',sys.argv[1]]); "
+            "target=sys.modules.get('ucode.scope_probe'); "
+            "print('FINAL_ENV_PRESENT=' + str('SCOPE_LEAK_KEY' in os.environ)); "
+            "print('FINAL_MOCK_PRESENT=' + str(isinstance(getattr(target,'operation',None),NonCallableMock))); "
+            "sys.exit(result)",
+            str(tmp_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def test_guard_allows_nested_and_late_outer_fixtures(tmp_path):
+    result = _run_scope_journey(
+        tmp_path,
+        {
+            "probes/__init__.py": "",
+            "probes/conftest.py": """
+            import os, sys, types, pytest
+            from unittest.mock import Mock
+            target=types.ModuleType("ucode.scope_probe")
+            sys.modules[target.__name__]=target
+            def resource(scope):
+                key="AUDIT_SCOPE_"+scope.upper()
+                original=os.environ.get(key)
+                old=getattr(target,scope,None)
+                os.environ[key]=scope
+                setattr(target,scope,Mock(return_value=scope))
+                yield
+                if original is None: os.environ.pop(key,None)
+                else: os.environ[key]=original
+                if old is None: delattr(target,scope)
+                else: setattr(target,scope,old)
+            @pytest.fixture(scope="session",autouse=True)
+            def outer_session(): yield from resource("session")
+            @pytest.fixture(scope="package",autouse=True)
+            def outer_package(): yield from resource("package")
+            @pytest.fixture(scope="module",autouse=True)
+            def outer_module(): yield from resource("module")
+            @pytest.fixture(scope="class",autouse=True)
+            def outer_class(): yield from resource("class")
+            @pytest.fixture(scope="module")
+            def late(): yield from resource("late")
+            @pytest.fixture(scope="module",params=["a","b"])
+            def parameter(request): yield from resource("parameter")
+        """,
+            "probes/test_first.py": """
+            import os,sys
+            target=sys.modules["ucode.scope_probe"]
+            class TestNested:
+                def test_first(self,parameter):
+                    for scope in ["session","package","module","class","parameter"]:
+                        assert os.environ["AUDIT_SCOPE_"+scope.upper()]==getattr(target,scope)()==scope
+                def test_late(self,parameter,request):
+                    request.getfixturevalue("late")
+                    assert os.environ["AUDIT_SCOPE_LATE"]==target.late()=="late"
+        """,
+            "probes/test_second.py": """
+            import os,sys
+            target=sys.modules["ucode.scope_probe"]
+            class TestNext:
+                def test_following(self):
+                    assert "AUDIT_SCOPE_LATE" not in os.environ
+                    for scope in ["session","package","module","class"]:
+                        assert os.environ["AUDIT_SCOPE_"+scope.upper()]==getattr(target,scope)()==scope
+        """,
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "5 passed" in result.stdout
+
+
+@pytest.mark.parametrize("scope", ["function", "module", "session"])
+def test_guard_reports_scope_leaks_without_repairing_them(tmp_path, scope):
+    result = _run_scope_journey(
+        tmp_path,
+        {
+            "test_leak.py": f"""
+        import os,sys,types,pytest
+        from unittest.mock import Mock
+        target=types.ModuleType("ucode.scope_probe")
+        target.operation=lambda:None
+        sys.modules[target.__name__]=target
+        @pytest.fixture(scope={scope!r},autouse=True)
+        def leaking():
+            os.environ["SCOPE_LEAK_KEY"]="active"
+            target.operation=Mock()
+            yield
+            os.environ["SCOPE_LEAK_KEY"]="left behind"
+            target.operation=Mock()
+        def test_first():
+            assert os.environ["SCOPE_LEAK_KEY"]=="active"
+        def test_second():
+            assert os.environ["SCOPE_LEAK_KEY"]=="active"
+    """
+        },
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "2 passed" in output
+    assert f"{scope} scope" in output
+    if scope != "function":
+        assert "function scope" not in output
+    assert "environment keys: SCOPE_LEAK_KEY" in output
+    assert "mock attributes: ucode.scope_probe.operation" in output
+    assert "FINAL_ENV_PRESENT=True" in output
+    assert "FINAL_MOCK_PRESENT=True" in output
+
+
+@pytest.mark.parametrize("outcome", ["fail", "skip", "marker"])
+def test_guard_preserves_fixture_setup_failure_or_skip(tmp_path, outcome):
+    if outcome == "marker":
+        result = _run_scope_journey(
+            tmp_path,
+            {
+                "test_marker.py": "import pytest\n@pytest.mark.skip(reason='expected setup outcome')\ndef test_unreachable(): assert False\n"
+            },
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "1 skipped" in result.stdout
+        return
+    result = _run_scope_journey(
+        tmp_path,
+        {
+            "test_setup.py": f"""
+        import os,pytest
+        @pytest.fixture(scope="module",autouse=True)
+        def setup(request):
+            os.environ["SCOPE_LEAK_KEY"]="active"
+            request.addfinalizer(lambda:os.environ.pop("SCOPE_LEAK_KEY"))
+            pytest.{outcome}("expected setup outcome")
+        def test_unreachable():
+            assert False
+    """
+        },
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == (1 if outcome == "fail" else 0), output
+    assert "expected setup outcome" in output
+    assert "Fixture teardown leaked state" not in output
+    assert "FINAL_ENV_PRESENT=False" in output
