@@ -6,25 +6,28 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from tests import live_shard
+from tests import conftest, live_shard
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "tests/test_e2e.py::TestOpencodeLaunch"
+LANE = "launch-opencode"
 
 
-def run_launch_shard(directory, spec="1/4", extra=(), *, report=True, workspace="", target=TARGET):
+def run_launch_shard(directory, spec, extra=(), *, report=True):
     directory.mkdir()
     environment = {
         key: value
         for key, value in os.environ.items()
         if not key.startswith(("UG_TEST_SHARD", "UG_E2E_SHARD"))
+        and key not in {"PYTEST_ADDOPTS", "UG_QUARANTINE_FILE"}
     }
-    environment.update(UCODE_TEST_WORKSPACE=workspace, DATABRICKS_BEARER="")
+    environment.update(UCODE_TEST_WORKSPACE="", DATABRICKS_BEARER="")
     if spec:
-        environment.update(UG_E2E_SHARD=spec, UG_E2E_SHARD_LANE="launch-opencode")
+        environment.update(UG_E2E_SHARD=spec, UG_E2E_SHARD_LANE=LANE)
     if report:
         environment["UG_E2E_SHARD_REPORT"] = str(directory / "e2e-shard-report.json")
     # Use the real Windows plan on every host; only the runner OS boundary is controlled.
@@ -34,7 +37,7 @@ def run_launch_shard(directory, spec="1/4", extra=(), *, report=True, workspace=
             "-c",
             "from tests import shard; shard.runner_os = lambda: 'Windows'; "
             "import pytest; raise SystemExit(pytest.main())",
-            target,
+            TARGET,
             "-o",
             "addopts=",
             "-n",
@@ -55,13 +58,33 @@ def run_launch_shard(directory, spec="1/4", extra=(), *, report=True, workspace=
     )
 
 
+@pytest.fixture
+def empty_launch_shard(tmp_path):
+    result = run_launch_shard(tmp_path / "collection", "", ("--collect-only",))
+    assert result.returncode == 0, result.stdout + result.stderr
+    items = [
+        SimpleNamespace(nodeid=line)
+        for line in result.stdout.splitlines()
+        if line.startswith(f"{TARGET}::")
+    ]
+    assert items
+    total = live_shard.lane_times(LANE, "Windows")["shards"]
+    for index in range(1, total + 1):
+        spec = f"{index}/{total}"
+        kept, _, _ = live_shard.plan_items(LANE, spec, items, "Windows")
+        if not kept:
+            return spec
+    pytest.fail("The credential-free launch collection has no empty shard")
+
+
 def test_credential_free_launch_shards_cover_the_skipped_cases_once(tmp_path):
     owned = []
     empty = []
     collected = []
-    for index in range(1, 5):
+    total = live_shard.lane_times(LANE, "Windows")["shards"]
+    for index in range(1, total + 1):
         directory = tmp_path / f"shard{index}"
-        result = run_launch_shard(directory, f"{index}/4")
+        result = run_launch_shard(directory, f"{index}/{total}")
         assert result.returncode == 0, result.stdout + result.stderr
         report = directory / "e2e-shard-report.json"
         junit = directory / "junit.xml"
@@ -92,24 +115,41 @@ def test_credential_free_launch_shards_cover_the_skipped_cases_once(tmp_path):
     assert proof.returncode == 0, proof.stdout + proof.stderr
 
 
-def test_configured_workspace_does_not_accept_an_empty_launch_shard(tmp_path):
-    # This non-parametrized target is collected but not owned; no live fixture or request runs.
-    result = run_launch_shard(
-        tmp_path / "shard",
-        workspace="https://workspace.example",
-        target=f"{TARGET}::test_launch_deepseek_v4_pro",
+def test_configured_workspace_does_not_accept_an_empty_launch_shard(tmp_path, monkeypatch):
+    report = tmp_path / "shard-report.json"
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
+    monkeypatch.setenv("UG_E2E_SHARD_REPORT", str(report))
+    monkeypatch.setattr(
+        conftest, "_launch_shard_report", {"files": {"tests/test_e2e.py": 1}, "owned": []}
     )
-    assert result.returncode == pytest.ExitCode.NO_TESTS_COLLECTED, result.stdout + result.stderr
+    session = SimpleNamespace(
+        exitstatus=pytest.ExitCode.NO_TESTS_COLLECTED,
+        config=SimpleNamespace(option=SimpleNamespace(keyword="", markexpr="")),
+    )
+    conftest.pytest_sessionfinish(session, session.exitstatus)
+    assert session.exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
+    assert json.loads(report.read_text())["owned"] == []
+
+
+def test_launch_subprocess_ignores_inherited_pytest_options(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k no_such_case")
+    result = run_launch_shard(tmp_path / "collection", "", ("--collect-only",))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{TARGET}::" in result.stdout
 
 
 @pytest.mark.parametrize("extra", [("-k", "no_such_case"), ("-m", "no_such_marker")])
-def test_empty_launch_shard_does_not_hide_bad_filters(tmp_path, extra):
-    result = run_launch_shard(tmp_path / "shard", extra=extra)
+def test_empty_launch_shard_does_not_hide_bad_filters(tmp_path, empty_launch_shard, extra):
+    result = run_launch_shard(tmp_path / "shard", empty_launch_shard, extra=extra)
     assert result.returncode == pytest.ExitCode.NO_TESTS_COLLECTED, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("spec, report", [("", True), ("1/4", False)])
-def test_empty_selection_without_a_shard_report_still_fails(tmp_path, spec, report):
-    extra = ("-k", "no_such_case") if not spec else ()
-    result = run_launch_shard(tmp_path / "shard", spec, extra, report=report)
+@pytest.mark.parametrize("sharded, report", [(False, True), (True, False)])
+def test_empty_selection_without_a_shard_report_still_fails(
+    tmp_path, empty_launch_shard, sharded, report
+):
+    extra = () if sharded else ("-k", "no_such_case")
+    result = run_launch_shard(
+        tmp_path / "shard", empty_launch_shard if sharded else "", extra, report=report
+    )
     assert result.returncode == pytest.ExitCode.NO_TESTS_COLLECTED, result.stdout + result.stderr
