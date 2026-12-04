@@ -457,10 +457,10 @@ def _recorded_user_config_entries(raw: object) -> list[tuple[list[str], object]]
 
 
 def _windows_managed_run_owns_codex_config(marker: dict | None) -> bool:
-    if not isinstance(marker, dict):
-        return False
     cfg_path = managed_files.windows_codex_system_config_path()
-    codex_paths = (((marker.get("agents") or {}).get("codex") or {}).get("paths")) or []
+    codex_paths = managed_files.published_agent_config_agent_state(marker, "codex").get("paths")
+    if not isinstance(codex_paths, list):
+        return False
     return any(isinstance(raw, str) and Path(raw) == cfg_path for raw in codex_paths)
 
 

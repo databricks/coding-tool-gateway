@@ -246,6 +246,17 @@ def published_agent_config_marker() -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def published_agent_config_agent_state(marker: dict | None, agent: str) -> dict:
+    """Per-agent state dictionary from a published-agent-config marker, or ``{}``."""
+    if not isinstance(marker, dict):
+        return {}
+    agents = marker.get("agents")
+    if not isinstance(agents, dict):
+        return {}
+    entry = agents.get(agent)
+    return entry if isinstance(entry, dict) else {}
+
+
 def published_agent_config_used() -> bool:
     """Whether this machine's machine-wide agent settings come from a published agent configuration."""
     return published_agent_config_marker() is not None

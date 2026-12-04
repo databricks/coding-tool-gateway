@@ -95,6 +95,7 @@ from ucode.managed_files import (
     managed_write_session,
     managed_writes_allowed,
     mark_managed_file_verified,
+    published_agent_config_agent_state,
     published_agent_config_marker,
     published_agent_config_used,
     read_managed_file,
@@ -1644,10 +1645,11 @@ def _codex_mcp_machine_paths() -> list[Path]:
 
 def _system_config_ug_mcp_names() -> set[str]:
     """Codex MCP server names recorded by the managed run in its marker file."""
-    marker = published_agent_config_marker()
-    if not isinstance(marker, dict):
+    raw = published_agent_config_agent_state(published_agent_config_marker(), "codex").get(
+        "mcp_servers"
+    )
+    if not isinstance(raw, list):
         return set()
-    raw = (((marker.get("agents") or {}).get("codex") or {}).get("mcp_servers")) or []
     return {name for name in raw if isinstance(name, str)}
 
 
