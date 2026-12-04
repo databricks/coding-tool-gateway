@@ -4385,6 +4385,7 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     runtime_save = job.index("      - name: Save desktop runtime dependencies\n")
     checkout_install = job.index("      - name: Install UG checkout\n")
     inference = job.index("      - name: Configure and assert Cowork inference")
+    assert job.index("      - uses: databricks/setup-cli@") < inference
     assert cli_restore < cli_install < cli_save < inference
     assert runtime_restore < runtime_install < runtime_save < checkout_install < inference
     for name in ("Restore pinned Claude CLI", "Restore desktop runtime dependencies"):
