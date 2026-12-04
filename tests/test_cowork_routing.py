@@ -35,6 +35,7 @@ CUSTOM_CLAUDE_ALIAS = (
     "anthropic-aigw-109097105110.109111100101108115."
     "099108097117100101045115111110110101116045052045054"
 )
+GPT_CUSTOM_ALIAS = "anthropic-aigw-109097105110.109111100101108115.103112116045054045108117110097"
 
 
 @pytest.fixture
@@ -688,11 +689,12 @@ def test_routes_with_provider_schema_and_workspace_context(configured):
 def test_config_uses_profile_models_without_persisting_auth(configured):
     saved = state.load_state()
     alias = "anthropic-aigw-77df06ea-system.ai.claude-sonnet-4-6"
+    glm_alias = "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash"
     profile = {
         "inferenceModels": [
             {"name": SONNET},
             {"name": alias, "labelOverride": "Team Sonnet"},
-            {"name": "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash"},
+            {"name": glm_alias},
             {"name": HAIKU},
             {"name": SONNET},
         ],
@@ -702,7 +704,7 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
         },
     }
     config = cowork_routing.configuration(saved, profile)
-    assert config["models"] == [SONNET, alias, HAIKU]
+    assert config["models"] == [SONNET, alias, glm_alias, HAIKU]
     assert config["model_display_names"] == {alias: "Team Sonnet"}
     assert config["headers"] == {MODEL_PROVIDER_SERVICE_HEADER: "main.models.provider"}
     assert "private-value" not in json.dumps(config)
@@ -714,13 +716,44 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
     assert {option["model"] for option in json.loads(requests[0][0].data)["route_options"]} == {
         SONNET,
         alias,
+        glm_alias,
         HAIKU,
     }
+    glm_opener, _ = transport(glm_alias)
+    with patch.object(routing.urllib.request, "urlopen", glm_opener):
+        glm_result = cowork_routing.hook_output(spawn(), config)
+    assert glm_result["model"] == glm_alias
+    assert glm_result["display_model"] == "system.ai.glm-5-3-flash"
+
+
+def test_config_routes_non_claude_profile_without_claude_models(configured):
+    saved = state.load_state()
+    gpt_alias = routing.claude_desktop_model_id("system.ai.gpt-6-luna")
+    profile = {
+        "inferenceModels": [
+            {"name": "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash"},
+            {"name": gpt_alias, "labelOverride": "GPT 6 Luna"},
+        ]
+    }
+    config = cowork_routing.configuration(saved, profile)
+    assert config["models"] == [
+        "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash",
+        gpt_alias,
+    ]
+    opener, requests = transport(gpt_alias)
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        result = cowork_routing.hook_output(spawn(), config)
+    assert result["model"] == gpt_alias
+    assert result["display_model"] == "GPT 6 Luna"
+    assert [option["model"] for option in json.loads(requests[0][0].data)["route_options"]] == [
+        "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash",
+        gpt_alias,
+    ]
 
 
 @pytest.mark.parametrize("source", ["static", "schema"])
 @pytest.mark.parametrize("include_hosted", [False, True], ids=["custom-only", "mixed"])
-def test_generated_custom_profile_keeps_cowork_claude_routes(
+def test_generated_custom_profile_routes_all_profile_models(
     cowork_cli, monkeypatch, source, include_hosted
 ):
     _, _, profile_path = cowork_cli
@@ -756,13 +789,13 @@ def test_generated_custom_profile_keeps_cowork_claude_routes(
     profile = json.loads(profile_path.read_text())
     assert profile["inferenceModels"][0]["name"] == CUSTOM_CLAUDE_ALIAS
     config = cowork_routing.configuration(saved, profile)
-    expected = [CUSTOM_CLAUDE_ALIAS, *([SONNET] if include_hosted else [])]
+    expected = [CUSTOM_CLAUDE_ALIAS, GPT_CUSTOM_ALIAS, *([SONNET] if include_hosted else [])]
     assert config["models"] == expected
-    opener, requests = transport(CUSTOM_CLAUDE_ALIAS)
+    opener, requests = transport(GPT_CUSTOM_ALIAS)
     with patch.object(routing.urllib.request, "urlopen", opener):
         result = cowork_routing.hook_output(spawn(), config)
-    assert result["model"] == CUSTOM_CLAUDE_ALIAS
-    assert result["display_model"] == CUSTOM_CLAUDE
+    assert result["model"] == GPT_CUSTOM_ALIAS
+    assert result["display_model"] == "main.models.gpt-6-luna"
     assert json.loads(requests[0][0].data)["route_options"] == [
         {"model": model, "harness": "claude"} for model in expected
     ]
@@ -1085,14 +1118,32 @@ def test_configure_switch_keeps_workspace_routing_preferences(
         assert (key in workspaces[destination_key]) is (destination_override is not None)
 
 
-def test_unsupported_routing_inventory_keeps_workspace_skill_sync(
-    configured, tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    ("models", "kept_non_claude"),
+    [
+        (
+            [f"system.ai.claude-sonnet-{i}" for i in range(routing.MAX_ROUTE_OPTIONS + 1)],
+            [],
+        ),
+        (
+            [
+                *[f"system.ai.claude-sonnet-{i}" for i in range(routing.MAX_ROUTE_OPTIONS - 1)],
+                "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash",
+                routing.claude_desktop_model_id("system.ai.gpt-6-luna"),
+            ],
+            ["anthropic-aigw-77df06ea-system.ai.glm-5-3-flash"],
+        ),
+    ],
+    ids=["claude-only", "mixed-family"],
+)
+def test_oversized_routing_inventory_keeps_workspace_skill_sync(
+    configured, tmp_path, monkeypatch, models, kept_non_claude
 ):
     directory = tmp_path / "desktop/configLibrary"
     directory.mkdir(parents=True)
     monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
     desktop.configure_claude_desktop(
-        model_ids=[f"system.ai.claude-sonnet-{i}" for i in range(routing.MAX_ROUTE_OPTIONS + 1)],
+        model_ids=models,
         base_url=WORKSPACE + "/ai-gateway/anthropic",
         helper_command="/absolute/python",
         helper_args=["helper"],
@@ -1113,9 +1164,45 @@ def test_unsupported_routing_inventory_keeps_workspace_skill_sync(
     assert cowork.configure_cowork(state.load_state(), [])
     root = config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
     assert (root / "skills/review/SKILL.md").read_text() == "Preserved workspace skill"
-    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
-    with pytest.raises(RuntimeError, match="Cowork routing needs"):
-        cowork.configure_cowork(state.load_state(), [], require_routing=True)
+    config = json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())
+    assert len(config["models"]) == routing.MAX_ROUTE_OPTIONS
+    assert set(config["models"]) <= set(models)
+    # The highest-versioned Claude family member is preferred over later profile entries.
+    highest_sonnet = max(
+        (model for model in models if model.startswith("system.ai.claude-sonnet-")),
+        key=lambda model: int(model.rsplit("-", 1)[1]),
+    )
+    assert config["models"][0] == highest_sonnet
+    assert set(kept_non_claude) <= set(config["models"])
+
+
+def test_empty_routing_inventory_disables_routing(configured):
+    profile = {"inferenceModels": [{"name": ""}, {"label": "not a model"}]}
+    with pytest.raises(RuntimeError, match="Cowork routing needs at least one model"):
+        cowork_routing.configuration(state.load_state(), profile)
+
+
+def test_routing_inventory_at_the_candidate_limit_routes_mixed_families(configured):
+    glm_alias = "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash"
+    gpt_alias = routing.claude_desktop_model_id("system.ai.gpt-6-luna")
+    profile = {
+        "inferenceModels": [
+            *[
+                {"name": f"system.ai.claude-sonnet-{i}"}
+                for i in range(routing.MAX_ROUTE_OPTIONS - 2)
+            ],
+            {"name": glm_alias},
+            {"name": gpt_alias},
+        ]
+    }
+    config = cowork_routing.configuration(state.load_state(), profile)
+    assert len(config["models"]) == routing.MAX_ROUTE_OPTIONS
+    assert glm_alias in config["models"] and gpt_alias in config["models"]
+    opener, requests = transport(glm_alias)
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        result = cowork_routing.hook_output(spawn(), config)
+    assert result["model"] == glm_alias
+    assert len(json.loads(requests[0][0].data)["route_options"]) == routing.MAX_ROUTE_OPTIONS
 
 
 def test_hook_cli_outputs_only_json_on_invalid_input(tmp_path):

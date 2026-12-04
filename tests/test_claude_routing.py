@@ -322,3 +322,26 @@ def test_subagent_start_without_model_reports_unknown_not_mismatch(tmp_path, mon
 
     assert record["requested_model"] == "system.ai.claude-sonnet-5"
     assert record["matches_router_decision"] is None
+
+
+def test_capped_route_models_prefers_aliased_claude_families_over_the_limit():
+    custom_claude = routing.encode_anthropic_gateway_model("main.models.claude-sonnet-4-6")
+    gpt_alias = routing.claude_desktop_model_id("system.ai.gpt-6-luna")
+    glm_aliases = [
+        f"anthropic-aigw-77df06ea-system.ai.glm-5-3-{index}"
+        for index in range(routing.MAX_ROUTE_OPTIONS - 1)
+    ]
+
+    capped = routing.capped_route_models([*glm_aliases, custom_claude, gpt_alias])
+
+    assert len(capped) == routing.MAX_ROUTE_OPTIONS
+    # The aliased Claude model is rescued by family preference, not dropped by truncation.
+    assert capped[0] == custom_claude
+    assert capped[1:] == glm_aliases[: routing.MAX_ROUTE_OPTIONS - 1]
+    assert gpt_alias not in capped
+
+
+def test_capped_route_models_keeps_at_limit_lists_unchanged():
+    models = [f"system.ai.glm-5-3-{index}" for index in range(routing.MAX_ROUTE_OPTIONS)]
+    models[0] = "system.ai.claude-sonnet-4-6"
+    assert routing.capped_route_models(models) == models

@@ -490,6 +490,29 @@ def route_options_for(models: Iterable[str], harness: str) -> list[tuple[str, st
     return [(model, harness) for model in dict.fromkeys(models)]
 
 
+def capped_route_models(models: list[str]) -> list[str]:
+    """Keep a model list at or below MAX_ROUTE_OPTIONS, preferring Claude families.
+
+    Over the limit, the highest-versioned Claude of each family comes first so
+    routing keeps working. Aliases are decoded only to recognize the family; the
+    original ids are returned, so lists at or below the limit keep their order.
+    """
+    if len(models) <= MAX_ROUTE_OPTIONS:
+        return models
+    from ucode.databricks import map_claude_family_models
+
+    original_by_decoded: dict[str, str] = {}
+    for model in models:
+        original_by_decoded.setdefault(
+            unwrap_anthropic_gateway_model(model, hosted_only=False), model
+        )
+    preferred = [
+        original_by_decoded[decoded]
+        for decoded in map_claude_family_models(list(original_by_decoded)).values()
+    ]
+    return list(dict.fromkeys([*preferred, *models]))[:MAX_ROUTE_OPTIONS]
+
+
 # Per-harness session and subagent header names that AI Gateway reads.
 _SESSION_HEADER_NAMES = {
     "claude": ("x-claude-code-session-id", "x-claude-code-agent-id"),
