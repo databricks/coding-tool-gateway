@@ -2709,18 +2709,8 @@ class TestResolvePatToken:
         assert db_mod.resolve_pat_token(None) is None
 
 
+@pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestApplyPatEnvironment:
-    @pytest.fixture(autouse=True)
-    def _isolated_bearer(self):
-        # apply_pat_environment writes os.environ directly; restore it even
-        # though monkeypatch can't track writes made by code under test.
-        original = os.environ.pop("DATABRICKS_BEARER", None)
-        yield
-        if original is None:
-            os.environ.pop("DATABRICKS_BEARER", None)
-        else:
-            os.environ["DATABRICKS_BEARER"] = original
-
     def test_exports_bearer_for_use_pat_state(self, monkeypatch):
         monkeypatch.setattr(db_mod, "resolve_pat_token", lambda p: "dapi-pat")
 
@@ -2893,20 +2883,10 @@ class TestBuildOtelHeadersShellCommand:
             assert "'weird name; rm -rf /'" in cmd
 
 
+@pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestEnsurePatBearer:
     """ensure_pat_bearer is the empty-aware DATABRICKS_BEARER export used by the
     --use-pat path on configure, launch, and the auth-token helper."""
-
-    @pytest.fixture(autouse=True)
-    def _isolated_bearer(self):
-        # ensure_pat_bearer writes os.environ directly; restore it even though
-        # monkeypatch can't track writes made by code under test.
-        original = os.environ.pop("DATABRICKS_BEARER", None)
-        yield
-        if original is None:
-            os.environ.pop("DATABRICKS_BEARER", None)
-        else:
-            os.environ["DATABRICKS_BEARER"] = original
 
     def test_exports_pat_when_env_absent(self, monkeypatch):
         monkeypatch.setattr(db_mod, "resolve_pat_token", lambda p: "dapi-pat")

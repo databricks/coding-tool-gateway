@@ -3291,19 +3291,9 @@ class TestMcpSubcommands:
         mock_sync.assert_called_once_with()
 
 
+@pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestAuthTokenCommand:
     """`ucode auth-token` is the cross-platform apiKeyHelper (#116)."""
-
-    @pytest.fixture(autouse=True)
-    def _isolated_bearer(self):
-        # The --use-pat path writes DATABRICKS_BEARER directly; restore it so
-        # writes by code under test don't leak into other tests.
-        original = os.environ.pop("DATABRICKS_BEARER", None)
-        yield
-        if original is None:
-            os.environ.pop("DATABRICKS_BEARER", None)
-        else:
-            os.environ["DATABRICKS_BEARER"] = original
 
     @pytest.mark.parametrize("selector", [None, "unsupported_v99"])
     @pytest.mark.parametrize("browser_login", [False, True])
@@ -8391,24 +8381,12 @@ class TestConfigureScopeFlags:
         assert managed_files.config_scope() == "global"
 
 
+@pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestConfigureSharedStateUsePat:
     """--use-pat reads the profile's PAT from ~/.databrickscfg, exports it as
     DATABRICKS_BEARER, persists the mode, and never opens a browser."""
 
     WS = "https://example.databricks.com"
-
-    @pytest.fixture(autouse=True)
-    def _isolated_bearer(self):
-        # configure_shared_state writes DATABRICKS_BEARER directly; restore it
-        # since monkeypatch can't track writes made by code under test.
-        import os as os_mod
-
-        original = os_mod.environ.pop("DATABRICKS_BEARER", None)
-        yield
-        if original is None:
-            os_mod.environ.pop("DATABRICKS_BEARER", None)
-        else:
-            os_mod.environ["DATABRICKS_BEARER"] = original
 
     @staticmethod
     def _stub_deps(monkeypatch, *, pat_token, existing_state=None):

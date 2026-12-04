@@ -768,6 +768,7 @@ def test_generated_custom_profile_keeps_cowork_claude_routes(
     ]
 
 
+@pytest.mark.usefixtures("isolated_databricks_bearer")
 def test_pat_profile_is_resolved_as_a_profile_not_used_as_bearer(configured, monkeypatch):
     configured["use_pat"] = True
     monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
