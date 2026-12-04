@@ -10,6 +10,10 @@ type FeedbackCategory = 'smart-routing' | 'other';
 
 type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
 
+export function offFeedbackRequired(feedback: string | undefined, skip: string | undefined): boolean {
+  return envBool(feedback) && skip !== '1';
+}
+
 export function parseSmartRouterCommand(args: string): SmartRouterCommand | undefined {
   const [action, flag, ...rest] = args.trim().split(/\s+/);
   if (action !== 'on' && action !== 'off') return undefined;
@@ -283,8 +287,7 @@ export function registerIsaacFeedback(
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (command?.action !== 'off') return next(e);
-    const feedbackRequired = envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'));
-    if (!feedbackRequired || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {
+    if (!offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING')) || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {
       return next(e);
     }
     state.paneId = undefined;

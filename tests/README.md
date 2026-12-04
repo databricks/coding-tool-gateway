@@ -1708,6 +1708,13 @@ plain CLI off. A marked off turns routing off without opening a prompt, preparin
 or uploading; on and an unchanged off need no marker. Component cases cover both CLIs with
 Omni, direct, empty, and unset launch modes, the Codex marker inside and outside Omnigent,
 and native Codex with feedback disabled or an Omni launch.
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING` defaults to `0`. Exact `1`
+skips disable feedback in Claude and Codex; unset, `0`, and other values retain
+existing feedback behavior. Shared-policy/CLI/native Codex tests cover parsing,
+no prompt or Isaac calls, and repeated off/on. Native Claude tests cover plain off
+in direct and Omnigent sessions with the bypass enabled, plus default feedback
+and Auto's bypass. These checks do not establish live workspace upload coverage.
+
 `test_smart_router_feedback.py` controls the Isaac subprocess boundary to check root
 session binding, preserved user tools, rejection of child/foreign sessions and invalid
 arguments, original-task selection, exact reason text, and pre-toggle routing context.

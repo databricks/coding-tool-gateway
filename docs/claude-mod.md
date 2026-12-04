@@ -227,6 +227,12 @@ that file atomically. Session start restores only the launch baseline, so an ove
 before `/clear` still survives it. The live skill-toggle journey covers the real CLI write;
 native component tests stub the process calls.
 
+Set `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` before launch to skip the
+feedback requirement for `/smart-router off` and leaving Auto through `/model`.
+It defaults to `0`; unset and all values other than exactly `1` preserve the flow
+below. This does not disable manual `/isaac-feedback` submissions or change
+Omnigent's separate Codex CLI menu-state guard.
+
 Before each on-to-off change, Isaac sessions with
 `ISAAC_SMART_ROUTER_FEEDBACK=1` or `true` require a reason of at least 16 characters after
 trimming surrounding whitespace. Isaac sets this flag from its

@@ -127,6 +127,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "OTEL_BLRP_SCHEDULE_DELAY",
         "OTEL_METRIC_EXPORT_INTERVAL",
         "OTEL_RESOURCE_ATTRIBUTES",
+        "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING",
         "SMART_ROUTER_CONFIG_VERSION",
         "SMART_ROUTER_NAME",
         "UCODE_AGENT_LABELS_DIR",

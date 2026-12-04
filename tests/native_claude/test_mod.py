@@ -1983,3 +1983,28 @@ print(json.dumps({"model": sys.argv[1], "rationale": "Cache boundary proof",
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("mode", ["direct", "omni"])
+def test_off_skips_isaac_feedback_when_enabled(native_binary, tmp_path, mode):
+    """Scenario: Disable routing in real Claude with the feedback bypass set to 1.
+
+    Expected: Plain off disables persisted and live routing without asking for feedback.
+    """
+    env = {
+        "ENABLE_SMART_ROUTING_V2": "0",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        "ISAAC_LAUNCH_MODE": mode,
+        "ISAAC_SMART_ROUTER_FEEDBACK": "1",
+        "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING": "1",
+        "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+    }
+    controls = session_env.start_session(env)
+    try:
+        with Session(native_binary, tmp_path / mode, env) as session:
+            result = session.send("/smart-router off")["result"]
+            assert "Smart Router is off" in result
+            assert json.loads(controls.read_text())["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+            assert session.observe()["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+    finally:
+        shutil.rmtree(controls.parent)
