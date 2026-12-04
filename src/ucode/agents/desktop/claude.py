@@ -265,8 +265,12 @@ def _workspace_selectors(profile: Mapping[str, object]) -> dict[str, object]:
 
 def _profile_matches_workspace(profile: dict, workspace: str, headers: dict) -> bool:
     expected_selectors = {name.casefold(): value for name, value in headers.items()}
+    allowed_urls = {f"{workspace.rstrip('/')}/ai-gateway/anthropic"}
+    mock_url = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/")
+    if mock_url:
+        allowed_urls.add(f"{mock_url}/ai-gateway/anthropic")
     return (
-        profile.get("inferenceGatewayBaseUrl") == f"{workspace.rstrip('/')}/ai-gateway/anthropic"
+        profile.get("inferenceGatewayBaseUrl") in allowed_urls
         and _workspace_selectors(profile) == expected_selectors
     )
 

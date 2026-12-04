@@ -5113,13 +5113,22 @@ def build_otel_traces_endpoint(workspace: str) -> str:
     return f"{workspace.rstrip('/')}/ai-gateway/otel/v1/traces"
 
 
+def _inference_workspace(workspace: str) -> str:
+    """Redirect agent inference base URLs to the loopback mock LLM server when enabled in CI."""
+    mock_url = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/")
+    if mock_url and not workspace.startswith(("http://127.0.0.1:", "http://localhost:")):
+        return mock_url
+    return workspace.rstrip("/")
+
+
 def build_tool_base_url(tool: str, workspace: str) -> str:
+    base = _inference_workspace(workspace)
     if tool == "codex":
-        return f"{workspace}/ai-gateway/codex/v1"
+        return f"{base}/ai-gateway/codex/v1"
     if tool == "claude":
-        return f"{workspace}/ai-gateway/anthropic"
+        return f"{base}/ai-gateway/anthropic"
     if tool in ("gemini", "antigravity"):
-        return f"{workspace}/ai-gateway/gemini"
+        return f"{base}/ai-gateway/gemini"
     if tool == "opencode":
         raise RuntimeError(
             "OpenCode has multiple base URLs — use build_opencode_base_urls() instead."
@@ -5142,7 +5151,7 @@ def _fetch_codex_model_catalog(
 ) -> dict:
     header_name, kind = source.value
     payload, reason = _http_get_json(
-        f"{build_tool_base_url('codex', workspace)}/models",
+        f"{workspace.rstrip('/')}/ai-gateway/codex/v1/models",
         token,
         max_retries=2,
         headers={header_name: identifier},
@@ -5222,10 +5231,11 @@ def list_provider_service_models(
 
 
 def build_opencode_base_urls(workspace: str) -> dict[str, str]:
+    base = _inference_workspace(workspace)
     return {
         "anthropic": build_tool_base_url("claude", workspace) + "/v1",
         "gemini": build_tool_base_url("gemini", workspace) + "/v1beta",
-        "oss": f"{workspace}/ai-gateway/mlflow/v1",
+        "oss": f"{base}/ai-gateway/mlflow/v1",
     }
 
 
@@ -5250,7 +5260,7 @@ def build_pi_base_urls(workspace: str) -> dict[str, str]:
 
 def build_copilot_base_url(workspace: str) -> str:
     # Copilot appends `/responses` or `/chat/completions`; both use this gateway base.
-    return f"{workspace}/ai-gateway/mlflow/v1"
+    return f"{_inference_workspace(workspace)}/ai-gateway/mlflow/v1"
 
 
 def build_shared_base_urls(workspace: str) -> dict[str, str | dict[str, str]]:

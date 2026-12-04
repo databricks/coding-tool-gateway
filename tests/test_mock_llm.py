@@ -1,0 +1,358 @@
+"""Focused tests for scripts/mock_llm engine, loopback server, and UG mock routing."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import threading
+import urllib.request
+
+from scripts.mock_llm.engine import MockLlmEngine, classify_inference_endpoint
+from scripts.mock_llm.server import LoopbackMockLlmServer
+from ucode.databricks import (
+    build_copilot_base_url,
+    build_opencode_base_urls,
+    build_pi_base_urls,
+    build_tool_base_url,
+)
+
+
+def test_classify_inference_endpoint():
+    assert (
+        classify_inference_endpoint("POST", "/ai-gateway/anthropic/v1/messages")
+        == "anthropic_messages"
+    )
+    assert (
+        classify_inference_endpoint("POST", "/ai-gateway/anthropic/v1/messages/count_tokens")
+        == "anthropic_count_tokens"
+    )
+    assert (
+        classify_inference_endpoint("POST", "/ai-gateway/codex/v1/responses") == "openai_responses"
+    )
+    assert classify_inference_endpoint("POST", "/v1/responses") == "openai_responses"
+    assert (
+        classify_inference_endpoint("POST", "/ai-gateway/mlflow/v1/chat/completions")
+        == "openai_chat_completions"
+    )
+    assert (
+        classify_inference_endpoint(
+            "POST", "/ai-gateway/gemini/v1beta/models/gemini-2.5:generateContent"
+        )
+        == "gemini_generate"
+    )
+    assert (
+        classify_inference_endpoint(
+            "POST", "/ai-gateway/gemini/v1beta/models/gemini-2.5:streamGenerateContent?alt=sse"
+        )
+        == "gemini_stream"
+    )
+    # Control-plane endpoints must NOT be intercepted
+    assert classify_inference_endpoint("GET", "/ai-gateway/anthropic/v1/models") is None
+    assert classify_inference_endpoint("POST", "/ai-gateway/routing/v1/routes:select") is None
+    assert classify_inference_endpoint("POST", "/ai-gateway/routing/v1/routes:validate") is None
+    assert classify_inference_endpoint("POST", "/ai-gateway/otel/v1/traces") is None
+    assert (
+        classify_inference_endpoint(
+            "POST", "/api/ai-gateway/v2/coding-agent-configs:recommendModel"
+        )
+        is None
+    )
+
+
+def test_engine_anthropic_file_read_then_final_answer():
+    engine = MockLlmEngine()
+    turn1_req = {
+        "model": "system.ai.claude-haiku-4-5",
+        "stream": True,
+        "tools": [
+            {
+                "name": "Read",
+                "input_schema": {"type": "object", "properties": {"file_path": {"type": "string"}}},
+            }
+        ],
+        "messages": [
+            {
+                "role": "user",
+                "content": "Read the local file /tmp/input-abc123.txt using a tool. Reply with only its contents.",
+            }
+        ],
+    }
+    r1 = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(turn1_req).encode(),
+    )
+    assert r1.status_code == 200
+    body1 = r1.body.decode()
+    assert '"name":"Read"' in body1
+    assert "/tmp/input-abc123.txt" in body1
+
+    turn2_req = {
+        "model": "system.ai.claude-haiku-4-5",
+        "stream": False,
+        "tools": turn1_req["tools"],
+        "messages": [
+            turn1_req["messages"][0],
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_1",
+                        "name": "Read",
+                        "input": {"file_path": "/tmp/input-abc123.txt"},
+                    }
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_1",
+                        "content": "     1→secret-val-999\n",
+                    }
+                ],
+            },
+        ],
+    }
+    r2 = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(turn2_req).encode(),
+    )
+    payload2 = json.loads(r2.body)
+    assert payload2["content"] == [{"type": "text", "text": "secret-val-999"}]
+
+
+def test_engine_codex_subagent_spawn_wait_and_child_calc():
+    engine = MockLlmEngine()
+    parent_prompt = (
+        'Please spawn exactly one subagent with task name "ug_42" to calculate 1+2. '
+        'Tell the subagent to reply exactly "ug_42=<n>". Do not calculate it yourself.'
+    )
+    tools = [
+        {
+            "type": "function",
+            "name": "spawn_agent",
+            "parameters": {"type": "object", "properties": {"prompt": {"type": "string"}}},
+        },
+        {
+            "type": "function",
+            "name": "wait",
+            "parameters": {"type": "object", "properties": {"ids": {"type": "array"}}},
+        },
+    ]
+    r_spawn = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-6-luna",
+                "stream": False,
+                "tools": tools,
+                "input": [{"role": "user", "content": parent_prompt}],
+            }
+        ).encode(),
+    )
+    p_spawn = json.loads(r_spawn.body)
+    assert p_spawn["output"][0]["type"] == "function_call"
+    assert p_spawn["output"][0]["name"] == "spawn_agent"
+    child_prompt = json.loads(p_spawn["output"][0]["arguments"])["prompt"]
+
+    # Child turn executes directly without spawning recursively
+    r_child = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-6-sol",
+                "stream": False,
+                "tools": tools,
+                "input": [{"role": "user", "content": child_prompt}],
+            }
+        ).encode(),
+    )
+    p_child = json.loads(r_child.body)
+    assert p_child["output"][0]["content"][0]["text"] == "ug_42=3"
+
+    # Parent calls wait after spawn_agent
+    r_wait = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-6-luna",
+                "stream": False,
+                "tools": tools,
+                "input": [
+                    {"role": "user", "content": parent_prompt},
+                    {
+                        "type": "function_call",
+                        "call_id": "call_1",
+                        "name": "spawn_agent",
+                        "arguments": p_spawn["output"][0]["arguments"],
+                    },
+                    {
+                        "type": "function_call_output",
+                        "call_id": "call_1",
+                        "output": '{"agent_id":"019d0000-0000-7000-8000-000000000001"}',
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    p_wait = json.loads(r_wait.body)
+    assert p_wait["output"][0]["name"] == "wait"
+    assert json.loads(p_wait["output"][0]["arguments"]) == {
+        "ids": ["019d0000-0000-7000-8000-000000000001"]
+    }
+
+
+def test_engine_mcp_and_skill_flows():
+    engine = MockLlmEngine()
+    # Multi-MCP fixture call + receipt
+    tools = [
+        {
+            "name": "mcp__fixture_metadata__describe_fixture",
+            "input_schema": {"type": "object", "properties": {"run_id": {"type": "string"}}},
+        },
+        {
+            "name": "mcp__fixture_reader__read_fixture",
+            "input_schema": {"type": "object", "properties": {"run_id": {"type": "string"}}},
+        },
+    ]
+    prompt = (
+        "Use these read-only MCP tools: call describe_fixture and read_fixture with "
+        "run_id=run99; do not use shell commands; reply with only: complete run99."
+    )
+    r1 = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "claude",
+                "stream": False,
+                "tools": tools,
+                "messages": [{"role": "user", "content": prompt}],
+            }
+        ).encode(),
+    )
+    blocks1 = json.loads(r1.body)["content"]
+    assert [b["name"] for b in blocks1] == [
+        "mcp__fixture_metadata__describe_fixture",
+        "mcp__fixture_reader__read_fixture",
+    ]
+    assert blocks1[0]["input"] == {"run_id": "run99"}
+
+    r2 = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "claude",
+                "stream": False,
+                "tools": tools,
+                "messages": [
+                    {"role": "user", "content": prompt},
+                    {"role": "assistant", "content": blocks1},
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": blocks1[0]["id"],
+                                "content": "ok1",
+                            },
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": blocks1[1]["id"],
+                                "content": "ok2",
+                            },
+                        ],
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    assert json.loads(r2.body)["content"] == [{"type": "text", "text": "complete run99"}]
+
+
+def test_loopback_server_intercepts_inference_and_forwards_control_plane(tmp_path):
+    upstream_seen: list[tuple[str, str]] = []
+
+    class UpstreamHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            upstream_seen.append(("GET", self.path))
+            body = b'{"data":[{"id":"system.ai.claude-haiku-4-5"}]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    mock_srv = LoopbackMockLlmServer(
+        ("127.0.0.1", 0),
+        default_upstream=f"http://127.0.0.1:{upstream.server_address[1]}",
+        state_dir=tmp_path / "mock-state",
+        mode="mock",
+    )
+    threading.Thread(target=mock_srv.serve_forever, daemon=True).start()
+    try:
+        # Control-plane GET is forwarded to upstream
+        with urllib.request.urlopen(
+            f"{mock_srv.url}/ai-gateway/anthropic/v1/models", timeout=5
+        ) as r:
+            assert r.status == 200
+            assert json.load(r)["data"][0]["id"] == "system.ai.claude-haiku-4-5"
+        assert upstream_seen == [("GET", "/ai-gateway/anthropic/v1/models")]
+
+        # Inference POST is served locally by MockLlmEngine (never hits upstream)
+        req = urllib.request.Request(
+            f"{mock_srv.url}/ai-gateway/anthropic/v1/messages",
+            data=json.dumps(
+                {
+                    "model": "system.ai.claude-haiku-4-5",
+                    "stream": False,
+                    "messages": [{"role": "user", "content": "say hi in 5 words or less"}],
+                }
+            ).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as r:
+            assert r.status == 200
+            resp = json.load(r)
+            assert resp["content"][0]["text"] == "Hi there!"
+        assert len(upstream_seen) == 1
+    finally:
+        mock_srv.shutdown()
+        mock_srv.server_close()
+        upstream.shutdown()
+        upstream.server_close()
+
+
+def test_ug_mock_llm_url_overrides_inference_builders_only(monkeypatch):
+    monkeypatch.setenv("UG_MOCK_LLM_URL", "http://127.0.0.1:41234")
+    ws = "https://example.cloud.databricks.com"
+    assert build_tool_base_url("claude", ws) == "http://127.0.0.1:41234/ai-gateway/anthropic"
+    assert build_tool_base_url("codex", ws) == "http://127.0.0.1:41234/ai-gateway/codex/v1"
+    assert build_tool_base_url("gemini", ws) == "http://127.0.0.1:41234/ai-gateway/gemini"
+    assert build_copilot_base_url(ws) == "http://127.0.0.1:41234/ai-gateway/mlflow/v1"
+    assert build_opencode_base_urls(ws)["oss"] == "http://127.0.0.1:41234/ai-gateway/mlflow/v1"
+    assert build_pi_base_urls(ws)["openai"] == "http://127.0.0.1:41234/ai-gateway/codex/v1"
+    # Existing local TuiRequestRecorder URLs remain intact
+    rec = "http://127.0.0.1:55555"
+    assert build_tool_base_url("claude", rec) == "http://127.0.0.1:55555/ai-gateway/anthropic"

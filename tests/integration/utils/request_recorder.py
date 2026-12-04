@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -12,11 +14,22 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 from urllib.parse import urlsplit
 
 import httpx
+
+
+def _load_mock_llm_engine():
+    repo_root = str(Path(__file__).resolve().parents[3])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from scripts.mock_llm.engine import MockLlmEngine, classify_inference_endpoint
+
+    return MockLlmEngine, classify_inference_endpoint
+
 
 _STRIPPED_HEADERS = {
     "connection",
@@ -371,6 +384,42 @@ class TuiRequestRecorder:
             if name.lower() not in _STRIPPED_HEADERS
         }
         stream_started = time.monotonic()
+        if os.environ.get("UG_MOCK_LLM_MODE", "").strip().lower() == "mock":
+            engine_cls, classify_fn = _load_mock_llm_engine()
+            protocol = classify_fn(handler.command, handler.path)
+            if protocol is not None:
+                mock_resp = engine_cls().handle(protocol, handler.path, headers, body)
+                is_sse = any(
+                    k.lower() == "content-type" and "text/event-stream" in v.lower()
+                    for k, v in mock_resp.headers
+                )
+                handler.send_response(mock_resp.status_code)
+                for name, value in mock_resp.headers:
+                    if name.lower() not in _STRIPPED_HEADERS:
+                        handler.send_header(name, value)
+                handler.send_header("Content-Length", str(len(mock_resp.body)))
+                handler.end_headers()
+                if mock_resp.body:
+                    try:
+                        handler.wfile.write(mock_resp.body)
+                        handler.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                elapsed_ms = (time.monotonic() - stream_started) * 1000
+                with self._condition:
+                    timing = self._stream_timings[request.sequence]
+                    timing["status_code"] = mock_resp.status_code
+                    timing["is_sse"] = is_sse
+                    timing["chunk_count"] = 1 if mock_resp.body else 0
+                    timing["time_to_first_byte_ms"] = elapsed_ms
+                    timing["complete"] = True
+                    self._responses[request.sequence] = RecordedResponse(
+                        status_code=mock_resp.status_code,
+                        headers={k.lower(): v for k, v in mock_resp.headers},
+                        body=mock_resp.body,
+                    )
+                    self._condition.notify_all()
+                return
         last_chunk = None
         try:
             with self._client.stream(

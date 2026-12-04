@@ -63,6 +63,8 @@ def clean_environment(home: Path) -> dict[str, str]:
         "NO_PROXY",
         # Public package downloads can be shared without inheriting npm auth or settings.
         "NPM_CONFIG_CACHE",
+        "UG_MOCK_LLM_URL",
+        "UG_MOCK_LLM_MODE",
     )
     env = {key: os.environ[key] for key in keep if key in os.environ}
     env.update(
