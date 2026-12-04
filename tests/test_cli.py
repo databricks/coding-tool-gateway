@@ -5567,6 +5567,7 @@ class TestAutoConfigureOnFirstRun:
         codex = cli_mod.codex_agent
         policy = tmp_path / "managed_config.toml"
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: policy)
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "codex-config.backup.toml")
         monkeypatch.setattr(codex, "agent_version", lambda _: "0.171.0")
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
         monkeypatch.setattr(managed_files, "managed_writes_allowed", lambda **_: True)
