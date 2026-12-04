@@ -2700,6 +2700,13 @@ no bearer or workspace is needed. Results remain under `.integration-runs/`.
 Each invocation needs a new output directory; an existing one is rejected.
 The runner returns nonzero on installation or test failure.
 
+The runner uses uv/npm's built-in HTTP retries (two retries each). Direct Antigravity
+and VS Code archive downloads share a helper with three attempts, 2/4-second backoff,
+and a 300-second socket timeout per attempt. Interrupted archives restart from scratch;
+certificate and checksum failures still fail immediately. Existing installer tests retain
+checksum/extraction coverage; retry-specific automated coverage remains a gap.
+Live upstream validation is separate.
+
 Do not drop the mirror flags if public registries resolve to `127.0.0.1` or return
 `ECONNREFUSED`. The runner deliberately ignores host `.npmrc` and resolver settings.
 Outside the Databricks network, use reachable package indexes explicitly instead.
