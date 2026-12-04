@@ -2714,10 +2714,11 @@ _MODEL_SERVICE_REQUIRED_PREFIX = "system.ai."
 # (`schemas/{catalog}.{schema}`). Without it the endpoint walks the ENTIRE
 # metastore — hundreds of unrelated services across dozens of ~2s pages, then
 # discards all but `system.ai.*` client-side (a ~50s walk on a busy workspace).
-# Parent-scoped, the same set comes back in a single page (~1s). The endpoint
-# ignores the other filters (`catalog_name`/`schema_name`/`filter`), so `parent`
-# is the only server-side narrowing that works.
+# Parent-scoped, the same set comes back in a single page (~1s).
 _MODEL_SERVICE_PARENT_SCHEMA = "schemas/system.ai"
+# Without it the listing returns every service the caller can read, including ones they can't
+# invoke, and a default picked from those fails every request with 403.
+_INVOKE_MODEL_SERVICE_FILTER = 'can_perform("InvokeModelService")'
 
 # Supported OSS chat families, matched by name substring. Add an entry to
 # support a new family.
@@ -2836,6 +2837,18 @@ _MODEL_SERVICES_PAGE_RETRIES = 4
 _NOT_FOUND_REASON_MARKERS = ("http 404", "not_found")
 
 
+def _is_rejected_filter(reason: str | None) -> bool:
+    """True when a model-services request failed because the server rejected its `filter`."""
+    lowered = (reason or "").lower()
+    # Other bad parameters (e.g. a custom `parent_schema`) also fail with INVALID_PARAMETER_VALUE;
+    # only the filter rejection ("Unsupported filter. ...") justifies retrying unfiltered.
+    return (
+        lowered.startswith("http 400")
+        and "invalid_parameter_value" in lowered
+        and "unsupported filter" in lowered
+    )
+
+
 @metrics.http_result
 def _get_model_services_page(
     url: str, token: str, *, retries: int = _MODEL_SERVICES_PAGE_RETRIES
@@ -2857,6 +2870,8 @@ def _get_model_services_page(
         if payload is not None:
             return payload, None
         _debug("model-services page", f"attempt {attempt + 1}/{retries} failed: {reason}")
+        if _is_rejected_filter(reason):
+            break
     return payload, reason
 
 
@@ -2952,15 +2967,37 @@ def list_model_service_entries(
     page_token: str | None = None
     seen_tokens: set[str] = set()
     last_reason: str | None = None
+    service_filter: str | None = _INVOKE_MODEL_SERVICE_FILTER
     for _ in range(max_pages):
         params: dict[str, str] = {
             "parent": parent,
             "page_size": str(page_size),
         }
+        if service_filter:
+            params["filter"] = service_filter
         if page_token:
             params["page_token"] = page_token
         url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
         payload, reason = _get_model_services_page(url, token)
+        if (
+            payload is None
+            and service_filter
+            and page_token is None
+            and _is_rejected_filter(reason)
+        ):
+            # Deployments from before the `InvokeModelService` operation name reject this filter.
+            # Listing unfiltered keeps setup working (the gateway still checks EXECUTE on each
+            # request) but brings back defaults the caller may not invoke, so it is reported.
+            _debug("model-services", f"invoke filter rejected; listing unfiltered: {reason}")
+            metrics.failure(
+                metrics.MODEL_SERVICE_DISCOVERY_OPERATION,
+                "model_services_invoke_filter_rejected",
+                continued_with_fallback=True,
+            )
+            del params["filter"]
+            service_filter = None
+            url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
+            payload, reason = _get_model_services_page(url, token)
         if payload is None:
             # Surface the failure only if we have nothing yet; a mid-pagination
             # blip still returns whatever we collected.
