@@ -3649,6 +3649,7 @@ def _provider_type_tag(provider_type: str | None) -> str:
 # this was honored, making services on later pages look nonexistent.
 _PROVIDER_SERVICES_PAGE_SIZE = 100
 _PROVIDER_SERVICES_MAX_PAGES = 50
+_PROVIDER_SERVICES_MAX_RETRIES = 2
 
 
 def list_model_provider_services(
@@ -3702,7 +3703,9 @@ def list_model_provider_services(
         if page_token:
             params["page_token"] = page_token
         url = f"{origin}/api/2.1/unity-catalog/model-provider-services?{urlencode(params)}"
-        payload, reason = _http_get_json(url, token, timeout=30)
+        payload, reason = _http_get_json(
+            url, token, timeout=30, max_retries=_PROVIDER_SERVICES_MAX_RETRIES
+        )
         if payload is None:
             # Surface the failure only if we have nothing yet; a mid-pagination blip still
             # returns whatever was collected.
@@ -5040,32 +5043,52 @@ def _fetch_codex_model_catalog(
     return payload
 
 
-def list_anthropic_provider_models(
-    workspace: str, token: str, service_name: str
-) -> tuple[list[str], str | None]:
-    """The Anthropic-catalog models the gateway lists for ``service_name``, and why listing
-    failed. An empty listing is not a failure.
+def _anthropic_listing(workspace: str, token: str, **source: str) -> tuple[list[str], str | None]:
+    """The Anthropic-catalog models for ``source`` (``provider=`` or ``parent_schema=``), and why
+    listing failed. An empty listing is not a failure.
     """
-    listing = list_anthropic_model_catalog(workspace, token, provider=service_name)
+    listing = list_anthropic_model_catalog(workspace, token, **source)
     reason = listing.error_msg
     return listing.model_ids, None if reason == _NO_ANTHROPIC_MODEL_IDS else reason
 
 
-def list_codex_provider_models(
-    workspace: str, token: str, service_name: str
+def _codex_listing(
+    workspace: str, token: str, source: CodexCatalogSource, identifier: str
 ) -> tuple[list[str], str | None]:
-    """The Codex-catalog models the gateway lists for ``service_name``, and why listing
-    failed. An empty listing is not a failure.
+    """The Codex-catalog models for ``identifier``, and why listing failed. An empty listing is
+    not a failure.
     """
     try:
-        catalog = _fetch_codex_model_catalog(
-            workspace, token, source=CodexCatalogSource.PROVIDER, identifier=service_name
-        )
+        catalog = _fetch_codex_model_catalog(workspace, token, source=source, identifier=identifier)
     except CodexModelCatalogEmpty:
         return [], None
     except RuntimeError as exc:
         return [], str(exc)
     return catalog_slugs(catalog), None
+
+
+def list_anthropic_provider_models(
+    workspace: str, token: str, service_name: str
+) -> tuple[list[str], str | None]:
+    return _anthropic_listing(workspace, token, provider=service_name)
+
+
+def list_codex_provider_models(
+    workspace: str, token: str, service_name: str
+) -> tuple[list[str], str | None]:
+    return _codex_listing(workspace, token, CodexCatalogSource.PROVIDER, service_name)
+
+
+def list_anthropic_schema_models(
+    workspace: str, token: str, schema: str
+) -> tuple[list[str], str | None]:
+    return _anthropic_listing(workspace, token, parent_schema=schema)
+
+
+def list_codex_schema_models(
+    workspace: str, token: str, schema: str
+) -> tuple[list[str], str | None]:
+    return _codex_listing(workspace, token, CodexCatalogSource.PARENT_SCHEMA, schema)
 
 
 def list_provider_service_models(

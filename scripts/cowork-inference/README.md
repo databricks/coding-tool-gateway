@@ -1,5 +1,10 @@
 # Cowork desktop tests
 
+`UG_COWORK_MODEL` accepts the canonical model or its Desktop wire ID. Both native runners
+resolve the canonical name to the expected profile entry using the independent discovery
+evidence helper. `UG_COWORK_VERIFY_MODEL` remains the canonical response-model identity;
+it is checked against real assistant responses, excluding synthetic recovery records.
+
 The `cowork-inference-windows`, `cowork-inference-staging`, and `cowork-inference-macos` jobs in `.github/workflows/integration.yml` exercise real
 Claude Desktop inference, local file reads, and native skill execution through Unity Gateway
 on disposable Windows and macOS runners. All three tasks run sequentially in each blocking job;
@@ -14,6 +19,22 @@ Every integration job must succeed; failure, cancellation, or a skip blocks the 
 A [20-run fresh-Windows soak](https://github.com/databricks/unity-gateway/actions/runs/42240639887)
 passed without retries before enabling the inference gate. File/skill tasks have separate
 live validation; that soak does not establish their flake rate. Whole-test retries are not used.
+
+Set `UG_COWORK_VERIFY_MODEL` to a canonical service ID for explicit-model file/skill checks.
+The native transcript must report that model (qualified or unqualified) on every assistant
+message, in addition to completing the task and its correlated tool calls. Missing model
+evidence or a silent Claude fallback fails the check. This does not verify child models;
+those require child transcripts correlated to the parent's Agent/Task calls.
+All three CI jobs set this value from their selected source. Dated Claude response IDs
+match the same undated version; dotted provider versions normalize without accepting a
+different version or variant. Synthetic recovery records are excluded.
+The known hosted GLM 5.3 Flash response spelling `glm-5-3-flash-on-sp-v1` also
+maps to that service; unknown deployment spellings remain mismatches.
+
+Two additional macOS file-task legs select `system.ai.gpt-6-luna` and
+`system.ai.glm-5-3-flash` through their numeric Desktop IDs. Each runs baseline inference
+and reads a hidden file through the native UI, requiring every real assistant response
+to identify the requested model. They use the existing Databricks Hosted time budget.
 
 The test installs a signed, SHA256-pinned Claude MSIX and drives the real app
 through Windows UI Automation. `--force-renderer-accessibility` exposes the app's
@@ -145,9 +166,12 @@ Each task delegates a hidden-file read. Enabled evidence checks every classifier
 decision's assignment digest, tool-use ID and offered model. Decisions for explicitly
 failed or incomplete attempts remain diagnostic evidence; completed decisions must
 match a native receipt and the selected child model. A missing native outcome still fails.
-The parent stays unchanged and returns the
-exact hidden value. A routed child must both successfully Read `input.txt` and return
-its exact contents in its completed final answer. A parent Read of that file fails.
+The parent model stays unchanged. A parent or completed-child transcript turn that Claude Code
+records as an API error (`isApiErrorMessage`, `apiErrorStatus`, or a synthetic "API Error"
+reply) fails the task. Errors in failed or incomplete attempts are ignored, since native
+recovery can replace them, but a routed child must still complete. The parent and each completed child need a
+finished, non-empty reply from a real model; the reply text and which agent read `input.txt`
+are model behavior and are not checked. With routing on, at least one routed child must complete.
 Disabled evidence requires the same completed file task with no routing decisions or
 UG routing roles in either the call or native receipt. Native recovery can create additional children; no exact call count
 is assumed. Artifacts retain parent/child transcripts and routing history.

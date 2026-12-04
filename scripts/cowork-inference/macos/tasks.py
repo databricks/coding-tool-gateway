@@ -56,6 +56,8 @@ def prepare_task(capability, desktop):
         "startedAfter": datetime.now(UTC).isoformat(),
         "expected": f"{capability}-proof-{uuid.uuid4().hex[:12]}",
     }
+    if expected_model := os.environ.get("UG_COWORK_VERIFY_MODEL"):
+        task["expectedModel"] = expected_model
     if capability.startswith("routing-"):
         task["expected"] = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
     if capability in {"file", "routing-on", "routing-off"}:
@@ -180,10 +182,16 @@ def keyboard(desktop, action, text=""):
     script = """on run argv
     tell application "System Events"
         set frontmost of (first process whose unix id is (item 1 of argv as integer)) to true
+        if item 2 of argv is "text" or item 2 of argv is "paste" then
+            keystroke "a" using {command down}
+            key code 51
+        end if
         if item 2 of argv is "go-to-folder" then
             keystroke "g" using {command down, shift down}
-        else if item 2 of argv is "path" then
+        else if item 2 of argv is "path" or item 2 of argv is "text" then
             keystroke (item 3 of argv)
+        else if item 2 of argv is "paste" then
+            keystroke "v" using {command down}
         else if item 2 of argv is "return" then
             key code 36
         end if
@@ -200,6 +208,39 @@ end run"""
         raise RuntimeError(f"Native keyboard input failed: {result.stderr.strip()}")
 
 
+def type_followup(desktop, text):
+    pointer_click(desktop, "AXTextArea", "Write your prompt to Claude")
+    if text.startswith("/"):
+        keyboard(desktop, "text", text)
+        return
+    result = process.run(
+        ["/usr/bin/pbcopy"], input=text, capture_output=True, text=True, timeout=30
+    )
+    if result.returncode:
+        raise RuntimeError("Could not copy the follow-up prompt: " + result.stderr.strip())
+    keyboard(desktop, "paste")
+
+
+def pointer_click(desktop, role, label):
+    desktop.wait_for(label, enabled=True)
+    result = process.run(
+        [
+            str(desktop.TEMP / "desktop-pointer"),
+            "click",
+            desktop.ui("pid").strip(),
+            role,
+            label,
+            "15",
+        ],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+    )
+    if result.returncode:
+        raise RuntimeError("Native mouse click failed: " + result.stderr.strip())
+
+
 def select_folder(desktop, task):
     click_first(desktop, ("Project or folder", "Work in a folder", "Choose a folder", "Add folder"))
     picker = desktop.wait_for(("Add folders to this session", "Add folder"))
@@ -207,22 +248,9 @@ def select_folder(desktop, task):
     if not matches_labels(picker, "Add folders to this session"):
         desktop.save("folder-menu.json", picker)
         selected_recent_folder = matches_labels(picker, task["folder"], enabled=True)
-        result = process.run(
-            [
-                str(desktop.TEMP / "desktop-pointer"),
-                "click",
-                desktop.ui("pid").strip(),
-                "AXStaticText",
-                task["folder"] if selected_recent_folder else "Add folder",
-                "15",
-            ],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=30,
+        pointer_click(
+            desktop, "AXStaticText", task["folder"] if selected_recent_folder else "Add folder"
         )
-        if result.returncode:
-            raise RuntimeError("Native folder menu click failed: " + result.stderr.strip())
     if not selected_recent_folder:
         picker = desktop.wait_for("Add folders to this session")
         desktop.save("folder-picker.json", picker)
@@ -334,13 +362,20 @@ def runtime_task(task, root):
 
 
 def run_task(desktop, task, report, deadline=None):
-    if task["capability"] in {"file", "routing"}:
+    if task["capability"] in {"file", "routing"} and not task.get("followup"):
         select_folder(desktop, task)
         report["folderSelected"] = True
-    desktop.ui("type", "Write your prompt to Claude", task["prompt"])
+    if task.get("followup"):
+        type_followup(desktop, task["prompt"])
+    else:
+        desktop.ui("type", "Write your prompt to Claude", task["prompt"])
     if deadline is not None and time.monotonic() >= deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
-    desktop.ui("click", "Start task")
+    if task.get("followup"):
+        desktop.save("prompt-before-send-ui.json", desktop.ui("snapshot"))
+        pointer_click(desktop, "AXButton", "Send message")
+    else:
+        desktop.ui("click", "Start task")
     report["submitted"] = True
     if deadline is None:
         deadline = time.monotonic() + 300
@@ -382,6 +417,100 @@ def run_task(desktop, task, report, deadline=None):
         report.update(passed=True, responseAsserted=True)
         return
     raise RuntimeError("No completed native task with successful tool evidence within 300 seconds")
+
+
+def run_session_command(desktop, transcript, action, expected, name="command"):
+    before = session_evidence["read_records"](transcript)
+    type_followup(desktop, f"/smart-router {action}")
+    desktop.save(f"{name}-before-ui.json", desktop.ui("snapshot"))
+    pointer_click(desktop, "AXButton", "Send message")
+    deadline = time.monotonic() + 60
+    command = None
+    while time.monotonic() < deadline:
+        rows = session_evidence["read_records"](transcript)[len(before) :]
+        command = next(
+            (row for row in rows if session_evidence["command_output"](row, action) is not None),
+            None,
+        )
+        if command is not None:
+            break
+        time.sleep(1)
+    snapshot = desktop.ui("snapshot")
+    desktop.save(f"{name}-ui.json", snapshot)
+    output = session_evidence["command_output"](command, action) if command else ""
+    if command is None or any(value not in output for value in expected):
+        raise RuntimeError(f"Native /smart-router {action} did not complete locally")
+    visibility_deadline = time.monotonic() + 15
+    while True:
+        visible = "\n".join(
+            field
+            for row in json.loads(snapshot)
+            if row[0] in {"AXStaticText", "AXHeading"}
+            for field in row[1:5]
+        )
+        if all(value in visible for value in expected):
+            break
+        if time.monotonic() >= visibility_deadline:
+            raise RuntimeError(f"Desktop did not display /smart-router {action} output")
+        time.sleep(1)
+        snapshot = desktop.ui("snapshot")
+        desktop.save(f"{name}-ui.json", snapshot)
+    if any(row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows):
+        raise RuntimeError("Smart Router command unexpectedly invoked inference")
+
+
+def run_session_toggles(desktop, task, report):
+    session = report["session"]
+    transcript = Path(session["transcript"])
+    history = Path(task["routerLogDirectory"]) / f"cowork-{transcript.stem}.jsonl"
+    phases = []
+    report["togglePhases"] = phases
+    original_evidence = desktop.EVIDENCE
+    for action in ("off", "on"):
+        phase_dir = original_evidence / f"session-{action}"
+        phase_dir.mkdir()
+        desktop.EVIDENCE = phase_dir
+        try:
+            run_session_command(desktop, transcript, action, [f"Smart Router is {action}"])
+            checkpoint = session_evidence["read_records"](transcript)[-1]["uuid"]
+            expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
+            Path(task["expectedFile"]).write_text(expected)
+            phase = {
+                **task,
+                "followup": True,
+                "routingEnabled": action == "on",
+                "expected": expected,
+                "prompt": f"Next task {uuid.uuid4().hex[:8]}. {task['prompt']}",
+                "sessionId": transcript.stem,
+                "afterParentUuid": checkpoint,
+                "routingHistoryOffset": len(session_evidence["read_records"](history))
+                if history.exists()
+                else 0,
+            }
+            desktop.save("task.json", json.dumps(phase, indent=2))
+            phase_report = {"action": action, "nativeCommandVerified": True, "passed": False}
+            phases.append(phase_report)
+            run_task(desktop, phase, phase_report)
+            capture_sessions(desktop, phase)
+            decision = session["routingDecisions"][0]
+            prefix = decision["decision_id"][:8]
+            run_session_command(
+                desktop, transcript, "logs", ["routed subagents this session", prefix], "logs"
+            )
+            run_session_command(
+                desktop,
+                transcript,
+                f"logs --id {prefix}",
+                [
+                    f"Routing decision {prefix}",
+                    decision["selected_model"].removeprefix("system.ai."),
+                ],
+                "logs-detail",
+            )
+            phase_report["logsDisplayVerified"] = True
+            desktop.save("result.json", json.dumps(phase_report, indent=2))
+        finally:
+            desktop.EVIDENCE = original_evidence
 
 
 def capture_sessions(desktop, task):

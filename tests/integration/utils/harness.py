@@ -345,6 +345,16 @@ class UserSession:
         except OSError:
             contents = None
             mtime_ns = None
+        debug_path = self.home / "claude-discovery-debug.log"
+        try:
+            # Redact before truncation so a credential crossing the tail boundary stays hidden.
+            debug_tail = self.redact(debug_path.read_text(encoding="utf-8", errors="replace"))[
+                -16000:
+            ]
+            debug_read_error = None
+        except OSError as error:
+            debug_tail = None
+            debug_read_error = type(error).__name__
         self.record(
             "claude-gateway-cache-diagnostics.json",
             {
@@ -352,6 +362,9 @@ class UserSession:
                 "expected_ids": expected_ids,
                 "contents": contents,
                 "mtime_ns": mtime_ns,
+                "startup_debug_path": str(debug_path),
+                "startup_debug_tail": debug_tail,
+                "startup_debug_read_error": debug_read_error,
             },
         )
 

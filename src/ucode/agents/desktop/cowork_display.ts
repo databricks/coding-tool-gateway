@@ -14,6 +14,7 @@ const headerLabel = (original: string, decision: Decision): string => {
 };
 
 type RoutingState = {
+  enabled?: boolean;
   decisions: Map<string, Decision>; attempted: Set<string>;
   guards: Map<string, string>; origins: Map<string, {route_origin: string; display_guard: string}>;
 };
@@ -22,6 +23,27 @@ async function hook($: any, payload: Record<string, any>, timeoutMs = 60000) {
   return $.process.run([...config.routeCommand, '--config', `${$.plugin.root}/cowork-routing.json`], {
     stdin: JSON.stringify({...payload, session_id: await $.session.id()}), timeoutMs,
   });
+}
+async function logs($: any, decision?: string) {
+  const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
+  const result = await $.process.run([...config.logsCommand, '--session', await $.session.id(), '--format', 'markdown',
+    ...(decision ? ['--decision', decision] : [])], {timeoutMs: 10000});
+  const text = result.stdout.trimEnd();
+  if (result.isStdoutTruncated || (result.exitCode !== 0 && !text)) throw new Error('Logs unavailable');
+  return {text};
+}
+async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
+  const result = await hook($, {hook_event_name: 'NativeControl', action});
+  const response = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
+  if (typeof response?.enabled !== 'boolean') throw new Error('Controls unavailable');
+  state.enabled = response.enabled;
+  if (typeof response.controls_path === 'string') {
+    await $.env.set('UCODE_SESSION_ENV_FILE', response.controls_path);
+    await $.env.set('ENABLE_SMART_ROUTING_SUBAGENT_ONLY', response.enabled ? '1' : '0');
+    await $.env.set('SMART_ROUTER_NAME', response.router_name);
+  }
+  if (!response.enabled) for (const id of state.decisions.keys()) if (!applied.has(id)) state.decisions.delete(id);
+  return response;
 }
 async function route($: any, state: RoutingState, tool: string, id: string, input: Record<string, any>, agentId?: string, origin = 'tool-call') {
   const {decisions, attempted} = state;
@@ -34,6 +56,7 @@ async function route($: any, state: RoutingState, tool: string, id: string, inpu
       hook_event_name: 'NativeRoute', agent_id: agentId, tool_name: tool,
       tool_use_id: id, tool_input: input, display: {phase: 'selected', ...state.origins.get(id)},
     });
+    if (state.enabled === false) return;
     const decision = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
     if (typeof decision?.model !== 'string' || !decision.model || typeof decision.rationale !== 'string') return;
     const record: Decision = {...decision, title: clean(typeof input.prompt === 'string' ? input.prompt : 'Subagent task', 80)};
@@ -54,7 +77,30 @@ export function register(on: On): void {
   const launches = new Map<string, {model?: string; agentId?: string; deny?: string}>();
   const state = {decisions, attempted, guards, origins};
 
+  on('session.start', async ($, event, next) => {
+    try {
+      await $.command.register({name: 'smart-router', description: 'Control Smart Router or inspect this task’s routing log', immediate: true});
+    } catch {}
+    try { await controls($, state, applied); } catch {}
+    return next(event);
+  });
+
+  on('command.run', {command: ['smart-router', 'ug:smart-router']}, async ($, event) => {
+    const action = event.args.trim();
+    const query = action.match(/^logs(?:\s+--id\s+([0-9a-f]{4,32}))?$/);
+    if (query) {
+      try { return await logs($, query[1]); }
+      catch { return {text: 'Could not read this task’s routing log. Retry the command.'}; }
+    }
+    if (action !== 'on' && action !== 'off') return {text: 'Usage: /smart-router on|off|logs [--id <ID>]'};
+    try { return {text: (await controls($, state, applied, action)).text}; }
+    catch { return {text: 'Could not update Smart Router. Retry the command.'}; }
+  });
+
   on('turn.step', async function* ($, event, next) {
+    if (!event.agentId) {
+      try { await controls($, state, applied); } catch {}
+    }
     // A changed call needs native local permission review, as in the CLI stream integration.
     let guard = 'guard-read-failed';
     try {

@@ -11,7 +11,12 @@ import time
 
 import pytest
 
-from ucode.constants import ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR
+from ucode.constants import (
+    ENABLE_SMART_ROUTING_ENV_VAR,
+    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
+    ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+)
+from ucode.smart_routing import codex_savings
 from ucode.smart_routing import codex_statusline as statusline
 from ucode.smart_routing.codex_statusline import LOGS_DETAILS_HINT
 from ucode.smart_routing.route_validation import VALIDATION_TIMEOUT_SECONDS
@@ -146,6 +151,105 @@ def test_footer_handles_missing_snapshot_and_windows_paths(tmp_path, monkeypatch
     assert "my-app" in _labels(
         statusline.render({"thread": {"workspace": {"cwd": r"C:\projects\my-app"}}})
     )
+
+
+@pytest.mark.parametrize(
+    "saved,label,color", [(True, "est. saved", "green"), (False, "est. extra cost", "yellow")]
+)
+def test_savings_footer_shows_amount_percentage_and_direction(
+    tmp_path, monkeypatch, saved, label, color
+):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    codex_savings.footer_path(controls).write_text(
+        json.dumps(
+            {
+                "thread_id": "current",
+                "expires_at": time.time() + 60,
+                "savings": {"saved": saved, "amount": "$1.23", "percent": "12%"},
+            }
+        )
+    )
+    state = {"thread": {"id": "current", "model": {"display_name": "Main model"}}}
+    tree = statusline.render(state)
+    assert f"{label} $1.23 (12% vs main model)" in _labels(tree)
+    assert "Main model" in _labels(tree)
+    segment = next(
+        child for child in tree["children"] if isinstance(child, dict) and label in _labels(child)
+    )
+    assert segment["props"]["color"] == color
+    state["thread"]["id"] = "another-session"
+    assert "est." not in _labels(statusline.render(state))
+
+
+@pytest.mark.parametrize(
+    "suppression", ["off", "savings-off", "pending", "warning", "expired", "corrupt"]
+)
+def test_unavailable_savings_never_hides_routing_status(tmp_path, monkeypatch, suppression):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    estimate = codex_savings.footer_path(controls)
+    estimate.write_text(
+        json.dumps(
+            {
+                "thread_id": "current",
+                "expires_at": time.time() - 1 if suppression == "expired" else time.time() + 60,
+                "savings": {"saved": True, "amount": "$1.23", "percent": "12%"},
+            }
+        )
+    )
+    if suppression == "off":
+        set_session_environment(
+            {ENABLE_SMART_ROUTING_ENV_VAR: "0", ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"}
+        )
+    elif suppression == "savings-off":
+        set_session_environment({ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0"})
+    elif suppression in ("pending", "warning"):
+        result = (
+            {"pending": True}
+            if suppression == "pending"
+            else {"validation_failed": True, "routing_disabled": True}
+        )
+        validation_result_path(controls).write_text(json.dumps(result))
+    elif suppression == "corrupt":
+        estimate.write_text("not JSON")
+    labels = _labels(statusline.render({"thread": {"id": "current"}}))
+    assert "est." not in labels
+    assert "smart router" in labels
+    if suppression == "off":
+        assert "OFF" in labels
+    if suppression == "warning":
+        assert "ERROR" in labels and LOGS_DETAILS_HINT in labels
+
+
+def test_warning_and_savings_use_the_same_validation_snapshot(tmp_path, monkeypatch):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    result_path = validation_result_path(controls)
+    result_path.write_text(json.dumps({"validation_failed": True, "routing_disabled": True}))
+    codex_savings.footer_path(controls).write_text(
+        json.dumps(
+            {
+                "thread_id": "current",
+                "expires_at": time.time() + 60,
+                "savings": {"saved": True, "amount": "$1.23", "percent": "12%"},
+            }
+        )
+    )
+    read_result = statusline.read_validation_result
+
+    def cleared_after_read(path):
+        result = read_result(path)
+        result_path.unlink(missing_ok=True)
+        return result
+
+    monkeypatch.setattr(statusline, "read_validation_result", cleared_after_read)
+    labels = _labels(statusline.render({"thread": {"id": "current"}}))
+    assert "ERROR" in labels and LOGS_DETAILS_HINT in labels
+    assert "est." not in labels
 
 
 @pytest.mark.parametrize(

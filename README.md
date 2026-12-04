@@ -86,6 +86,11 @@ Gemini models under the names Antigravity knows them by (`system.ai.gemini-3-8-f
 sessions. A local proxy refreshes the Databricks token
 for the whole session and maps each name back to its Databricks model. `--model` accepts
 either name, or one of Antigravity's thinking tiers such as `gemini-3.8-flash-high`.
+Antigravity drops a request and retries it when no response headers arrive within 60 seconds,
+which long-thinking turns can exceed. If the gateway has not answered after 30 seconds, the
+proxy replies `200 text/event-stream` itself, sends an SSE keepalive comment every 15 seconds,
+and reports a later gateway error as an in-stream `error` event. Set
+`UG_ANTIGRAVITY_EARLY_HEADERS_AFTER_S` to change the 30 seconds, or to `0` to turn this off.
 `--provider` routes through a Gemini Enterprise Model Provider Service, as with
 `ug gemini`; choosing External Models in `ug configure` saves one. When the service declares
 several models, configure starts on the newest; when it serves any model without declaring
@@ -220,6 +225,17 @@ and rejects both flags.
 By default, `ug configure` writes both the per-user settings and the machine-wide Claude Code and
 Codex managed settings with sudo, with or without a terminal: run headless as root (or with
 passwordless sudo), since a write that can't be authorized fails the command.
+`ug configure` (without `--global`) also applies published agent native settings pass-through
+(`agent_native_config`). When Claude Code sets `agent_native_config.claude_code.managed_settings`,
+it takes over completely and ignores legacy `agent_native_settings`. On Linux and macOS, Codex
+writes native defaults to `/etc/codex/config.toml` and native requirements to
+`/etc/codex/requirements.toml` using the same ownership rules as `--global` (omitting the provider
+lock for relayed and tracing setups). On Windows, Codex writes native requirements to
+`C:\ProgramData\OpenAI\Codex\requirements.toml` and merges native defaults into
+`~/.codex/config.toml` without overwriting keys the user already configured. Reconfigure refreshes
+these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
+removes them. Machines already provisioned with `--global` continue to use their installed policy;
+an administrator updates those machines with `--global`.
 `--global` writes only the machine-wide managed settings and leaves every per-user setting alone:
 `~/.claude/ucode-settings.json`, `~/.codex/ucode.config.toml` and `~/.codex/config.toml`, user MCP
 servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code and Codex
@@ -604,7 +620,7 @@ the last 20 decisions, and `$smart-router logs --id <ID>` shows one.
 
 ### Auto in Claude Code
 
-Auto visibility is opt-in. Enable the new config version for configure and launch:
+A workspace with managed smart routing enabled for Claude uses `subagent_auto_v0` for both configure and launch unless `SMART_ROUTER_CONFIG_VERSION` names another known version. Any other launch selects an Auto version explicitly, for configure and launch:
 
 ```bash
 SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug configure --agent claude
@@ -615,15 +631,15 @@ Use an Auto version for both configure and launch. `subagent_auto_v0_claude_only
 also supports Claude, and `subagent_auto_savings_v0_claude_only` adds its savings estimate.
 The version derives
 `ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
-Managed smart routing alone does not opt into Auto.
+Managed smart routing and `--enable-smart-routing` select `subagent_auto_v0` when no known version is set.
 
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
 one row inside it, listed first after Claude's native Default row. The row uses the
 default variant's alias, with its `modelOverrides` mapping and aliases and targets
 in `availableModels`. With the Auto version but no managed routing, configure exposes
-Auto through the native custom-model slot. Without the Auto version, configure
-keeps the ordinary replacement picker.
+Auto through the native custom-model slot. With an explicitly selected non-Auto version,
+configure keeps the ordinary replacement picker.
 
 UG preserves pickers owned by other managers, including Isaac. Their manager must
 set `modelPicker.replaceBuiltInOptions=false` to expose Auto's native custom-model slot.
@@ -689,9 +705,12 @@ is supplied by routed UG launches; a saved alias outside that flow maps to its
 configured real model without enabling routing.
 The Auto flow hides the old `/smart-router` command. The Smart Router band and
 footer show ON in Auto and OFF after an ordinary model selection.
-The Codex integration is unchanged.
+Codex uses the same default version; its Auto picker is described below.
 
-Fresh launches using the Auto version start in Auto with the managed default model. Resume uses
+Fresh launches using the Auto version start in Auto with the managed default model. Because
+`subagent_auto_v0` is now the default, `--model`, `--resume` and `--continue` start on the pinned or
+saved model instead of Auto (Codex skips its Auto picker but keeps subagent routing on), and
+launchers that always pass `--model`, such as Omnigent, do not see Auto by default. Resume uses
 Claude's native model precedence without UG injecting a new Auto selection. A configured
 `ANTHROPIC_MODEL` can still override the restored model, just as it does in Claude itself. Capability recognition
 uses the exact Claude ID or an explicit admin `behavesAs` hint. For other Auto aliases without a native
@@ -710,8 +729,8 @@ The generated shell hooks expect Git Bash; PowerShell-only setups are not covere
 
 `--enable-smart-routing` and a workspace config with `smart_routing.enabled` turn routing on
 through `SMART_ROUTER_CONFIG_VERSION`: they keep a known version and otherwise select
-`subagent_orch_v0`. That routes subagents and enables Smart Router Orchestrator for Claude
-and Codex while each main session keeps its starting model. Saved Model Provider Services
+`subagent_auto_v0`. That routes subagents, enables Smart Router Orchestrator and the Auto
+picker for Claude and Codex, and hides subagent model details in the main TUI. Saved Model Provider Services
 work with both agents, including without a workspace-managed configuration. UG discovers the
 provider's own model catalog and sends its provider header to routing and inference requests.
 Routing requests offer at most 128 models; oversized catalogs prioritize current Claude family
@@ -774,6 +793,15 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` don't turn routing off. Without it, UG recognizes the launch only when
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
+To disable smart routing without Isaac feedback, launch with
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1`. This applies to Claude's
+`/smart-router off`, Codex's `$smart-router off`, and leaving Auto through the
+model picker. The default is `0`: unset or any value other than exactly `1`
+keeps the existing feedback behavior. Manual `/isaac-feedback` remains available.
+Like `ISAAC_SMART_ROUTER_FEEDBACK`, this feedback-policy setting is independent
+of routing presets and session on/off flags. Omnigent's Codex CLI menu-state
+marker is still required independently of feedback.
+
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next
 main turn receives the new state. UG adds no user prompt or automatic continuation.
@@ -817,7 +845,7 @@ Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configurat
 Each version defines separate Claude Code and Codex flag mappings. The Claude-only
 versions disable routing for Codex:
 
-| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Claude savings |
+| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Shown | Off |
 | `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off |
@@ -876,8 +904,9 @@ that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Claude Auto, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
 in Auto, including a saved static-catalog choice. It leaves Codex routing off.
-Savings tracking, endpoint-price refresh, pricing, and the above-prompt row are
-implemented for Claude. All other presets set savings to `"0"`, overriding an
+Claude shows the estimate above the prompt; Codex shows it in the existing Smart
+Router footer. Both use accepted token usage and cached endpoint prices. All other
+presets set savings to `"0"`, overriding an
 inherited `"1"`. Without a selector, `ENABLE_SMART_ROUTING_SAVINGS=1` works with
 legacy routing flags (`ENABLE_SMART_ROUTING_V2=1` or
 `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`). `--enable-smart-routing` and managed routing
@@ -887,9 +916,16 @@ Each Claude launch has its own controls and price files, removed on normal exit.
 Usage totals persist per workspace and native session for `ug claude --resume`.
 Saving totals removes other snapshots and interrupted-write files in that workspace
 that have not been written for 30 days; resuming an expired snapshot starts fresh accounting.
+Codex keeps separate workspace/session totals and uses exact native response events.
+Cold Codex resume hides the estimate because those events cannot be enabled on that
+API in Codex 0.171.0. Interrupted turns, native errors and automatic compaction also
+leave usage incomplete, so the estimate stays hidden for that conversation. Start
+a new conversation for a fresh estimate. See
+[Codex savings and limits](docs/codex-smart-router-statusline.md#savings-estimate).
 
 ```bash
 SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug claude
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug codex
 SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0_claude_only ug claude
 ```
 
@@ -900,12 +936,12 @@ prompt. Explicit routing requests still require a supported version and direct p
 
 `SMART_ROUTER_NAME` still selects the router independently of the preset.
 
-Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_orch_v0`,
+Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_auto_v0`, `subagent_orch_v0`,
 `subagent_orch_v1`, `subagent_orch_v2`, and
 `subagent_orch_savings_v0_blind_subagent_model` versions also activate
 the bundled `smart-router-orchestrator` skill.
 `--enable-smart-routing` and workspace smart routing
-select `subagent_orch_v0`, which installs both skills for Claude and Codex. An explicit
+select `subagent_auto_v0`, which installs both skills for Claude and Codex. An explicit
 Claude-only version still leaves Codex unrouted. For example:
 
 ```bash
@@ -1040,6 +1076,17 @@ tests remain available separately:
 
 ```bash
 UCODE_TEST_WORKSPACE=<db_workspace_url> uv run pytest tests/test_e2e.py -v
+```
+
+Known-flaky tests are quarantined from CI via a Lakebase table (skipped with a
+`quarantined (flaky)` reason; the hourly schedule still runs them). To see or edit
+the list by hand, query it directly and see
+[docs/flaky-test-quarantine.md](docs/flaky-test-quarantine.md) for the quarantine
+and un-quarantine upserts:
+
+```bash
+databricks psql --project ug-ci -- -c \
+  "SELECT test_id, reason FROM quarantined_tests WHERE repo = 'databricks/unity-gateway' AND active;"
 ```
 
 To add a new CLI agent, implement `src/ucode/agents/<name>.py`, register it in

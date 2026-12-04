@@ -38,6 +38,7 @@ Tests live in `tests/`.
 - Use `launcher.exec_or_spawn` when handing the terminal to an agent. Shell strings and explicit executable overrides keep their existing subprocess semantics.
 - Every child process inherits `UG_HEADERS`, including an agent started from another agent's session. The gateway records `Databricks-Custom-Coding-Agent` ahead of `User-Agent`, so the root callback drops an inherited one when it launches an agent (bare `ug` or `_AGENT_LAUNCH_COMMANDS` in `cli.py`); helper subcommands such as `mcp-proxy` keep it, since they run under the agent their parent launched. Add a new agent command outside `TOOL_ALIASES` to `_AGENT_LAUNCH_COMMANDS`, or it reports the parent's agent.
 - Add or update focused tests for behavior changes.
+- Keep fixture/test replacements on the same `monkeypatch` undo stack; independent `patch` or manual environment restore can leak stale state. Use `isolated_databricks_bearer` for PAT-export tests. The root pytest plugin checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries and reports without repairing state; fix owning fixtures instead of exempting application names. Keep subprocess regressions for teardown ordering, including absent/empty/set environment baselines, and run format/contract validators for added test artifacts.
 - In live agent tests, assert completed outcomes and correlated request/response semantics.
   Do not require an exact number or order of model, tool, subagent, or routing calls merely
   because a prompt requests it. Native recovery and agent planning can produce extra calls.
@@ -351,7 +352,7 @@ Fields live in `~/.claude/ucode-settings.json` and the OS-managed settings file 
 | UG Auto metadata and saved selection | Merge | Merge | Explicit configure outside eligible Auto and revert remove UG-reserved aliases from `modelOverrides`, `availableModels`, and picker rows, plus an Auto custom-model environment triplet. Saved Auto `model` and Anthropic model environment values resolve to permitted real targets or are removed. Cleanup also covers native `settings.json` within the command's scope; unrelated models, aliases and policy remain unchanged. Launches and toggles do not clean these fields |
 | `permissions.deny` | Merge | Merge | Add `ug`'s own `WebSearch` rule when it replaces web search; other rules left alone. `UG_CLAUDE_SERVER_SIDE_WEB_SEARCH=1` makes one launch strip the bare rule and hide `web_search` in its inline `--settings`; a managed, drop-in or user `WebSearch` deny makes it keep ug's MCP. The managed file never gets the deny; `ug configure --enable-server-side-web-search` (saved as `claude_server_side_web_search`) makes an explicit configure remove an existing bare one unless the admin's settings request it |
 | Tracing | Ignore | Create/replace | The seven `CLAUDE_CODE_*`/`OTEL_*` trace keys and `otelHeadersHelper`; only when the config enables tracing |
-| `managedMcpServers` | Ignore | Merge | Add/update the config's MCP server entries; other entries left alone |
+| `managedMcpServers` | Ignore | Merge | Add/update the config's MCP server entries for a published MDM policy or explicit `--global` configure; other entries left alone. Regular user configure and launch register Claude MCPs in user scope because an unmarked machine file does not make these entries visible to Claude |
 | Smart-routing hooks | Merge | Merge | `PreToolUse`, `SessionStart`, `SubagentStart`; only `ug`'s own marked handlers, other hooks left alone |
 | Admin `agent_native_settings` | Ignore | Create/replace | Managed file only; copied as-is. Keys `ug` owns are skipped, `permissions.deny` and hooks are merged, and `ug`'s MCP servers are added to an admin `allowedMcpServers`. Removed when the admin drops them, unless edited by hand |
 | Smart Router Orchestrator hooks | Merge | Merge | Launch-only `UserPromptSubmit` and compact `SessionStart` handlers for smart-routed sessions with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`; read the same session controls as routing |
@@ -371,10 +372,10 @@ and its tests.
 - When a change makes ug write, strip, or reserve an agent key, update the matching table entry.
   Then run `uv run python -m ucode.ownership --write docs/admin-managed-settings-reference.md`.
   Otherwise `tests/test_ownership.py` fails.
-- The run leaves the marker file `/etc/unitygateway/agents-state.json`. While the marker file
-  exists (`managed_files.published_agent_config_used()`), every other run skips the machine-wide
-  files, as `UG_SKIP_OS_SETTINGS` does, and reads the agent configuration that the managed run
-  saved.
+- The run leaves the marker file `/etc/unitygateway/agents-state.json` (or `%ProgramData%\UnityGateway\agents-state.json` on Windows). While the marker file
+ exists (`managed_files.published_agent_config_used()`), every other run skips the machine-wide
+ files, as `UG_SKIP_OS_SETTINGS` does, and reads the agent configuration that the managed run
+ saved.
 - A managed run also installs and enables the recipe mod (never the header mod: a managed run
   doesn't support per-launch headers), so the smart-router recipe reaches the gateway from the
   policy tier on Claude releases that seat the guard.
@@ -394,15 +395,27 @@ in `~/.ucode/claude-desktop.json`; profile contents are not restored on revert.
 Old random-ID and workspace-derived profiles are left untouched.
 Desktop setup is configure-only and best-effort. Writes retain atomic replacement,
 failure rollback, and the Desktop-only five-second lock timeout.
-Desktop omits non-Claude Databricks-hosted models in `system.ai`, including gateway aliases
-for those models, to avoid Desktop's rejected-model configuration warnings. Other gateway
-discovery IDs pass through unchanged. Static IDs use
-Claude Code's `anthropic-aigw-<hash>-<id>` format when scoped gateway discovery advertises
-that alias; otherwise the original ID is retained. Custom service names are left to
-Desktop's own acceptance rules.
-Shared discovery and Claude Code lists are unchanged.
-Custom UC services outside `system.ai` display their full entity names in `labelOverride`,
-with any gateway alias removed. Routing IDs in `name` remain unchanged.
+Desktop preserves recognizable hosted Claude model names so the native harness can select model
+metadata and context limits. Non-Claude `system.ai.*` IDs and custom UC service FQNs outside
+provider catalogs use `anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`.
+Encode each UTF-8 byte as three decimal digits, keeping dots. Custom services migrate only
+when workspace or schema discovery advertises an alias, or the supplied ID is already aliased;
+otherwise retain their previous raw IDs. With support, raw/legacy Desktop `name` fields
+change to numeric IDs while `labelOverride` remains the full FQN. A schema source can check the workspace catalog for
+capability without adding those models to its list. Keep full decoded custom FQNs as labels,
+including literal brackets. Provider targets remain unchanged. Canonical, legacy and numeric
+custom inputs normalize to the same numeric ID. The numeric payload pattern is reserved.
+Reuse Claude Code's GPT `[1m]` helper only for the hosted models before encoding, excluding
+GPT-OSS. Keep context hints outside the numeric payload so the harness can read them. Hosted
+GPT entries carrying this hint also set `prefer1m: true` in profiles and MDM policy to show
+only the 1M option in Desktop. Existing Claude and provider metadata stay unchanged.
+Static allowlists preserve their model selection, order, and duplicates; configuration does
+not add catalog models to an allowlist. Deploy the backend's dual-format decoder before
+upgrading the client; no alias-version header or advertisement flag is used. Shared discovery
+and Claude Code lists keep their existing IDs. `modelDiscoveryEnabled` remains false;
+live model discovery is separate follow-up work.
+Custom UC services outside `system.ai` display their full decoded entity names in
+`labelOverride`; provider and system models retain readable catalog or fallback labels.
 Databricks-hosted `system.ai` Claude IDs and External Models targets that name a Claude
 model also write `behavesAs` with that Claude model ID, taken from the ID rather than the
 label, so Desktop resolves effort levels; custom model services and targets that don't
@@ -440,6 +453,11 @@ the candidate list at session start. Prompt and compaction hooks require a cache
 verdict before enabling orchestration. Missing or rejected verdicts return disabled context
 without validation requests; startup authentication or cache-write failures allow later routing retries.
 Routing needs no downloaded skills or connectors. This control does not enable CLI routing or MDM.
+Enabled Cowork plugins include their own `smart-router` skill and native on/off commands.
+Session toggles write only hashed, workspace/config/session-scoped `.cowork.json` controls,
+not workspace preferences, and require no feedback. The managed recipe plugin consumes those
+controls and freezes attribution per main turn and per child, persisting child snapshots in
+its native store. Its environment-set observer initializes attribution when Cowork loads late.
 Downloaded skill additions and removals resync the plugin; project-local,
 user-authored, and other-workspace skills are excluded. The user-scope source lives at
 `~/.ucode/claude-cowork-marketplace`. Default configure and `--user` both write only
