@@ -2824,6 +2824,12 @@ CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable t
 request before following a successful retry. Session-title traffic repeating the
 marker cannot satisfy model/provider checks. The shared matcher has component
 coverage in `test_cuj_evidence.py`; a live CUJ run is still required.
+Copilot's CUJ2 MPS, CUJ3 catalog and CUJ9 model-source file tasks accept the native `thinking.block_binding` rejection
+only when the retry removes that field alone and reaches a nonempty HTTP 200. Component
+checks reject missing/failed retries and changes to the model, task, tools, effort or budget;
+the file answer, native model and existing provider/model assertions remain required.
+The same component cases exercise CUJ9's task matcher and reject retries from another context;
+interleaved system/metadata contexts cannot replace the task's verified retry.
 
 `test_managed_resolve.py` and `test_published_agent_config.py` cover `ug configure` (without
 `--global`) with agent native settings pass-through (`agent_native_config`): new Claude values
