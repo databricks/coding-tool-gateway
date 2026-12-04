@@ -858,3 +858,126 @@ def test_wave2_codex_local_shell_toolsearch_antigravity_and_snapshots(tmp_path):
     cd_out = json.loads(r_cd_mcp.body)["output"]
     assert cd_out[0]["name"] == "mcp__system-ai-web_search__web_search"
     assert json.loads(cd_out[0]["arguments"]) == {"query": "databricks docs 999"}
+
+
+def test_wave4_desktop_alias_decode_macos_host_path_copilot_name_and_codex_multi_user():
+    engine = MockLlmEngine()
+    # 1. Decode numeric desktop model alias (system.ai.glm-5-3-flash)
+    encoded = "anthropic-aigw-115121115116101109.097105.103108109045053045051045102108097115104"
+    r_alias = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": encoded,
+                "stream": False,
+                "messages": [{"role": "user", "content": "say hi"}],
+            }
+        ).encode(),
+    )
+    assert json.loads(r_alias.body)["model"] == "system.ai.glm-5-3-flash"
+
+    # 2. macOS Cowork prefers /Users/.../CoworkProbe over /sessions/.../mnt/CoworkProbe
+    r_mac = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.claude-haiku-4-5",
+                "stream": False,
+                "system": "VM mount /sessions/abc/mnt/CoworkProbe, host path /Users/runner/Documents/CoworkProbe",
+                "tools": [
+                    {
+                        "name": "Read",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"file_path": {"type": "string"}},
+                        },
+                    }
+                ],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Use the Read tool to read input.txt in the selected local folder.",
+                    }
+                ],
+            }
+        ).encode(),
+    )
+    assert (
+        json.loads(r_mac.body)["content"][0]["input"]["file_path"]
+        == "/Users/runner/Documents/CoworkProbe/input.txt"
+    )
+
+    # 3. Copilot task tool receives BOTH description and name
+    r_cop = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.claude-haiku-4-5",
+                "stream": False,
+                "tools": [
+                    {
+                        "name": "task",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {
+                                "prompt": {"type": "string"},
+                                "description": {"type": "string"},
+                                "name": {"type": "string"},
+                                "agent_type": {"type": "string"},
+                            },
+                        },
+                    }
+                ],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Call the task tool twice in parallel, with agent_type explore: folder north and folder south.",
+                    }
+                ],
+            }
+        ).encode(),
+    )
+    blocks = json.loads(r_cop.body)["content"]
+    assert len(blocks) == 2
+    assert blocks[0]["input"]["name"] == "explore-1"
+    assert blocks[0]["input"]["description"] == "explore-1"
+
+    # 4. Codex consecutive user items (prompt + <skill> + hook context) preserve real prompt
+    r_codex = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-6-1-sol",
+                "stream": False,
+                "tools": [
+                    {
+                        "type": "function",
+                        "name": "exec_command",
+                        "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}},
+                    }
+                ],
+                "input": [
+                    {
+                        "role": "user",
+                        "content": "Read the local file input-810e.txt in the current directory using a tool.",
+                    },
+                    {
+                        "role": "user",
+                        "content": "Smart Router Orchestrator context: delegate when helpful.",
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    out = json.loads(r_codex.body)["output"]
+    assert out[0]["type"] == "function_call"
+    assert out[0]["name"] == "exec_command"
+    assert "input-810e.txt" in out[0]["arguments"]

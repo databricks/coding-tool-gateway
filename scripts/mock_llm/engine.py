@@ -318,6 +318,7 @@ def _parse_openai_responses(path: str, payload: dict[str, Any]) -> TurnContext:
     tool_calls_made: list[ToolCallRecord] = []
     tool_results: list[ToolResultRecord] = []
     call_id_to_name: dict[str, str] = {}
+    saw_assistant_or_tool = False
 
     raw_input = payload.get("input")
     if isinstance(raw_input, str):
@@ -329,6 +330,7 @@ def _parse_openai_responses(path: str, payload: dict[str, Any]) -> TurnContext:
             itype = item.get("type")
             role = item.get("role")
             if itype == "function_call":
+                saw_assistant_or_tool = True
                 cid = str(item.get("call_id") or item.get("id") or "")
                 name = str(item.get("name") or "")
                 call_id_to_name[cid] = name
@@ -340,6 +342,7 @@ def _parse_openai_responses(path: str, payload: dict[str, Any]) -> TurnContext:
                     )
                 )
             elif itype == "local_shell_call":
+                saw_assistant_or_tool = True
                 cid = str(item.get("call_id") or item.get("id") or "")
                 call_id_to_name[cid] = "local_shell"
                 action_obj = item.get("action") if isinstance(item.get("action"), dict) else {}
@@ -367,6 +370,8 @@ def _parse_openai_responses(path: str, payload: dict[str, Any]) -> TurnContext:
                         content=out_text,
                     )
                 )
+            elif role == "assistant":
+                saw_assistant_or_tool = True
             elif role == "user":
                 text = _extract_text_from_content(item.get("content", ""))
                 cleaned = _strip_system_reminders(text)
@@ -383,13 +388,19 @@ def _parse_openai_responses(path: str, payload: dict[str, Any]) -> TurnContext:
                             "<app-context>",
                             "<personality_spec>",
                             "<turn_aborted>",
+                            "<skill>",
+                            "<realtime_context>",
                         )
                     ):
                         system_text = (system_text + "\n" + cleaned).strip()
+                    elif user_messages and not saw_assistant_or_tool:
+                        # Multiple consecutive user items in the same turn (e.g. prompt + hook context).
+                        user_messages[-1] = f"{user_messages[-1]}\n{cleaned}"
                     else:
                         user_messages.append(cleaned)
                         tool_calls_made = []
                         tool_results = []
+                        saw_assistant_or_tool = False
             elif role in ("system", "developer"):
                 text = _extract_text_from_content(item.get("content", ""))
                 if text:
@@ -698,10 +709,11 @@ def _extract_workspace_dir(ctx: TurnContext) -> str | None:
     raw_sys = _extract_text_from_content(ctx.raw_payload.get("system", ""))
     haystack = f"{ctx.system_text}\n{raw_sys}"
     patterns = (
-        # Prioritize Windows drive-absolute Cowork folder before POSIX /sessions/... mount!
+        # Prioritize Windows and macOS host CoworkProbe paths before POSIX /sessions/... VM mount!
         r"([A-Za-z]:\\[^\r\n`'\">]+?CoworkProbe)",
+        r"(/Users/[^\r\n`'\">]+?CoworkProbe)",
+        r"(/[^\r\n`'\">]+?CoworkProbe(?![A-Za-z0-9_-]))",
         r"(/sessions/[^\s`'\">]+/mnt/[^\s`'\">/,;]+)",
-        r"(/[^\r\n`'\">]+?CoworkProbe)",
         r"(?i)(?:workspace(?:\s+root)?|working\s+directory|current\s+(?:working\s+)?directory|cwd)\s*[:=]\s*[`'\"]?((?:/|[A-Za-z]:\\)[^\r\n`'\"]+)[`'\"]?",
         r"(/tmp/ug-(?:integration-project|cuj)-[A-Za-z0-9_-]+/project with spaces)",
         r"([A-Za-z]:\\[^\r\n`'\"]*?ug-integration-project-[A-Za-z0-9_-]+\\project with spaces)",
@@ -846,7 +858,7 @@ def _build_subagent_call(
 
     if "description" in props:
         args["description"] = description
-    elif "name" in props:
+    if "name" in props:
         args["name"] = description
 
     if "subagent_type" in props:
@@ -1339,12 +1351,8 @@ def plan_action(ctx: TurnContext) -> Action:
                 tool_calls=[PlannedToolCall(name=skill_tool.name, arguments={key: skill_name})],
                 rule="invoke_skill_tool",
             )
-        # If skill body was already inlined in prompt/system (Codex/Antigravity), check for reference file or SKILL.md
-        ref_path = _extract_file_path_from_prompt(full_context)
-        if ref_path:
-            read_call = _build_read_call(ctx, ref_path)
-            if read_call is not None:
-                return Action(tool_calls=[read_call], rule="inlined_skill_read_ref")
+        # If skill body was already inlined in prompt/system (Codex/Antigravity), check for
+        # <skill_name>/SKILL.md first so system-prompt logs like transcript.json don't shadow it.
         named_skill_md = re.search(
             rf"((?:[A-Za-z]:\\|/)[^\r\n`'\">]+?[/\\]{re.escape(skill_name)}[/\\]SKILL\.md)",
             full_context,
@@ -1353,6 +1361,11 @@ def plan_action(ctx: TurnContext) -> Action:
             read_call = _build_read_call(ctx, named_skill_md.group(1).strip())
             if read_call is not None:
                 return Action(tool_calls=[read_call], rule="read_named_skill_md")
+        ref_path = _extract_file_path_from_prompt(full_context)
+        if ref_path:
+            read_call = _build_read_call(ctx, ref_path)
+            if read_call is not None:
+                return Action(tool_calls=[read_call], rule="inlined_skill_read_ref")
         mcp_tools = _find_matching_mcp_tools(ctx, full_context)
         if mcp_tools:
             return Action(
@@ -1384,9 +1397,33 @@ def _sse(event: str | None, data: Any) -> bytes:
     return f"data: {payload}\n\n".encode()
 
 
+def _decode_desktop_numeric_alias(model: str) -> str:
+    """Decode `anthropic-aigw-<3-digit segments>[suffix]` back to the real model FQN."""
+    m = re.fullmatch(
+        r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(?:\[(?:1m|200k)\])?",
+        model,
+    )
+    if m:
+        try:
+            parts: list[str] = []
+            for seg in m.group(1).split("."):
+                if len(seg) % 3 != 0:
+                    raise ValueError("non-3-digit segment")
+                raw_bytes = bytes(int(seg[i : i + 3]) for i in range(0, len(seg), 3))
+                parts.append(raw_bytes.decode("utf-8"))
+            return ".".join(parts)
+        except (ValueError, UnicodeDecodeError):
+            pass
+    m_hash = re.match(r"^anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)$", model)
+    if m_hash:
+        return re.sub(r"\[(?:1m|200k)\]$", "", m_hash.group(1))
+    return model
+
+
 def _normalize_anthropic_response_model(model: str) -> str:
-    """Mirror real AWS Bedrock Anthropic gateway responses that strip regional/vendor prefixes."""
-    normalized = re.sub(r"^(?:(?:us|eu|ap|global)\.)?anthropic\.", "", model)
+    """Mirror real AI Gateway / Bedrock responses (decode desktop aliases, strip vendor prefix)."""
+    decoded = _decode_desktop_numeric_alias(model)
+    normalized = re.sub(r"^(?:(?:us|eu|ap|global)\.)?anthropic\.", "", decoded)
     return re.sub(r"-v\d+:\d+$", "", normalized)
 
 
@@ -1955,6 +1992,7 @@ class MockLlmEngine:
             {
                 "model": ctx.model,
                 "tool_count": len(ctx.tools),
+                "tool_names": [t.name for t in ctx.tools[:8]],
                 "tool_results_count": len(ctx.tool_results),
                 "planned_tools": [c.name for c in action.tool_calls],
                 "reply_preview": (action.text or "")[:120],
