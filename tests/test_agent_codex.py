@@ -3419,7 +3419,7 @@ class TestCodexManagedConfig:
         assert not unit_path.exists()
 
     @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
-    @pytest.mark.parametrize("schema", [None, "main.andy"])
+    @pytest.mark.parametrize("schema", [None, "main.team"])
     def test_desktop_model_service_relay_lifecycle(self, tmp_path, monkeypatch, schema):
         managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "_explicit_configure", True)
@@ -3428,11 +3428,11 @@ class TestCodexManagedConfig:
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
         ports = iter(range(43198, 43210))
         monkeypatch.setattr(codex, "_allocate_otel_port", lambda: next(ports))
-        catalog = {"models": [{"slug": "main.andy.mixed"}, {"slug": "main.andy.stored"}]}
+        catalog = {"models": [{"slug": "main.team.mixed"}, {"slug": "main.team.stored"}]}
         discover = Mock(return_value=catalog)
         monkeypatch.setattr(codex, "_fetch_codex_model_catalog", discover)
         monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
-        lookup = Mock(return_value=["main.andy.mixed"])
+        lookup = Mock(return_value=["main.team.mixed"])
         monkeypatch.setattr(codex, "relay_model_services", lookup)
         monkeypatch.setattr(codex, "prepare_codex_catalog", Mock(return_value=catalog))
         monkeypatch.setattr(codex, "validate_codex_catalog", Mock())
@@ -3506,9 +3506,9 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
         monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
-        discover = Mock(return_value={"models": [{"slug": "main.andy.mixed"}]})
+        discover = Mock(return_value={"models": [{"slug": "main.team.mixed"}]})
         monkeypatch.setattr(codex, "_fetch_codex_model_catalog", discover)
-        lookup = Mock(return_value=["main.andy.mixed"])
+        lookup = Mock(return_value=["main.team.mixed"])
         monkeypatch.setattr(codex, "relay_model_services", lookup)
         monkeypatch.setattr(codex, "validate_codex_catalog", Mock())
         monkeypatch.setattr(codex, "_run_systemctl", Mock())
@@ -3516,7 +3516,7 @@ class TestCodexManagedConfig:
         assert read_toml_safe(managed)["model_provider"] == "Databricks"
         gateway = read_toml_safe(managed)["model_providers"]["Databricks"]
 
-        state = codex.write_tool_config(state, parent_schema="main.andy")
+        state = codex.write_tool_config(state, parent_schema="main.team")
 
         assert discover.called
         assert lookup.called
@@ -3525,7 +3525,7 @@ class TestCodexManagedConfig:
         updated = read_toml_safe(managed)["model_providers"]["Databricks"]
         assert updated["auth"] == gateway["auth"]
         assert updated["base_url"] == gateway["base_url"]
-        assert updated["http_headers"][codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.andy"
+        assert updated["http_headers"][codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.team"
         assert codex._desktop_relay_catalog_path().exists()
         assert codex._service_port("model-service-relay-port")
 
@@ -3539,15 +3539,15 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(
             codex,
             "_fetch_codex_model_catalog",
-            lambda *args, **kwargs: {"models": [{"slug": "main.andy.mixed"}]},
+            lambda *args, **kwargs: {"models": [{"slug": "main.team.mixed"}]},
         )
         monkeypatch.setattr(
-            codex, "relay_model_services", lambda *args, **kwargs: ["main.andy.mixed"]
+            codex, "relay_model_services", lambda *args, **kwargs: ["main.team.mixed"]
         )
         monkeypatch.setattr(
             codex, "validate_codex_catalog", Mock(side_effect=RuntimeError("invalid catalog"))
         )
-        state = codex.write_tool_config({"workspace": WS}, parent_schema="main.andy")
+        state = codex.write_tool_config({"workspace": WS}, parent_schema="main.team")
         assert not state.get("codex_relayed")
         assert "auth" in read_toml_safe(codex.CODEX_CONFIG_PATH)["model_providers"]["Databricks"]
         assert "invalid catalog" in " ".join(capsys.readouterr().err.split())
