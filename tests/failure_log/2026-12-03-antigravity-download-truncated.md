@@ -1,7 +1,7 @@
 - date: 2026-12-03
 - test: `Integration / Full journeys · Antigravity · Linux`
 - kind: test bug
-- PR: https://github.com/databricks/unity-gateway/pull/2069
+- PR: #2069
 
 Run 47195847241 failed before tests started with a truncated Antigravity archive.
 Antigravity and VS Code now share a small streaming downloader with three attempts
