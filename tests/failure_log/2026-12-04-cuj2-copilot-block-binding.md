@@ -27,3 +27,10 @@ the raw error and retry payload. The controlled probe's exact error envelope/wor
 therefore remains unconfirmed for the live failure. Added diagnostics report only
 allowlisted envelope/validation labels and retry-delta categories, without archiving
 free-text errors or request values. Recovery acceptance remains unchanged pending evidence.
+
+[The diagnostic run](https://github.com/databricks/unity-gateway/actions/runs/47431088174/job/145385000084)
+establishes that the live gateway uses a plain-text `message` with the known adaptive
+block-binding/extra-input markers, and the next same-context payload removes only
+`thinking.block_binding`. The parser previously required a JSON-encoded message object.
+It now accepts the plain-text envelope for Copilot too, retaining exact error-text and
+full retry-payload checks. Fresh live confirmation of this parser correction is pending.

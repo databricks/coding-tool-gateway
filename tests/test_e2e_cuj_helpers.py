@@ -661,6 +661,7 @@ def test_served_inference_request_keeps_successful_first_attempt(thinking_displa
     assert served_inference_request(recorder, requests, requests[0], agent) is requests[0]
 
 
+@pytest.mark.parametrize("error_envelope", ["json_message", "plain_message"])
 @pytest.mark.parametrize(
     "failure",
     [
@@ -683,7 +684,7 @@ def test_served_inference_request_keeps_successful_first_attempt(thinking_displa
         "claude",
     ],
 )
-def test_copilot_block_binding_recovery(thinking_display_exchange, failure):
+def test_copilot_block_binding_recovery(thinking_display_exchange, failure, error_envelope):
     recorder, requests, responses, task, model = thinking_display_exchange
     rejected, retry = requests
     rejected.payload["thinking"] = {
@@ -692,12 +693,13 @@ def test_copilot_block_binding_recovery(thinking_display_exchange, failure):
         "block_binding": {"prefix_mismatch_behavior": "drop_block"},
     }
     retry.payload["thinking"] = {"type": "adaptive", "display": "summarized"}
+    message = "thinking.adaptive.block_binding: Extra inputs are not permitted"
+    if error_envelope == "json_message":
+        message = json.dumps({"message": message})
     responses[0].body = json.dumps(
         {
             "error_code": "BAD_REQUEST",
-            "message": json.dumps(
-                {"message": "thinking.adaptive.block_binding: Extra inputs are not permitted"}
-            ),
+            "message": message,
         }
     ).encode()
     agent = COPILOT

@@ -506,6 +506,9 @@ def _overload_details(response: RecordedResponse) -> dict:
             elif isinstance(message, dict):
                 shape = "object"
             fields["message_shape"] = shape
+            fields["exact_block_binding_message"] = (
+                message == "thinking.adaptive.block_binding: Extra inputs are not permitted"
+            )
             fields["bad_request_keys"] = [
                 key for key in ("code", "error_code") if payload.get(key) == "BAD_REQUEST"
             ]
@@ -703,6 +706,8 @@ def served_inference_request(recorder, requests, request, agent):
                     response.status_code, headers=response.headers, content=response.body
                 ).json()
                 if isinstance(error, dict) and error.get("error_code") == "BAD_REQUEST":
+                    if agent == "copilot" and isinstance(error.get("message"), str):
+                        error_message = error["message"]
                     detail = json.loads(error.get("message", ""))
                     if isinstance(detail, dict) and set(detail) == {"message"}:
                         error_message = detail["message"]

@@ -300,11 +300,13 @@ def test_overload_diagnostics_do_not_fail_on_malformed_compression():
 
 
 @pytest.mark.parametrize("code_key", ["code", "error_code"])
-@pytest.mark.parametrize("encoding", ["text", "object", "json_object", "json_error"])
+@pytest.mark.parametrize("encoding", ["text", "exact_text", "object", "json_object", "json_error"])
 def test_bad_request_diagnostics_classify_validation_without_archiving_text(code_key, encoding):
     text = "thinking.adaptive.block_binding: Extra inputs are not permitted; Bearer private-token"
     message = text
-    if encoding == "object":
+    if encoding == "exact_text":
+        message = "thinking.adaptive.block_binding: Extra inputs are not permitted"
+    elif encoding == "object":
         message = {"message": text, "private-key": "private-value"}
     elif encoding in {"json_object", "json_error"}:
         message = json.dumps({"message" if encoding == "json_object" else "error": text})
@@ -314,8 +316,11 @@ def test_bad_request_diagnostics_classify_validation_without_archiving_text(code
 
     evidence = request_recorder._overload_details(response)
     details = json.loads(evidence["body"])
-    assert details["message_shape"] == ("json_object" if encoding == "json_error" else encoding)
+    assert details["message_shape"] == {"json_error": "json_object", "exact_text": "text"}.get(
+        encoding, encoding
+    )
     assert details["bad_request_keys"] == [code_key]
+    assert details["exact_block_binding_message"] == (encoding == "exact_text")
     assert details["validation_markers"] == [
         "block_binding",
         "adaptive_block_binding_path",
