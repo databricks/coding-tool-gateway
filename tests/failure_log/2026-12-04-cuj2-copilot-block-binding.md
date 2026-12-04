@@ -1,6 +1,6 @@
 - date: 2026-12-04
 - test: `tests/e2e_cuj/test_cuj2_mps_mcp.py::TestCuj2CopilotInference::test_cuj_copilot_inference`
-- kind: test bug
+- kind: pending investigation
 - PR: #2113
 
 [CI job](https://github.com/databricks/unity-gateway/actions/runs/47416624695/job/145334219908)
@@ -20,3 +20,10 @@ reject unrelated errors, missing/failed retries, and other payload changes.
 The CI artifact omits the raw error message and retried payload; the precise validation
 wording and payload delta in that live run cannot be independently rechecked from it.
 Fresh live validation requires the CUJ service-principal credentials, unavailable locally.
+
+The [follow-up job](https://github.com/databricks/unity-gateway/actions/runs/47428895417/job/145377529503)
+includes `0a47ef1` and still fails on the recovered HTTP 400. Its artifact again omits
+the raw error and retry payload. The controlled probe's exact error envelope/wording
+therefore remains unconfirmed for the live failure. Added diagnostics report only
+allowlisted envelope/validation labels and retry-delta categories, without archiving
+free-text errors or request values. Recovery acceptance remains unchanged pending evidence.

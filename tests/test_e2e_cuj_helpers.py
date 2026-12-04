@@ -772,6 +772,36 @@ def test_served_inference_matches_retry_despite_interleaved_traffic(
         assert served_inference_request(recorder, requests, rejected, CLAUDE) is retry
 
 
+@pytest.mark.parametrize("delta", ["binding_only", "model", "other_field", "missing_retry"])
+def test_copilot_unrecognized_error_reports_only_safe_retry_categories(
+    thinking_display_exchange, delta
+):
+    recorder, requests, responses, _, _ = thinking_display_exchange
+    rejected, retry = requests
+    rejected.payload["thinking"] = {
+        "type": "adaptive",
+        "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+    }
+    retry.payload["thinking"] = {"type": "adaptive"}
+    rejected.payload["system"] = retry.payload["system"] = "private-system"
+    responses[0].body = b'{"error_code":"BAD_REQUEST","message":"Bearer private-token"}'
+    if delta == "model":
+        retry.payload["model"] = "private-model"
+    elif delta == "other_field":
+        retry.payload["private-key"] = "private-value"
+    elif delta == "missing_retry":
+        requests.pop()
+    with pytest.raises(AssertionError) as failure:
+        served_inference_request(recorder, requests, rejected, COPILOT)
+    notes = str(failure.value.__notes__)
+    assert "private" not in notes and "Bearer" not in notes
+    assert f"'same_context_retry': {delta != 'missing_retry'}" in notes
+    if delta != "missing_retry":
+        assert f"'only_block_binding_removed': {delta == 'binding_only'}" in notes
+        assert f"'other_fields_changed': {delta == 'other_field'}" in notes
+        assert "'changed_thinking_fields': ['block_binding']" in notes
+
+
 @pytest.fixture
 def safeguards_exchange(thinking_display_exchange):
     recorder, requests, responses, task, model = thinking_display_exchange
