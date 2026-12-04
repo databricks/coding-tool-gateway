@@ -1749,9 +1749,21 @@ It opens and dismisses the picker; manually switching the parent model remains u
 
 The Codex relay check (`test_ug_codex_relayed.py`) uses a fresh home to run
 `codex login --with-access-token`, passing the credential on stdin. It then launches
-`ug codex --provider <relayed OpenAI MPS>` with the same access token and asks `gpt-6-luna`
+`ug codex --provider <relayed OpenAI MPS>` using the saved token, with `CODEX_ACCESS_TOKEN`
+removed from its environment, and asks `gpt-6-luna`
 for a short random reply without tools. It requires a completed turn with exactly that answer
 and a forwarded `/v1/responses` request that completes with HTTP 200.
+
+Mixed services require a gateway with per-destination credential selection ([gateway change](https://github.com/databricks-eng/universe/pull/3206056)).
+
+The live CI journey covers a direct relay provider. Model-service relay has component coverage;
+no live model-service journey is configured in CI.
+
+Component tests in `../test_agent_codex.py` cover native browser sign-in for an explicitly
+selected seat service, reuse of a saved ChatGPT login or personal access token, and rejection
+of conflicting managed authentication. A signed-out user with a seat service only in the
+static model list stays on Databricks authentication. Tests in `../test_cli.py` cover
+selecting a relay service outside the saved discovery schema.
 
 This deliberately covers only token login and relay inference. File-tool execution, desktop
 configure/revert, desktop inference, managed-file conflict refusal, and browser sign-in are
@@ -3002,3 +3014,23 @@ TLS/refused-connect recovery sends one POST, while write/read EOF, resets, certi
 and HTTP errors never replay it. Proxy selection/bypass and restored response timeouts remain
 covered; `test_mcp_web_search_concurrency.py` retains dispatch/cancellation coverage.
 These checks do not establish live staging recovery or native MCP proxy retry coverage.
+
+Codex model-service relay component tests reuse the existing subscription relay factory,
+including saved-provider and stored-auth model switching. No separate model-service listener
+or local session credential is configured. Relay lookup component coverage checks 24-hour
+reuse and explicit configure refresh, matching Claude’s saved-result lifetime.
+CLI component coverage checks that signed-out list/default launches and configure warn about
+manual login and keep workspace authentication. Interactive and exec launches retain the model
+list and configured default without invoking browser login. Explicit relay selection retains
+native login and stops on login failure/timeout. Signed-out configure component tests exercise
+fresh and existing managed settings, then ordinary, explicit-model and exec launches after login
+without another configure or privileged authentication write.
+Launches leave machine authentication unchanged and point users to explicit configure when
+the provider lock prevents relay. Configure prepares settings regardless of login state and
+relaxes only unchanged ug-owned selection locks,
+retains gateway credentials and native defaults, and keeps the catalog and MCP settings.
+Configure/revert checks preserve independent MCP additions and edits across migration and a
+subsequent configure, for both new files and pre-existing managed settings.
+Logout/re-login does not restore the lock or require sudo during launch. Login/privilege failures,
+external policy and incomplete ownership records preserve existing authentication. Browser consent,
+live privileged migration and gateway fallback remain separate checks.
