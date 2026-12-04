@@ -10,6 +10,7 @@ import pytest
 
 from tests.e2e_cuj import test_cuj2_mps_mcp as cuj2
 from tests.e2e_cuj import test_cuj3_mcp as mcp_registration
+from tests.e2e_cuj import test_cuj9_model_sources as cuj9
 from tests.e2e_cuj.base import bearer
 from tests.e2e_cuj.helpers import constants
 from tests.e2e_cuj.helpers import poll as poll_module
@@ -996,15 +997,28 @@ def test_mcp_completion_does_not_pool_results_from_different_sessions(monkeypatc
 )
 def test_cuj2_mps_catalog_requires_fixture_apis(native_apis, accepted, second_target_apis):
     accepted = accepted and second_target_apis in (None, "same")
+    claude_mps = constants.MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE]
+    workspace, _ = _cuj2_catalog_workspace(claude_mps, native_apis, second_target_apis)
+    if accepted:
+        cuj2._assert_mps_catalog(workspace, claude_mps)
+    else:
+        with pytest.raises(AssertionError):
+            cuj2._assert_mps_catalog(workspace, claude_mps)
+
+
+def _cuj2_catalog_workspace(claude_mps, native_apis, second_target_apis):
     services = {}
-    for agent, (name, model) in constants.MODEL_PROVIDER_SERVICE_FIXTURES.items():
+    for agent, (name, model) in {
+        **constants.MODEL_PROVIDER_SERVICE_FIXTURES,
+        CLAUDE: claude_mps,
+    }.items():
         name = f"model-provider-services/{name}"
         services[name] = SimpleNamespace(
             name=name,
             config=SimpleNamespace(
                 allow_all_targets=False,
                 provider_type=(
-                    "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC"
+                    constants.CLAUDE_PROVIDER_FIXTURES[claude_mps[0]][1]
                     if agent == CLAUDE
                     else "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI"
                 ),
@@ -1026,11 +1040,96 @@ def test_cuj2_mps_catalog_requires_fixture_apis(native_apis, accepted, second_ta
         get_model_provider_service=services.__getitem__,
     )
     workspace = SimpleNamespace(client=SimpleNamespace(ai_gateway=gateway))
-    if accepted:
-        cuj2._assert_mps_catalog(workspace)
-    else:
+    return workspace, services
+
+
+@pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
+@pytest.mark.parametrize("wrong_type", [False, True])
+def test_cuj2_catalog_checks_selected_provider_type(provider, wrong_type):
+    model, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
+    claude_mps = (provider, model)
+    workspace, services = _cuj2_catalog_workspace(
+        claude_mps, ["openai/v1/chat/completions", "openai/v1/responses"], None
+    )
+    if wrong_type:
+        services[
+            f"model-provider-services/{provider}"
+        ].config.provider_type = "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI"
+    if wrong_type:
         with pytest.raises(AssertionError):
-            cuj2._assert_mps_catalog(workspace)
+            cuj2._assert_mps_catalog(workspace, claude_mps)
+    else:
+        cuj2._assert_mps_catalog(workspace, claude_mps)
+
+
+@pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
+@pytest.mark.parametrize(
+    "mismatch", [None, "copilot_provider", "copilot_model", "claude_model", "unknown"]
+)
+def test_cuj2_accepts_only_matching_published_provider_configs(provider, mismatch):
+    model, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
+    pair = (provider, model)
+    config = {
+        "spec_version": 1,
+        "default_agent": constants.CODING_AGENT_BY_CLI_NAME[CODEX],
+        "enabled_agents": [
+            cuj2.expected_agent_config(agent, pair) for agent in (CLAUDE, CODEX, COPILOT)
+        ],
+        "mcp_servers": {"names": [constants.SANDBOX_MCP_SERVICE_NAME]},
+        "skills": {"names": [constants.FIXTURE_SUMMARY_SKILL_NAME]},
+    }
+    claude, _, copilot = [entry["config"] for entry in config["enabled_agents"]]
+    if mismatch == "copilot_provider":
+        copilot["models"]["model_provider_service"] = next(
+            other for other in constants.CLAUDE_PROVIDER_FIXTURES if other != provider
+        )
+    elif mismatch == "copilot_model":
+        copilot["default_models"]["default_model"] = "other-model"
+    elif mismatch == "claude_model":
+        claude["default_models"]["default_model"] = "other-model"
+    elif mismatch == "unknown":
+        claude["models"]["model_provider_service"] = "other.provider"
+    if mismatch:
+        with pytest.raises(AssertionError):
+            cuj2._assert_cuj2_config(config)
+    else:
+        assert cuj2._assert_cuj2_config(config) == pair
+
+
+@pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
+@pytest.mark.parametrize("mismatch", [None, "copilot", "claude_unknown"])
+def test_cuj9_accepts_only_matching_published_provider_sources(provider, mismatch):
+    target, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
+    source = f"{provider}.{target}"
+    other = next(other for other in constants.CLAUDE_PROVIDER_FIXTURES if other != provider)
+    other_source = f"{other}.{constants.CLAUDE_PROVIDER_FIXTURES[other][0]}"
+    configs = {
+        "CODING_AGENT_CLAUDE_CODE": {
+            "models": {
+                "sources": ["other.provider.model" if mismatch == "claude_unknown" else source]
+            }
+        },
+        "CODING_AGENT_GITHUB_COPILOT": {
+            "models": {"sources": [other_source if mismatch == "copilot" else source]}
+        },
+    }
+    if mismatch:
+        with pytest.raises(AssertionError):
+            cuj9._selected_claude_source(configs)
+    else:
+        assert cuj9._selected_claude_source(configs) == (source, provider, target)
+
+
+@pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
+def test_cuj9_resolves_provider_case_without_changing_other_models(provider):
+    target, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
+    source = f"{provider}.{target}"
+    contract = (source, {})
+    assert cuj9._resolved_model(cuj9.CLAUDE_PROVIDER_CASE, contract) == source
+    for models in (cuj9.CLAUDE_MODELS, cuj9.COPILOT_MODELS):
+        expected = dict(models)
+        expected[source] = expected.pop(cuj9.CLAUDE_PROVIDER_CASE)
+        assert cuj9._resolved_models(models, contract) == expected
 
 
 def test_cuj2_mcp_listing_retries_a_banner_only_claude_listing(tmp_path, monkeypatch):

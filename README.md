@@ -620,18 +620,19 @@ the last 20 decisions, and `$smart-router logs --id <ID>` shows one.
 
 ### Auto in Claude Code
 
-A workspace with managed smart routing enabled for Claude uses `subagent_auto_v0` for both configure and launch unless `SMART_ROUTER_CONFIG_VERSION` names another known version. Any other launch selects an Auto version explicitly, for configure and launch:
+A workspace with managed smart routing enabled for Claude uses `subagent_auto_savings_v0` for both configure and launch unless `SMART_ROUTER_CONFIG_VERSION` names another known version. Any other launch selects an Auto version explicitly, for configure and launch:
 
 ```bash
-SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug configure --agent claude
-SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug claude
+SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug configure --agent claude
+SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug claude
 ```
 
 Use an Auto version for both configure and launch. `subagent_auto_v0_claude_only`
-also supports Claude, and `subagent_auto_savings_v0_claude_only` adds its savings estimate.
+also supports Claude. `subagent_auto_savings_v0` adds the savings estimate for both
+Claude and Codex; `subagent_auto_savings_v0_claude_only` enables it for Claude only.
 The version derives
 `ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
-Managed smart routing and `--enable-smart-routing` select `subagent_auto_v0` when no known version is set.
+Managed smart routing and `--enable-smart-routing` select `subagent_auto_savings_v0` when no known version is set.
 
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
@@ -708,7 +709,7 @@ footer show ON in Auto and OFF after an ordinary model selection.
 Codex uses the same default version; its Auto picker is described below.
 
 Fresh launches using the Auto version start in Auto with the managed default model. Because
-`subagent_auto_v0` is now the default, `--model`, `--resume` and `--continue` start on the pinned or
+`subagent_auto_savings_v0` is now the default, `--model`, `--resume` and `--continue` start on the pinned or
 saved model instead of Auto (Codex skips its Auto picker but keeps subagent routing on), and
 launchers that always pass `--model`, such as Omnigent, do not see Auto by default. Resume uses
 Claude's native model precedence without UG injecting a new Auto selection. A configured
@@ -729,8 +730,8 @@ The generated shell hooks expect Git Bash; PowerShell-only setups are not covere
 
 `--enable-smart-routing` and a workspace config with `smart_routing.enabled` turn routing on
 through `SMART_ROUTER_CONFIG_VERSION`: they keep a known version and otherwise select
-`subagent_auto_v0`. That routes subagents, enables Smart Router Orchestrator and the Auto
-picker for Claude and Codex, and hides subagent model details in the main TUI. Saved Model Provider Services
+`subagent_auto_savings_v0`. That routes subagents, enables Smart Router Orchestrator and the Auto
+picker and savings estimates for Claude and Codex, and hides subagent model details in the main TUI. Saved Model Provider Services
 work with both agents, including without a workspace-managed configuration. UG discovers the
 provider's own model catalog and sends its provider header to routing and inference requests.
 Routing requests offer at most 128 models; oversized catalogs prioritize current Claude family
@@ -793,6 +794,15 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` don't turn routing off. Without it, UG recognizes the launch only when
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
+To disable smart routing without Isaac feedback, launch with
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1`. This applies to Claude's
+`/smart-router off`, Codex's `$smart-router off`, and leaving Auto through the
+model picker. The default is `0`: unset or any value other than exactly `1`
+keeps the existing feedback behavior. Manual `/isaac-feedback` remains available.
+Like `ISAAC_SMART_ROUTER_FEEDBACK`, this feedback-policy setting is independent
+of routing presets and session on/off flags. Omnigent's Codex CLI menu-state
+marker is still required independently of feedback.
+
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next
 main turn receives the new state. UG adds no user prompt or automatic continuation.
@@ -852,9 +862,12 @@ versions disable routing for Codex:
 | `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Hidden | Off |
 | `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Shown | Off |
 | `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On |
+| `subagent_auto_savings_v0` | Claude, Codex | On | Off | On | On | Hidden | On |
 | `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Hidden | On |
 
-For Codex Auto, launch with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug codex`.
+For Codex Auto with savings, launch with
+`SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
+Use `subagent_auto_v0` for Auto without savings.
 The native `/model` menu shows Auto first. Selecting it opens a main-model choice followed
 by that model's supported reasoning efforts. Canceling either choice keeps the current model,
 effort, and routing state. Shift+Tab still switches native modes without opening the picker.
@@ -892,7 +905,8 @@ selected subagent models are unchanged. `subagent_orch_v0_blind_subagent_model_c
 that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 
 `subagent_orch_savings_v0_blind_subagent_model` preserves blinded subagent routing
-and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Claude Auto, use
+and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Auto with savings
+on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
 in Auto, including a saved static-catalog choice. It leaves Codex routing off.
 Claude shows the estimate above the prompt; Codex shows it in the existing Smart
@@ -917,6 +931,7 @@ a new conversation for a fresh estimate. See
 ```bash
 SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug claude
 SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug codex
+SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex
 SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0_claude_only ug claude
 ```
 
@@ -927,12 +942,12 @@ prompt. Explicit routing requests still require a supported version and direct p
 
 `SMART_ROUTER_NAME` still selects the router independently of the preset.
 
-Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_auto_v0`, `subagent_orch_v0`,
+Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_auto_savings_v0`, `subagent_auto_v0`, `subagent_orch_v0`,
 `subagent_orch_v1`, `subagent_orch_v2`, and
 `subagent_orch_savings_v0_blind_subagent_model` versions also activate
 the bundled `smart-router-orchestrator` skill.
 `--enable-smart-routing` and workspace smart routing
-select `subagent_auto_v0`, which installs both skills for Claude and Codex. An explicit
+select `subagent_auto_savings_v0`, which installs both skills for Claude and Codex. An explicit
 Claude-only version still leaves Codex unrouted. For example:
 
 ```bash

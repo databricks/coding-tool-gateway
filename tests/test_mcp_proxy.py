@@ -2110,3 +2110,126 @@ class TestPreflightToken:
         mcp_proxy._preflight_token(WS, "myprofile")
 
         assert calls == [(WS, "myprofile")]
+
+
+def test_http_error_status_without_a_json_rpc_body_reports_only_the_status():
+    # mcp 1.x raises HTTPStatusError for such a response inside the transport task group.
+    httpx_module = mcp_proxy._httpx()
+    request = httpx_module.Request("POST", f"{URL}?o=123&token=query-secret")
+    try:
+        httpx_module.Response(502, request=request).raise_for_status()
+    except httpx_module.HTTPStatusError as raised:
+        status_error = raised
+    assert "query-secret" in str(status_error)
+
+    error = mcp_proxy._unwrap_proxy_error(ExceptionGroup("transport", [status_error]))
+
+    assert isinstance(error, mcp_proxy.ProxyTransportError)
+    assert "HTTP 502" in str(error)
+    assert "query-secret" not in str(error)
+    assert URL not in str(error)
+
+
+SIGN_IN_ERROR = {
+    "code": -32006,
+    "message": "You're not signed in. Sign in at https://example.databricks.com/mcp-service-login.",
+}
+
+
+def _proxy_http_client_class(monkeypatch):
+    """The client class `_run` hands the MCP SDK's streamable-HTTP transport."""
+    captured = []
+
+    class StopBridge(Exception):
+        pass
+
+    @asynccontextmanager
+    async def capture(url, *, http_client):
+        captured.append(type(http_client))
+        raise StopBridge
+        yield
+
+    monkeypatch.setattr(mcp_proxy, "_build_token_auth", lambda *args, **kwargs: None)
+    monkeypatch.setattr(mcp_proxy, "streamable_http_client", capture)
+    with pytest.raises(StopBridge):
+        anyio.run(mcp_proxy._run, URL, WS, None)
+    return captured[0]
+
+
+def _post_through_proxy_client(monkeypatch, sent, status, body, content_type="application/json"):
+    httpx_module = mcp_proxy._httpx()
+    client_class = _proxy_http_client_class(monkeypatch)
+
+    def upstream(request):
+        return httpx_module.Response(status, headers={"Content-Type": content_type}, content=body)
+
+    async def post():
+        async with client_class(transport=httpx_module.MockTransport(upstream)) as client:
+            async with client.stream("POST", URL, json=sent) as response:
+                await response.aread()
+                return response
+
+    return anyio.run(post)
+
+
+def test_gateway_json_rpc_error_at_an_http_error_status_reaches_the_sdk_as_a_reply(monkeypatch):
+    # mcp 1.x's streamable-HTTP transport calls raise_for_status() before reading the body.
+    body = json.dumps({"jsonrpc": "2.0", "id": None, "error": SIGN_IN_ERROR}).encode()
+    response = _post_through_proxy_client(
+        monkeypatch, {"jsonrpc": "2.0", "id": 7, "method": "initialize"}, 401, body
+    )
+
+    response.raise_for_status()
+    assert response.json() == {"jsonrpc": "2.0", "id": 7, "error": SIGN_IN_ERROR}
+
+
+def test_gateway_denial_of_a_notification_is_accepted_without_a_reply(monkeypatch):
+    body = json.dumps({"jsonrpc": "2.0", "id": None, "error": SIGN_IN_ERROR}).encode()
+    response = _post_through_proxy_client(
+        monkeypatch, {"jsonrpc": "2.0", "method": "notifications/initialized"}, 403, body
+    )
+
+    assert response.status_code == 202
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body"),
+    [("text/html", b"<html>401</html>"), ("application/json", b'{"detail": "denied"}')],
+    ids=["html", "json-not-json-rpc"],
+)
+def test_other_http_error_bodies_keep_the_sdk_status_handling(monkeypatch, content_type, body):
+    response = _post_through_proxy_client(
+        monkeypatch, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, 401, body, content_type
+    )
+
+    assert response.status_code == 401
+
+
+def test_failed_error_body_read_closes_the_upstream_response(monkeypatch):
+    httpx_module = mcp_proxy._httpx()
+    client_class = _proxy_http_client_class(monkeypatch)
+    closed = []
+
+    class BrokenBody(httpx_module.AsyncByteStream):
+        async def __aiter__(self):
+            raise httpx_module.ReadError("connection reset")
+            yield b""
+
+        async def aclose(self):
+            closed.append(True)
+
+    def upstream(request):
+        return httpx_module.Response(
+            401, headers={"Content-Type": "application/json"}, stream=BrokenBody()
+        )
+
+    async def post():
+        async with client_class(transport=httpx_module.MockTransport(upstream)) as client:
+            async with client.stream(
+                "POST", URL, json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+            ):
+                pass
+
+    with pytest.raises(httpx_module.ReadError):
+        anyio.run(post)
+    assert closed

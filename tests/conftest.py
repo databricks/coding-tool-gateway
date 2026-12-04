@@ -82,6 +82,17 @@ def pytest_sessionfinish(session, exitstatus):
         from tests import live_shard
 
         live_shard.write_report(os.environ["UG_E2E_SHARD_REPORT"], _launch_shard_report, {})
+        # Without a workspace, the recorded live plan can own none of the placeholder cases.
+        if (
+            exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
+            and not os.environ.get("UCODE_TEST_WORKSPACE", "").strip()
+            and _launch_shard_report["files"]
+            and not _launch_shard_report["owned"]
+            and not session.config.option.keyword
+            and not session.config.option.markexpr
+        ):
+            print("No workspace configured; this launch shard owns no collected cases.")
+            session.exitstatus = pytest.ExitCode.OK
 
 
 def pytest_xdist_auto_num_workers(config):
@@ -93,22 +104,41 @@ def pytest_xdist_auto_num_workers(config):
     return None
 
 
+@pytest.fixture
+def isolated_databricks_bearer(monkeypatch):
+    # Seed first so the shared undo stack records initial absence as well as an inherited value.
+    monkeypatch.setenv("DATABRICKS_BEARER", "")
+    monkeypatch.delenv("DATABRICKS_BEARER")
+    yield
+    # Product code writes directly to os.environ, outside monkeypatch's tracking.
+    os.environ.pop("DATABRICKS_BEARER", None)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_product_selectors(monkeypatch, request):
     if request.node.path.name == "test_e2e.py":
         return
     for name in (
+        "ANTHROPIC_DEFAULT_MODEL",
+        "ANTHROPIC_MODEL",
+        "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
         "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY",
         "ENABLE_CUSTOM_OAUTH_FROM_CLI",
         "ENABLE_PROMPT_CACHING_1H",
         "ENABLE_SMART_ROUTER_AUTO_MODE",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR",
+        "ENABLE_SMART_ROUTING_SAVINGS",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY",
         "ENABLE_SMART_ROUTING_V2",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI",
         "ENABLE_TOOL_SEARCH",
         "ISAAC_LAUNCH_MODE",
         "ISAAC_SMART_ROUTER_FEEDBACK",
+        "OAUTH_TOKEN",
+        "OTEL_BLRP_SCHEDULE_DELAY",
+        "OTEL_METRIC_EXPORT_INTERVAL",
+        "OTEL_RESOURCE_ATTRIBUTES",
+        "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING",
         "SMART_ROUTER_CONFIG_VERSION",
         "SMART_ROUTER_NAME",
         "UCODE_AGENT_LABELS_DIR",
@@ -125,6 +155,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UCODE_SMART_ROUTER_PYTHON",
         "UCODE_WEB_SEARCH_MODEL",
         "UG_AUTO_UPGRADE_AGENT",
+        "UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL",
         "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH",
         "UG_CODEX_CALLER_OWNS_APP_SERVER",
         "UG_CODEX_MODEL_PROVIDER_SERVICE",
@@ -143,7 +174,9 @@ def _isolate_product_selectors(monkeypatch, request):
         "UG_WORKSPACE",
         "UG_WORKSPACE_ID",
     ):
-        monkeypatch.delenv(name, raising=False)
+        # Track absence too: product code can set these without going through monkeypatch.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture(autouse=True)
@@ -166,6 +199,61 @@ def _reset_selected_workspace(monkeypatch):
     monkeypatch.setattr(workspace_mod, "_active_workspace_id", None)
     monkeypatch.setattr(workspace_mod, "_pinned", False)
     monkeypatch.setattr(workspace_mod, "_host_types", {})
+
+
+def _clear_proxy_env(monkeypatch):
+    for name in (
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _reset_pooled_client(monkeypatch):
+    """Drop the cached process-wide client so the next request builds a fresh one."""
+    import ucode.databricks as databricks_mod
+
+    monkeypatch.setattr(databricks_mod, "_HTTP_CLIENT", None)
+    monkeypatch.setattr(databricks_mod, "_HTTP_CLIENT_PID", os.getpid())
+
+
+def _force_pooled(monkeypatch):
+    """Pin the dispatch to the pooled client for tests that stub `_get_http_client`."""
+    import ucode.databricks as databricks_mod
+
+    monkeypatch.setattr(databricks_mod, "_use_pooled_client", lambda: True)
+
+
+def _stub_tls_apply(monkeypatch):
+    """Keep the real tls.apply out of tests that build a client: it would inject truststore
+    into `ssl` for the whole process (conftest extracts it afterwards, but loopback tests only
+    talk to plain-HTTP servers and never need the OS store)."""
+    import ucode.databricks as databricks_mod
+
+    monkeypatch.setattr(databricks_mod.tls, "apply", lambda *args, **kwargs: "os")
+
+
+@pytest.fixture
+def fresh_pooled_client(monkeypatch):
+    """A loopback test gets its own pooled client: clear the proxy env so the dispatch picks
+    the pooled path, pin it, build a fresh client, and close it afterwards so its connections
+    don't outlive the test (monkeypatch restores the previously cached one)."""
+    _clear_proxy_env(monkeypatch)
+    _force_pooled(monkeypatch)
+    _stub_tls_apply(monkeypatch)
+    _reset_pooled_client(monkeypatch)
+    yield
+    import ucode.databricks as databricks_mod
+
+    client = databricks_mod._HTTP_CLIENT
+    if client is not None:
+        client.close()
 
 
 def _extract_truststore() -> None:
@@ -339,6 +427,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     )
 
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
+    monkeypatch.setattr(codex_mod, "codex_system_config_path", lambda: None)
     monkeypatch.setattr(codex_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_warned_published_agent_config_headers", False)
     monkeypatch.setattr(claude_mod, "_managed_settings_path", lambda: None)

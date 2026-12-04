@@ -601,6 +601,8 @@ def test_unknown_and_expired_rates_hide_saved_totals(events):
         (None, True, False),
         ("subagent_orch_v0", True, False),
         ("subagent_auto_savings_v0_claude_only", True, False),
+        ("subagent_auto_savings_v0", True, True),
+        ("subagent_auto_savings_v0", False, False),
         ("subagent_orch_savings_v0_blind_subagent_model", True, True),
         ("subagent_orch_savings_v0_blind_subagent_model", False, False),
     ],

@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from importlib import metadata
@@ -201,7 +201,7 @@ from ucode.mcp import (
     revert_mcp_configs,
 )
 from ucode.mcp import managed_mcp_servers as load_managed_mcp_servers
-from ucode.os_compatibility import subprocess_cross_os
+from ucode.os_compatibility import subprocess_cross_os, system_cross_os
 from ucode.os_compatibility.browser_cross_os import open_in_browser
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.skills_download import (
@@ -258,6 +258,7 @@ from ucode.state import (
     workspace_self_managed_agents,
 )
 from ucode.string_utils import is_valid_catalog_schema, is_valid_catalog_schema_name
+from ucode.telemetry import ug_version
 from ucode.ug_headers import CODING_AGENT_HEADER, parse_header_line, without_header
 from ucode.ui import (
     console,
@@ -631,6 +632,11 @@ def _start_in_background[T](fn: Callable[..., T], *args: object) -> Future[T]:
     return future
 
 
+# Warm launches trust a successful gateway probe for a week.
+GATEWAY_VERIFICATION_STATE_KEY = "gateway_verified"
+GATEWAY_VERIFICATION_TTL_SECONDS = 7 * 24 * 60 * 60
+
+
 def configure_shared_state(
     workspace: str,
     profile: str | None = None,
@@ -643,6 +649,7 @@ def configure_shared_state(
     custom_oauth: CustomOAuthConfig | None = None,
     clear_custom_oauth: bool = False,
     claude_server_side_web_search: bool | None = None,
+    allow_cached_gateway_verification: bool = False,
 ) -> dict:
     """Log into Databricks, verify Unity Gateway, fetch model lists, persist state.
 
@@ -662,6 +669,12 @@ def configure_shared_state(
     in ``_launch_tool``) and the gateway was verified by that earlier configure.
     Only the local profile resolution and the shared state assembly still run;
     the saved model lists are preserved.
+    If allow_cached_gateway_verification is True (warm launches that skip model discovery),
+    a successful Unity Gateway probe recorded within ``GATEWAY_VERIFICATION_TTL_SECONDS`` by
+    the same ug version for the same workspace, profile and auth configuration skips the probe
+    and the web-search model lookup when one is already saved. Auth validation still runs.
+    Only CLI and custom OAuth launches use the cache: PAT and external-bearer launches always
+    probe live, because their auth validation never calls the workspace.
     """
     workspace = normalize_workspace_url(workspace)
     if not split_workspace_key(workspace)[1]:
@@ -710,6 +723,7 @@ def configure_shared_state(
         # Keep it until reconciliation removes registrations the destination no longer wants.
         # Routing, web search and managed source expansions are likewise per workspace.
         for field in (
+            GATEWAY_VERIFICATION_STATE_KEY,
             "mcp_servers",
             "mcp_clients",
             "cowork_smart_routing_enabled",
@@ -813,22 +827,24 @@ def configure_shared_state(
         profile = _find_profile_name(workspace, workspace_id)
         if profile:
             state["profile"] = profile
-    with spinner("Verifying Unity Gateway..."):
-        if not cli_custom_oauth:
-            token = get_databricks_token(workspace, profile)
-        # The listing is independent of the probe, so overlap the two round trips. The probe still
-        # gates the launch; its failure abandons the listing rather than waiting for it.
-        model_services_discovery = (
-            None
-            if skip_model_discovery
-            else _start_in_background(discover_model_services, workspace, token)
-        )
-        model_service_probe = probe_unity_gateway_capabilities(workspace, token)
-    if model_service_probe.resource_available:
-        print_success("Unity Gateway connected")
+    if use_pat and not cli_custom_oauth:
+        auth_mode = "pat"
+    elif external_bearer_configured():
+        auth_mode = "external_bearer"
+    elif cli_custom_oauth:
+        auth_mode = "custom_oauth"
     else:
-        print_warning(f"Model service: {model_service_probe.detail}")
-
+        auth_mode = "cli"
+    oauth_verification = (
+        {
+            "client_id": cli_custom_oauth["client_id"],
+            "scopes": sorted(cli_custom_oauth["scopes"]),
+            "redirect_url": cli_custom_oauth["redirect_url"],
+            "profile": cli_custom_oauth.get("profile"),
+        }
+        if cli_custom_oauth
+        else None
+    )
     want_claude = (
         fetch_all
         or "claude" in tools
@@ -837,6 +853,68 @@ def configure_shared_state(
         or "copilot" in tools
         or "pi" in tools
     )
+    cacheable_auth = auth_mode in ("cli", "custom_oauth")
+    verification = state.get(GATEWAY_VERIFICATION_STATE_KEY)
+    if not isinstance(verification, dict):
+        verification = {}
+    verified_at = verification.get("at")
+    gateway_verified = (
+        allow_cached_gateway_verification
+        and cacheable_auth
+        and skip_model_discovery
+        and previous_key == key
+        and isinstance(verified_at, int | float)
+        and 0 <= time.time() - verified_at < GATEWAY_VERIFICATION_TTL_SECONDS
+        and (verification.get("profile"), verification.get("auth"), verification.get("version"))
+        == (profile, auth_mode, ug_version())
+        and verification.get("custom_oauth") == oauth_verification
+        and not (want_claude and not state.get("web_search_model"))
+    )
+
+    def clear_saved_gateway_verification() -> None:
+        state.pop(GATEWAY_VERIFICATION_STATE_KEY, None)
+        if previous_key == key and GATEWAY_VERIFICATION_STATE_KEY in prior_state:
+            prior_state.pop(GATEWAY_VERIFICATION_STATE_KEY)
+            save_state(prior_state)
+
+    with (
+        nullcontext()
+        if gateway_verified and cli_custom_oauth
+        else spinner("Authenticating..." if gateway_verified else "Verifying Unity Gateway...")
+    ):
+        if not cli_custom_oauth:
+            token = get_databricks_token(workspace, profile)
+        # The listing is independent of the probe, so overlap the two round trips. The probe still
+        # gates the launch; its failure abandons the listing rather than waiting for it.
+        needs_web_search_model = want_claude and not gateway_verified
+        needs_model_listing = not skip_model_discovery or needs_web_search_model
+        model_services_discovery = (
+            _start_in_background(discover_model_services, workspace, token)
+            if needs_model_listing
+            else None
+        )
+        model_service_probe = None
+        if not gateway_verified:
+            try:
+                model_service_probe = probe_unity_gateway_capabilities(workspace, token)
+            except Exception:
+                clear_saved_gateway_verification()
+                raise
+    if model_service_probe is not None:
+        if model_service_probe.resource_available:
+            print_success("Unity Gateway connected")
+            if cacheable_auth:
+                state[GATEWAY_VERIFICATION_STATE_KEY] = {
+                    "at": time.time(),
+                    "profile": profile,
+                    "auth": auth_mode,
+                    "custom_oauth": oauth_verification,
+                    "version": ug_version(),
+                }
+        else:
+            clear_saved_gateway_verification()
+            print_warning(f"Model service: {model_service_probe.detail}")
+
     want_gemini = (
         fetch_all
         or "gemini" in tools
@@ -869,9 +947,10 @@ def configure_shared_state(
     if skip_model_discovery:
         # The agent uses its provider, but web search needs a hosted model. Prefer UC IDs
         # so gateway-only models do not inherit legacy serving-endpoint names.
-        if want_claude:
+        if needs_web_search_model:
             with spinner("Fetching available models..."):
-                _, ws_models, _, _, _ = discover_model_services(workspace, token)
+                assert model_services_discovery is not None
+                _, ws_models, _, _, _ = model_services_discovery.result()
                 if not ws_models:
                     ws_models, _ = discover_codex_models(workspace, token)
             web_search_model = claude_agent.select_web_search_model(ws_models)
@@ -2144,19 +2223,27 @@ def _print_managed_revert_result(display: str, result: str, path: Path | None) -
 
 
 def _revert_published_agent_config() -> str | None:
-    """Remove a managed run's machine-wide files when this revert runs as root, for example from an
-    MDM policy. Returns the outcome to print, or None when no published agent configuration was used."""
+    """Remove a managed run's machine-wide files when this revert runs as root (Linux/macOS) or
+    Administrator/SYSTEM (Windows), for example from an MDM policy. Returns the outcome to print,
+    or None when no published agent configuration was used."""
     if not published_agent_config_used():
         return None
     from ucode import published_agent_config
 
-    # Only root removes them. `sudo -n` also succeeds for a developer with passwordless or
-    # recently used sudo, whose own revert must leave the organization's files.
-    if not _running_as_root():
+    # Only root (Linux/macOS) or an elevated Administrator/SYSTEM process (Windows) removes them.
+    # `sudo -n` also succeeds for a developer with passwordless or recently used sudo, whose own
+    # revert must leave the organization's files.
+    elevated = system_cross_os.is_admin() if current_os() is OS.WINDOWS else _running_as_root()
+    if not elevated:
+        how = (
+            "`ug revert` from an elevated terminal (Run as administrator)"
+            if current_os() is OS.WINDOWS
+            else "`sudo ug revert`"
+        )
         print_note(
             "This machine's machine-wide settings come from a published agent configuration, so "
             "`ug revert` leaves them. It still reverts your own settings. An administrator can "
-            "remove them with `sudo ug revert`."
+            f"remove them with {how}."
         )
         return "managed, left as is"
     try:
@@ -2536,8 +2623,6 @@ class SkillsVia(StrEnum):
 
 def _version_callback(value: bool) -> None:
     if value:
-        from ucode.telemetry import ug_version
-
         print(ug_version())
         raise typer.Exit()
 
@@ -3226,7 +3311,7 @@ def copilot_seat_runtime_cmd(
 def cowork_smart_routing_cmd(
     action: Annotated[str, typer.Argument(help="on, off, or status for the configured workspace.")],
 ) -> None:
-    """Enable or disable Claude-only subagent Smart Routing in Claude Desktop Cowork."""
+    """Enable or disable subagent Smart Routing in Claude Desktop Cowork."""
     from ucode.agents.desktop import cowork, cowork_routing
 
     if action not in {"on", "off", "status"}:
@@ -4974,6 +5059,7 @@ def _launch_tool(
                 family_defaults=family_defaults,
             ),
             skip_preflight=skip_preflight,
+            allow_cached_gateway_verification=not needs_auto_configure,
             **configure_kwargs,
         )
         # An admin-published managed config wins over the developer's own settings. Layered on after
@@ -6487,20 +6573,20 @@ def _configure_global_from_agent_config(
     """A managed run: ``ug configure --global`` on a workspace that publishes an agent configuration.
 
     Rebuilds each supported agent's machine-wide files from the configuration and the ownership
-    tables (see :mod:`ucode.published_agent_config`), provisions Claude Desktop on macOS, and exits
-    with the documented code. When no published agent configuration was used on this machine yet,
-    it returns without doing anything if the workspace publishes no configuration or isn't known,
-    so the caller's merge runs as before.
+    tables (see :mod:`ucode.published_agent_config`), provisions Claude Desktop on macOS and
+    Windows, and exits with the documented code. When no published agent configuration was used on
+    this machine yet, it returns without doing anything if the workspace publishes no configuration
+    or isn't known, so the caller's merge runs as before.
     """
     from ucode import published_agent_config
     from ucode.agents.desktop.setup import configure_claude_desktop, revert_claude_desktop_mdm
 
     try:
-        if current_os() not in (OS.LINUX, OS.MACOS):
+        if current_os() not in MANAGED_FILES_SUPPORTED_OSES:
             if from_file is not None:
                 raise published_agent_config.ManagedRunError(
                     published_agent_config.EXIT_USAGE,
-                    "--from-file previews macOS and Linux files only.",
+                    "--from-file previews Linux, macOS, and Windows files only.",
                 )
             return
         try:

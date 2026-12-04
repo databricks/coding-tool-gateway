@@ -4,9 +4,10 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 `ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
-Auto requires `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0` at launch. The older
+Auto uses `subagent_auto_savings_v0` by default when managed routing or
+`--enable-smart-routing` turns routing on. `subagent_auto_v0` enables Auto without savings. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.
-The launcher derives its internal Auto flag and supplies the picker only for that version.
+The launcher derives its internal Auto flag and supplies the picker only for these Auto versions.
 An inherited Auto flag, managed routing, or a saved Auto row cannot enable the feature.
 
 The existing `_write_routed_claude_plugin()` copies the packaged TypeScript entry point
@@ -227,6 +228,12 @@ that file atomically. Session start restores only the launch baseline, so an ove
 before `/clear` still survives it. The live skill-toggle journey covers the real CLI write;
 native component tests stub the process calls.
 
+Set `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` before launch to skip the
+feedback requirement for `/smart-router off` and leaving Auto through `/model`.
+It defaults to `0`; unset and all values other than exactly `1` preserve the flow
+below. This does not disable manual `/isaac-feedback` submissions or change
+Omnigent's separate Codex CLI menu-state guard.
+
 Before each on-to-off change, Isaac sessions with
 `ISAAC_SMART_ROUTER_FEEDBACK=1` or `true` require a reason of at least 16 characters after
 trimming surrounding whitespace. Isaac sets this flag from its
@@ -360,21 +367,69 @@ audit; that event can omit its model. Existing records are not backfilled.
 Select `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model` for
 Claude savings with blinded subagent routing and orchestration. Select
 `subagent_auto_savings_v0_claude_only` for Auto with savings; Codex stays unrouted.
+`subagent_auto_savings_v0` enables Auto and savings for both Claude and Codex.
 Other presets leave savings off.
 Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing flags
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
-`--enable-smart-routing` and managed routing select a preset; choose
-one of these savings presets to include savings.
+`--enable-smart-routing` and managed routing default to `subagent_auto_savings_v0`
+unless another known version is selected.
 Session off/on hides/restores the row and excludes disabled turns from its totals.
+Re-enabling starts a new introduction and requires a new reader acknowledgement
+before the explanation can collapse again.
 
-The row above the prompt shows the estimated amount and percentage saved, or the
-extra cost, using cached endpoint rates. It replaces the ordinary routing status band.
+The first savings row above the prompt shows the estimated amount and percentage saved,
+or the extra cost, using cached endpoint rates. It replaces the ordinary routing status band.
+When a status-line command appends the savings helper's output, the next prompt
+collapses that explanation into the cost line: a green `savings: $0.05` segment
+with black text, or a yellow
+`extra cost: $0.05` segment. The compact segment omits the percentage. The full row
+remains available when the status-line command does not support savings or stops
+refreshing. Commands that do not invoke the helper keep the full row.
 A toggle confirmation or validation warning takes priority until the next turn ends;
 the prompt hint still shows routing state. An active orchestrator also shows its
 skill version. Rate refresh runs in the background; failure to start its optional
 worker preserves the launch and cached prices. Each launch has separate
 controls and workspace-scoped prices in its temporary directory, removed on normal exit.
 Late refresh and validation results cannot recreate that directory.
+
+Status-line commands can append the helper's output, passing Claude's native JSON input
+on stdin. Guard the invocation so the command also works in a plain `claude` launch:
+
+```sh
+if [ -n "${UCODE_SMART_ROUTER_PYTHON:-}" ]; then
+  "$UCODE_SMART_ROUTER_PYTHON" -P -m ucode.smart_routing.claude_statusline
+fi
+```
+
+In PowerShell:
+
+```powershell
+if ($env:UCODE_SMART_ROUTER_PYTHON) {
+  & $env:UCODE_SMART_ROUTER_PYTHON -P -m ucode.smart_routing.claude_statusline
+}
+```
+
+The helper emits only the colored segment or an empty string. Merge this timing
+fragment into the existing `statusLine` settings, preserving its `command` and `type`.
+`refreshInterval` is in seconds; `2` keeps the cost line current:
+
+```json
+{"statusLine": {"refreshInterval": 2}}
+```
+
+UG refreshes its publication every second; the helper
+rejects publications older than three seconds. If a reader acknowledgement is more
+than five seconds old, the full row returns. Longer status-line refresh intervals
+can therefore make the display alternate between the compact segment and full row.
+Until the next prompt, the helper returns nothing so only the introduction appears.
+The helper reuses the existing estimate without authentication or network requests.
+Missing or stale data, disabled routing, incomplete usage and failed saves suppress
+savings in both displays. While a request or accounting update is pending, the compact
+amount is hidden. The full banner, when in use,
+keeps the last completed estimate until fresh accounting replaces it or its rates expire.
+Background model steps that finish after the parent turn refresh the estimate without
+requiring another prompt, including steps that start after the parent has finished.
+The launcher never changes the user's configured status-line command.
 
 Routed children use the main model selected when they run as their baseline.
 Auto aliases resolve to their real model, including the saved static-catalog variant;

@@ -3755,6 +3755,20 @@ class TestRegisterWebSearchMcp:
         captured = capsys.readouterr()
         assert "web_search" in captured.out.lower() or "web search" in captured.out.lower()
 
+    def test_add_failure_warning_shows_bracketed_cli_output(self, monkeypatch, capsys):
+        # The agent CLI's own output reaches a Rich-rendered warning; bracketed text such as a
+        # closing tag must be shown, not parsed as markup (which raises or drops it).
+        monkeypatch.setattr(claude, "remove_claude_mcp_server", lambda name, scope: False)
+
+        def fail(args, **kwargs):
+            raise subprocess.CalledProcessError(
+                1, args, output="", stderr="Error: invalid entry [/x] in [server config]"
+            )
+
+        monkeypatch.setattr(claude.subprocess, "run", fail)
+        assert claude._register_web_search_mcp(WS, "m") is False
+        assert "invalid entry [/x] in [server config]" in " ".join(capsys.readouterr().out.split())
+
     def test_add_success_returns_true(self, monkeypatch):
         monkeypatch.setattr(claude, "remove_claude_mcp_server", lambda name, scope: False)
         monkeypatch.setattr(
@@ -3838,6 +3852,8 @@ class TestResolveLaunchBinary:
 class TestClaudeLaunch:
     @pytest.fixture(autouse=True)
     def _isolated_launch_settings(self, monkeypatch, tmp_path):
+        # Cache I/O is exercised separately by TestGatewayModelsCache.
+        monkeypatch.setattr(claude, "_refresh_gateway_models_cache", Mock())
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
         monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", tmp_path / "settings.json")
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: tmp_path / "managed.json")
@@ -4459,6 +4475,7 @@ class TestClaudeLaunch:
             launch_model_args=claude._launch_model_args,
             model_name=claude._maybe_add_1m_suffix,
             relayed=False,
+            discovery_catalog=ANY,
         )
         compose = launch_v2.call_args.kwargs["compose_settings"]
         assert compose.func is claude._compose_v2_settings
@@ -4470,6 +4487,7 @@ class TestClaudeLaunch:
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)
         monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
+        monkeypatch.setattr(claude, "_refresh_gateway_models_cache", Mock(return_value=None))
         monkeypatch.setattr(
             claude, "exec_or_spawn", lambda argv: _capture_claude_launch(calls, argv)
         )
@@ -4486,6 +4504,7 @@ class TestClaudeLaunch:
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)
         monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
+        monkeypatch.setattr(claude, "_refresh_gateway_models_cache", Mock(return_value=None))
         monkeypatch.setattr(
             claude, "exec_or_spawn", lambda argv: _capture_claude_launch(calls, argv)
         )
@@ -4502,6 +4521,168 @@ class TestClaudeLaunch:
 
         assert os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] == "1"
         assert calls == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "--debug"]]
+
+
+class TestGatewayModelsCache:
+    @pytest.fixture(autouse=True)
+    def setup(self, monkeypatch, tmp_path):
+        monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "custom-claude"))
+        monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "settings.json")
+        monkeypatch.setattr(claude, "get_databricks_token", Mock(return_value="token"))
+        monkeypatch.setattr(claude, "exec_or_spawn", Mock())
+        self.cache_path = tmp_path / "custom-claude/cache/gateway-models.json"
+        self.models = [{"id": "claude-new", "display_name": "New Claude"}]
+        self.fetch = Mock(return_value=(self.models, None))
+        monkeypatch.setattr(claude, "fetch_anthropic_gateway_models", self.fetch)
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {},
+            {"Databricks-Model-Provider-Service": "main.default.mps"},
+            {"x-databricks-model-service-parent-schema": "main.models"},
+        ],
+    )
+    def test_refreshes_before_each_launch_with_configured_scope(self, monkeypatch, headers):
+        claude.write_json_file(
+            claude.CLAUDE_SETTINGS_PATH,
+            {
+                "env": {
+                    "ANTHROPIC_BASE_URL": f"{WS}/ai-gateway/anthropic",
+                    "ANTHROPIC_CUSTOM_HEADERS": "\n".join(
+                        f"{name}: {value}" for name, value in headers.items()
+                    ),
+                },
+            },
+        )
+        snapshots = []
+        monkeypatch.setattr(
+            claude,
+            "exec_or_spawn",
+            lambda argv: snapshots.append(json.loads(self.cache_path.read_text())),
+        )
+        state = {"workspace": WS, "profile": "test"}
+        claude.launch(state, [], options=LaunchOptions())
+        self.fetch.return_value = ([{"id": "claude-replacement"}], None)
+        claude.launch(state, [], options=LaunchOptions())
+        self.fetch.assert_called_with(WS, "token", headers=headers)
+        assert self.fetch.call_count == 2
+        assert os.environ["OAUTH_TOKEN"] == "token"
+        assert snapshots[0]["models"] == self.models
+        assert snapshots[1]["models"] == [{"id": "claude-replacement"}]
+        assert snapshots[1]["baseUrl"] == f"{WS}/ai-gateway/anthropic"
+        assert snapshots[1]["fetchedAt"] > 0
+
+    @pytest.mark.parametrize("outcome", ["routed", "fallback", "refresh_failure"])
+    @pytest.mark.parametrize("relayed", [False, True])
+    def test_routing_discovery_refreshes_before_setup_or_fallback(
+        self, monkeypatch, outcome, relayed
+    ):
+        monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR)
+        monkeypatch.delenv("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", raising=False)
+        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+        state = {"workspace": WS, "claude_relayed": relayed}
+        if relayed:
+            monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
+            monkeypatch.setattr(
+                claude,
+                "_launch_relayed",
+                lambda state, binary, args, **kwargs: claude.exec_or_spawn([binary, *args]),
+            )
+        if outcome == "refresh_failure":
+            self.fetch.return_value = (None, "HTTP 403")
+
+        def routed_launch(*args, **kwargs):
+            assert json.loads(self.cache_path.read_text())["models"] == self.models
+            if outcome == "fallback":
+                raise v2.ClaudeRoutingSetupError("routing setup failed")
+
+        routed = Mock(side_effect=routed_launch)
+        monkeypatch.setattr(v2, "launch_claude", routed)
+        if outcome == "refresh_failure":
+            claude.write_json_file(self.cache_path, {"models": self.models})
+        claude.launch(state, [], options=LaunchOptions(launch_smart_routing=True))
+        routed.assert_called_once()
+        assert json.loads(self.cache_path.read_text())["models"] == self.models
+        assert claude.exec_or_spawn.call_count == (outcome == "fallback")
+        self.fetch.assert_called_once_with(WS, "token", headers={})
+
+    def test_custom_oauth_tolerates_extra_saved_state(self, monkeypatch):
+        from ucode import custom_oauth
+
+        monkeypatch.setattr(custom_oauth, "get_custom_client_token", lambda *a, **kw: "custom")
+        state = {
+            "workspace": WS,
+            "custom_oauth": {
+                "client_id": "client",
+                "redirect_url": "http://localhost:8021",
+                "scopes": ["all-apis"],
+                "saved_metadata": "preserved",
+            },
+        }
+        claude._refresh_gateway_models_cache(state)
+        assert json.loads(self.cache_path.read_text())["models"] == self.models
+        self.fetch.assert_called_once_with(WS, "custom", headers={})
+
+    def test_discovery_disabled_leaves_cache_untouched(self, monkeypatch):
+        monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "0")
+        claude.write_json_file(self.cache_path, {"models": ["existing"]})
+        claude.launch({"workspace": WS}, [], options=LaunchOptions())
+        self.fetch.assert_not_called()
+        assert json.loads(self.cache_path.read_text()) == {"models": ["existing"]}
+
+    def test_fetch_failure_warns_and_launches_with_existing_cache(self, capsys):
+        claude.write_json_file(self.cache_path, {"models": ["existing"]})
+        self.fetch.return_value = (None, "HTTP 503")
+        claude.launch({"workspace": WS}, [], options=LaunchOptions())
+        claude.exec_or_spawn.assert_called_once()
+        assert json.loads(self.cache_path.read_text()) == {"models": ["existing"]}
+        assert "Couldn't refresh Claude's model list before launch: HTTP 503" in (
+            capsys.readouterr().out
+        )
+
+    def test_write_failure_blocks_launch_without_replacing_cache(self, monkeypatch):
+        claude.write_json_file(self.cache_path, {"models": ["existing"]})
+        monkeypatch.setattr("ucode.config_io.replace_file", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(RuntimeError):
+            claude.launch({"workspace": WS}, [], options=LaunchOptions())
+        claude.exec_or_spawn.assert_not_called()
+        assert json.loads(self.cache_path.read_text()) == {"models": ["existing"]}
+
+    @pytest.mark.parametrize("failed", [False, True])
+    def test_relay_refreshes_after_port_fallback_and_cleans_up(self, monkeypatch, failed):
+        from ucode import gateway_proxy
+
+        server = Mock(server_address=("127.0.0.1", 54321))
+        cache, client = Mock(), Mock()
+        monkeypatch.setattr(claude, "_ensure_subscription_login", Mock())
+        monkeypatch.setattr(
+            gateway_proxy, "start_relay_proxy", Mock(return_value=(server, cache, client))
+        )
+        claude.write_json_file(
+            claude.CLAUDE_SETTINGS_PATH, {"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:12345"}}
+        )
+        process = Mock(return_value=Mock(wait=Mock(return_value=0)))
+        monkeypatch.setattr(claude.subprocess_cross_os, "popen", process)
+        if failed:
+            self.fetch.return_value = (None, "HTTP 403")
+        with pytest.raises(SystemExit):
+            claude.launch(
+                {"workspace": WS, "claude_relayed": True, "relayed_proxy_port": 12345},
+                [],
+                options=LaunchOptions(),
+            )
+        process.assert_called_once()
+        if failed:
+            assert not self.cache_path.exists()
+        else:
+            assert json.loads(self.cache_path.read_text())["baseUrl"] == "http://127.0.0.1:54321"
+        server.shutdown.assert_called_once()
+        cache.stop.assert_called_once()
+        client.close.assert_called_once()
+        self.fetch.assert_called_once_with(WS, "token", headers={})
 
 
 class TestWriteToolConfigPrunesStaleModelEnv:
@@ -6265,7 +6446,7 @@ class TestAutoConfigurationCleanup:
         assert config.with_default_version({})["SMART_ROUTER_CONFIG_VERSION"] == (
             config.DEFAULT_ENABLED_VERSION
         )
-        assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_AUTO_V0
+        assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_AUTO_SAVINGS_V0
         explicit = {"SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_V0}
         assert config.with_default_version(explicit) == explicit
 
@@ -6303,3 +6484,109 @@ def test_auto_cleanup_follows_managed_backup_restore(tmp_path, monkeypatch, exte
     assert restored["company"] == "keep"
     if external_edit:
         assert restored["newAdminKey"] == "preserve"
+
+
+def test_gateway_refresh_does_not_forward_client_identity(monkeypatch, tmp_path):
+    monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(claude, "get_databricks_token", lambda *args: "token")
+    claude.write_json_file(
+        claude.CLAUDE_SETTINGS_PATH,
+        {
+            "env": {
+                "ANTHROPIC_CUSTOM_HEADERS": "User-Agent: claude\nX-Stainless-Lang: js\nDatabricks-Custom-Coding-Agent: claude\nX-Team: eng-ml\nDatabricks-Model-Provider-Service: cat.schema.provider"
+            }
+        },
+    )
+    fetch = Mock(return_value=([{"id": "model"}], None))
+    monkeypatch.setattr(claude, "fetch_anthropic_gateway_models", fetch)
+    claude._refresh_gateway_models_cache({"workspace": WS})
+    assert fetch.call_args.kwargs["headers"] == {
+        "Databricks-Model-Provider-Service": "cat.schema.provider",
+        "X-Team": "eng-ml",
+    }
+
+
+def test_relayed_routing_ignores_user_picker_for_refresh(monkeypatch):
+    monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, raising=False)
+    monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
+    monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+    monkeypatch.setattr(
+        v2, "_model_picker_catalog", lambda *, include_user=True: object() if include_user else None
+    )
+    refresh = Mock()
+    monkeypatch.setattr(claude, "_refresh_gateway_models_cache", refresh)
+    monkeypatch.setattr(v2, "launch_claude", Mock())
+    claude.launch(
+        {"workspace": WS, "claude_relayed": True},
+        [],
+        options=LaunchOptions(launch_smart_routing=True),
+    )
+    assert os.environ.get(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1"
+
+
+def test_routed_launch_reuses_refreshed_gateway_catalog(monkeypatch, tmp_path):
+    monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(claude, "get_databricks_token", lambda *args: "token")
+    monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **kwargs: None)
+    fetch = Mock(
+        return_value=(
+            [
+                {
+                    "id": "model",
+                    "display_name": "Display",
+                    "description": "Description",
+                    "max_input_tokens": 100,
+                    "max_tokens": 50,
+                }
+            ],
+            None,
+        )
+    )
+    monkeypatch.setattr(claude, "fetch_anthropic_gateway_models", fetch)
+    routed = Mock()
+    monkeypatch.setattr(v2, "launch_claude", routed)
+    claude.launch({"workspace": WS}, [], options=LaunchOptions(launch_smart_routing=True))
+    catalog = routed.call_args.kwargs["discovery_catalog"]
+    assert catalog.model_ids == ["model"]
+    assert catalog.model_id_to_display_name == {"model": "Display"}
+    assert catalog.model_id_to_description == {"model": "Description"}
+    assert catalog.model_id_to_limits == {"model": (100, 50)}
+    fetch.assert_called_once()
+
+
+def test_routed_refresh_scopes_catalog_to_launch_provider(monkeypatch, tmp_path):
+    monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(claude, "get_databricks_token", lambda *args: "token")
+    fetch = Mock(return_value=([{"id": "model"}], None))
+    monkeypatch.setattr(claude, "fetch_anthropic_gateway_models", fetch)
+    claude._refresh_gateway_models_cache(
+        {"workspace": WS, "_claude_launch_provider": "main.default.provider"}
+    )
+    assert (
+        fetch.call_args.kwargs["headers"]["Databricks-Model-Provider-Service"]
+        == "main.default.provider"
+    )
+
+
+def test_invalid_gateway_utf8_preserves_cache_and_hands_off(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(claude, "get_databricks_token", lambda *args: "token")
+    monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+    monkeypatch.setattr(db_mod, "_http_get_bytes", lambda *args, **kwargs: (b"\xff", None))
+    handoff = Mock()
+    monkeypatch.setattr(claude, "exec_or_spawn", handoff)
+    cache = tmp_path / "cache/gateway-models.json"
+    claude.write_json_file(cache, {"models": [{"id": "existing"}]})
+    claude.launch({"workspace": WS}, [], options=LaunchOptions())
+    assert json.loads(cache.read_text())["models"] == [{"id": "existing"}]
+    assert "UTF-8" in capsys.readouterr().out
+    handoff.assert_called_once()

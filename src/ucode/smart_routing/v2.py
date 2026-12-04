@@ -56,7 +56,6 @@ from ucode.databricks import (
     fetch_endpoint_rates,
     list_anthropic_model_catalog,
     list_anthropic_models,
-    map_claude_family_models,
     maybe_add_gpt_1m_suffix,
 )
 from ucode.launcher import exec_or_spawn
@@ -74,6 +73,7 @@ from ucode.skills import (
 )
 from ucode.smart_routing import (
     claude_routing,
+    claude_statusline,
     codex_routing,
     codex_savings,
     codex_statusline,
@@ -92,7 +92,7 @@ from ucode.smart_routing.claude_hooks import (
 )
 from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks, routing_models
 from ucode.smart_routing.config import (
-    SUBAGENT_AUTO_V0,
+    CODEX_AUTO_VERSIONS,
     apply_config,
     apply_enabled_version,
     auto_mode_enabled,
@@ -136,9 +136,11 @@ CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
 CLAUDE_ROUTING_PLUGIN_NAME = "ug-smart-router"
 # Native plugin options for the savings mod, at the values Claude fills in for a launch that omits
 # them: no pricer (the estimate is off) and no orchestrator skill version to show.
-CLAUDE_SAVINGS_OPTION_DEFAULTS: dict[str, str | list[str]] = {
+CLAUDE_SAVINGS_OPTION_DEFAULTS: dict[str, str | int | list[str]] = {
     "savings_pricer": [],
     "savings_usage_dir": "",
+    "savings_statusline_receipt": "",
+    "savings_publication_ttl_ms": claude_statusline.PUBLICATION_TTL_MS,
     "orchestrator_version": "",
 }
 CLAUDE_ROUTED_AGENT_PROMPT = (
@@ -455,7 +457,7 @@ def savings_enabled(env: Mapping[str, str] | None = None, *, agent: str = AGENT_
 
 def _claude_savings_launch_options(
     usage_dir: Path, *, price_cache: Path, baseline_session_start: bool
-) -> dict[str, str | list[str]]:
+) -> dict[str, str | int | list[str]]:
     """The pricer, durable session directory, and active orchestrator skill version."""
     options = dict(CLAUDE_SAVINGS_OPTION_DEFAULTS)
     if not savings_enabled():
@@ -721,6 +723,18 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "title": "Savings usage directory",
                     "description": "Workspace directory for durable native-session token sums",
                 },
+                "savings_statusline_receipt": {
+                    "type": "string",
+                    "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["savings_statusline_receipt"],
+                    "title": "Savings status-line receipt",
+                    "description": "Launch-local acknowledgement from a compatible status line",
+                },
+                "savings_publication_ttl_ms": {
+                    "type": "number",
+                    "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["savings_publication_ttl_ms"],
+                    "title": "Savings publication lifetime",
+                    "description": "Maximum estimate age accepted by the status-line reader, in milliseconds",
+                },
                 "orchestrator_version": {
                     "type": "string",
                     "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["orchestrator_version"],
@@ -778,11 +792,9 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
 
 
 def _claude_route_options(model_ids: list[str]) -> list[tuple[str, str]]:
-    models = _canonical_claude_models(model_ids)
-    if len(models) > routing.MAX_ROUTE_OPTIONS:
-        preferred = map_claude_family_models(models).values()
-        models = list(dict.fromkeys([*preferred, *models]))[: routing.MAX_ROUTE_OPTIONS]
-    return routing.route_options_for(models, "claude")
+    return routing.route_options_for(
+        routing.capped_route_models(_canonical_claude_models(model_ids)), "claude"
+    )
 
 
 def _request_claude_routing_decision(
@@ -1034,6 +1046,7 @@ def launch_claude(
     model_name: Callable[[str], str],
     default_model: str | None = None,
     relayed: bool = False,
+    discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
     from ucode.agents.args import has_explicit_model_arg
@@ -1055,13 +1068,13 @@ def launch_claude(
     if picker_catalog is None:
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-        catalog = list_anthropic_model_catalog(
+        catalog = discovery_catalog or list_anthropic_model_catalog(
             workspace, token, provider=state.get("_claude_launch_provider")
         )
     else:
         catalog = picker_catalog
     if not catalog.model_ids:
-        raise RuntimeError(
+        raise ClaudeRoutingSetupError(
             catalog.error_msg or "Anthropic models endpoint returned no Claude models"
         )
     model_ids = catalog.model_ids
@@ -1230,8 +1243,13 @@ def launch_claude(
             rationale=decision.rationale,
         )
 
-    auto_env_before = {key: os.environ.get(key) for key in AUTO_CUSTOM_MODEL_ENV_KEYS}
+    launch_env_before = {
+        key: os.environ.get(key)
+        for key in (*AUTO_CUSTOM_MODEL_ENV_KEYS, claude_statusline.ESTIMATE_ENV_VAR)
+    }
     try:
+        # A settings env value would clear the mod's live estimate on each native /model save.
+        os.environ.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
         APP_DIR.mkdir(parents=True, exist_ok=True)
         with (
             TemporaryDirectory(prefix="claude-v2-", dir=APP_DIR) as directory,
@@ -1259,6 +1277,7 @@ def launch_claude(
                     provider=state.get("_claude_launch_provider"),
                 )
             env[SESSION_ENV_VAR] = str(session_path)
+            env.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
             env["UCODE_AGENT_LABELS_DIR"] = str(APP_DIR / "claude-agent-labels")
             env[SESSION_PYTHON_ENV_VAR] = os.environ[SESSION_PYTHON_ENV_VAR]
             # Prices belong to this launch; native-session usage survives exit and resume.
@@ -1297,6 +1316,9 @@ def launch_claude(
                 "options"
             ] = mod_options
             if savings_enabled():
+                mod_options["savings_statusline_receipt"] = str(
+                    claude_statusline.receipt_path(session_path)
+                )
                 _start_savings_price_refresh(
                     state_workspace_key(state) or workspace,
                     token,
@@ -1368,8 +1390,10 @@ def launch_claude(
                     proc.send_signal(signal.SIGINT)
                     returncode = proc.wait()
     finally:
-        model_setting.restore()
-        restore_smart_routing_env(auto_env_before)
+        try:
+            model_setting.restore()
+        finally:
+            restore_smart_routing_env(launch_env_before)
     sys.exit(returncode)
 
 
@@ -1509,7 +1533,7 @@ def launch_codex(
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
     auto_picker = (
-        selected_version() == SUBAGENT_AUTO_V0
+        selected_version() in CODEX_AUTO_VERSIONS
         and not app_server_launch
         and not has_explicit_model_arg(tool_args)
         and tool_args[:1] != ["resume"]

@@ -49,6 +49,14 @@ runs:
           "connect-timeout = 20"
           "max-time = 120"
         ) | Set-Content -Path (Join-Path $curlHome ".curlrc") -Encoding ascii
+    # Linux and macOS downloads also hit transient resets from release-assets.githubusercontent.com.
+    - name: Bound Databricks CLI download retries
+      if: ${{ runner.os != 'Windows' }}
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/databricks-cli-curl"
+        printf '%s\n' "retry = 3" "retry-all-errors" "retry-max-time = 60" \
+          "connect-timeout = 20" "max-time = 120" > "$RUNNER_TEMP/databricks-cli-curl/.curlrc"
     - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
       env:
         CURL_HOME: ${{ runner.temp }}/databricks-cli-curl
@@ -145,7 +153,7 @@ runs:
           ${{ runner.temp }}/ug-integration/artifacts/
           ${{ runner.temp }}/ug-integration/wheels/
     - name: Save public OpenCode npm downloads
-      if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && !cancelled() && env.AGENT == 'opencode' && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
+      if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && !cancelled() && env.AGENT == 'opencode' && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: ${{ runner.temp }}/opencode-npm-cache/_cacache

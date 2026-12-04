@@ -669,6 +669,33 @@ class TestCodexLaunch:
                 f"stdout={result.stdout[-500:]!r} stderr={result.stderr[-1500:]!r}"
             )
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows ProgramData config.toml check")
+    def test_windows_programdata_config_toml_loaded_by_codex(self):
+        """Verify Windows Codex reads ``%ProgramData%\\OpenAI\\Codex\\config.toml`` with no user config."""
+        from ucode.managed_files import windows_codex_system_config_path
+
+        _require_binary("codex")
+        cfg_path = windows_codex_system_config_path()
+        assert not cfg_path.exists(), f"{cfg_path} must not exist before the test"
+        config_dir = _codex_home_outside_tmp() / ".codex"
+        config_dir.mkdir(parents=True)
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            cfg_path.write_text(
+                '[mcp_servers.ug-system-config-probe]\nurl = "https://example.invalid/mcp"\n',
+                encoding="utf-8",
+            )
+            result = _run_agent(
+                ["codex", "mcp", "list"],
+                env={**os.environ, "CODEX_HOME": str(config_dir)},
+                timeout=60,
+            )
+        finally:
+            cfg_path.unlink(missing_ok=True)
+        assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
+        lines = [ln for ln in result.stdout.splitlines() if "ug-system-config-probe" in ln]
+        assert lines and any("enabled" in ln.lower() for ln in lines), result.stdout
+
 
 class TestClaudeLaunch:
     """Run claude against every available claude model (sonnet, opus, haiku)."""

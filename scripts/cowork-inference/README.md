@@ -142,6 +142,8 @@ After inference, three fresh Cowork tasks run through the same native UI:
 `session-evidence.py` reads the native Desktop transcript belonging to the submitted
 prompt and requires an assistant `end_turn`. Failed tools, mismatched result IDs,
 wrong files, unrelated sessions, and echoed prompts cannot satisfy these assertions.
+Follow-up checkpoints use the latest nonempty string `uuid`, ignoring trailing native
+metadata such as `last-prompt` and `atis-latch`; a transcript without a valid UUID fails.
 `tests/test_cowork_session_evidence.py` exercises these rejection cases offline.
 Each task selects and checks the target model the same way, has a five-minute response limit, and
 stops Desktop before the next task. The skill is an ordinary user-authored plugin;

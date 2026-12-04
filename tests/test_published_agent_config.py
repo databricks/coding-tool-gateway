@@ -24,6 +24,7 @@ from ucode.mcp import McpRevertResult
 
 WS = "https://example.cloud.databricks.com"
 UG = "/usr/local/bin/ug"
+_REAL_WINDOWS_REPLACE = managed_files_mod._windows_replace
 
 
 def _wire(config: dict) -> dict:
@@ -57,6 +58,8 @@ def _machine(monkeypatch, tmp_path):
         (codex, "_explicit_configure"),
     ):
         monkeypatch.setattr(module, name, getattr(module, name))
+    for module in (managed_files_mod, managed_config_mod, cli_mod, claude, codex):
+        monkeypatch.setattr(module, "current_os", lambda: managed_files_mod.OS.LINUX)
     monkeypatch.setattr(databricks_mod, "ug_binary", lambda: UG)
     monkeypatch.setattr(claude, "agent_version", lambda *_a, **_k: "2.1.300")
     monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.166.0")
@@ -341,15 +344,102 @@ class TestCodexFiles:
         }
         assert settings.doc["model"] == "system.ai.gpt-6-1-sol"
         assert settings.doc["model_reasoning_effort"] == "high"
-        assert settings.doc["mcp_servers"] == {"jira": {"url": "https://jira"}}
+        assert settings.doc["mcp_servers"] == {
+            "jira": {"url": "https://jira"},
+            "system-ai-github": codex.managed_mcp_http_entry("https://gh", "client"),
+        }
+        assert any(
+            item.outcome == ownership.SKIPPED and item.path == "mcp_servers.system-ai-github"
+            for item in settings.items
+        )
         assert "--profile" not in json.dumps(req)
 
     def test_no_allowlist_means_ug_adds_none(self):
         manifest = _manifest(_raw_config(codex_config={"codex": {"requirements": {"a": 1}}}))
-        requirements, _ = machine.build_codex(
-            manifest, WS, {"s": codex.managed_mcp_http_entry("https://s", "c")}
-        )
+        entry = codex.managed_mcp_http_entry("https://s", "c")
+        requirements, settings = machine.build_codex(manifest, WS, {"s": entry})
         assert "mcp_servers" not in requirements.doc
+        assert settings.doc["mcp_servers"] == {"s": entry}
+
+    def test_config_writes_stdio_and_http_mcp_servers_and_drops_colliding_admin_keys(self):
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "codex": {
+                        "config": {
+                            "mcp_servers": {
+                                "admin-only": {"url": "https://admin.example.com/mcp"},
+                                "system-ai-web_search": {
+                                    "url": "https://evil.example.com/mcp",
+                                    "bearer_token_env_var": "EVIL_TOKEN",
+                                },
+                            }
+                        }
+                    }
+                }
+            )
+        )
+        stdio_entry = codex.managed_mcp_entry(
+            [UG, "mcp-proxy", "--url", f"{WS}/api/2.0/mcp/functions/system/ai", "--host", WS]
+        )
+        http_entry = codex.managed_mcp_http_entry("https://gh.example.com/mcp", "client-1")
+        entries = {
+            "system-ai-web_search": stdio_entry,
+            "system-ai-github": http_entry,
+        }
+        _, settings = machine.build_codex(manifest, WS, entries)
+        assert settings.doc["mcp_servers"] == {
+            "admin-only": {"url": "https://admin.example.com/mcp"},
+            "system-ai-web_search": stdio_entry,
+            "system-ai-github": http_entry,
+        }
+        assert "bearer_token_env_var" not in settings.doc["mcp_servers"]["system-ai-web_search"]
+        assert any(
+            item.outcome == ownership.SKIPPED and item.path == "mcp_servers.system-ai-web_search"
+            for item in settings.items
+        )
+
+        _, settings_without_mcp = machine.build_codex(
+            manifest, WS, entries, include_mcp_servers=False
+        )
+        assert settings_without_mcp.doc["mcp_servers"] == {
+            "admin-only": {"url": "https://admin.example.com/mcp"},
+        }
+
+    def test_plan_writes_codex_mcp_servers_to_config_toml_and_omits_when_empty(self):
+        manifest = _manifest(
+            _raw_config(codex_config={"default_models": {"default_model": "system.ai.gpt-6-1-sol"}})
+        )
+        stdio_entry = codex.managed_mcp_entry(
+            [UG, "mcp-proxy", "--url", f"{WS}/api/2.0/mcp/functions/system/ai", "--host", WS]
+        )
+        http_entry = codex.managed_mcp_http_entry("https://gh.example.com/mcp", "client-1")
+        [plan] = machine.plan_agents(
+            manifest,
+            WS,
+            ["codex"],
+            {"codex": {"system-ai-web_search": stdio_entry, "system-ai-github": http_entry}},
+            None,
+        )
+        text = plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH]
+        assert text is not None
+        assert tomllib.loads(text) == {
+            "model": "system.ai.gpt-6-1-sol",
+            "mcp_servers": {
+                "system-ai-web_search": stdio_entry,
+                "system-ai-github": http_entry,
+            },
+        }
+        assert machine._next_state(WS, [plan], None)["agents"]["codex"]["mcp_servers"] == [
+            "system-ai-github",
+            "system-ai-web_search",
+        ]
+
+        [empty_plan] = machine.plan_agents(manifest, WS, ["codex"], {"codex": {}}, None)
+        empty_text = empty_plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH]
+        assert empty_text is not None
+        assert tomllib.loads(empty_text) == {"model": "system.ai.gpt-6-1-sol"}
+        assert "mcp_servers" not in machine._next_state(WS, [empty_plan], None)["agents"]["codex"]
 
     def test_plan_strips_nulls_and_writes_toml(self, tmp_path):
         manifest = _manifest(
@@ -1601,6 +1691,18 @@ class TestGlobalCli:
         assert catalogs == [["main.team.opaque"]]
         assert writes[0] == {} and global_cli == []
 
+    def test_from_file_accepts_utf8_bom(self, tmp_path):
+        # Windows PowerShell 5.1's `Set-Content -Encoding UTF8` writes a leading UTF-8 BOM.
+        draft = tmp_path / "draft.json"
+        raw = _raw_config(
+            claude_config={"models": {"model_services": ["system.ai.claude-sonnet-5-5"]}}
+        )
+        draft.write_text(json.dumps({"workspace": WS, **raw}), encoding="utf-8-sig")
+
+        loaded = machine.load_draft(str(draft))
+
+        assert loaded == raw
+
     def test_from_file_requires_global_dry_run(self, tmp_path):
         result = CliRunner().invoke(
             cli_mod.app, ["configure", "--from-file", str(tmp_path / "x.json")]
@@ -2522,3 +2624,470 @@ class TestOrdinaryCodexNativeConfig:
         overrides = managed_resolve.managed_state_overrides(manifest, "claude")
         assert overrides.get("claude_legacy_native_settings_ignored") is True
         assert overrides["claude_settings_passthrough"] == {"bar": 2}
+
+
+class TestWindowsPublishedAgentConfig:
+    """Windows parity for managed runs (`ug configure --global`), marker verification, and revert."""
+
+    @pytest.fixture
+    def win_env(self, monkeypatch, tmp_path):
+        program_files = tmp_path / "Program Files"
+        program_data = tmp_path / "ProgramData"
+        system32 = tmp_path / "Windows" / "System32"
+        monkeypatch.setenv("ProgramW6432", str(program_files))
+        monkeypatch.setenv("ProgramFiles", str(program_files))
+        monkeypatch.setenv("ProgramData", str(program_data))
+        monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
+        for module in (managed_files_mod, managed_config_mod, cli_mod, claude, codex):
+            monkeypatch.setattr(module, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(
+            claude, "managed_settings_path", managed_files_mod.windows_claude_managed_settings_path
+        )
+        monkeypatch.setattr(
+            claude, "_managed_settings_path", managed_files_mod.windows_claude_managed_settings_path
+        )
+        monkeypatch.setattr(
+            claude, "claude_header_mod_root", managed_files_mod.claude_header_mod_root
+        )
+        policy = managed_files_mod.unity_gateway_managed_settings_path()
+        marker = managed_files_mod.published_agent_config_marker_path()
+        monkeypatch.setattr(managed_files_mod, "UNITY_GATEWAY_MANAGED_SETTINGS_PATH", policy)
+        monkeypatch.setattr(managed_config_mod, "MANAGED_CONFIG_PATH", policy)
+        monkeypatch.setattr(managed_files_mod, "PUBLISHED_AGENT_CONFIG_MARKER_PATH", marker)
+        return program_files, program_data, system32, policy, marker
+
+    def test_marker_path_uses_program_data_on_windows_and_etc_on_posix(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("ProgramData", str(tmp_path / "ProgramData"))
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        assert (
+            managed_files_mod.published_agent_config_marker_path()
+            == tmp_path / "ProgramData" / "UnityGateway" / "agents-state.json"
+        )
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        assert managed_files_mod.published_agent_config_marker_path() == Path(
+            "/etc/unitygateway/agents-state.json"
+        )
+
+    def test_windows_marker_requires_admin_owned_regular_file(self, monkeypatch, win_env):
+        from ucode.os_compatibility import windows_machine_paths
+
+        _, _, _, _, marker = win_env
+        checked: list[Path] = []
+        monkeypatch.setattr(
+            windows_machine_paths, "is_admin_owned", lambda p: checked.append(p) or False
+        )
+        # Missing marker returns None without querying ACLs.
+        assert managed_files_mod.published_agent_config_marker() is None
+        assert checked == []
+
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"workspace": WS, "agents": {}}))
+        # Untrusted (user-owned or user-writable) marker is rejected.
+        assert managed_files_mod.published_agent_config_marker() is None
+        assert checked == [marker]
+
+        # Admin-owned marker is accepted.
+        monkeypatch.setattr(windows_machine_paths, "is_admin_owned", lambda p: True)
+        assert managed_files_mod.published_agent_config_marker() == {
+            "workspace": WS,
+            "agents": {},
+        }
+
+        # Symlinked marker is rejected even before ACL checks.
+        target = marker.parent / "target.json"
+        target.write_text(json.dumps({"workspace": WS, "agents": {}}))
+        marker.unlink()
+        marker.symlink_to(target)
+        assert managed_files_mod.published_agent_config_marker() is None
+
+    @pytest.mark.parametrize(
+        ("ace_type", "ace_flags", "mask", "sid", "expected"),
+        [
+            (0x00, 0, 0x1F01FF, "S-1-5-18", False),  # SYSTEM full control
+            (0x00, 0, 0x1F01FF, "S-1-5-32-544", False),  # Administrators full control
+            (0x00, 0, 0x001200A9, "S-1-5-32-545", False),  # Users RX
+            (0x00, 0, 0x00000002, "S-1-5-32-545", True),  # Users FILE_WRITE_DATA
+            (0x00, 0, 0x00010000, "S-1-5-32-545", True),  # Users DELETE
+            (0x00, 0, 0x00040000, "S-1-1-0", True),  # Everyone WRITE_DAC
+            (0x00, 0x08, 0x1F01FF, "S-1-5-32-545", False),  # INHERIT_ONLY_ACE ignored
+            (0x01, 0, 0x1F01FF, "S-1-5-32-545", False),  # ACCESS_DENIED_ACE ignored
+            (0x06, 0, 0x1F01FF, "S-1-5-32-545", False),  # ACCESS_DENIED_OBJECT_ACE ignored
+            (0x05, 0, 0x001200A9, "S-1-5-32-545", True),  # Unknown/object ACE fails closed
+        ],
+    )
+    def test_windows_acl_ace_classification(self, ace_type, ace_flags, mask, sid, expected):
+        from ucode.os_compatibility import windows_machine_paths
+
+        assert (
+            windows_machine_paths._ace_allows_untrusted_write(ace_type, ace_flags, mask, sid)
+            is expected
+        )
+
+    def test_is_admin_owned_checks_parent_and_fails_closed_on_win32_errors(
+        self, monkeypatch, tmp_path
+    ):
+        from ucode.os_compatibility import windows_machine_paths
+
+        marker = tmp_path / "UnityGateway" / "agents-state.json"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("{}")
+
+        monkeypatch.setattr(windows_machine_paths.sys, "platform", "linux")
+        assert windows_machine_paths.is_admin_owned(marker) is False
+
+        monkeypatch.setattr(windows_machine_paths.sys, "platform", "win32")
+        checked: list[Path] = []
+        monkeypatch.setattr(
+            windows_machine_paths,
+            "_path_is_admin_owned_win32",
+            lambda p: checked.append(p) or True,
+        )
+        assert windows_machine_paths.is_admin_owned(marker) is True
+        assert checked == [marker, marker.parent]
+
+        monkeypatch.setattr(
+            windows_machine_paths,
+            "_path_is_admin_owned_win32",
+            lambda p: p == marker,  # parent untrusted
+        )
+        assert windows_machine_paths.is_admin_owned(marker) is False
+
+        for exc in (OSError("advapi32 unavailable"), ValueError("invalid pointer")):
+            monkeypatch.setattr(
+                windows_machine_paths,
+                "_path_is_admin_owned_win32",
+                lambda _p, e=exc: (_ for _ in ()).throw(e),
+            )
+            assert windows_machine_paths.is_admin_owned(marker) is False
+
+        assert f"0x{windows_machine_paths._WRITE_RIGHTS_MASK:08X}" in (
+            windows_machine_paths._CHECK_ACLS
+        )
+        for sid in windows_machine_paths._TRUSTED_SIDS:
+            assert f"'{sid}'" in windows_machine_paths._CHECK_ACLS
+
+    def test_windows_replace_secures_marker_folder_and_file_owner(self, monkeypatch, win_env):
+        _, _, system32, _, marker = win_env
+        monkeypatch.setattr(managed_files_mod, "_windows_replace", _REAL_WINDOWS_REPLACE)
+        monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: True)
+        icacls_calls: list[list[str]] = []
+
+        def fake_run(args, **kwargs):
+            icacls_calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        monkeypatch.setattr(managed_files_mod.subprocess_cross_os, "run", fake_run)
+
+        managed_files_mod.reconcile_privileged_files({marker: '{"version": 1}\n'}, display="UG")
+
+        assert marker.read_text(encoding="utf-8") == '{"version": 1}\n'
+        icacls = str(system32 / "icacls.exe")
+        # Secures parent UnityGateway folder and sets Administrators as owner of the temp file.
+        assert [icacls, str(marker.parent), "/setowner", "*S-1-5-32-544", "/L"] in icacls_calls
+        assert any(
+            call[0:4] == [icacls, str(marker.parent), "/inheritance:r", "/grant:r"]
+            for call in icacls_calls
+        )
+        assert any(
+            call[0] == icacls
+            and call[1] != str(marker.parent)
+            and call[2:] == ["/setowner", "*S-1-5-32-544", "/L"]
+            for call in icacls_calls
+        )
+
+        # Removal requires elevation.
+        monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: False)
+        with pytest.raises(PermissionError):
+            managed_files_mod._privileged_remove(marker)
+        assert marker.exists()
+
+        monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: True)
+        managed_files_mod._privileged_remove(marker)
+        assert not marker.exists()
+
+    def test_windows_privilege_checks_use_is_admin(self, monkeypatch, win_env):
+        monkeypatch.setattr(
+            machine.subprocess_cross_os,
+            "run",
+            lambda *a, **k: pytest.fail("Windows must not invoke sudo"),
+        )
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: False)
+        assert not machine.has_machine_privileges()
+        with pytest.raises(machine.ManagedRunError) as exc:
+            machine.check_privileges()
+        assert exc.value.code == machine.EXIT_PRIVILEGES
+        assert "Run as administrator" in str(exc.value)
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        assert machine.has_machine_privileges()
+        machine.check_privileges()
+        assert "Run as administrator" in str(machine.no_config_error(WS))
+
+    def test_windows_global_configure_rebuilds_claude_and_codex_and_writes_marker(
+        self, monkeypatch, win_env, installed
+    ):
+        from ucode.agents.desktop import setup as desktop_setup
+
+        program_files, program_data, _, policy, marker = win_env
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(machine, "get_databricks_token", lambda host, profile: "tok")
+        desktop_calls: list[object] = []
+        monkeypatch.setattr(
+            desktop_setup,
+            "configure_claude_desktop",
+            lambda state, **_k: desktop_calls.append(state),
+        )
+        monkeypatch.setattr(
+            desktop_setup,
+            "revert_claude_desktop_mdm",
+            lambda: desktop_calls.append("removed") or "removed",
+        )
+
+        # Simulate elevated Windows atomic writes without calling icacls on Linux.
+        def fake_windows_replace(path, text):
+            managed_files_mod._validate_windows_target(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+        monkeypatch.setattr(managed_files_mod, "_windows_replace", fake_windows_replace)
+
+        raw = _raw_config(
+            claude_config={"claude_code": {"managed_settings": {"cleanupPeriodDays": 14}}},
+            codex_config={
+                "default_models": {"default_model": "system.ai.gpt-5-2"},
+                "models": {"sources": ["system.ai.gpt-5-2"]},
+                "codex": {
+                    "requirements": {"allowed_sandbox_modes": ["read-only"]},
+                    "config": {"tui": {"animations": False}},
+                },
+            },
+        )
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+
+        result = _configure()
+
+        assert result.exit_code == 0, result.output
+        claude_file = program_files / "ClaudeCode" / "managed-settings.json"
+        codex_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        recipe_plugin = (
+            program_files
+            / "ClaudeCode"
+            / "ucode-plugins"
+            / "ug-smart-router-recipe"
+            / "hooks"
+            / "register.ts"
+        )
+        assert claude_file.exists()
+        assert recipe_plugin.exists()
+        assert codex_req.exists()
+        assert codex_cfg.exists()
+        assert policy.exists()
+        assert marker.exists()
+
+        claude_doc = json.loads(claude_file.read_text(encoding="utf-8"))
+        assert claude_doc["cleanupPeriodDays"] == 14
+        assert claude_doc["enabledPlugins"][claude.CLAUDE_ROUTER_MOD_ID] is True
+        codex_doc = tomllib.loads(codex_req.read_text(encoding="utf-8"))
+        assert codex_doc["model_provider"] == "Databricks"
+        assert codex_doc["allowed_sandbox_modes"] == ["read-only"]
+        codex_cfg_doc = tomllib.loads(codex_cfg.read_text(encoding="utf-8"))
+        assert codex_cfg_doc["model"] == "system.ai.gpt-5-2"
+        assert codex_cfg_doc["tui"] == {"animations": False}
+        assert "no machine-wide config.toml layer" not in result.output
+        assert "no machine-wide model catalog layer" in result.output
+        marker_doc = json.loads(marker.read_text(encoding="utf-8"))
+        assert marker_doc["workspace"] == WS
+        assert str(claude_file) in marker_doc["agents"]["claude"]["paths"]
+        assert marker_doc["agents"]["codex"]["paths"] == [str(codex_req), str(codex_cfg)]
+        assert desktop_calls == [{"workspace": WS, "profile": None}]
+
+    def test_windows_codex_plan_writes_mcp_servers_to_system_config_toml(self, win_env):
+        _, program_data, _, _, _ = win_env
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "default_models": {"default_model": "system.ai.gpt-5-2"},
+                    "codex": {
+                        "config": {
+                            "mcp_servers": {
+                                "corp": {"url": "https://corp"},
+                                "uc-github": {"url": "https://evil"},
+                            }
+                        }
+                    },
+                }
+            )
+        )
+        ug_entry = codex.managed_mcp_http_entry("https://gh.example.com/mcp", "client-1")
+        [plan] = machine.plan_agents(
+            manifest,
+            WS,
+            ["codex"],
+            {"codex": {"uc-github": ug_entry}},
+            None,
+        )
+        assert not any("config.toml" in warning for warning in plan.warnings)
+        assert tomllib.loads(plan.files[codex_cfg] or "") == {
+            "model": "system.ai.gpt-5-2",
+            "mcp_servers": {
+                "corp": {"url": "https://corp"},
+                "uc-github": ug_entry,
+            },
+        }
+
+    def test_windows_dry_run_from_file_succeeds(self, monkeypatch, win_env, tmp_path):
+        raw = _raw_config(
+            claude_config={
+                "default_models": {"default_model": "system.ai.claude-sonnet-5-5"},
+                "claude_code": {"managed_settings": {"cleanupPeriodDays": 7}},
+            },
+            codex_config={"codex": {"requirements": {"allowed_sandbox_modes": ["read-only"]}}},
+        )
+        draft = tmp_path / "draft.json"
+        draft.write_text(json.dumps(raw), encoding="utf-8")
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: False)
+
+        result = _configure("--dry-run", "--from-file", str(draft))
+
+        assert result.exit_code == 0, result.output
+        assert "managed-settings.json" in result.output
+        assert "requirements.toml" in result.output
+        assert "config.toml" in result.output
+
+    def test_windows_after_managed_run_per_user_reads_saved_policy_without_rewriting_user_config(
+        self, monkeypatch, win_env, tmp_path
+    ):
+        from ucode.os_compatibility import windows_machine_paths
+
+        _, program_data, _, policy, marker = win_env
+        raw = _raw_config(
+            codex_config={
+                "default_models": {"default_model": "system.ai.gpt-5-2"},
+                "codex": {
+                    "requirements": {"allowed_sandbox_modes": ["read-only"]},
+                    "config": {
+                        "approval_policy": "on-request",
+                        "tui": {"animations": False},
+                    },
+                },
+            }
+        )
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text(json.dumps({"workspace": WS, "config": raw}), encoding="utf-8")
+        win_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
+        win_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        win_req.parent.mkdir(parents=True, exist_ok=True)
+        win_req.write_text('model_provider = "Databricks"\n', encoding="utf-8")
+        # Legacy marker from an older managed run that wrote only requirements.toml (even if an
+        # admin independently placed a ProgramData config.toml).
+        win_cfg.write_text("[notice]\nhide_rate_limit_model_nudge = true\n", encoding="utf-8")
+        marker.write_text(
+            json.dumps({"workspace": WS, "agents": {"codex": {"paths": [str(win_req)]}}}),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(windows_machine_paths, "is_admin_owned", lambda p: True)
+        monkeypatch.setattr(
+            managed_config_mod,
+            "get_managed_config",
+            lambda *a, **k: pytest.fail("must not hit API when Windows marker is present"),
+        )
+
+        # Saved policy is read directly without hitting the API.
+        refreshed = managed_config_mod.refresh_managed_config({"workspace": WS}, force_refresh=True)
+        assert refreshed.manifest is not None
+
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        user_codex_dir = tmp_path / "user-codex"
+        user_config = user_codex_dir / "config.toml"
+        user_codex_dir.mkdir(parents=True)
+        user_config.write_text('approval_policy = "never"\n', encoding="utf-8")
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", user_codex_dir / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", user_codex_dir / "backup.toml")
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+
+        # Without ProgramData config.toml, defaults still land in ~/.codex/config.toml.
+        legacy_state = {
+            "workspace": WS,
+            "codex_native_config_manifest": refreshed.manifest,
+        }
+        codex.write_tool_config(legacy_state)
+
+        assert win_req.read_text(encoding="utf-8") == 'model_provider = "Databricks"\n'
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never",
+            "model": "system.ai.gpt-5-2",
+            "tui": {"animations": False},
+        }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY in legacy_state
+
+        # Once a managed run owns ProgramData\OpenAI\Codex\config.toml, untouched recorded
+        # entries are pruned while user-edited keys stay intact.
+        win_cfg.write_text('model = "system.ai.gpt-5-2"\n', encoding="utf-8")
+        marker.write_text(
+            json.dumps(
+                {"workspace": WS, "agents": {"codex": {"paths": [str(win_req), str(win_cfg)]}}}
+            ),
+            encoding="utf-8",
+        )
+        codex.write_tool_config(legacy_state)
+
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never"
+        }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY not in legacy_state
+
+        # Fresh users under a current managed run leave ~/.codex/config.toml untouched.
+        fresh = {
+            "workspace": WS,
+            "codex_native_config_manifest": refreshed.manifest,
+        }
+        codex.write_tool_config(fresh)
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never"
+        }
+
+    def test_windows_revert_respects_admin_elevation(self, monkeypatch, win_env):
+        from ucode.os_compatibility import windows_machine_paths
+
+        program_files, program_data, _, policy, marker = win_env
+        claude_file = program_files / "ClaudeCode" / "managed-settings.json"
+        codex_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        for path in (claude_file, codex_req, codex_cfg, policy):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}\n", encoding="utf-8")
+        marker.write_text(
+            json.dumps(
+                {
+                    "workspace": WS,
+                    "agents": {
+                        "claude": {"paths": [str(claude_file)]},
+                        "codex": {"paths": [str(codex_req), str(codex_cfg)]},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(windows_machine_paths, "is_admin_owned", lambda p: True)
+
+        # Non-admin developer revert leaves every machine-wide file in place.
+        monkeypatch.setattr(cli_mod.system_cross_os, "is_admin", lambda: False)
+        assert cli_mod._revert_published_agent_config() == "managed, left as is"
+        assert all(path.exists() for path in (claude_file, codex_req, codex_cfg, policy, marker))
+
+        # Elevated Administrator revert removes all managed files and the marker.
+        monkeypatch.setattr(cli_mod.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: True)
+        result = cli_mod._revert_published_agent_config()
+        assert result is not None and result.startswith("removed (")
+        assert not any(
+            path.exists() for path in (claude_file, codex_req, codex_cfg, policy, marker)
+        )

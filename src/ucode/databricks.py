@@ -23,6 +23,8 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -715,7 +717,10 @@ def _http_get_json(
     )
     if body is None:
         return None, reason
-    text = body.decode("utf-8")
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "response was not valid UTF-8"
     if _debug_enabled():
         _debug("body", text[:4000])
     try:
@@ -2727,10 +2732,11 @@ _MODEL_SERVICE_REQUIRED_PREFIX = "system.ai."
 # (`schemas/{catalog}.{schema}`). Without it the endpoint walks the ENTIRE
 # metastore — hundreds of unrelated services across dozens of ~2s pages, then
 # discards all but `system.ai.*` client-side (a ~50s walk on a busy workspace).
-# Parent-scoped, the same set comes back in a single page (~1s). The endpoint
-# ignores the other filters (`catalog_name`/`schema_name`/`filter`), so `parent`
-# is the only server-side narrowing that works.
+# Parent-scoped, the same set comes back in a single page (~1s).
 _MODEL_SERVICE_PARENT_SCHEMA = "schemas/system.ai"
+# Without it the listing returns every service the caller can read, including ones they can't
+# invoke, and a default picked from those fails every request with 403.
+_INVOKE_MODEL_SERVICE_FILTER = 'can_perform("InvokeModelService")'
 
 # Supported OSS chat families, matched by name substring. Add an entry to
 # support a new family.
@@ -2849,6 +2855,18 @@ _MODEL_SERVICES_PAGE_RETRIES = 4
 _NOT_FOUND_REASON_MARKERS = ("http 404", "not_found")
 
 
+def _is_rejected_filter(reason: str | None) -> bool:
+    """True when a model-services request failed because the server rejected its `filter`."""
+    lowered = (reason or "").lower()
+    # Other bad parameters (e.g. a custom `parent_schema`) also fail with INVALID_PARAMETER_VALUE;
+    # only the filter rejection ("Unsupported filter. ...") justifies retrying unfiltered.
+    return (
+        lowered.startswith("http 400")
+        and "invalid_parameter_value" in lowered
+        and "unsupported filter" in lowered
+    )
+
+
 @metrics.http_result
 def _get_model_services_page(
     url: str, token: str, *, retries: int = _MODEL_SERVICES_PAGE_RETRIES
@@ -2870,6 +2888,8 @@ def _get_model_services_page(
         if payload is not None:
             return payload, None
         _debug("model-services page", f"attempt {attempt + 1}/{retries} failed: {reason}")
+        if _is_rejected_filter(reason):
+            break
     return payload, reason
 
 
@@ -2965,15 +2985,37 @@ def list_model_service_entries(
     page_token: str | None = None
     seen_tokens: set[str] = set()
     last_reason: str | None = None
+    service_filter: str | None = _INVOKE_MODEL_SERVICE_FILTER
     for _ in range(max_pages):
         params: dict[str, str] = {
             "parent": parent,
             "page_size": str(page_size),
         }
+        if service_filter:
+            params["filter"] = service_filter
         if page_token:
             params["page_token"] = page_token
         url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
         payload, reason = _get_model_services_page(url, token)
+        if (
+            payload is None
+            and service_filter
+            and page_token is None
+            and _is_rejected_filter(reason)
+        ):
+            # Deployments from before the `InvokeModelService` operation name reject this filter.
+            # Listing unfiltered keeps setup working (the gateway still checks EXECUTE on each
+            # request) but brings back defaults the caller may not invoke, so it is reported.
+            _debug("model-services", f"invoke filter rejected; listing unfiltered: {reason}")
+            metrics.failure(
+                metrics.MODEL_SERVICE_DISCOVERY_OPERATION,
+                "model_services_invoke_filter_rejected",
+                continued_with_fallback=True,
+            )
+            del params["filter"]
+            service_filter = None
+            url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
+            payload, reason = _get_model_services_page(url, token)
         if payload is None:
             # Surface the failure only if we have nothing yet; a mid-pagination
             # blip still returns whatever we collected.
@@ -4570,19 +4612,88 @@ def _get_anthropic_models_json(
     *,
     parent_schema: str | None = None,
     provider: str | None = None,
+    headers: dict[str, str] | None = None,
+    params: dict[str, str] | None = None,
+    timeout: float = 10,
+    max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
 ) -> tuple[dict | list | None, str | None]:
-    origin = workspace_origin(workspace)
-    headers = None
     if provider is not None:
-        headers = {MODEL_PROVIDER_SERVICE_HEADER: provider}
+        headers = {**(headers or {}), MODEL_PROVIDER_SERVICE_HEADER: provider}
     elif parent_schema is not None:
-        headers = {MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
+        headers = {**(headers or {}), MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
+    url = f"{workspace_origin(workspace)}{ANTHROPIC_MODELS_PATH}?{urlencode(params or {'limit': '1000'})}"
     return _http_get_json(
-        f"{origin}{ANTHROPIC_MODELS_PATH}?limit=1000",
+        url,
         token,
-        max_retries=_ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
+        max_retries=max_retries,
+        **({"timeout": timeout} if timeout != 10 else {}),
         **({"headers": headers} if headers is not None else {}),
     )
+
+
+@metrics.timed(
+    metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS,
+    reason_result=True,
+    continued_with_fallback=True,
+)
+def fetch_anthropic_gateway_models(
+    workspace: str, token: str, *, headers: dict[str, str]
+) -> tuple[list[dict] | None, str | None]:
+    """Fetch every page without holding launch beyond the refresh deadline."""
+    deadline = time.monotonic() + 2.0
+    result: Future[tuple[list[dict] | None, str | None]] = Future()
+
+    def fetch() -> None:
+        if result.set_running_or_notify_cancel():
+            try:
+                result.set_result(
+                    _fetch_anthropic_gateway_models(workspace, token, headers, deadline)
+                )
+            except BaseException as exc:
+                result.set_exception(exc)
+
+    context = contextvars.copy_context()
+    threading.Thread(target=context.run, args=(fetch,), daemon=True).start()
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except FutureTimeoutError:
+        return None, "Claude gateway model catalog refresh deadline exceeded"
+
+
+def _fetch_anthropic_gateway_models(
+    workspace: str, token: str, headers: dict[str, str], deadline: float
+) -> tuple[list[dict] | None, str | None]:
+    models: list[dict] = []
+    cursors: set[str] = set()
+    params = {"limit": "1000"}
+    for _ in range(100):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "Claude gateway model catalog refresh deadline exceeded"
+        payload, reason = _get_anthropic_models_json(
+            workspace, token, headers=headers, params=params, timeout=remaining, max_retries=0
+        )
+        if payload is None:
+            return None, reason
+        data = payload if isinstance(payload, dict) else {}
+        page = data.get("data")
+        if not isinstance(page, list):
+            return None, "AI Gateway returned an invalid Anthropic model catalog"
+        # Skip malformed entries, as list_anthropic_model_catalog does.
+        models.extend(
+            model
+            for model in page
+            if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
+        )
+        if not data.get("has_more"):
+            return (models, None) if models else (None, "AI Gateway returned no Anthropic models")
+        cursor = data.get("last_id")
+        if not isinstance(cursor, str) or not cursor or cursor in cursors:
+            return None, "AI Gateway returned an invalid Anthropic pagination cursor"
+        cursors.add(cursor)
+        params["after_id"] = cursor
+
+    return None, "Unity Gateway Anthropic model catalog exceeded 100 pages"
 
 
 def list_anthropic_models(workspace: str, token: str) -> tuple[list[str], str | None]:
@@ -4621,12 +4732,17 @@ def list_anthropic_model_catalog(
         return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)
 
     data = cast(dict, payload) if isinstance(payload, dict) else {}
+    return anthropic_model_catalog_from_models(data.get("data", []))
+
+
+def anthropic_model_catalog_from_models(models: list) -> AnthropicModelCatalog:
+    """Convert gateway model entries into the catalog used by routed launches."""
     model_ids: list[str] = []
     display_names: dict[str, str] = {}
     descriptions: dict[str, str] = {}
     limits: dict[str, tuple[int, int]] = {}
     seen: set[str] = set()
-    for model in data.get("data", []):
+    for model in models:
         if not isinstance(model, dict):
             continue
         model_id = model.get("id")
