@@ -1660,14 +1660,25 @@ def _configure_workspace_command(
     state = states[0]
     save_state(state)
 
-    # A published managed config means the admin dictates the setup: apply it to every enabled agent
-    # now rather than prompting the developer to pick. Configure always reads fresh so it never
-    # applies a config the admin has since changed.
     managed, _ = _refresh_configured_policy(state, previous_workspace)
     refuse_user_scope_over_managed_config(state.get("workspace"), managed)
     managed_tools = managed_enabled_tools(managed) if managed is not None else []
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
+        summary_managed = managed
+        if selected_tools is not None:
+            unavailable_tools = [tool for tool in selected_tools if tool not in managed_tools]
+            if unavailable_tools:
+                displays = ", ".join(TOOL_SPECS[tool]["display"] for tool in unavailable_tools)
+                print_warning(f"Skipping agent(s) not available on this workspace: {displays}.")
+            managed_tools = [tool for tool in selected_tools if tool in managed_tools]
+            if not managed_tools:
+                print_note("No coding agents selected — nothing to configure.")
+                return 0
+            summary_managed = {
+                **managed,
+                "enabled_agents": {tool: managed["enabled_agents"][tool] for tool in managed_tools},
+            }
         refuse_user_scope_over_managed_files(managed_tools)
         managed_tools = _machine_wide_tools(managed_tools)
         if not managed_tools:
@@ -1767,7 +1778,7 @@ def _configure_workspace_command(
                 _sync_claude_cowork_plugin(
                     state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
                 )
-        _summarize_managed_config(managed, configured_tools, registered_mcps)
+        _summarize_managed_config(summary_managed, configured_tools, registered_mcps)
         _fail_machine_wide_run(failed_tools)
         return 0
 

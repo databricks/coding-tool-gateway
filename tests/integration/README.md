@@ -1,5 +1,8 @@
 # Integration tests
 
+Managed `--agents` filtering has component coverage in `../test_cli.py`; no live workspace journey
+covers this selection. Managed MCP and shared skills reconciliation continue to use the full policy.
+
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;
 policy refresh and explicit workspace overrides are checked. Configure-switch regressions
