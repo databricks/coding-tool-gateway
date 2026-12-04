@@ -157,7 +157,8 @@ files. Native history and attribution checks use the retained session evidence.
 
 CI runs on PR events and merge groups, hourly on `main`, and on manual dispatch. Merges
 to `main` do not start another CI run. Scheduled runs retain full live coverage and
-fresh timing artifacts.
+fresh timing artifacts. Trusted scheduled `main` runs also populate shared dependency caches;
+PRs and explicitly selected integration refs cannot publish those caches.
 
 `test_ci_live_contract.py` checks these triggers, draft and ready scheduling, conversion cancellation,
 unchanged fork and merge-group conditions, security-gate dependencies, and the required
@@ -2034,8 +2035,8 @@ have dedicated live integration coverage.
 
 Fresh consumer dependency resolution covers the install path behind #496, rather
 than consuming `uv.lock`. Use `--dependency PACKAGE==VERSION` or replay the archived
-dependency graph to reproduce a user's combination. Every relevant same-repository
-PR and push to `main` runs both smoke and the full CUJ suite. Smoke covers the
+dependency graph to reproduce a user's combination. Ready same-repository PRs and
+hourly/manual `main` runs execute both smoke and the full CUJ suite. Smoke covers the
 Databricks Hosted configure/TUI, custom OAuth CLI TUI, and headless argument
 journeys for both agents, in two parallel jobs. In parallel with smoke, the full
 suite runs the remaining live cases in separate agent and OS jobs, with cases

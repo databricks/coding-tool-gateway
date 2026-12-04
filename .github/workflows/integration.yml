@@ -536,7 +536,7 @@ jobs:
         with:
           node-version: 22.19.0
       - name: Save pinned Node
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-node-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-node-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.tool_cache }}/node/22.19.0
@@ -563,7 +563,7 @@ jobs:
           COWORK_VERIFIED_APP_CACHE_HIT: ${{ steps.cowork-app-cache.outputs.cache-hit }}
         run: bash scripts/cowork-inference/macos/install-desktop.sh
       - name: Save verified Claude app
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-app-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-app-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: /Applications/Claude.app
@@ -582,7 +582,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/cowork-claude-2.1.290" --save-exact --no-audit --fund=false \
             --registry https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=30000 '@anthropic-ai/claude-code@2.1.290'
       - name: Save pinned Claude CLI
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/cowork-claude-2.1.290
@@ -623,7 +623,7 @@ jobs:
           PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install \
             --disable-pip-version-check --index-url https://pypi.org/simple -r "$RUNNER_TEMP/cowork-requirements.txt"
       - name: Save desktop runtime dependencies
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/macos-desktop-runtime
@@ -860,7 +860,7 @@ jobs:
             --registry "$env:NPM_REGISTRY" --fetch-retries=0 --fetch-timeout=30000 "@anthropic-ai/claude-code@$($env:CLAUDE_VERSION)"
           if ($LASTEXITCODE -ne 0) { throw 'Claude CLI installation failed' }
       - name: Save staging pinned Claude CLI
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.staging-cli-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.staging-cli-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/cowork-claude-${{ env.CLAUDE_VERSION }}
@@ -887,7 +887,7 @@ jobs:
             --index-url "$env:PACKAGE_INDEX" -r "$env:RUNNER_TEMP/cowork-requirements.txt"
           if ($LASTEXITCODE -ne 0) { throw 'UG dependency installation failed' }
       - name: Save staging desktop runtime dependencies
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.staging-runtime-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.staging-runtime-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/desktop-ug-runtime
@@ -1772,7 +1772,7 @@ jobs:
             ${{ runner.temp }}/ug-integration/wheels/
 
       - name: Save public OpenCode npm downloads
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.ref == '' && !cancelled() && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
+        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && !cancelled() && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/opencode-npm-cache/_cacache

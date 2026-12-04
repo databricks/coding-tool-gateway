@@ -68,6 +68,19 @@ def test_ci_subscriptions_cover_pr_queue_and_scheduled_main_checks():
 
 
 @pytest.mark.parametrize(
+    "relative_path",
+    [
+        ".github/workflows/ci.yml",
+        ".github/workflows/integration.yml",
+        ".github/actions/live-steps/action.yml",
+    ],
+)
+def test_ci_and_reused_steps_do_not_depend_on_push_events(relative_path):
+    source = (CI.parents[2] / relative_path).read_text()
+    assert not re.search(r"github\.event_name\s*==\s*['\"]push['\"]", source)
+
+
+@pytest.mark.parametrize(
     ("event", "draft", "live"),
     [
         ("pull_request", True, False),
