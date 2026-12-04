@@ -628,7 +628,8 @@ SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug claude
 ```
 
 Use an Auto version for both configure and launch. `subagent_auto_v0_claude_only`
-also supports Claude, and `subagent_auto_savings_v0_claude_only` adds its savings estimate.
+also supports Claude. `subagent_auto_savings_v0` adds the savings estimate for both
+Claude and Codex; `subagent_auto_savings_v0_claude_only` enables it for Claude only.
 The version derives
 `ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
 Managed smart routing and `--enable-smart-routing` select `subagent_auto_v0` when no known version is set.
@@ -861,9 +862,11 @@ versions disable routing for Codex:
 | `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Hidden | Off |
 | `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Shown | Off |
 | `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On |
+| `subagent_auto_savings_v0` | Claude, Codex | On | Off | On | On | Hidden | On |
 | `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Hidden | On |
 
-For Codex Auto, launch with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug codex`.
+For Codex Auto, launch with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0 ug codex`,
+or use `subagent_auto_savings_v0` to include the savings estimate.
 The native `/model` menu shows Auto first. Selecting it opens a main-model choice followed
 by that model's supported reasoning efforts. Canceling either choice keeps the current model,
 effort, and routing state. Shift+Tab still switches native modes without opening the picker.
@@ -901,7 +904,8 @@ selected subagent models are unchanged. `subagent_orch_v0_blind_subagent_model_c
 that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 
 `subagent_orch_savings_v0_blind_subagent_model` preserves blinded subagent routing
-and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Claude Auto, use
+and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Auto with savings
+on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
 in Auto, including a saved static-catalog choice. It leaves Codex routing off.
 Claude shows the estimate above the prompt; Codex shows it in the existing Smart
@@ -926,6 +930,7 @@ a new conversation for a fresh estimate. See
 ```bash
 SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug claude
 SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model ug codex
+SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex
 SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0_claude_only ug claude
 ```
 

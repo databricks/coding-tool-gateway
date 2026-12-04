@@ -133,6 +133,11 @@ Provider metadata and failure backoff are shared across that provider's targets 
 workspace; regression checks cover recovery, workspace isolation, and separate model-service
 cache entries.
 
+Component tests in `test_smart_routing_config.py`, `test_codex_smart_routing_v2.py`,
+and `test_codex_savings.py` cover `subagent_auto_savings_v0`: both agents receive
+Auto routing and savings, Codex gets its launch-only picker, and terminal launches
+prepare savings prices. Live TUI inference with this preset has not been run locally.
+
 CUJ4 covers Codex's native Auto row appearing first, main-model and reasoning-effort
 choices, and completed gateway inference on the selected model and effort. This live
 journey has not been run locally.
