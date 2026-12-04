@@ -539,6 +539,12 @@ class Accounting:
                         "savings": savings.savings_segment(saved, baseline),
                         "expires_at": min(expiry, time.time() + _DISPLAY_LIFETIME_SECONDS),
                     }
+        if self.selected in self.roots:
+            display.update(
+                scope_thread_id=self.selected,
+                scope_current=self.selected not in self.unwritable,
+                scope_expires_at=time.time() + _DISPLAY_LIFETIME_SECONDS,
+            )
         atomic_write_json(footer_path(self.controls), display, create_parent=False)
 
     def invalidate(self) -> None:

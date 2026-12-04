@@ -939,8 +939,10 @@ Usage totals persist per workspace and native session for `ug claude --resume`.
 Saving totals removes other snapshots and interrupted-write files in that workspace
 that have not been written for 30 days; resuming an expired snapshot starts fresh accounting.
 Codex keeps separate workspace/session totals and uses exact native response events.
-Cold Codex resume hides the estimate because those events cannot be enabled on that
-API in Codex 0.171.0. Interrupted turns, native errors and automatic compaction also
+Cold Codex resume hides the footer estimate because those events cannot be enabled on
+that API in Codex 0.171.0. The usage report labels saved totals historical when the
+current collector cannot account for resumed work; it warns when that scope cannot
+be verified. Interrupted turns, native errors and automatic compaction also
 leave usage incomplete, so the estimate stays hidden for that conversation. Start
 a new conversation for a fresh estimate. See
 [Codex savings and limits](docs/codex-smart-router-statusline.md#savings-estimate).

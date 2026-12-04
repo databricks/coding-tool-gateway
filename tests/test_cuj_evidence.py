@@ -998,3 +998,58 @@ def test_cuj_codex_does_not_ignore_arbitrary_followups_as_skill_context(case):
         )
     rows.insert(4, context)
     assert completed_turn(CODEX, rows, task) is None
+
+
+def test_cuj4_usage_preserves_multiple_numeric_age_rows():
+    row = "2m ago claude-sonnet-5 claude-opus-4-8 $5.00 $1.00 $4.00"
+    output = _USAGE_COMMAND_OUTPUT.replace(row, row + "\n" + row.replace("2m ago", "3m ago"))
+    assert _smart_router_usage_shown(output, models={"system.ai.claude-sonnet-5"})
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "2m ago claude-sonnet-5 $5.00 $1.00 $4.00",
+        "2m ago claude-sonnet-5-unobserved claude-opus-4-8 $5.00 $1.00 $4.00",
+    ],
+)
+def test_cuj4_usage_requires_baseline_and_exact_selected_model(row):
+    output = _USAGE_COMMAND_OUTPUT.replace(
+        "2m ago claude-sonnet-5 claude-opus-4-8 $5.00 $1.00 $4.00", row
+    )
+    assert not _smart_router_usage_shown(output, models={"system.ai.claude-sonnet-5"})
+
+
+def test_cuj4_usage_accepts_a_negative_submicro_cost_difference():
+    output = _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "$0.000001 $0.000001 -<$0.000001")
+    assert _smart_router_usage_shown(output, models={"system.ai.claude-sonnet-5"})
+
+
+def test_cuj4_codex_logs_footer_does_not_shadow_the_current_prompt():
+    command = "$smart-router logs"
+    report = (
+        "1 routed subagents this session (showing last 1)\n"
+        "│ ID WHEN TASK MODEL ROUTING │\n"
+        "│ 127b03eb just now Read-only task gpt-6-luna 2002 ms │\n"
+        "Show one: $smart-router logs --id <ID>"
+    )
+    screen = f"› {command}\n• Ran logs\n{report}\n• {report}\n› Ask Codex to do anything"
+    assert _smart_router_logs_shown(
+        screen, agent=CODEX, models={"system.ai.gpt-6-luna"}, command=command
+    )
+    assert not _smart_router_logs_shown(
+        report, agent=CODEX, models={"system.ai.gpt-6-luna"}, command=command
+    )
+    assert not _smart_router_logs_shown(
+        screen + f"\n› {command}", agent=CODEX, models={"system.ai.gpt-6-luna"}, command=command
+    )
+
+
+@pytest.mark.parametrize(
+    "prompt", ["/smart-router usage", "❯ /smart-router usage", "› $smart-router usage"]
+)
+def test_cuj4_usage_accepts_native_or_plain_command_lines(prompt):
+    command = "$smart-router usage" if "$" in prompt else "/smart-router usage"
+    assert _smart_router_usage_shown(
+        prompt + "\n" + _USAGE_COMMAND_OUTPUT, models={"system.ai.claude-sonnet-5"}, command=command
+    )

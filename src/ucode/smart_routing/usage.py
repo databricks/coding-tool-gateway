@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from decimal import Decimal
 from pathlib import Path
@@ -64,6 +65,33 @@ def _request_table(document: dict, price_cache: Path | None) -> list[str]:
             "Some older requests are not shown; the summary includes their retained totals."
         )
     return lines
+
+
+def _codex_scope(session: str, usage_path: Path) -> bool | None:
+    """Return whether the live collector can account for this session, if known."""
+    try:
+        controls = session_env_path()
+        config = json.loads(codex_savings.config_path(controls).read_text())
+        expected = Path(config["usage_directory"]) / (
+            hashlib.sha256(session.encode()).hexdigest() + ".json"
+        )
+        if expected.resolve() != usage_path.resolve():
+            return None
+        status = json.loads(codex_savings.footer_path(controls).read_text())
+        if not isinstance(status, dict):
+            return None
+        expires = status.get("scope_expires_at")
+        if (
+            status.get("scope_thread_id") != session
+            or type(status.get("scope_current")) is not bool
+            or type(expires) not in (int, float)
+            or not math.isfinite(expires)
+            or expires <= time.time()
+        ):
+            return None
+        return status["scope_current"]
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, OverflowError):
+        return None
 
 
 def render_usage(
@@ -142,6 +170,16 @@ def render_usage(
         except (OSError, ValueError, TypeError, OverflowError):
             reason = "Usage snapshot is unreadable or invalid."
             document = {}
+    if harness == AGENT_CODEX and document.get("session_id") == session:
+        current = _codex_scope(session, usage_path) if usage_path is not None else None
+        if current is False:
+            scope.append(
+                "Scope: historical persisted usage; work after a cold resume is not included."
+            )
+        elif current is None:
+            scope.append(
+                "Scope cannot be verified; persisted usage may exclude work after a cold resume."
+            )
     if reason:
         summary.append(f"Savings unavailable: {reason}")
     return "\n".join(

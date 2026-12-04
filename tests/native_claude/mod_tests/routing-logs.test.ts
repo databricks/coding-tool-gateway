@@ -816,11 +816,18 @@ test('usage reads the current savings snapshot without toggling routing', {
   expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('$4.00');
 });
 
-test('usage reports a failed reader instead of showing partial amounts', { options }, async ($, on) => {
-  on('session.id', () => ({ value: 'session-one' }));
-  on('process.run', () => ({ value: { exitCode: 1, stdout: 'partial', stderr: '' } }));
-  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Could not read');
-});
+for (const failure of ['nonzero exit', 'truncated output', 'process error'] as const) {
+  test(`usage reports ${failure} instead of showing partial amounts`, { options }, async ($, on) => {
+    on('session.id', () => ({ value: 'session-one' }));
+    on('process.run', () => {
+      if (failure === 'process error') throw new Error('process unavailable');
+      return { value: { exitCode: failure === 'nonzero exit' ? 1 : 0, stdout: 'partial', stderr: '', isStdoutTruncated: failure === 'truncated output' } };
+    });
+    const text = (await $.command.run({ command: 'smart-router', args: 'usage' })).text;
+    expect(text).toContain('Could not read');
+    expect(text).not.toContain('partial');
+  });
+}
 
 const usageAutoPicker = {
   model: 'ug-auto-opus', mainModel: 'claude-opus-4-8', storeKey: 'usage-auto-main', description: 'Auto',

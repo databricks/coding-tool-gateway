@@ -433,15 +433,23 @@ def test_failed_usage_save_stays_hidden_on_idle(events, monkeypatch, state):
     assert json.loads(codex_savings.footer_path(events.controls).read_text())["savings"] is None
 
 
-def test_cold_resume_preserves_accounting_but_hides_an_unverifiable_estimate(events):
+def test_cold_resume_preserves_accounting_but_hides_an_unverifiable_estimate(events, monkeypatch):
+    from ucode.smart_routing.usage import render_usage
+
+    monkeypatch.setenv(SESSION_ENV_VAR, str(events.controls))
     events.spawn()
     events.child_turn()
     assert events.display()["savings"]
     path = next(events.account.directory.glob("*.json"))
     before = json.loads(path.read_text())["entries"]
+    fresh = render_usage("codex", "root", usage_path=path, price_cache=events.prices)
+    assert "cold resume" not in fresh
     events.reopen()
     assert events.display()["savings"] is None
     assert json.loads(path.read_text())["entries"] == before
+    report = render_usage("codex", "root", usage_path=path, price_cache=events.prices)
+    assert "historical persisted usage" in report
+    assert "work after a cold resume is not included" in report
     events.start(turn="resumed", model=MAIN)
     # Cold resume cannot enable exact native response events on 0.171.0.
     events.emit(
@@ -450,6 +458,9 @@ def test_cold_resume_preserves_accounting_but_hides_an_unverifiable_estimate(eve
     )
     events.complete(turn="resumed")
     assert events.display()["savings"] is None
+    after = render_usage("codex", "root", usage_path=path, price_cache=events.prices)
+    assert "work after a cold resume is not included" in after
+    assert json.loads(path.read_text())["entries"] == before
 
 
 def test_new_native_session_and_workspace_do_not_inherit_an_estimate(events, tmp_path):
@@ -927,3 +938,35 @@ def test_native_request_history_is_bounded_without_losing_totals(events):
     )
     assert "Actual estimated cost: $2,211.00" in output
     assert "Some older requests are not shown" in output
+
+
+def test_usage_scope_does_not_apply_another_sessions_status(events, monkeypatch):
+    from ucode.smart_routing.usage import render_usage
+
+    monkeypatch.setenv(SESSION_ENV_VAR, str(events.controls))
+    events.spawn()
+    events.child_turn()
+    events.display()
+    path = events.account._path("root")
+    events.open(root="other")
+    events.display()
+    report = render_usage("codex", "root", usage_path=path, price_cache=events.prices)
+    assert "Scope cannot be verified" in report
+    assert "may exclude work after a cold resume" in report
+
+
+def test_usage_scope_requires_live_collector_status(events, monkeypatch):
+    from ucode.smart_routing.usage import render_usage
+
+    monkeypatch.setenv(SESSION_ENV_VAR, str(events.controls))
+    events.spawn()
+    events.child_turn()
+    events.display()
+    footer = codex_savings.footer_path(events.controls)
+    status = json.loads(footer.read_text())
+    status["scope_expires_at"] = 0
+    footer.write_text(json.dumps(status))
+    report = render_usage(
+        "codex", "root", usage_path=events.account._path("root"), price_cache=events.prices
+    )
+    assert "Scope cannot be verified" in report

@@ -296,6 +296,9 @@ tagged `skills.selected_skill_instructions`, wrapped in `<skill>` and tied to th
 same turn. Ordinary later user messages still prevent matching an earlier command
 with a later completion. Screens are retained as per-agent logs/usage UI artifacts. Offline controls reject echoed commands, stale reports, empty tables,
 unavailable/malformed costs and inconsistent arithmetic, and accept terminal wrapping.
+Command-line anchors prevent a logs footer hint from shadowing the submitted input.
+Usage checks preserve row boundaries before folding wrapped fields, require both
+model columns and compare the served model exactly with an observed selection.
 These expanded live command checks have not been run locally: the CUJ service
 principal credentials (`UG_CUJ_SP_CLIENT_ID`, `UG_CUJ_SP_CLIENT_SECRET`) are required.
 These Claude launches pass `--disallowedTools ScheduleWakeup,CronCreate`: a reminder the model

@@ -122,12 +122,16 @@ def _claude_savings_matches_selection(screen, *, model_changed):
     return bool(band or compact) == model_changed
 
 
+def _smart_router_command_output(screen, command):
+    if command is None:
+        return screen
+    prompts = list(re.finditer(rf"(?m)^[ \t]*(?:[›❯][ \t]*)?{re.escape(command)}[ \t]*$", screen))
+    return screen[prompts[-1].end() :] if prompts else ""
+
+
 def _smart_router_logs_shown(screen, *, agent, models, command=None):
     """Require populated local history, not an echoed command or an empty header."""
-    if command is not None:
-        _, found, screen = screen.rpartition(command)
-        if not found:
-            return False
+    screen = _smart_router_command_output(screen, command)
     text = " ".join(screen.split())
     if agent == CLAUDE:
         populated = "Smart Router logs" in text and re.search(
@@ -149,10 +153,7 @@ def _smart_router_logs_shown(screen, *, agent, models, command=None):
 
 def _smart_router_usage_shown(screen, *, models, command=None):
     """Read complete numeric rows even when terminal wrapping splits a model or amount."""
-    if command is not None:
-        _, found, screen = screen.rpartition(command)
-        if not found:
-            return False
+    screen = _smart_router_command_output(screen, command)
     text = "".join(screen.split())
     money = r"(-?<?\$(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2,6})"
     summary = re.search(rf"Estimated(savings|costincrease):{money}\(\d+%\)", text)
@@ -169,28 +170,38 @@ def _smart_router_usage_shown(screen, *, models, command=None):
         - saved
     ) > Decimal("0.02"):
         return False
-    _, header, table = text.partition("WHENMODELBASELINEWOULDCOSTACTUALSAVED")
-    body, footer, _ = table.partition("When=responsecompleted")
-    if not header or not footer:
+    header = re.search(r"WHEN\s+MODEL\s+BASELINE\s+WOULD\s+COST\s+ACTUAL\s+SAVED", screen)
+    if header is None:
         return False
-    rows = re.split(r"(justnow|\d+[mhd]ago|\?)", body)
-    if rows[0] or len(rows) < 3:
+    table = re.split(r"When\s*=\s*response\s+completed", screen[header.end() :], maxsplit=1)
+    if len(table) != 2:
         return False
+    age = r"(?:just[ \t]+now|\d+[mhd][ \t]+ago|\?)"
+    # Keep row starts before folding soft wraps, so ages cannot absorb the prior cost's digits.
+    rows = re.split(rf"(?m)^[ \t]*(?={age}[ \t]+)", table[0].strip())
+    if rows[0] or len(rows) < 2:
+        return False
+    model = r"[A-Za-z0-9_.\[\]-]+(?:\n[ \t]*[A-Za-z0-9_.\[\]-]+)*"
+    expected = {canonical_model(model) for model in models}
     matched_model = False
-    for row in rows[2::2]:
-        match = re.fullmatch(rf"([^$—]+?){money}{money}{money}", row)
-        if match is None:
+    for row in rows[1:]:
+        start = re.match(rf"{age}[ \t]+", row)
+        first_cost = re.search(r"-?<?\$", row)
+        if start is None or first_cost is None:
             return False
-        row_models, would, actual, saved = match.groups()
+        model_columns = re.fullmatch(
+            rf"({model})\s+({model})", row[start.end() : first_cost.start()].strip()
+        )
+        costs = re.fullmatch(rf"{money}{money}{money}", "".join(row[first_cost.start() :].split()))
+        if model_columns is None or costs is None:
+            return False
         would, actual, saved = (
             Decimal(value.replace(",", "").replace("$", "").replace("<", ""))
-            for value in (would, actual, saved)
+            for value in costs.groups()
         )
         if would < 0 or actual < 0 or abs(would - actual - saved) > Decimal("0.02"):
             return False
-        matched_model |= any(
-            canonical_model(row_models).startswith(canonical_model(model)) for model in models
-        )
+        matched_model |= canonical_model("".join(model_columns[1].split())) in expected
     return matched_model
 
 

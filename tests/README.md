@@ -2851,3 +2851,7 @@ Shared public pricing keeps request rows and summary validation consistent,
 including invalid routing attribution and negative savings. Native Claude usage
 coverage includes unrouted launches, Auto mode, dedicated reader arguments and
 usage/cache paths containing spaces.
+
+Codex usage scope tests distinguish a current collector from a cold-resumed frozen
+ledger and reject expired or cross-session status. Native usage-reader failure
+coverage includes nonzero exit, truncated output and process exceptions.
