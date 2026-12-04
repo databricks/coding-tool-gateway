@@ -1104,9 +1104,7 @@ def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
 
 
 @pytest.mark.parametrize("snapshot", ["not-json", '[[] , ["AXWebArea"]]'])
-def test_task_page_capture_keeps_existing_context_on_invalid_snapshot(
-    harness, tasks, monkeypatch, snapshot
-):
+def test_task_page_capture_ignores_invalid_snapshot(harness, tasks, monkeypatch, snapshot):
     # Malformed native Accessibility output must not erase a previously observed task.
     monkeypatch.setattr(
         harness.probe,
@@ -1115,11 +1113,51 @@ def test_task_page_capture_keeps_existing_context_on_invalid_snapshot(
             run=lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=snapshot)
         ),
     )
-    report = {"taskPage": "Invoice - Claude"}
+    report = {}
     tasks.capture_task_page(harness.probe, report)
-    assert report["taskPage"] == "Invoice - Claude"
+    assert "taskPage" not in report
     if snapshot == "not-json":
         assert report["taskPageCaptureError"]
+
+
+@pytest.mark.parametrize(
+    "initial_page, final_page",
+    [("New task - Claude", "Invoice - Claude"), ("Invoice - Claude", "New task - Claude")],
+)
+def test_successful_routing_task_retains_page_from_initial_or_final_snapshot(
+    harness, tasks, monkeypatch, initial_page, final_page
+):
+    pages = iter([initial_page, final_page])
+
+    def ui(operation, *args, **kwargs):
+        if operation == "snapshot":
+            return json.dumps([["AXWebArea", next(pages), "", "", "", "1", "0"]])
+        return ""
+
+    transcript = harness.root / "native.jsonl"
+    transcript.write_text("{}")
+    task = {
+        "capability": "routing",
+        "routingEnabled": True,
+        "routerLogDirectory": str(harness.root / "routing-logs"),
+        "prompt": "Read invoice",
+    }
+    desktop = SimpleNamespace(ui=ui, wait_for=lambda *args, **kwargs: "[]", save=harness.probe.save)
+    # Native completion/model-display validation is covered independently; run real task orchestration.
+    monkeypatch.setattr(tasks, "select_folder", lambda *args: None)
+    monkeypatch.setattr(
+        tasks, "inspect_sessions", lambda *args: {"status": "passed", "transcript": str(transcript)}
+    )
+    monkeypatch.setattr(tasks, "capture_routing_activity", lambda *args: None)
+    monkeypatch.setattr(tasks, "assert_routing_display", lambda *args: None)
+    report = {}
+    tasks.run_task(desktop, task, report)
+    assert report["passed"] and report["taskPage"] == "Invoice - Claude"
+    assert json.loads((harness.probe.EVIDENCE / "response-ui.json").read_text())[0][1] == final_page
+    assert (
+        json.loads((harness.probe.EVIDENCE / "task-page-ui.json").read_text())[0][1]
+        == "Invoice - Claude"
+    )
 
 
 @pytest.mark.parametrize(

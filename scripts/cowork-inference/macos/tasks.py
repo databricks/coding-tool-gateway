@@ -381,9 +381,12 @@ def runtime_task(task, root):
     return {**task, "expectedFile": str(copies[0])} if copies else None
 
 
-def capture_task_page(desktop, report):
+def capture_task_page(desktop, report, *, snapshot=None):
+    if "taskPage" in report:
+        return
     try:
-        snapshot = desktop.ui("snapshot")
+        if snapshot is None:
+            snapshot = desktop.ui("snapshot")
         rows = json.loads(snapshot)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         report["taskPageCaptureError"] = str(exc)
@@ -429,14 +432,12 @@ def run_task(desktop, task, report, deadline=None):
         "waitingFor": "completed native task with successful tool evidence",
     }
     result = {"status": "pending"}
+    capture_page = (
+        task["capability"] == "routing" and task["routingEnabled"] and not task.get("followup")
+    )
     captured_decisions = set()
     while time.monotonic() < deadline:
-        if (
-            task["capability"] == "routing"
-            and task["routingEnabled"]
-            and not task.get("followup")
-            and "taskPage" not in report
-        ):
+        if capture_page:
             capture_task_page(desktop, report)
         if task["capability"] == "mcp":
             approve_tool_permission(desktop, report)
@@ -469,7 +470,10 @@ def run_task(desktop, task, report, deadline=None):
                 except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
                     desktop.save("agent-activity-error.txt", str(exc))
             raise RuntimeError(result["error"])
-        desktop.save("response-ui.json", desktop.ui("snapshot"))
+        snapshot = desktop.ui("snapshot")
+        desktop.save("response-ui.json", snapshot)
+        if capture_page:
+            capture_task_page(desktop, report, snapshot=snapshot)
         if task["capability"] == "routing" and task["routingEnabled"]:
             capture_routing_activity(desktop, result)
             assert_routing_display(desktop, result)
