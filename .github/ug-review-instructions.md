@@ -72,8 +72,8 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    Request only relevant cases missing from existing coverage, not a new exhaustive matrix.
    Match fallback or retry behavior to the specific server failure: prefer a stable backend
    error code or reason, and match message text only when no stable code exists, so unrelated
-   failures keep existing behavior. For short-lived compatibility workarounds, ask for the
-   expiry rationale instead of a new cache. For changed configuration defaults or routing
+   failures keep existing behavior. For short-lived compatibility workarounds, prefer a stated
+   removal condition over adding a new cache. For changed configuration defaults or routing
    presets, ask which value is deployed today and which the rollout ramps to. Optional
    helper-file or state writes must warn and let the launch continue; catch the helper's
    raised wrapper errors (for example, `atomic_write_json`'s `RuntimeError`), not only
