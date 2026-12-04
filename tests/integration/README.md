@@ -2897,6 +2897,11 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
+The live Claude cost-line UI is not covered by this suite. It requires a native
+recording with a compatible status-line command to establish live UI behavior.
+Post-turn main-thread side requests and changed background estimates are covered
+by the existing native component fixtures, without live inference.
+
 See the [component and native coverage](../README.md#smart-routing-savings).
 Codex savings accounting and footer component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding

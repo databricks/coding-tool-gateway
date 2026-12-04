@@ -2664,6 +2664,27 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
+`test_claude_statusline.py` covers the green savings/yellow extra-cost segment,
+session and launch isolation, expiry, malformed data, OFF controls, and the native
+stdin/stdout command. Native mod fixtures cover the one-time introduction, reader
+acknowledgement renewal, fallback after reader loss, fresh receipts after same-session
+or cross-session resume, and suppression after failed saves or clear. During pending
+requests the compact amount is hidden while reader acknowledgements continue; the
+fallback banner retains the last completed estimate. Background steps starting before
+or after the parent finishes refresh the cost line without another prompt, including
+successive steps and main-thread side requests after the turn ends. The changed
+amount is checked after those background completions. OFF/ON requires a new
+introduction and reader acknowledgement even
+when the previous receipt has not expired. Recovery from a missing estimate shows the
+full banner until a fresh reader acknowledgement permits collapse. Redraws reuse the cached reader
+state without filesystem reads. Ordinary tool-loop steps save and price once at the turn
+boundary; background completions can trigger later saves until the next main turn.
+The publisher uses the reader's expiry limit passed through native plugin options.
+A native subprocess check verifies the returned amount and brackets the real Python
+reader's receipt timestamp with Claude's own clock, covering timestamp units and clock
+compatibility. Color assertions remain in `test_claude_statusline.py`. These are component
+checks with controlled responses; the live native cost-line UI is unverified here.
+
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
 suppression, reasoning output,
@@ -2694,6 +2715,9 @@ Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
 Launch tests check the reused token/model list, non-GPT aliases, dotted `system.ai`
 service names, workspace-scoped per-launch prices, exit cleanup and durable per-session totals.
+First-prompt and subagent-only launches clear inherited estimates from the child process
+without putting them in settings that native model saves reapply, and restore the
+parent's environment; disabled savings gets no status-line receipt path.
 Late price/validation results cannot
 recreate removed launch files. Snapshot tests cover 30-day inactivity retention,
 workspace isolation and write/cleanup failures. Windows read-denial cases preserve

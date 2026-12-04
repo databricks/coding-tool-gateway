@@ -26,7 +26,7 @@ from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.databricks import AnthropicModelCatalog
-from ucode.smart_routing import config, orchestrator, savings, session_env
+from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env
 from ucode.smart_routing.v2 import (
     CLAUDE_SAVINGS_OPTION_DEFAULTS,
     _claude_mod_launch_options,
@@ -193,6 +193,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
     ):
         assert a.observe()["options"] == {
             **_claude_mod_launch_options(env),
+            **CLAUDE_SAVINGS_OPTION_DEFAULTS,
             **savings_options,
             "autoPicker": "",
             "validateCommand": [],
@@ -851,6 +852,44 @@ def test_saved_custom_auto_alias_window_on_startup(
     assert f"**Model:** {alias}" in report
     tokens = next(line for line in report.splitlines() if line.startswith("**Tokens:**"))
     assert f" / {window} " in tokens, tokens
+
+
+def test_native_savings_reader_receipt_uses_the_native_clock(native_binary, tmp_path):
+    """The real reader's receipt must fall within the native clock's subprocess interval."""
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    script = """
+import json, os, time
+from ucode.smart_routing import claude_statusline as reader
+
+controls = reader.session_env_path(os.environ)
+os.environ[reader.ESTIMATE_ENV_VAR] = json.dumps({
+    'version': 1, 'session_id': 'reader-session', 'activation': 'reader-activation',
+    'receipt': str(reader.receipt_path(controls)), 'saved': True, 'compact': True,
+    'amount': '$0.05', 'expires_at': time.time() * 1000 + reader.PUBLICATION_TTL_MS,
+})
+print(reader.render({'session_id': 'reader-session'}), end='')
+"""
+    with Session(
+        native_binary,
+        tmp_path / "reader",
+        {
+            "UCODE_SESSION_ENV_FILE": str(controls),
+            "ENABLE_SMART_ROUTING_SAVINGS": "1",
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        },
+        route_command=[sys.executable, "-P", "-c", script],
+    ) as session:
+        observed = session.observe()
+    result = observed["route"]
+    assert result["exitCode"] == 0, result
+    assert "$0.05" in result["stdout"]
+    receipt = json.loads(claude_statusline.receipt_path(controls).read_text())
+    assert receipt["session_id"] == "reader-session"
+    assert receipt["activation"] == "reader-activation"
+    assert (
+        observed["clock"]["startedAt"] <= receipt["rendered_at"] <= observed["clock"]["finishedAt"]
+    )
 
 
 def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp_path):
