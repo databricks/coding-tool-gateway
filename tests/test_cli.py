@@ -5775,10 +5775,15 @@ class TestAutoConfigureOnFirstRun:
             assert after["mcp_servers"] == before["mcp_servers"]
             assert after["model_catalog_json"] == str(catalog)
             assert catalog.read_bytes() == catalog_before
-            assert (
-                tomllib.loads(managed_files.CODEX_SYSTEM_CONFIG_PATH.read_text())["model_provider"]
-                == "Databricks"
-            )
+            if managed_files.current_os() in (managed_files.OS.LINUX, managed_files.OS.MACOS):
+                assert (
+                    tomllib.loads(managed_files.CODEX_SYSTEM_CONFIG_PATH.read_text())[
+                        "model_provider"
+                    ]
+                    == "Databricks"
+                )
+            else:
+                assert not managed_files.CODEX_SYSTEM_CONFIG_PATH.exists()
             configured = policy.read_bytes()
 
             with patch.object(

@@ -2822,7 +2822,11 @@ class TestCodexManagedConfig:
 
         monkeypatch.setattr(tomlkit, "dumps", edit_while_rendering)
 
-        assert codex._prepare_managed_relay(managed_path, {"workspace": WS})
+        if codex.current_os() is managed_files.OS.WINDOWS:
+            with pytest.raises(RuntimeError, match="managed settings changed"):
+                codex._prepare_managed_relay(managed_path, {"workspace": WS})
+        else:
+            assert codex._prepare_managed_relay(managed_path, {"workspace": WS})
 
         assert managed_path.read_text() == policy
 
