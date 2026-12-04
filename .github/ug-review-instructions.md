@@ -22,12 +22,17 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    Before adding a proxy, background service, or request-rewriting layer, compare native agent
    settings, hooks, and existing launch controls. Name a concrete simpler alternative and the
    debugging or startup cost it avoids; do not ban proxies when the native path cannot work.
+   Group cohesive new files into their own package rather than growing a flat module when the
+   change adds a self-contained concern (for example, a metrics folder).
 2. **Make intent explicit.** Flag ambiguous tuple or boolean returns, unclear names,
    dense compound conditions, surprising defaults, and comments that fail to explain why.
    Prefer dataclasses or enums for shapes whose fields or valid states are otherwise easy to
    mix up. Do not demand comments for self-explanatory code.
    Reuse constants for shared metric names, operation names, and version pins when they already
    exist. Flag new duplicated contract strings that can drift, not every one-off literal.
+   Keep imports at module top level; when that creates a cycle, move the shared symbol into a
+   lower shared module instead of adding local imports. When one module writes a helper command
+   string and another dispatches it, define the command name once and share it.
 3. **Require realistic, valuable evidence.** Ask whether every test adds distinct value and
    suggest removing redundant or low-signal cases. Check that
    externally observable configure, launch, authentication, command-forwarding, recovery, and
@@ -48,6 +53,10 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    evidence. Keep recordings and review receipts in PR attachments rather than source files.
    Keep focused component tests for distinct failures and boundary cases; request consolidation
    only when the same behavior is already protected, and name both overlapping tests.
+   Do not skip or weaken an existing assertion to accommodate changed inputs, shard topology, or
+   timing; supply new input that keeps the regression check meaningful. The README is the public
+   contract: flag documentation added for hidden or internal-only commands; their contract
+   belongs in module docstrings.
 4. **Preserve compatibility and avoid hard-blocking users.** Look for removed CLI options,
    changed config shapes, reliance on unreleased backend behavior, and regressions to existing
    agents, relayed authentication, non-interactive callers, or older installations. Favor behavior
@@ -60,6 +69,12 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    as explicit IDs, preserving usable picker names and defaults after expansion. For cloud/region
    detection, include Arclets when affected; do not assume one VM environment covers them.
    Request only relevant cases missing from existing coverage, not a new exhaustive matrix.
+   Match fallback or retry behavior to the specific server error message, not only the status or
+   error code, so unrelated failures keep existing behavior. For short-lived compatibility
+   workarounds, ask for the expiry rationale instead of a new cache. For changed configuration
+   defaults or routing presets, ask which value is deployed today and which the rollout ramps to.
+   Optional helper-file or state writes must warn and let the launch continue; catch the
+   wrapper's raised errors, not only `OSError`.
 5. **Follow the complete stateful user journey.** Reason about repeated runs and transitions:
    workspace A to B, personal to managed configuration, one agent to another, configure to
    launch to revert, success to partial failure, and enabled to disabled. Unity Gateway must
@@ -77,6 +92,8 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    changes are material or performance is claimed. Separate local/component timing from real
    agent readiness and CI queue time. An optimization must preserve submitted prompts and avoid
    confusing hook messages; explain the user-visible tradeoff as well as the saved work.
+   Do not force a token refresh when the caller's cached token is still valid; force-refresh
+   only a known-stale launch token.
 8. **Preserve supply-chain and CI trust boundaries.** Use internal package sources per
    [go/registry-access](https://go/registry-access). The trusted default-branch
    `.github/workflows/polly-review.yml` records the npm and PyPI proxy endpoints in
