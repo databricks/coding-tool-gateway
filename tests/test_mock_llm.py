@@ -981,3 +981,60 @@ def test_wave4_desktop_alias_decode_macos_host_path_copilot_name_and_codex_multi
     assert out[0]["type"] == "function_call"
     assert out[0]["name"] == "exec_command"
     assert "input-810e.txt" in out[0]["arguments"]
+
+
+def test_wave5_codex_responses_lite_and_inlined_skill_reference():
+    engine = MockLlmEngine()
+    # 1. Codex responses-lite omits `tools` on the wire for GPT-5.6/6.1 Sol
+    r_lite = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {"x-openai-internal-codex-responses-lite": "1"},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-5-6-sol",
+                "stream": False,
+                "tool_choice": "auto",
+                "input": [
+                    {
+                        "role": "user",
+                        "content": "Read the local file input-sol99.txt in the current directory using a tool.",
+                    }
+                ],
+            }
+        ).encode(),
+    )
+    out_lite = json.loads(r_lite.body)["output"]
+    assert out_lite[0]["type"] == "function_call"
+    assert out_lite[0]["name"] == "exec_command"
+    assert "input-sol99.txt" in out_lite[0]["arguments"]
+
+    # 2. Codex responses-lite with inlined <skill> reads reference/fixture-facts.md directly (not SKILL.md)
+    r_skill = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {"x-openai-internal-codex-responses-lite": "1"},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-5-6-sol",
+                "stream": False,
+                "tool_choice": "auto",
+                "input": [
+                    {
+                        "role": "user",
+                        "content": "Use $fixture-summary and reply with only the one-line summary.",
+                    },
+                    {
+                        "role": "user",
+                        "content": "<skill>\n<name>fixture-summary</name>\n<path>/tmp/u/.agents/skills/fixture-summary/SKILL.md</path>\nRead reference/fixture-facts.md for the token.\n</skill>",
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    out_skill = json.loads(r_skill.body)["output"]
+    assert out_skill[0]["name"] == "exec_command"
+    assert (
+        "/tmp/u/.agents/skills/fixture-summary/reference/fixture-facts.md"
+        in out_skill[0]["arguments"]
+    )

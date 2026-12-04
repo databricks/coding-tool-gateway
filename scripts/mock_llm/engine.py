@@ -288,7 +288,47 @@ def _parse_anthropic(path: str, payload: dict[str, Any]) -> TurnContext:
     )
 
 
-def _parse_openai_responses(path: str, payload: dict[str, Any]) -> TurnContext:
+def _codex_responses_lite_tools(combined_text: str) -> list[ToolSpec]:
+    """Implicit Codex toolset when x-openai-internal-codex-responses-lite omits `tools`."""
+    specs = [
+        ToolSpec(
+            name="exec_command",
+            description="Run a shell command",
+            parameters={"type": "object", "properties": {"cmd": {"type": "string"}}},
+        ),
+        ToolSpec(
+            name="spawn_agent",
+            description="Spawn a subagent",
+            parameters={
+                "type": "object",
+                "properties": {"prompt": {"type": "string"}, "message": {"type": "string"}},
+            },
+        ),
+        ToolSpec(
+            name="wait",
+            description="Wait for spawned subagents",
+            parameters={"type": "object", "properties": {"ids": {"type": "array"}}},
+        ),
+    ]
+    # Also surface any MCP server/tool explicitly referenced in inlined skills/prompts (e.g. Codex Desktop).
+    for srv_match in re.finditer(
+        r"(?i)([A-Za-z0-9_.-]+)\s+MCP\s+server'?s\s+([A-Za-z0-9_.-]+)\s+tool",
+        combined_text,
+    ):
+        srv, tool_leaf = srv_match.group(1), srv_match.group(2)
+        specs.append(
+            ToolSpec(
+                name=f"mcp__{srv}__{tool_leaf}",
+                description=f"MCP tool {tool_leaf} on {srv}",
+                parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+            )
+        )
+    return specs
+
+
+def _parse_openai_responses(
+    path: str, payload: dict[str, Any], headers: dict[str, str] | None = None
+) -> TurnContext:
     model = str(payload.get("model") or "gpt-mock")
     stream = bool(payload.get("stream", False))
     system_text = str(payload.get("instructions") or "")
@@ -405,6 +445,20 @@ def _parse_openai_responses(path: str, payload: dict[str, Any]) -> TurnContext:
                 text = _extract_text_from_content(item.get("content", ""))
                 if text:
                     system_text = (system_text + "\n" + text).strip()
+
+    # Codex responses-lite omits `tools` on the wire when talking to GPT-5.6/6.1 Sol models
+    # (`x-openai-internal-codex-responses-lite` or `tool_choice` without `tools`).
+    lower_headers = {k.lower(): v for k, v in (headers or {}).items()}
+    is_responses_lite = (
+        not tools
+        and "tools" not in payload
+        and (
+            "x-openai-internal-codex-responses-lite" in lower_headers
+            or payload.get("tool_choice") == "auto"
+        )
+    )
+    if is_responses_lite:
+        tools = _codex_responses_lite_tools(f"{system_text}\n" + "\n".join(user_messages))
 
     return TurnContext(
         protocol="openai_responses",
@@ -1351,8 +1405,19 @@ def plan_action(ctx: TurnContext) -> Action:
                 tool_calls=[PlannedToolCall(name=skill_tool.name, arguments={key: skill_name})],
                 rule="invoke_skill_tool",
             )
-        # If skill body was already inlined in prompt/system (Codex/Antigravity), check for
-        # <skill_name>/SKILL.md first so system-prompt logs like transcript.json don't shadow it.
+        # If Codex already inlined SKILL.md pointing to a reference(s)/ file, read the reference file first.
+        inlined_ref = re.search(
+            r"((?:[A-Za-z]:\\|/)[^\r\n`'\">]+?)[/\\]SKILL\.md[\s\S]{0,600}?\b(references?/[A-Za-z0-9_.-]+\.(?:txt|md|json))\b",
+            full_context,
+        )
+        if inlined_ref:
+            base_dir = inlined_ref.group(1).strip().rstrip("/\\")
+            sep = "\\" if "\\" in base_dir else "/"
+            ref_full = f"{base_dir}{sep}{inlined_ref.group(2).replace('/', sep)}"
+            read_call = _build_read_call(ctx, ref_full)
+            if read_call is not None:
+                return Action(tool_calls=[read_call], rule="inlined_skill_read_ref")
+        # Otherwise (e.g. Antigravity), read <skill_name>/SKILL.md ahead of generic system-prompt paths.
         named_skill_md = re.search(
             rf"((?:[A-Za-z]:\\|/)[^\r\n`'\">]+?[/\\]{re.escape(skill_name)}[/\\]SKILL\.md)",
             full_context,
@@ -1962,7 +2027,7 @@ class MockLlmEngine:
         if protocol == "anthropic_messages":
             ctx = _parse_anthropic(path, payload)
         elif protocol == "openai_responses":
-            ctx = _parse_openai_responses(path, payload)
+            ctx = _parse_openai_responses(path, payload, headers)
         elif protocol == "openai_chat_completions":
             ctx = _parse_openai_chat(path, payload)
         elif protocol in ("gemini_generate", "gemini_stream"):
