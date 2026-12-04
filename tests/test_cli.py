@@ -5572,9 +5572,14 @@ class TestAutoConfigureOnFirstRun:
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
         monkeypatch.setattr(managed_files, "managed_writes_allowed", lambda **_: True)
         monkeypatch.setattr(managed_files, "managed_files_supported", lambda: True)
-        monkeypatch.setattr(managed_files, "_privileged_replace", Path.write_text)
-        monkeypatch.setattr(managed_files, "_sudo_replace", Path.write_text)
-        monkeypatch.setattr(managed_files, "_windows_replace", Path.write_text)
+
+        def write_managed(path, text):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+        monkeypatch.setattr(managed_files, "_privileged_replace", write_managed)
+        monkeypatch.setattr(managed_files, "_sudo_replace", write_managed)
+        monkeypatch.setattr(managed_files, "_windows_replace", write_managed)
         monkeypatch.setattr(codex, "_launch_token", lambda *_: "token")
         # These launch tests must not require an installed Codex or live catalog metadata.
         monkeypatch.setattr(
@@ -5708,10 +5713,7 @@ class TestAutoConfigureOnFirstRun:
             assert native_login.call_args.args[0][-1] == "login"
         assert policy.exists() is (not relay)
         if not relay:
-            assert (
-                "model_providers.Databricks.auth"
-                in cli_mod.codex_agent._managed_relayed_conflicts(policy)
-            )
+            assert "model_provider" in cli_mod.codex_agent._managed_relayed_conflicts(policy)
         if default_model and not relay:
             assert tomllib.loads(policy.read_text())["model"] == default_model
         if listed:
@@ -5720,7 +5722,7 @@ class TestAutoConfigureOnFirstRun:
         assert set(calls["launch"].call_args.args[1]["available_tools"]) == {"claude", "codex"}
 
     @pytest.mark.parametrize("args", [[], ["--model", "main.team.seat"], ["--", "exec", "hello"]])
-    def test_codex_restart_after_login_migrates_ug_auth(self, codex_first_run, args):
+    def test_codex_login_requires_configure_before_relay(self, codex_first_run, args):
         policy, calls = codex_first_run
         codex = cli_mod.codex_agent
         policy.write_text('[mcp_servers.admin]\nurl = "https://admin.example/mcp"\n')
@@ -5756,20 +5758,44 @@ class TestAutoConfigureOnFirstRun:
             catalog = Path(before["model_catalog_json"])
             catalog_before = catalog.read_bytes()
 
+            original = policy.read_bytes()
             logged_in.return_value = True
             restarted = runner.invoke(app, ["codex", "--disable-smart-routing", *args])
-            assert restarted.exit_code == 0, restarted.output
-            proxy.assert_called_once()
-            assert run_codex.call_count == 2
-            assert calls["configure"].call_args.kwargs["relayed"]
+            assert restarted.exit_code == (1 if "--model" in args else 0), restarted.output
+            proxy.assert_not_called()
+            assert policy.read_bytes() == original
+            assert "configure" in restarted.output
+
+            with patch.object(codex, "_explicit_configure", True):
+                agents.configure_tool("codex", calls["configure"].call_args.args[1], relayed=True)
             after = tomllib.loads(policy.read_text())
             assert "model_provider" not in after
-            assert "auth" not in after["model_providers"]["Databricks"]
-            assert "base_url" not in after["model_providers"]["Databricks"]
+            assert after["model_providers"]["Databricks"] == before["model_providers"]["Databricks"]
             assert after["model"] == before["model"] == models[0]
             assert after["mcp_servers"] == before["mcp_servers"]
             assert after["model_catalog_json"] == str(catalog)
             assert catalog.read_bytes() == catalog_before
+            assert (
+                tomllib.loads(managed_files.CODEX_SYSTEM_CONFIG_PATH.read_text())["model_provider"]
+                == "Databricks"
+            )
+            configured = policy.read_bytes()
+
+            with patch.object(
+                managed_files,
+                "_privileged_replace",
+                side_effect=AssertionError("launch must not write machine auth"),
+            ):
+                for signed_in in (True, False, True):
+                    logged_in.return_value = signed_in
+                    proxy.reset_mock()
+                    run_codex.reset_mock()
+                    result = runner.invoke(app, ["codex", "--disable-smart-routing"])
+                    assert result.exit_code == 0, result.output
+                    run_codex.assert_called_once()
+                    assert proxy.called is signed_in
+                    assert policy.read_bytes() == configured
+                    assert ("Run `codex login`" in result.output) is (not signed_in)
 
     @pytest.mark.parametrize(
         "error",

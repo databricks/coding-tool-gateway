@@ -2691,7 +2691,9 @@ class TestCodexManagedConfig:
 
         codex.write_tool_config(state, provider="cat.s.mps", relayed=True)
 
-        provider = read_toml_safe(config_path)["model_providers"]["Databricks"]
+        provider = read_toml_safe(config_path)["model_providers"][
+            codex.CODEX_APP_RELAY_PROVIDER_NAME
+        ]
         assert provider["requires_openai_auth"] is True
         assert "auth" not in provider
         assert not managed_path.exists()
@@ -2707,7 +2709,9 @@ class TestCodexManagedConfig:
 
     @pytest.mark.parametrize("provider", [None, "cat.s.mps"])
     @pytest.mark.parametrize("filename", ["managed_config.toml", "requirements.toml"])
-    def test_relayed_withdraws_only_ug_auth(self, tmp_path, monkeypatch, provider, filename):
+    def test_configure_unlocks_relay_without_removing_gateway_auth(
+        self, tmp_path, monkeypatch, provider, filename
+    ):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         managed_path = managed_path.with_name(filename)
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
@@ -2724,18 +2728,21 @@ class TestCodexManagedConfig:
             lambda *a, **k: databricks.RelayLookup.RELAYED,
         )
 
+        original = read_toml_safe(managed_path)["model_providers"]["Databricks"].copy()
+        monkeypatch.setattr(codex, "_explicit_configure", True)
         if provider is None:
             assert codex.use_model_service_relay(
-                state, "cat.s.seat", configuring=False, selected_only=False
+                state, "cat.s.seat", configuring=True, selected_only=False
             ).relayed
         codex.write_tool_config(state, provider=provider, relayed=True)
 
         managed = read_toml_safe(managed_path)
         assert "model_provider" not in managed
-        assert "auth" not in managed.get("model_providers", {}).get("Databricks", {})
-        assert "base_url" not in managed.get("model_providers", {}).get("Databricks", {})
+        assert managed["model_providers"]["Databricks"] == original
         assert managed["mcp_servers"]["admin"]["url"] == "https://admin.example/mcp"
-        assert read_toml_safe(config_path)["model_providers"]["Databricks"]["requires_openai_auth"]
+        assert read_toml_safe(config_path)["model_providers"][codex.CODEX_APP_RELAY_PROVIDER_NAME][
+            "requires_openai_auth"
+        ]
         codex.revert_managed_config()
         assert read_toml_safe(managed_path) == tomlkit.parse(baseline)
 
@@ -2754,13 +2761,15 @@ class TestCodexManagedConfig:
     )
     def test_relay_migration_preserves_auth_policy(self, tmp_path, monkeypatch, blocker):
         _, managed_path = self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
         if blocker == "original":
             managed_path.parent.mkdir(parents=True)
             managed_path.write_text('model_provider = "enterprise"\n')
         codex.write_tool_config({"workspace": WS})
         if blocker == "modified":
             doc = read_toml_safe(managed_path)
-            doc["model_providers"]["Databricks"]["base_url"] = "https://admin.example"
+            doc["model_provider"] = "enterprise"
             managed_path.write_text(tomlkit.dumps(doc))
         if blocker == "opted_out":
             monkeypatch.setattr(codex, "managed_settings_skipped", lambda: True)
@@ -2775,13 +2784,35 @@ class TestCodexManagedConfig:
             manifest_path.write_text(json.dumps(manifest))
         before = managed_path.read_bytes()
 
-        assert codex._prepare_managed_relay(managed_path)
+        assert codex._prepare_managed_relay(managed_path, {"workspace": WS})
 
         assert managed_path.read_bytes() == before
+
+    @pytest.mark.parametrize("failure", ["login", "privilege"])
+    def test_failed_configure_preserves_gateway_auth(self, tmp_path, monkeypatch, failure):
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        state = codex.write_tool_config({"workspace": WS})
+        original = managed_path.read_bytes()
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("login failed") if failure == "login" else PermissionError("no sudo")
+
+        monkeypatch.setattr(
+            codex, "_ensure_chatgpt_login", fail if failure == "login" else lambda _: None
+        )
+        if failure == "privilege":
+            monkeypatch.setattr(managed_files, "_privileged_replace", fail)
+        with pytest.raises(RuntimeError):
+            codex.write_tool_config(state, relayed=True)
+        assert managed_path.read_bytes() == original
+        assert not managed_files.CODEX_SYSTEM_CONFIG_PATH.exists()
 
     def test_relay_migration_preserves_concurrent_policy_change(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)
         codex.write_tool_config({"workspace": WS})
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
         dumps = tomlkit.dumps
         policy = 'model_provider = "enterprise"\n'
 
@@ -2791,17 +2822,33 @@ class TestCodexManagedConfig:
 
         monkeypatch.setattr(tomlkit, "dumps", edit_while_rendering)
 
-        with pytest.raises(RuntimeError, match="changed while preparing"):
-            codex._prepare_managed_relay(managed_path)
+        assert codex._prepare_managed_relay(managed_path, {"workspace": WS})
 
         assert managed_path.read_text() == policy
+
+    def test_dry_run_configure_preserves_auth_without_login(self, tmp_path, monkeypatch):
+        from ucode import config_io
+
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        state = codex.write_tool_config({"workspace": WS})
+        original = managed_path.read_bytes()
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(config_io, "_dry_run", True)
+        monkeypatch.setattr(
+            codex, "_ensure_chatgpt_login", lambda _: pytest.fail("dry-run must not log in")
+        )
+
+        codex.write_tool_config(state, relayed=True)
+
+        assert managed_path.read_bytes() == original
+        assert not managed_files.CODEX_SYSTEM_CONFIG_PATH.exists()
 
     @pytest.mark.parametrize("entry_point", ["explicit_service", "static_list", "provider"])
     def test_requirements_blocker_preserves_ug_auth(self, tmp_path, monkeypatch, entry_point):
         _, path = self._patch(tmp_path, monkeypatch)
         state = codex.write_tool_config({"workspace": WS})
         requirements = path.with_name("requirements.toml")
-        requirements.write_text('[model_providers.Databricks]\nname = "company policy"\n')
+        requirements.write_text('[model_providers.DatabricksRelay]\nname = "company policy"\n')
         before = path.read_bytes(), requirements.read_bytes()
         assert "auth" in read_toml_safe(path)["model_providers"]["Databricks"]
 
@@ -2832,15 +2879,15 @@ class TestCodexManagedConfig:
             encoding="utf-8",
         )
 
-        with pytest.raises(RuntimeError, match=r"model_provider, .*base_url.*ug revert"):
+        with pytest.raises(RuntimeError, match=r"model_provider.*ug configure"):
             codex.write_tool_config({"workspace": WS}, provider="cat.s.mps", relayed=True)
 
         # requirements.toml replaces the whole entry, so even a name-only one would drop the relay.
         requirements = tmp_path / "ProgramData" / "requirements.toml"
         requirements.parent.mkdir(parents=True)
-        requirements.write_text('[model_providers.Databricks]\nname = "x"\n', encoding="utf-8")
+        requirements.write_text('[model_providers.DatabricksRelay]\nname = "x"\n', encoding="utf-8")
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: requirements)
-        with pytest.raises(RuntimeError, match=r"define model_providers\.Databricks at"):
+        with pytest.raises(RuntimeError, match=r"define model_providers\.DatabricksRelay at"):
             codex.write_tool_config({"workspace": WS}, provider="cat.s.mps", relayed=True)
 
     def test_relayed_state_requires_relay_compatible_scope(self, tmp_path, monkeypatch):
@@ -3002,12 +3049,17 @@ class TestCodexManagedConfig:
             )
 
         def _write(target, text):
-            assert target == managed_path
+            assert target in (
+                managed_path,
+                managed_files.CODEX_SYSTEM_CONFIG_PATH,
+                managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH,
+            )
             sudo_writes.append(text)
             Path(target).parent.mkdir(parents=True, exist_ok=True)
             Path(target).write_text(text, encoding="utf-8")
 
         monkeypatch.setattr(managed_files, "_sudo_replace", _write)
+        monkeypatch.setattr(managed_files, "_privileged_remove", lambda path: path.unlink())
         return managed_path, sudo_writes
 
     def test_reapply_unchanged_config_invokes_no_sudo(self, tmp_path, monkeypatch):
@@ -3361,6 +3413,7 @@ class TestCodexManagedConfig:
     ):
         self._sudo_counting_env(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
         state = {"workspace": WS, "profile": "ws-profile"}
         codex.write_tool_config(state, relayed=True)
         app = read_toml_safe(codex._legacy_config_path())
@@ -3369,7 +3422,7 @@ class TestCodexManagedConfig:
         assert "ws-profile" in provider["auth"]["args"]
         assert "requires_openai_auth" not in provider
         cli = read_toml_safe(codex.CODEX_CONFIG_PATH)
-        assert cli["model_providers"]["Databricks"]["requires_openai_auth"]
+        assert cli["model_providers"][codex.CODEX_APP_RELAY_PROVIDER_NAME]["requires_openai_auth"]
         assert state["codex_relayed"]
 
     def test_providerless_relay_retries_listener_cleanup_after_config_write(
@@ -3405,6 +3458,7 @@ class TestCodexManagedConfig:
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
         assert not app_path.exists() and not unit_path.exists()
         monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
         codex.write_tool_config(dict(relayed), provider="cat.s.mps", relayed=True)
         provider = read_toml_safe(app_path)["model_providers"]["DatabricksRelay"]
         assert read_toml_safe(app_path)["model_provider"] == "DatabricksRelay"
@@ -3481,6 +3535,7 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(codex.subprocess_cross_os, "run", Mock())
         monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug")
         monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
 
         codex.write_tool_config({"workspace": WS}, provider="cat.s.mps", relayed=True)
         assert app_path.read_text() == user

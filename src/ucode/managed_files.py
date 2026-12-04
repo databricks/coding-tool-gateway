@@ -1177,6 +1177,7 @@ def withdraw_ug_managed_paths(
     display: str,
     parser: ManagedParser,
     dumper: ManagedDumper,
+    apply: bool,
 ) -> bool:
     """Withdraw unchanged settings introduced by ug, retaining its baseline for later revert."""
     if not paths or not managed_files_supported():
@@ -1206,6 +1207,8 @@ def withdraw_ug_managed_paths(
             or _path_value(current, key) != _path_value(last, key)
         ):
             return False
+    if not apply:
+        return True
     desired = _three_way_revert(current, original, last, paths)
     _reconcile_managed_file(
         path,
