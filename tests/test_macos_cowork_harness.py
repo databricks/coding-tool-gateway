@@ -2,6 +2,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import runpy
 import select
 import signal
@@ -918,7 +919,7 @@ finally:
 
     # Replace only Terminal.app; use a real isolated process and the probe's signal handler.
     monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=open_terminal_child))
-    monkeypatch.setattr(harness.terminal, "TERMINAL_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(harness.terminal, "terminal_timeout_seconds", lambda capability: 0)
     try:
         with pytest.raises(RuntimeError, match="Terminal probe did not finish"):
             harness.terminal.run_terminal()
@@ -2455,3 +2456,17 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
     )
     tasks.type_followup(desktop, prompt)
     assert pasted == [prompt]
+
+
+def test_inference_probe_bound_is_shorter_and_inside_workflow_step_timeout(harness):
+    workflow = (
+        Path(__file__).resolve().parents[1] / ".github/workflows/integration.yml"
+    ).read_text()
+    step = workflow.split(
+        "      - name: Configure and assert Cowork inference through macOS Accessibility\n", 1
+    )[1].split("      - name: ", 1)[0]
+    step_seconds = int(re.search(r"timeout-minutes: (\d+)", step)[1]) * 60
+    assert harness.terminal.probe_timeout_seconds("inference") == 300
+    assert harness.terminal.probe_timeout_seconds("file") == 900
+    assert harness.terminal.terminal_timeout_seconds("inference") == 420
+    assert step_seconds > harness.terminal.terminal_timeout_seconds("inference")

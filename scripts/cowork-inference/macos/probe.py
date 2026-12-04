@@ -9,7 +9,7 @@ from pathlib import Path
 
 from controls import first_label_with_prefix, matches_labels, model_option_label
 from diagnostics import redact
-from terminal import PROBE_TIMEOUT_SECONDS
+from terminal import probe_timeout_seconds
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
@@ -388,7 +388,7 @@ def main(private, capability="inference"):
     policy_script = Path(__file__).parents[1] / "desktop-policy.py"
     raw_log = private / "native.log"
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
-    signal.alarm(PROBE_TIMEOUT_SECONDS)
+    signal.alarm(probe_timeout_seconds(capability))
     try:
         if capability == "inference":
             model_label = configure()

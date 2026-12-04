@@ -15,6 +15,8 @@ from diagnostics import redact
 from ucode.os_compatibility import subprocess_cross_os as process
 
 PROBE_TIMEOUT_SECONDS = 900
+# Inference runs in 95s median and 179s max; a hang should fail well before the 900s bound.
+INFERENCE_PROBE_TIMEOUT_SECONDS = 300
 PROBE_CLEANUP_SECONDS = 90
 REQUIRED_PROBE_ENVIRONMENT = (
     "UCODE_TEST_WORKSPACE",
@@ -31,7 +33,14 @@ OPTIONAL_PROBE_ENVIRONMENT = (
     "UG_COWORK_MCP",
     "CLAUDE_CODE_OAUTH_TOKEN",
 )
-TERMINAL_TIMEOUT_SECONDS = PROBE_TIMEOUT_SECONDS + PROBE_CLEANUP_SECONDS + 30
+
+
+def probe_timeout_seconds(capability="inference"):
+    return INFERENCE_PROBE_TIMEOUT_SECONDS if capability == "inference" else PROBE_TIMEOUT_SECONDS
+
+
+def terminal_timeout_seconds(capability="inference"):
+    return probe_timeout_seconds(capability) + PROBE_CLEANUP_SECONDS + 30
 
 
 def stop_process_group(private):
@@ -188,7 +197,7 @@ def run_terminal(capability="inference"):
             stdin=subprocess.DEVNULL,
             timeout=15,
         )
-        deadline = time.monotonic() + TERMINAL_TIMEOUT_SECONDS
+        deadline = time.monotonic() + terminal_timeout_seconds(capability)
         reported = set()
         stages = {
             "UG gateway profile configured",
@@ -215,7 +224,7 @@ def run_terminal(capability="inference"):
             time.sleep(2)
         else:
             raise RuntimeError(
-                f"Terminal probe did not finish within {TERMINAL_TIMEOUT_SECONDS} seconds"
+                f"Terminal probe did not finish within {terminal_timeout_seconds(capability)} seconds"
             )
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         failure = str(exc)

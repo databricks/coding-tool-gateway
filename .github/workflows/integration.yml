@@ -633,8 +633,8 @@ jobs:
       - *budget-setup-done
       - name: Configure and assert Cowork inference through macOS Accessibility
         id: cowork-inference
-        # Passing runs take 1.5-3 minutes; a hung Desktop launch would otherwise run to the 80-minute job limit.
-        timeout-minutes: 6
+        # Above the inference probe's 300s self-timeout and 420s terminal deadline, so a hang still writes its evidence.
+        timeout-minutes: 8
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
