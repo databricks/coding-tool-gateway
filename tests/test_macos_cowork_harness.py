@@ -1122,7 +1122,11 @@ def test_task_page_capture_ignores_invalid_snapshot(harness, tasks, monkeypatch,
 
 @pytest.mark.parametrize(
     "initial_page, final_page",
-    [("New task - Claude", "Invoice - Claude"), ("Invoice - Claude", "New task - Claude")],
+    [
+        ("New task - Claude", "Invoice - Claude"),
+        ("Invoice - Claude", "New task - Claude"),
+        ("Provisional task - Claude", "Invoice - Claude"),
+    ],
 )
 def test_successful_routing_task_retains_page_from_initial_or_final_snapshot(
     harness, tasks, monkeypatch, initial_page, final_page

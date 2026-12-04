@@ -265,8 +265,9 @@ updated UI. It requires Scheduled, the prompt field, and Start task together bef
 proceeding; a tab name alone does not establish readiness. Start task may remain
 disabled until the prompt is entered, and submission still waits for it to be enabled.
 Every initial macOS prompt additionally requires the exact `New task - Claude` AXWebArea
-before input. The routing journey retains the original page while the initial task runs, so returning
-home before its final response snapshot does not lose the navigation target.
+before input. The routing journey retains its page while the initial task runs and refreshes its title
+from a valid final response snapshot. Returning home before that final snapshot preserves
+the earlier navigation target.
 Same-task follow-ups require the original task page in the same readiness
 snapshot as the enabled composer; recovery through Recents
 fails on missing or duplicate titles, while native session-ID/checkpoint evidence still

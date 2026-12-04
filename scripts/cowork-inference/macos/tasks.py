@@ -382,7 +382,7 @@ def runtime_task(task, root):
 
 
 def capture_task_page(desktop, report, *, snapshot=None):
-    if "taskPage" in report:
+    if "taskPage" in report and snapshot is None:
         return
     try:
         if snapshot is None:
