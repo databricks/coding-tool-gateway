@@ -19,6 +19,7 @@ import http.client
 import json
 import os
 import signal
+import socketserver
 import ssl
 import threading
 import time
@@ -180,7 +181,66 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
         self._lock = threading.Lock()
         self._seq = 0
         self._seen_sample_signatures: set[tuple[str, str, int]] = set()
+        self._pat_valid_until: dict[tuple[str, str], float] = {}
         super().__init__(server_address, _LoopbackHandler)
+
+    def server_bind(self) -> None:
+        """Bind without calling socket.getfqdn('127.0.0.1'), which stalls 30s+ on macOS runners."""
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
+
+    def verify_pat_if_needed(self, upstream_url: str, headers: dict[str, str]) -> int | None:
+        """For short-lived `dapi...` PATs on inference calls, verify not revoked (5s cache)."""
+        auth = headers.get("authorization", "")
+        token = ""
+        if auth.lower().startswith("bearer "):
+            token = auth.split(None, 1)[1].strip()
+        elif headers.get("x-databricks-ai-gateway-token"):
+            token = headers["x-databricks-ai-gateway-token"].strip()
+        if not token.startswith("dapi") or not upstream_url:
+            return None
+        cache_key = (upstream_url, token)
+        now = time.monotonic()
+        with self._lock:
+            if self._pat_valid_until.get(cache_key, 0.0) > now:
+                return None
+        parsed = urlsplit(upstream_url)
+        if not parsed.hostname:
+            return None
+        conn: http.client.HTTPConnection | None = None
+        try:
+            if parsed.scheme == "http":
+                conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=15.0)
+            else:
+                conn = http.client.HTTPSConnection(
+                    parsed.hostname,
+                    parsed.port or 443,
+                    timeout=15.0,
+                    context=self.upstream_ssl_ctx,
+                )
+            conn.request(
+                "GET",
+                "/api/2.0/preview/scim/v2/Me",
+                headers={"Host": parsed.netloc, "Authorization": f"Bearer {token}"},
+            )
+            resp = conn.getresponse()
+            resp.read()
+            if resp.status in (401, 403):
+                return resp.status
+            if 200 <= resp.status < 300:
+                with self._lock:
+                    self._pat_valid_until[cache_key] = now + 5.0
+        except Exception:
+            return None
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        return None
 
     @property
     def url(self) -> str:
@@ -275,13 +335,32 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
         decoded_req = _decompress_body(req_body, req_encoding)
 
         if self.server.mode == "mock":
+            lower_req_headers = {k.lower(): v for k, v in req_headers}
             group, mock_resp = self.server.gateway.handle(
                 method,
                 path,
-                {k.lower(): v for k, v in req_headers},
+                lower_req_headers,
                 decoded_req,
                 upstream_host=upstream_host,
             )
+            if mock_resp is not None and group == "llm_inference":
+                rejected_status = self.server.verify_pat_if_needed(upstream_url, lower_req_headers)
+                if rejected_status is not None:
+                    err_body = json.dumps(
+                        {
+                            "error_code": rejected_status,
+                            "message": "Invalid access token.",
+                        }
+                    ).encode()
+                    self.send_response(rejected_status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err_body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(err_body)
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
             if mock_resp is not None:
                 self._write_mock_response(
                     seq,
@@ -420,9 +499,20 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
             return
 
         fwd_headers: dict[str, str] = {"Host": parsed.netloc}
+        want_plain_for_snapshot = (
+            method == "GET"
+            and group in SNAPSHOT_WHITELIST_GROUPS
+            and group in self.server.gateway.whitelist
+        )
         for key, value in req_headers:
-            if key.lower() not in _HOP_BY_HOP_REQUEST:
-                fwd_headers[key] = value
+            lower = key.lower()
+            if lower in _HOP_BY_HOP_REQUEST:
+                continue
+            if want_plain_for_snapshot and lower == "accept-encoding":
+                continue
+            fwd_headers[key] = value
+        if want_plain_for_snapshot:
+            fwd_headers["Accept-Encoding"] = "identity"
         if req_body or method in ("POST", "PUT", "PATCH"):
             fwd_headers["Content-Length"] = str(len(req_body))
 

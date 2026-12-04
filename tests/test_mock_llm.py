@@ -703,3 +703,158 @@ def test_wave2_codex_local_shell_toolsearch_antigravity_and_snapshots(tmp_path):
         json.loads(sel_resp.body)["route_selection"][0]["route_option"]["model"]
         == "claude-haiku-5-5"
     )
+
+    # 6. SnapshotStore isolates credentials via auth fingerprint and ignores invalid tokens
+    store_auth = SnapshotStore()
+    gw_auth = MockGateway(whitelist=set(SNAPSHOT_WHITELIST_GROUPS), snapshots=store_auth)
+    store_auth.put(
+        upstream_host="demo.cloud.databricks.com",
+        method="GET",
+        path_and_query="/api/2.1/unity-catalog/model-services?page_size=50",
+        headers={"authorization": "Bearer valid-tok"},
+        status_code=200,
+        content_type="application/json",
+        body=b'{"model_services":[]}',
+    )
+    _, hit_valid = gw_auth.handle(
+        "GET",
+        "/api/2.1/unity-catalog/model-services?page_size=50",
+        {"authorization": "Bearer valid-tok"},
+        b"",
+        upstream_host="demo.cloud.databricks.com",
+    )
+    _, miss_bad = gw_auth.handle(
+        "GET",
+        "/api/2.1/unity-catalog/model-services?page_size=50",
+        {"authorization": "Bearer bad-tok"},
+        b"",
+        upstream_host="demo.cloud.databricks.com",
+    )
+    assert hit_valid is not None
+    assert miss_bad is None
+
+    # 7. Cowork Windows drive-absolute folder prioritized over POSIX /sessions/ mount
+    r_cowork_win = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.claude-haiku-4-5",
+                "stream": False,
+                "system": r"Working folder: C:\Users\runneradmin\Documents\CoworkProbe and VM mount /sessions/abc/mnt/CoworkProbe",
+                "tools": [
+                    {
+                        "name": "Read",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"file_path": {"type": "string"}},
+                        },
+                    }
+                ],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Use the Read tool to read input.txt in the selected local folder.",
+                    }
+                ],
+            }
+        ).encode(),
+    )
+    assert (
+        json.loads(r_cowork_win.body)["content"][0]["input"]["file_path"]
+        == r"C:\Users\runneradmin\Documents\CoworkProbe\input.txt"
+    )
+
+    # 8. Cowork MCP prefers www.databricks.com / databricks.com over docs.databricks.com
+    r_mcp_url = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.claude-haiku-4-5",
+                "stream": False,
+                "tools": [
+                    {
+                        "name": "mcp__web_search__web_search",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"query": {"type": "string"}},
+                        },
+                    }
+                ],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Pick one search result whose URL has host databricks.com or www.databricks.com.",
+                    },
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "w1",
+                                "name": "mcp__web_search__web_search",
+                                "input": {"query": "Databricks"},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "w1",
+                                "content": "1. https://docs.databricks.com/aws/en/ 2. https://www.databricks.com/product/unity-catalog",
+                            }
+                        ],
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    assert (
+        json.loads(r_mcp_url.body)["content"][0]["text"]
+        == "https://www.databricks.com/product/unity-catalog"
+    )
+
+    # 9. Codex Desktop skill MCP chain (read task.md -> web_search -> completion token)
+    r_cd_mcp = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-5-6-sol",
+                "stream": False,
+                "tools": [
+                    {
+                        "type": "function",
+                        "name": "mcp__system-ai-web_search__web_search",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"query": {"type": "string"}},
+                        },
+                    }
+                ],
+                "input": [
+                    {"role": "user", "content": "Use $ug-desktop-search."},
+                    {
+                        "type": "function_call",
+                        "call_id": "c1",
+                        "name": "exec_command",
+                        "arguments": '{"cmd":"cat references/task.md"}',
+                    },
+                    {
+                        "type": "function_call_output",
+                        "call_id": "c1",
+                        "output": "Query: databricks docs 999\nCompletion token: tok-abc-999\n",
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    cd_out = json.loads(r_cd_mcp.body)["output"]
+    assert cd_out[0]["name"] == "mcp__system-ai-web_search__web_search"
+    assert json.loads(cd_out[0]["arguments"]) == {"query": "databricks docs 999"}

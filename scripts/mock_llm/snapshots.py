@@ -37,6 +37,18 @@ _KEY_HEADERS: tuple[str, ...] = (
 )
 
 
+def _auth_fingerprint(lower_headers: dict[str, str]) -> str:
+    cred = (
+        lower_headers.get("authorization")
+        or lower_headers.get("x-databricks-ai-gateway-token")
+        or lower_headers.get("x-api-key")
+        or ""
+    ).strip()
+    if not cred:
+        return ""
+    return hashlib.sha256(cred.encode("utf-8")).hexdigest()[:16]
+
+
 def make_snapshot_key(
     upstream_host: str,
     method: str,
@@ -51,6 +63,7 @@ def make_snapshot_key(
             "method": method.upper(),
             "path": path_and_query,
             "headers": selector,
+            "auth": _auth_fingerprint(lower_headers),
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -133,9 +146,13 @@ class SnapshotStore:
         ):
             return
         key = make_snapshot_key(upstream_host, method, path_and_query, headers)
+        is_json = "json" in (content_type or "application/json").lower()
         try:
             parsed: Any = redact_json(json.loads(body.decode("utf-8")))
         except (UnicodeDecodeError, json.JSONDecodeError):
+            if is_json:
+                # Never cache undecoded/compressed binary bytes as JSON.
+                return
             parsed = redact_text(body.decode("utf-8", errors="replace"))
 
         entry = {

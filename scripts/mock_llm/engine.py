@@ -694,10 +694,13 @@ def _extract_file_path_from_prompt(prompt: str) -> str | None:
 
 def _extract_workspace_dir(ctx: TurnContext) -> str | None:
     """Best-effort extraction of the active working/mounted directory from system context."""
-    haystack = f"{ctx.system_text}\n{json.dumps(ctx.raw_payload.get('system', ''))[:8000]}"
+    # Never json.dumps system_text here so Windows backslashes (C:\Users\...) are not doubled.
+    raw_sys = _extract_text_from_content(ctx.raw_payload.get("system", ""))
+    haystack = f"{ctx.system_text}\n{raw_sys}"
     patterns = (
-        r"(/sessions/[^\s`'\">]+/mnt/[^\s`'\">/,;]+)",
+        # Prioritize Windows drive-absolute Cowork folder before POSIX /sessions/... mount!
         r"([A-Za-z]:\\[^\r\n`'\">]+?CoworkProbe)",
+        r"(/sessions/[^\s`'\">]+/mnt/[^\s`'\">/,;]+)",
         r"(/[^\r\n`'\">]+?CoworkProbe)",
         r"(?i)(?:workspace(?:\s+root)?|working\s+directory|current\s+(?:working\s+)?directory|cwd)\s*[:=]\s*[`'\"]?((?:/|[A-Za-z]:\\)[^\r\n`'\"]+)[`'\"]?",
         r"(/tmp/ug-(?:integration-project|cuj)-[A-Za-z0-9_-]+/project with spaces)",
@@ -939,12 +942,18 @@ def _build_mcp_args(tool: ToolSpec, prompt: str) -> dict[str, Any]:
     run_id_match = re.search(r"run_id\s*[=:]\s*['\"]?([A-Za-z0-9_.-]+)['\"]?", prompt)
     if "run_id" in props and run_id_match:
         args["run_id"] = run_id_match.group(1)
+    query_val = "Databricks official website"
+    q_match = re.search(r"(?im)^Query:\s*(.+)$", prompt)
+    if not q_match:
+        q_match = re.search(r"(?i)search\s+for[:\s]+['\"]([^'\"]+)['\"]", prompt)
+    if q_match:
+        query_val = q_match.group(1).strip()
     if "query" in props:
-        args["query"] = "Databricks documentation"
+        args["query"] = query_val
     elif "search_query" in props:
-        args["search_query"] = "Databricks documentation"
+        args["search_query"] = query_val
     elif "q" in props:
-        args["q"] = "Databricks documentation"
+        args["q"] = query_val
     return args
 
 
@@ -967,7 +976,7 @@ def plan_action(ctx: TurnContext) -> Action:
     subagent_reply_pat = re.search(r"(ug_[A-Za-z0-9_-]+)\s*=\s*<[^>]+>", all_user)
     is_parent_spawn_request = bool(
         re.search(
-            r"(?i)(spawn\s+(?:exactly\s+one\s+)?subagent|do\s+not\s+calculate\s+it\s+yourself|delegate\s+to\s+a\s+.*subagent|do\s+not\s+read\s+the\s+file\s+yourself|actually\s+launch\s+a\s+subagent)",
+            r"(?i)(spawn\s+(?:exactly\s+one\s+)?subagent|do\s+not\s+calculate\s+it\s+yourself|delegate(?:\s+this\s+task)?\s+to\s+(?:a|one|exactly\s+one)\s+.*subagent|do\s+not\s+read\s+the\s+file\s+yourself|actually\s+launch\s+a\s+subagent)",
             all_user,
         )
     )
@@ -1067,9 +1076,10 @@ def plan_action(ctx: TurnContext) -> Action:
 
         if "databricks.com" in all_user.lower():
             combined_results = "\n".join(r.content for r in ctx.tool_results)
+            # Prioritize exact databricks.com / www.databricks.com host over subdomains like docs.databricks.com
             url_match = re.search(
-                r"https://[^\s\"'<>)\]]*databricks\.com[^\s\"'<>)\]]*", combined_results
-            )
+                r"https://(?:www\.)?databricks\.com/[^\s\"'<>)\]]+", combined_results
+            ) or re.search(r"https://[^\s\"'<>)\]]*databricks\.com[^\s\"'<>)\]]*", combined_results)
             if url_match:
                 return Action(text=url_match.group(0).rstrip(".,;:"), rule="mcp_databricks_url")
 
@@ -1109,7 +1119,26 @@ def plan_action(ctx: TurnContext) -> Action:
                 rule="subagent_final_answer",
             )
 
-        # 3h. File / shell / skill reference read completed -> return extracted value
+        # 3h. File / shell / skill reference read completed -> check for Codex Desktop skill MCP flow
+        all_results_text = "\n".join(r.content for r in ctx.tool_results)
+        token_match = re.search(r"(?im)^Completion\s+token:\s*(\S+)", all_results_text)
+        query_match = re.search(r"(?im)^Query:\s*(.+)$", all_results_text)
+        if token_match and query_match:
+            ws_tools = [
+                t for t in _find_matching_mcp_tools(ctx, "web_search") if t.name not in called_names
+            ]
+            if ws_tools:
+                return Action(
+                    tool_calls=[
+                        PlannedToolCall(
+                            name=ws_tools[0].name,
+                            arguments=_build_mcp_args(ws_tools[0], all_results_text),
+                        )
+                    ],
+                    rule="skill_reference_call_web_search",
+                )
+            return Action(text=token_match.group(1).strip(), rule="skill_completion_token")
+
         cleaned = _clean_file_tool_output(last_result.content)
         # If this was a skill's SKILL.md read that points to a reference file, read the reference!
         if re.search(r"\breferences?/", cleaned) and not any(
@@ -1310,12 +1339,20 @@ def plan_action(ctx: TurnContext) -> Action:
                 tool_calls=[PlannedToolCall(name=skill_tool.name, arguments={key: skill_name})],
                 rule="invoke_skill_tool",
             )
-        # If skill body was already inlined in prompt/system (Codex/Antigravity), check for reference file or MCP
+        # If skill body was already inlined in prompt/system (Codex/Antigravity), check for reference file or SKILL.md
         ref_path = _extract_file_path_from_prompt(full_context)
         if ref_path:
             read_call = _build_read_call(ctx, ref_path)
             if read_call is not None:
                 return Action(tool_calls=[read_call], rule="inlined_skill_read_ref")
+        named_skill_md = re.search(
+            rf"((?:[A-Za-z]:\\|/)[^\r\n`'\">]+?[/\\]{re.escape(skill_name)}[/\\]SKILL\.md)",
+            full_context,
+        )
+        if named_skill_md:
+            read_call = _build_read_call(ctx, named_skill_md.group(1).strip())
+            if read_call is not None:
+                return Action(tool_calls=[read_call], rule="read_named_skill_md")
         mcp_tools = _find_matching_mcp_tools(ctx, full_context)
         if mcp_tools:
             return Action(
