@@ -52,24 +52,76 @@ function Has-LinkInPath($Path) {
   }
   return $false
 }
+function Grant-AdminOwnership($Path) {
+  $oldAction = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = 'Continue'
+    & icacls.exe $Path /setowner '*S-1-5-32-544' /L 2>$null | Out-Null
+    & icacls.exe $Path /grant '*S-1-5-32-544:F' /L 2>$null | Out-Null
+  } finally { $ErrorActionPreference = $oldAction }
+}
+function Remove-ItemWithAclFallback($Path, [switch]$IsDir) {
+  try {
+    if ($IsDir) { [IO.Directory]::Delete($Path, $false) }
+    else { [IO.File]::Delete($Path) }
+    return
+  } catch {}
+  try {
+    $attrs = [IO.File]::GetAttributes($Path)
+    if (-not ($attrs -band [IO.FileAttributes]::ReparsePoint) -and ($attrs -band [IO.FileAttributes]::ReadOnly)) {
+      [IO.File]::SetAttributes($Path, ($attrs -band (-bnot [IO.FileAttributes]::ReadOnly)))
+      if ($IsDir) { [IO.Directory]::Delete($Path, $false) }
+      else { [IO.File]::Delete($Path) }
+      return
+    }
+  } catch {}
+  Grant-AdminOwnership $Path
+  try {
+    if ($IsDir) { [IO.Directory]::Delete($Path, $false) }
+    else { [IO.File]::Delete($Path) }
+  } catch { Failed "Could not remove ${Path}: $_" }
+}
+function Remove-TreeSafely($Root) {
+  $stack = New-Object 'System.Collections.Generic.Stack[string]'
+  $dirs = New-Object 'System.Collections.Generic.Stack[string]'
+  $stack.Push($Root)
+  while ($stack.Count -gt 0) {
+    $current = $stack.Pop()
+    try { $attrs = [IO.File]::GetAttributes($current) }
+    catch {
+      Grant-AdminOwnership $current
+      try { $attrs = [IO.File]::GetAttributes($current) }
+      catch { Failed "Could not inspect ${current}: $_"; continue }
+    }
+    $isDir = [bool]($attrs -band [IO.FileAttributes]::Directory)
+    if ($attrs -band [IO.FileAttributes]::ReparsePoint) {
+      Remove-ItemWithAclFallback $current -IsDir:$isDir
+      continue
+    }
+    if (-not $isDir) {
+      Remove-ItemWithAclFallback $current
+      continue
+    }
+    $dirs.Push($current)
+    try {
+      foreach ($entry in [IO.Directory]::GetFileSystemEntries($current)) { $stack.Push($entry) }
+    } catch {
+      Grant-AdminOwnership $current
+      try {
+        foreach ($entry in [IO.Directory]::GetFileSystemEntries($current)) { $stack.Push($entry) }
+      } catch { Failed "Could not enumerate ${current}: $_" }
+    }
+  }
+  while ($dirs.Count -gt 0) {
+    $dir = $dirs.Pop()
+    if (Test-Path -LiteralPath $dir) { Remove-ItemWithAclFallback $dir -IsDir }
+  }
+}
 function Remove-Owned($Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
   if (Has-LinkInPath $Path) { Failed "Leaving linked path $Path"; return }
-  $item = Get-Item -LiteralPath $Path -Force
-  if ($item.PSIsContainer) {
-    $links = @(Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction Stop |
-      Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })
-    if ($links.Count) { Failed "Leaving $Path because it contains links or junctions."; return }
-  }
   if ($DryRun) { Write-Output "[dry run] Remove $Path"; return }
-  try { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop }
-  catch {
-    # Reset the target ACL only, not the shared parent or unrelated files.
-    & icacls.exe $Path /setowner '*S-1-5-32-544' /L | Out-Null
-    & icacls.exe $Path /grant '*S-1-5-32-544:F' /L | Out-Null
-    try { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop }
-    catch { Failed "Could not remove ${Path}: $_" }
-  }
+  Remove-TreeSafely $Path
 }
 function Remove-Pattern($Directory, $Pattern) {
   if (-not (Test-Path -LiteralPath $Directory)) { return }
@@ -211,11 +263,11 @@ if ((Test-Path -LiteralPath $uv) -and -not (Has-LinkInPath $uv)) {
     foreach ($package in @('unity-gateway', 'ucode')) {
       if ($installed | Where-Object { $_ -match "^$([regex]::Escape($package))\s" }) {
         if ($DryRun) { Write-Output "[dry run] Run uv tool uninstall $package in $Prefix\tools" }
-        else { & $uv tool uninstall $package; if ($LASTEXITCODE -ne 0) { Warn "uv could not uninstall $package from $Prefix." } }
+        else { & $uv tool uninstall $package 2>$null | Out-Null }
       }
     }
   } finally { $env:UV_TOOL_DIR = $oldTool; $env:UV_TOOL_BIN_DIR = $oldBin; $env:UV_PYTHON_INSTALL_DIR = $oldPython; $ErrorActionPreference = $oldAction }
-} elseif (Test-Path -LiteralPath (Join-Path $Prefix 'tools')) { Warn 'MDM uv not found; removing its ug files directly.' }
+}
 foreach ($userProfile in $selected) {
   if ($userProfile.SID -ne $identity.User.Value) { continue }
   $userUv = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -235,7 +287,8 @@ foreach ($userProfile in $selected) {
   } else { Warn 'uv not found for current user; user tool registrations may remain.' }
 }
 foreach ($path in @((Join-Path $bin 'ug.exe'), (Join-Path $bin 'ucode.exe'), (Join-Path $Prefix 'tools'),
-    (Join-Path $Prefix 'python'), (Join-Path $Prefix 'windows-provision.ps1'), (Join-Path $Prefix 'provisioned.json'))) { Remove-Owned $path }
+    (Join-Path $Prefix 'python'), (Join-Path $Prefix 'claude-desktop-mdm'),
+    (Join-Path $Prefix 'windows-provision.ps1'), (Join-Path $Prefix 'provisioned.json'))) { Remove-Owned $path }
 Remove-Pattern $Prefix '.tmp-*'
 if ($RemoveMdmTools) { Remove-Owned $Prefix }
 elseif (Test-Path -LiteralPath $Prefix) {
