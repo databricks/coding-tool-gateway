@@ -248,7 +248,10 @@ foreach ($path in @((Join-Path $env:ProgramData 'UnityGateway'),
     (Join-Path $programFiles 'ClaudeCode\ucode-plugins'), (Join-Path $programFiles 'Claude\org-plugins\ug'))) { Remove-Owned $path }
 if ($fallback -or $PurgeAgentSettings -or $SkipRevert) {
   foreach ($path in @((Join-Path $programFiles 'ClaudeCode\managed-settings.json'),
-      (Join-Path $env:ProgramData 'OpenAI\Codex\requirements.toml'))) { Remove-Owned $path }
+      (Join-Path $env:ProgramData 'OpenAI\Codex\requirements.toml'),
+      (Join-Path $env:ProgramData 'OpenAI\Codex\config.toml'),
+      (Join-Path $env:ProgramData 'OpenAI\Codex\managed_config.toml'),
+      (Join-Path $env:ProgramData 'OpenAI\Codex\ug-model-catalog.json'))) { Remove-Owned $path }
 }
 foreach ($path in @((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\profile.ps1'),
     (Join-Path $programFiles 'PowerShell\7\profile.ps1'))) { Strip-Profile $path }
