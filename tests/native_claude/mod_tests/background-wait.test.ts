@@ -11,14 +11,20 @@ function setup(on: On, settings: Record<string, string | undefined> = {}, versio
   const env = { [IDLE]: '3000', ...settings };
   const state = {
     agents: [child('slow')], prompts: [] as string[], aborted: [] as string[],
-    modelSteps: 0, failList: false, failAbort: false,
+    modelSteps: 0, failList: false, failAbort: false, failEnv: false, failVersion: false,
     abort: undefined as (() => Promise<void>) | undefined,
   };
   const clock = mock.clock(on);
-  on('env.get', (_, e) => ({ value: env[e.name] }));
+  on('env.get', (_, e) => {
+    if (state.failEnv && e.name === IDLE) throw new Error('environment unavailable');
+    return { value: env[e.name] };
+  });
   on('env.set', (_, e) => { env[e.name] = e.value; return { value: undefined }; });
   on('session.id', () => ({ value: 'wait-test' }));
-  on('session.version', () => ({ value: { version } }));
+  on('session.version', () => {
+    if (state.failVersion) throw new Error('version unavailable');
+    return { value: { version } };
+  });
   on('session.start', () => ({ cwd: '/work' }));
   on('session.end', () => ({ sessionId: 'wait-test' }));
   on('fs.exists', () => ({ value: false }));
@@ -56,12 +62,12 @@ async function step($: EngineInterface, agentId?: string) {
   return chunks;
 }
 
-async function appendInspection($: EngineInterface, text: string, origin: PromptOrigin | null) {
+async function appendInspection($: EngineInterface, text: string, origin: PromptOrigin | null, door: 'prompt' | 'attachment' = 'prompt') {
   const wrapped = `Native plugin attribution\n${text}\nNative delivery instructions`;
   try {
     await $.session.append({
       // null exercises a host event that arrives without prompt provenance.
-      door: 'prompt', origin: (origin ?? undefined) as PromptOrigin, uuid: 'inspection-prompt',
+      door, origin: (origin ?? undefined) as PromptOrigin, uuid: `inspection-${door}`,
       message: { type: 'user', content: [{ type: 'text', text: wrapped }] },
     });
   } catch (error) {
@@ -88,6 +94,20 @@ for (const [name, settings, interactive] of [
     await start($, interactive);
     await clock.advance(10_000);
     expect(env[CEILING]).toBe(settings[CEILING]);
+    expect(state.prompts).toEqual([]);
+  });
+}
+
+for (const lookup of ['environment', 'version'] as const) {
+  test(`a failed ${lookup} lookup preserves normal startup`, async ($, on) => {
+    const { env, state, clock } = setup(on);
+    state.failEnv = lookup === 'environment';
+    state.failVersion = lookup === 'version';
+    await start($);
+    await clock.advance(10_000);
+    await step($);
+    expect(state.modelSteps).toBe(1);
+    expect(env[CEILING]).toBeUndefined();
     expect(state.prompts).toEqual([]);
   });
 }
@@ -220,6 +240,20 @@ test('the automatic inspection cannot exceed two model steps or leak into a late
   await step($);
   expect(state.aborted).toEqual(['inspection']);
   expect(state.modelSteps).toBe(3);
+});
+
+test('an intervening attachment preserves the authenticated inspection limit', async ($, on) => {
+  const { state, clock } = setup(on);
+  await start($);
+  await clock.advance(5000);
+  const text = await appendInspection($, state.prompts[0], { kind: 'plugin', name: 'ug-smart-router' });
+  await appendInspection($, 'Background progress reminder', { kind: 'engine' }, 'attachment');
+  await $.turn.start({ turnId: 'inspection', text });
+  await step($);
+  await step($);
+  expect(await step($)).toEqual([]);
+  expect(state.modelSteps).toBe(2);
+  expect(state.aborted).toEqual(['inspection']);
 });
 
 for (const cutoff of ['step budget', 'wall clock'] as const) {

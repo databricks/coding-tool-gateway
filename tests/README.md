@@ -1,22 +1,10 @@
 # Test suites and user journeys
 
-`native_claude/mod_tests/background-wait.test.ts` covers opt-in headless inactivity
-waiting: explicit native settings, interactive/off behavior, quiet tool deadlines,
-per-child progress, nested waiting, completion before a check, bounded inspection with native prompt provenance,
-healthy children after an automatic inspection cutoff and preserved caller cancellation,
-host failures and clear-time cleanup. Version cases preserve the native ceiling below
-2.1.325 (including its prereleases) and admit supported later versions and build metadata. Inspection cases count forwarded model
-steps, contain abort failures, and reject missing provenance even after a plugin append.
-Running ancestors retain their Bash deadlines while stalled descendants are inspected;
-waiting ancestors still follow their own active descendants. Quiet Bash coverage crosses
-the timeout and ten-second delivery boundary. Both cutoff orderings require one abort,
-suppress further model steps until delayed completion, and preserve healthy child progress.
-The savings tests verify that an inspection step stopped before inference preserves
-complete usage accounting without adding a response's tokens.
-These use native mod events with a controlled
-clock and provider boundary; they do not measure live model quality or latency.
-
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
+
+`native_claude/mod_tests/background-wait.test.ts` covers opt-in waiting, native-limit precedence, authenticated inspection bounds, nested work, lookup failures and cleanup.
+The savings tests cover complete accounting when an inspection step is stopped before inference.
+These use controlled native events and provider responses; they do not measure live model quality or latency.
 
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable
 command. The component journey in `test_cowork_routing.py` checks real plugin generation,

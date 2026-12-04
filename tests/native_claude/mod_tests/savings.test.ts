@@ -274,7 +274,9 @@ test('an inspection step stopped before inference preserves complete savings', {
   expect(requests).toBe(2);
   expect(state.usage.incomplete_usage).toBe(false);
   expect(state.usage.pending_steps).toBe(0);
-  const usage = state.usage.entries.find((entry: any) => entry.agent === 'main').usage;
+  const entry = state.usage.entries.find((entry: any) => entry.agent === 'main');
+  expect(entry).toBeDefined();
+  const usage = entry.usage;
   expect(usage.input_tokens).toBe(2);
   expect(usage.output_tokens).toBe(2);
 });
