@@ -624,6 +624,12 @@ def write_tool_config(
         _detach_app_catalog_after_failure()
         raise
 
+    relay_compatible = relayed
+    if _explicit_configure and not relayed and not provider and not parent_schema:
+        # Prepare managed settings from the model list, independently of the user's login.
+        models = (static_models or []) + ([chosen_model] if chosen_model else [])
+        relay_compatible = bool(relay_model_services(state, models, configuring=False))
+
     if not machine_wide_only():
         _remove_legacy_ucode_profile()
     # Back up only a file that predates ucode's management of the tool. A
@@ -705,7 +711,7 @@ def write_tool_config(
         return base
 
     tracing = bool(state.get("codex_otel_tracing"))
-    include_provider = not relayed
+    include_provider = not relay_compatible
     requirements_passthrough: SettingsPassthrough | None = None
     managed_path = codex_managed_config_path()
     if (
@@ -722,7 +728,7 @@ def write_tool_config(
         managed_wrote = _reconcile_managed_config(
             state,
             compose_managed,
-            relayed=relayed,
+            relayed=relay_compatible,
             catalog=catalog if managed_catalog_path is not None else None,
             requirements_passthrough=requirements_passthrough,
         )
@@ -1309,8 +1315,6 @@ def _prepare_managed_relay(path: Path, state: dict) -> tuple[Path, list[str]] | 
             return policy, conflicts
         migrations.append((policy, tool))
     if migrations:
-        if not is_dry_run():
-            _ensure_chatgpt_login(SPEC["binary"])
         from ucode.published_agent_config import reconcile_codex_native_config
 
         # Install native defaults before removing the machine-wide selection lock.
@@ -2329,7 +2333,7 @@ def use_model_service_relay(
                 )
             print_note(
                 f"Codex managed authentication at {policy} takes precedence over your ChatGPT seat. "
-                "Run `ug configure --agents codex` after `codex login` to enable subscription models."
+                "Run `ug configure --agents codex` to enable subscription models."
             )
             return workspace_auth
     return LaunchAuth(relayed=True, login_checked=login_checked, routing_unavailable=None)

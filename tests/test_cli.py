@@ -5721,8 +5721,11 @@ class TestAutoConfigureOnFirstRun:
             assert [m["slug"] for m in catalog["models"] if m["visibility"] == "list"] == listed
         assert set(calls["launch"].call_args.args[1]["available_tools"]) == {"claude", "codex"}
 
+    @pytest.mark.parametrize("preconfigured", [False, True])
     @pytest.mark.parametrize("args", [[], ["--model", "main.team.seat"], ["--", "exec", "hello"]])
-    def test_codex_login_requires_configure_before_relay(self, codex_first_run, args):
+    def test_signed_out_configure_allows_login_without_reconfiguring(
+        self, codex_first_run, capsys, preconfigured, args
+    ):
         policy, calls = codex_first_run
         codex = cli_mod.codex_agent
         policy.write_text('[mcp_servers.admin]\nurl = "https://admin.example/mcp"\n')
@@ -5737,6 +5740,8 @@ class TestAutoConfigureOnFirstRun:
                 }
             }
         }
+        state = calls["state"]
+        state.update(cli_mod.resolve_state(managed, state, "codex"))
         with (
             patch("ucode.cli._fetch_managed_config", return_value=(managed, False)),
             patch.object(
@@ -5749,32 +5754,27 @@ class TestAutoConfigureOnFirstRun:
             patch.object(codex, "_run_codex") as run_codex,
         ):
             calls["launch"].side_effect = agents.launch
-            signed_out = runner.invoke(app, ["codex", "--disable-smart-routing"])
-            assert signed_out.exit_code == 0, signed_out.output
-            assert not proxy.called
-            login.assert_not_called()
+            if preconfigured:
+                codex.write_tool_config(state)
             before = tomllib.loads(policy.read_text())
-            assert "auth" in before["model_providers"]["Databricks"]
-            catalog = Path(before["model_catalog_json"])
-            catalog_before = catalog.read_bytes()
-
-            original = policy.read_bytes()
-            logged_in.return_value = True
-            restarted = runner.invoke(app, ["codex", "--disable-smart-routing", *args])
-            assert restarted.exit_code == (1 if "--model" in args else 0), restarted.output
-            proxy.assert_not_called()
-            assert policy.read_bytes() == original
-            assert "configure" in restarted.output
 
             with patch.object(codex, "_explicit_configure", True):
-                agents.configure_tool("codex", calls["configure"].call_args.args[1], relayed=True)
+                agents._configure_one("codex", state, None)
+            login.assert_not_called()
+            assert "Run `codex login`" in capsys.readouterr().out
             after = tomllib.loads(policy.read_text())
             assert "model_provider" not in after
-            assert after["model_providers"]["Databricks"] == before["model_providers"]["Databricks"]
-            assert after["model"] == before["model"] == models[0]
+            assert "auth" in after["model_providers"]["Databricks"]
+            if preconfigured:
+                assert after["model_providers"] == before["model_providers"]
+            assert after["model"] == models[0]
             assert after["mcp_servers"] == before["mcp_servers"]
-            assert after["model_catalog_json"] == str(catalog)
-            assert catalog.read_bytes() == catalog_before
+            catalog = Path(after["model_catalog_json"])
+            catalog_before = catalog.read_bytes()
+            assert [model["slug"] for model in json.loads(catalog_before)["models"]] == models
+            profile = tomllib.loads(codex.CODEX_CONFIG_PATH.read_text())
+            assert profile["model_provider"] == "Databricks"
+            assert not state.get("codex_relayed")
             if managed_files.current_os() in (managed_files.OS.LINUX, managed_files.OS.MACOS):
                 assert (
                     tomllib.loads(managed_files.CODEX_SYSTEM_CONFIG_PATH.read_text())[
@@ -5786,20 +5786,28 @@ class TestAutoConfigureOnFirstRun:
                 assert not managed_files.CODEX_SYSTEM_CONFIG_PATH.exists()
             configured = policy.read_bytes()
 
+            # Reconfiguring while still logged out must not restore the provider lock.
+            with patch.object(codex, "_explicit_configure", True):
+                agents._configure_one("codex", state, None)
+            assert policy.read_bytes() == configured
+            login.assert_not_called()
+
             with patch.object(
                 managed_files,
                 "_privileged_replace",
                 side_effect=AssertionError("launch must not write machine auth"),
             ):
-                for signed_in in (True, False, True):
+                for signed_in in (False, True, False, True):
                     logged_in.return_value = signed_in
                     proxy.reset_mock()
                     run_codex.reset_mock()
-                    result = runner.invoke(app, ["codex", "--disable-smart-routing"])
+                    launch_args = args if signed_in else []
+                    result = runner.invoke(app, ["codex", "--disable-smart-routing", *launch_args])
                     assert result.exit_code == 0, result.output
                     run_codex.assert_called_once()
                     assert proxy.called is signed_in
                     assert policy.read_bytes() == configured
+                    assert catalog.read_bytes() == catalog_before
                     assert ("Run `codex login`" in result.output) is (not signed_in)
 
     @pytest.mark.parametrize(

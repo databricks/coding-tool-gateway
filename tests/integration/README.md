@@ -2998,10 +2998,12 @@ reuse and explicit configure refresh, matching Claude’s saved-result lifetime.
 CLI component coverage checks that signed-out list/default launches and configure warn about
 manual login and keep workspace authentication. Interactive and exec launches retain the model
 list and configured default without invoking browser login. Explicit relay selection retains
-native login and stops on login failure/timeout. Configure-after-login component tests exercise
-ordinary, explicit-model and exec launches.
+native login and stops on login failure/timeout. Signed-out configure component tests exercise
+fresh and existing managed settings, then ordinary, explicit-model and exec launches after login
+without another configure or privileged authentication write.
 Launches leave machine authentication unchanged and point users to explicit configure when
-the provider lock prevents relay. Configure relaxes only unchanged ug-owned selection locks,
+the provider lock prevents relay. Configure prepares settings regardless of login state and
+relaxes only unchanged ug-owned selection locks,
 retains gateway credentials and native defaults, and keeps the catalog and MCP settings.
 Configure/revert checks preserve independent MCP additions and edits across migration and a
 subsequent configure, for both new files and pre-existing managed settings.
