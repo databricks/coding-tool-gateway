@@ -166,7 +166,40 @@ def _safe_json_loads(raw: Any) -> dict[str, Any]:
 
 
 def _strip_system_reminders(text: str) -> str:
+    if "<agent-message" in text or "<task-notification>" in text:
+        # Preserve background subagent reports delivered inside <system-reminder> wrappers.
+        return re.sub(
+            r"<system-reminder>((?:(?!</system-reminder>).)*?)</system-reminder>",
+            lambda m: (
+                m.group(1)
+                if ("<agent-message" in m.group(1) or "<task-notification>" in m.group(1))
+                else ""
+            ),
+            text,
+            flags=re.DOTALL,
+        ).strip()
     return re.sub(r"<system-reminder>.*?</system-reminder>", "", text, flags=re.DOTALL).strip()
+
+
+def _extract_async_subagent_handback(text: str) -> str | None:
+    """Extract a background subagent's final answer from Claude <agent-message> / <task-notification>."""
+    if "<agent-message" not in text and "<task-notification>" not in text:
+        return None
+    report_match = re.search(
+        r"The report follows:\s*(.*?)(?:</agent-message>|$)",
+        text,
+        flags=re.DOTALL,
+    )
+    if report_match:
+        lines = [line.strip() for line in report_match.group(1).splitlines() if line.strip()]
+        if lines:
+            return "\n".join(lines)
+    result_match = re.search(r"<result>(.*?)</result>", text, flags=re.DOTALL)
+    if result_match:
+        res_text = result_match.group(1).strip()
+        if res_text and "delivered to you as a message" not in res_text:
+            return res_text
+    return None
 
 
 def _is_skill_continuation_text(text: str) -> bool:
@@ -398,6 +431,9 @@ def _parse_openai_responses(
     tools: list[ToolSpec] = []
     for item in payload.get("tools") or []:
         if not isinstance(item, dict):
+            continue
+        if item.get("type") == "namespace":
+            tools.extend(_parse_additional_tools_item({"tools": [item]}))
             continue
         name = item.get("name")
         if not name and isinstance(item.get("function"), dict):
@@ -786,10 +822,12 @@ def _clean_file_tool_output(raw: str) -> str:
         text = text[output_marker.end() :].strip()
     # Strip trailing system-reminder tags
     text = re.sub(r"<system-reminder>.*?</system-reminder>", "", text, flags=re.DOTALL).strip()
-    # Strip line-number prefixes like "     1→foo" or "1\tfoo" or "1: foo"
+    # Strip line-number prefixes like "     1→foo" or "1\tfoo" or "1: foo" (and empty numbered lines like "     2→")
     lines = text.splitlines()
     cleaned_lines: list[str] = []
     for line in lines:
+        if re.fullmatch(r"\s*\d+(?:→|\t|\|\s?)?\s*", line):
+            continue
         cleaned = re.sub(r"^\s*\d+(?:→|\t|\|\s?)", "", line)
         cleaned_lines.append(cleaned)
     result = "\n".join(cleaned_lines).strip()
@@ -1118,6 +1156,13 @@ def plan_action(ctx: TurnContext) -> Action:
     called_names = {c.name for c in ctx.tool_calls_made}
 
     # ------------------------------------------------------------------
+    # 0. Async background subagent completion delivered via <agent-message> / <task-notification>
+    # ------------------------------------------------------------------
+    handback = _extract_async_subagent_handback(all_user)
+    if handback is not None:
+        return Action(text=handback, rule="async_subagent_handback")
+
+    # ------------------------------------------------------------------
     # 1. Explicit "Do not use tools" or direct deterministic replies
     # ------------------------------------------------------------------
     if "forty-eight thousand two hundred thirteen" in all_user.lower():
@@ -1146,7 +1191,7 @@ def plan_action(ctx: TurnContext) -> Action:
         return Action(text=token_reply.group(1), rule="exact_token_reply")
 
     exact_reply = re.search(
-        r"(?i)reply\s+with\s+exactly\s+[\"']?([^\s\"'.?!]+)[\"']?\s+and\s+nothing\s+else",
+        r"(?i)reply\s+with\s+(?:exactly|only)\s+[\"']?([^\s\"'.?!]+)[\"']?(?:\s+and\s+nothing\s+else|\.\s*use\s+no\s+tools)",
         all_user,
     )
     if exact_reply and "subagent" not in all_user.lower():
@@ -1267,8 +1312,10 @@ def plan_action(ctx: TurnContext) -> Action:
                 if read_call is not None:
                     return Action(tool_calls=[read_call], rule="shell_then_read_file")
 
-        # 3g. Subagent tool completed -> handle unsupported spawn_agent fallback or return child's answer
-        if last_result.tool_name in (*_SUBAGENT_TOOL_NAMES, *_WAIT_TOOL_NAMES, "SendMessage"):
+        # 3g. Subagent tool completed -> handle async launch / unsupported fallback / sync answer
+        if last_result.tool_name in (*_SUBAGENT_TOOL_NAMES, *_WAIT_TOOL_NAMES, "SendMessage") or (
+            last_result.tool_name == "exec" and is_parent_spawn_request
+        ):
             if "unsupported call:" in last_result.content.lower():
                 file_path = _extract_file_path_from_prompt(all_user)
                 if file_path:
@@ -1277,10 +1324,16 @@ def plan_action(ctx: TurnContext) -> Action:
                         return Action(
                             tool_calls=[read_call], rule="unsupported_spawn_read_fallback"
                         )
+            if "async agent launched successfully" in last_result.content.lower():
+                # Do not echo Claude's internal metadata; end turn and wait for <agent-message>.
+                return Action(
+                    text="Waiting for the background subagent to complete.",
+                    rule="async_subagent_waiting",
+                )
             sub_results = [
                 _extract_subagent_result(r.content)
                 for r in ctx.tool_results
-                if r.tool_name in (*_SUBAGENT_TOOL_NAMES, *_WAIT_TOOL_NAMES, "SendMessage")
+                if r.tool_name in (*_SUBAGENT_TOOL_NAMES, *_WAIT_TOOL_NAMES, "SendMessage", "exec")
             ]
             return Action(
                 text="\n".join(s for s in sub_results if s) or "OK",
@@ -1293,11 +1346,20 @@ def plan_action(ctx: TurnContext) -> Action:
         query_match = re.search(r"(?im)^Query:\s*(.+)$", all_results_text)
         if token_match and query_match:
             exec_tool = ctx.tool_by_name("exec")
+            exec_attempts = sum(1 for c in ctx.tool_calls_made if c.name == "exec")
+            exec_ready_retry = (
+                "is not a function" in last_result.content
+                and last_result.tool_name == "exec"
+                and exec_attempts < 3
+            )
             if (
                 exec_tool is not None
                 and exec_tool.tool_type == "custom"
-                and "exec" not in called_names
+                and ("exec" not in called_names or exec_ready_retry)
             ):
+                if exec_ready_retry:
+                    # Windows ug mcp-proxy may still be finishing tools/list after sandbox restart.
+                    time.sleep(3.0)
                 query_val = query_match.group(1).strip()
                 js_code = (
                     "const res = await tools.mcp__system_ai_web_search__web_search("
@@ -1437,29 +1499,43 @@ def plan_action(ctx: TurnContext) -> Action:
             rule="copilot_parallel_subagents",
         )
 
+    if "smart-router" in all_user.lower() and (
+        "$smart-router" in all_user.lower() or "turn routing" in all_user.lower()
+    ):
+        # Codex $smart-router on/off skill calls ucode.cli codex --enable/disable-smart-routing.
+        sr_flag = (
+            "--disable-smart-routing" if "off" in all_user.lower() else "--enable-smart-routing"
+        )
+        shell_call = _build_shell_call(
+            ctx,
+            f'"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex {sr_flag}',
+        )
+        if shell_call is not None:
+            return Action(tool_calls=[shell_call], rule="codex_smart_router_toggle")
+
     # 4b. Subagent delegation (Smart Routing / Cowork / Codex v2)
     if is_parent_spawn_request:
         subagent_tool = _find_tool(ctx, _SUBAGENT_TOOL_NAMES)
-        if subagent_tool is not None:
-            task_name_match = re.search(r'(?i)task\s+name\s+["\']([^"\']+)["\']', all_user)
-            desc = task_name_match.group(1) if task_name_match else "delegated-task"
-            # Build clean child prompt without "spawn a subagent" so child executes directly!
-            if subagent_reply_pat:
-                expr_match = re.search(r"\b(\d+\s*[+\-*]\s*\d+)\b", all_user)
-                expr = expr_match.group(1) if expr_match else "1+1"
+        exec_tool = ctx.tool_by_name("exec")
+        task_name_match = re.search(r'(?i)task\s+name\s+["\']([^"\']+)["\']', all_user)
+        desc = task_name_match.group(1) if task_name_match else "delegated-task"
+        if subagent_reply_pat:
+            expr_match = re.search(r"\b(\d+\s*[+\-*]\s*\d+)\b", all_user)
+            expr = expr_match.group(1) if expr_match else "1+1"
+            child_prompt = (
+                f'Calculate {expr} and reply with exactly "{subagent_reply_pat.group(1)}=<n>" '
+                "and nothing else."
+            )
+        else:
+            file_path = _extract_file_path_from_prompt(all_user)
+            if file_path:
                 child_prompt = (
-                    f'Calculate {expr} and reply with exactly "{subagent_reply_pat.group(1)}=<n>" '
-                    "and nothing else."
+                    f"Read the local file {file_path} using a tool. Reply with only its contents."
                 )
             else:
-                file_path = _extract_file_path_from_prompt(all_user)
-                if file_path:
-                    child_prompt = (
-                        f"Read the local file {file_path} using a tool. "
-                        "Reply with only its contents."
-                    )
-                else:
-                    child_prompt = "Complete the delegated task and reply with OK."
+                child_prompt = "Complete the delegated task and reply with OK."
+
+        if subagent_tool is not None:
             return Action(
                 tool_calls=[
                     _build_subagent_call(
@@ -1470,6 +1546,27 @@ def plan_action(ctx: TurnContext) -> Action:
                     )
                 ],
                 rule="spawn_subagent",
+            )
+        if exec_tool is not None and exec_tool.tool_type == "custom":
+            # Codex 0.171.0 Code Mode exposes spawn_agent & wait_agent on `tools` inside `exec`.
+            spawn_payload = json.dumps({"message": child_prompt, "task_name": desc})
+            js_code = (
+                f"const spawned = await tools.spawn_agent({spawn_payload});\n"
+                "const id = typeof spawned === 'string' ? spawned : (spawned.agent_id || spawned.id || spawned.thread_id);\n"
+                "const res = id ? await tools.wait_agent({ids: [id]}) : spawned;\n"
+                "text(res);"
+            )
+            return Action(
+                tool_calls=[
+                    PlannedToolCall(
+                        name=exec_tool.name,
+                        arguments={},
+                        namespace=exec_tool.namespace,
+                        tool_type="custom",
+                        custom_input=js_code,
+                    )
+                ],
+                rule="code_mode_spawn_subagent",
             )
 
     # 4c0. Antigravity generic call_mcp_tool

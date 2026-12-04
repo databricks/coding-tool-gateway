@@ -1169,3 +1169,222 @@ def test_wave6_safeguard_results_collaboration_namespace_and_code_mode_exec():
     assert "response.custom_tool_call_input.delta" in exec_sse
     assert "mcp__system_ai_web_search__web_search" in exec_sse
     assert "Databricks Unity Catalog 777" in exec_sse
+
+
+def test_wave7_async_subagent_handback_and_clean_file_output():
+    engine = MockLlmEngine()
+    # 1. Trailing blank line numbers are stripped cleanly from Read results
+    r_read = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.claude-haiku-4-5",
+                "stream": False,
+                "messages": [
+                    {"role": "user", "content": "Read input-a.txt using a tool."},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "t1",
+                                "name": "Read",
+                                "input": {"file_path": "input-a.txt"},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "t1",
+                                "content": "     1→7d8acf\n     2→\n",
+                            }
+                        ],
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    assert json.loads(r_read.body)["content"][0]["text"] == "7d8acf"
+
+    # 2. Async Agent launch waits cleanly instead of echoing internal metadata
+    r_wait = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.claude-sonnet-5-5",
+                "stream": False,
+                "messages": [
+                    {"role": "user", "content": "Delegate to one subagent."},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "a1",
+                                "name": "Agent",
+                                "input": {"prompt": "read"},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "a1",
+                                "content": "Async agent launched successfully. (This tool result is internal metadata)",
+                            }
+                        ],
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    assert "Async agent launched" not in json.loads(r_wait.body)["content"][0]["text"]
+
+    # 3. <agent-message> handback inside <system-reminder> returns child's exact answer
+    r_handback = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.claude-sonnet-5-5",
+                "stream": False,
+                "messages": [
+                    {"role": "user", "content": "Delegate to one subagent."},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "a1",
+                                "name": "Agent",
+                                "input": {"prompt": "read"},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "a1",
+                                "content": "Async agent launched successfully.",
+                            }
+                        ],
+                    },
+                    {"role": "assistant", "content": [{"type": "text", "text": "Waiting."}]},
+                    {
+                        "role": "user",
+                        "content": '<system-reminder>\n<agent-message from="abc">\n[Subagent hand-back] The report follows:\n  8577b8\n</agent-message>\n</system-reminder>',
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    assert json.loads(r_handback.body)["content"][0]["text"] == "8577b8"
+
+    # 4. Codex 0.171.0 Code-Mode spawn_agent inside `exec` + $smart-router toggle + Reply with only
+    r_cm_spawn = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {"x-openai-internal-codex-responses-lite": "1"},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-6-sol",
+                "stream": False,
+                "tool_choice": "auto",
+                "input": [
+                    {
+                        "type": "additional_tools",
+                        "role": "developer",
+                        "tools": [
+                            {
+                                "type": "namespace",
+                                "name": "functions",
+                                "tools": [
+                                    {"type": "custom", "name": "exec", "description": "JS"},
+                                    {
+                                        "type": "function",
+                                        "name": "exec_command",
+                                        "parameters": {
+                                            "type": "object",
+                                            "properties": {"cmd": {"type": "string"}},
+                                        },
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "role": "user",
+                        "content": 'Please spawn exactly one subagent with task name "ug_f5214d" to calculate 1+1. Tell the subagent to reply exactly "ug_f5214d=<n>". Do not calculate it yourself.',
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    out_cm = json.loads(r_cm_spawn.body)["output"]
+    assert out_cm[0]["type"] == "custom_tool_call"
+    assert out_cm[0]["name"] == "exec"
+    assert "tools.spawn_agent" in out_cm[0]["input"]
+    assert "tools.wait_agent" in out_cm[0]["input"]
+
+    r_sr_off = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {"x-openai-internal-codex-responses-lite": "1"},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-6-sol",
+                "stream": False,
+                "tool_choice": "auto",
+                "input": [
+                    {
+                        "type": "additional_tools",
+                        "role": "developer",
+                        "tools": [
+                            {
+                                "type": "namespace",
+                                "name": "functions",
+                                "tools": [
+                                    {
+                                        "type": "function",
+                                        "name": "exec_command",
+                                        "parameters": {
+                                            "type": "object",
+                                            "properties": {"cmd": {"type": "string"}},
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    {"role": "user", "content": "Use $smart-router to turn routing off."},
+                ],
+            }
+        ).encode(),
+    )
+    assert "--disable-smart-routing" in json.loads(r_sr_off.body)["output"][0]["arguments"]
+
+    r_only = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {"x-openai-internal-codex-responses-lite": "1"},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-6-sol",
+                "stream": False,
+                "input": [{"role": "user", "content": "Reply with only mk_abc123. Use no tools."}],
+            }
+        ).encode(),
+    )
+    assert r_only.body and "mk_abc123" in r_only.body.decode()
