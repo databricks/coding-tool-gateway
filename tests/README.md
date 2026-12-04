@@ -467,6 +467,13 @@ fail-closed authentication errors. `test_integration_runner.py` covers the CI OA
 bootstrap retry and redacted failure paths. Native app/OS
 boundaries are controlled in these component tests; they do not establish live inference.
 
+`test_integration_storage_diagnostics.py` covers evidence-write failures without retrying
+or suppressing the original I/O error. Path metadata, volume space and the redacted unwritten
+evidence go to stdout; on Windows a bounded PowerShell inspection adds disk/volume status and
+recent storage events from the OS directory rather than the possibly unavailable temp volume.
+Component checks cover unavailable paths/volumes, inspection errors/timeouts and redaction;
+they do not reproduce a native Windows volume disappearing.
+
 Windows first-launch configuration has component coverage in
 `test_desktop_setup.py`: an installed MSIX creates the missing Desktop profile
 store; absent installations, package-query failures, and timeouts leave it absent.
