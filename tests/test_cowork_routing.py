@@ -1118,19 +1118,25 @@ def test_configure_switch_keeps_workspace_routing_preferences(
 
 
 @pytest.mark.parametrize(
-    "models",
+    ("models", "kept_non_claude"),
     [
-        [f"system.ai.claude-sonnet-{i}" for i in range(routing.MAX_ROUTE_OPTIONS + 1)],
-        [
-            *[f"system.ai.claude-sonnet-{i}" for i in range(routing.MAX_ROUTE_OPTIONS - 1)],
-            "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash",
-            routing.claude_desktop_model_id("system.ai.gpt-6-luna"),
-        ],
+        (
+            [f"system.ai.claude-sonnet-{i}" for i in range(routing.MAX_ROUTE_OPTIONS + 1)],
+            [],
+        ),
+        (
+            [
+                *[f"system.ai.claude-sonnet-{i}" for i in range(routing.MAX_ROUTE_OPTIONS - 1)],
+                "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash",
+                routing.claude_desktop_model_id("system.ai.gpt-6-luna"),
+            ],
+            ["anthropic-aigw-77df06ea-system.ai.glm-5-3-flash"],
+        ),
     ],
     ids=["claude-only", "mixed-family"],
 )
-def test_unsupported_routing_inventory_keeps_workspace_skill_sync(
-    configured, tmp_path, monkeypatch, models
+def test_oversized_routing_inventory_keeps_workspace_skill_sync(
+    configured, tmp_path, monkeypatch, models, kept_non_claude
 ):
     directory = tmp_path / "desktop/configLibrary"
     directory.mkdir(parents=True)
@@ -1157,9 +1163,22 @@ def test_unsupported_routing_inventory_keeps_workspace_skill_sync(
     assert cowork.configure_cowork(state.load_state(), [])
     root = config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
     assert (root / "skills/review/SKILL.md").read_text() == "Preserved workspace skill"
-    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
-    with pytest.raises(RuntimeError, match="Cowork routing needs"):
-        cowork.configure_cowork(state.load_state(), [], require_routing=True)
+    config = json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())
+    assert len(config["models"]) == routing.MAX_ROUTE_OPTIONS
+    assert set(config["models"]) <= set(models)
+    # The highest-versioned Claude family member is preferred over later profile entries.
+    highest_sonnet = max(
+        (model for model in models if model.startswith("system.ai.claude-sonnet-")),
+        key=lambda model: int(model.rsplit("-", 1)[1]),
+    )
+    assert config["models"][0] == highest_sonnet
+    assert set(kept_non_claude) <= set(config["models"])
+
+
+def test_empty_routing_inventory_disables_routing(configured):
+    profile = {"inferenceModels": [{"name": ""}, {"label": "not a model"}]}
+    with pytest.raises(RuntimeError, match="Cowork routing needs at least one model"):
+        cowork_routing.configuration(state.load_state(), profile)
 
 
 def test_routing_inventory_at_the_candidate_limit_routes_mixed_families(configured):

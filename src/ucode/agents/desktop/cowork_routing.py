@@ -69,10 +69,9 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
             if isinstance(entry, dict) and isinstance(model := entry.get("name"), str) and model
         )
     )
-    if not models or len(models) > routing.MAX_ROUTE_OPTIONS:
-        raise RuntimeError(
-            f"Cowork routing needs 1–{routing.MAX_ROUTE_OPTIONS} models in the Desktop profile."
-        )
+    if not models:
+        raise RuntimeError("Cowork routing needs at least one model in the Desktop profile.")
+    models = routing.capped_route_models(models)
     headers = profile.get("inferenceCustomHeaders") or {}
     return {
         "version": 1,

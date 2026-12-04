@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from ucode.smart_routing.routing import encode_anthropic_gateway_model
+
 session_evidence = runpy.run_path(
     str(Path(__file__).parents[1] / "scripts/cowork-inference/session-evidence.py")
 )
@@ -194,6 +196,36 @@ def test_native_routing_rejects_a_non_claude_child_from_a_different_model(routed
     for message in children["child"]:
         if message["message"].get("role") == "assistant":
             message["message"]["model"] = "system.ai.gpt-6-1-sol"
+    assert (
+        evaluate_routing(parent, children, decisions, task)["error"]
+        == "Child transcript differs from resolved model"
+    )
+
+
+def test_native_routing_keeps_plain_model_children_strict(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    for message in children["child"]:
+        if message["message"].get("role") == "assistant":
+            message["message"]["model"] = "system.ai.claude-sonnet-4-6[1m]"
+    assert (
+        evaluate_routing(parent, children, decisions, task)["error"]
+        == "Child transcript differs from resolved model"
+    )
+
+
+@pytest.mark.parametrize(
+    "selected",
+    ["main.models.custom[1m]", encode_anthropic_gateway_model("main.models.custom[1m]")],
+    ids=["raw", "numeric-encoded"],
+)
+def test_native_routing_rejects_a_custom_hint_as_a_different_model(routed_evidence, selected):
+    parent, children, decisions, task = routed_evidence
+    task["candidates"] = [task["candidates"][0], selected]
+    parent[1]["toolUseResult"]["resolvedModel"] = selected
+    decisions[0]["selected_model"] = selected
+    for message in children["child"]:
+        if message["message"].get("role") == "assistant":
+            message["message"]["model"] = "main.models.custom"
     assert (
         evaluate_routing(parent, children, decisions, task)["error"]
         == "Child transcript differs from resolved model"
