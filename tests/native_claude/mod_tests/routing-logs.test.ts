@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing';
 import {
-  AUTO_RETRY_HINT, ROUTE_VALIDATION_FAILED_REASON, ROUTE_VALIDATION_FAILED_ROW, ROUTE_VALIDATION_ON_ROW, ROUTE_VALIDATION_ROW, fit, modelId,
+  AUTO_RETRY_HINT, ROUTE_VALIDATION_FAILED_REASON, ROUTE_VALIDATION_FAILED_ROW, ROUTE_VALIDATION_ON_ROW, ROUTE_VALIDATION_ROW, fit, fitStart, modelId,
   modelLabels, modelReason, routeValidationReason,
 } from '../hooks/routing-logs.ts';
 import { modelLabel } from '../hooks/subagent-routing.ts';
@@ -828,21 +828,37 @@ const drawnStrings = (node: unknown): string[] => {
 test('model labels read like the Desktop picker and IDs drop the gateway wrapper', () => {
   expect(modelLabel('anthropic-aigw-77df06ea-system.ai.glm-5-3-flash')).toBe('GLM 5.3 Flash');
   expect(modelLabel('system.ai.claude-haiku-4-5')).toBe('Claude Haiku 4.5');
-  expect(modelLabel('us.anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('Claude Sonnet 4.5');
+  expect(modelLabel('anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('Claude Sonnet 4.5');
   expect(modelLabel('anthropic-aigw-c442a48-system.ai.databricks-gpt-5-5[1m]')).toBe('GPT 5.5');
-  expect(modelLabel('main.default.claude-sonnet-4.5')).toBe('Claude Sonnet 4.5');
   expect(modelLabel('system.ai.kimi-k3-1-pro')).toBe('Kimi K3.1 Pro');
+  // Parity with Python's model_picker_label(claude_model_name(...)): provider prefixes drop and
+  // a letter after a digit is capitalized, as str.title does.
   expect(modelLabel('databricks-deepseek-r1')).toBe('DeepSeek R1');
+  expect(modelLabel('openai/gpt-5')).toBe('GPT 5');
+  expect(modelLabel('anthropic/claude-opus-4-6')).toBe('Claude Opus 4.6');
+  expect(modelLabel('openai/gpt-4o-mini')).toBe('GPT 4O Mini');
+  expect(modelLabel('system.ai.gpt-oss-120b')).toBe('GPT Oss 120B');
+  // A custom catalog.schema.name service keeps its full name, as in Claude Desktop, so it never
+  // reads like the hosted model it is named after; a dotted version doesn't change that.
+  expect(modelLabel('main.default.claude-sonnet-4-5')).toBe('main.default.claude-sonnet-4-5');
+  expect(modelLabel('anthropic-aigw-77df06ea-main.default.claude-sonnet-4-5[1m]')).toBe('main.default.claude-sonnet-4-5[1m]');
+  expect(modelLabel('main.default.claude-sonnet-4.5')).toBe('main.default.claude-sonnet-4.5');
+  expect(modelLabel('system.ai.claude-sonnet-4-5')).toBe('Claude Sonnet 4.5');
   expect(modelId('anthropic-aigw-77df06ea-system.ai.glm-5-3-flash')).toBe('glm-5-3-flash');
   expect(modelId('main.default.acme.model-b[1m]')).toBe('main.default.acme.model-b[1m]');
   // Distinct IDs that share a label show their IDs, so they never look alike.
-  expect([...modelLabels(['system.ai.claude-sonnet-4-5', 'main.default.claude-sonnet-4-5', 'system.ai.glm-5']).values()])
-    .toEqual(['claude-sonnet-4-5', 'main.default.claude-sonnet-4-5', 'GLM 5']);
+  expect([...modelLabels(['system.ai.claude-sonnet-4-5', 'anthropic.claude-sonnet-4-5', 'system.ai.glm-5']).values()])
+    .toEqual(['claude-sonnet-4-5', 'anthropic.claude-sonnet-4-5', 'GLM 5']);
+  // A custom service beside the hosted model it is named after: both stay distinguishable.
+  expect([...modelLabels(['system.ai.claude-sonnet-4-5', 'main.default.claude-sonnet-4-5']).values()])
+    .toEqual(['Claude Sonnet 4.5', 'main.default.claude-sonnet-4-5']);
   // The same model behind the gateway wrapper is one model, so it keeps its label.
   expect([...modelLabels(['system.ai.glm-5', 'anthropic-aigw-77df06ea-system.ai.glm-5']).values()]).toEqual(['GLM 5', 'GLM 5']);
   expect(fit('abcdef', 6)).toBe('abcdef');
   expect(fit('abcdef', 4)).toBe('abc…');
   expect(fit('abcdef', 0)).toBe('');
+  expect(fitStart('main.default.model', 8)).toBe('…t.model');
+  expect(fitStart('abc', 3)).toBe('abc');
 });
 
 const gatewayDecision = {
@@ -916,17 +932,43 @@ for (const columns of [100, 80, 60, 40]) {
     expect(tree.indexOf('Other candidates (2)')).toBeGreaterThan(tree.indexOf('Cheapest model'));
     expect(tree.indexOf('○ Claude Sonnet 4.5')).toBeGreaterThan(tree.indexOf('Other candidates (2)'));
     expect(tree.indexOf('Stronger than this task needs')).toBeGreaterThan(tree.indexOf('○ Claude Sonnet 4.5'));
-    expect(tree).toContain('○ A Very Long Custom');
+    // A custom catalog service shows its full name, cut to the row, and no repeated ID beside it.
+    expect(tree).toContain('○ main.default.a-very-long-custom-model-name-for-acme-research'.slice(0, columns - 1));
+    expect(tree).not.toContain('"props":{"dimColor":true},"children":["main.default');
     // The explanation opens with its summary rather than naming the routed model again.
     expect(tree).not.toContain('Chosen:');
     expect(tree.indexOf('Routing explanation')).toBeGreaterThan(tree.indexOf('Not considered for general tasks.'));
     // The routing ID sits dim at the right when the pane has room for it, cut to fit.
     if (columns >= 48) {
       expect(tree).toContain('"props":{"dimColor":true},"children":["glm-5-3-flash"]');
-      expect(tree).toMatch(/"main\.default\.a-very[a-z-]*…"/);
     } else {
       expect(tree).not.toContain('"children":["glm-5-3-flash"]');
     }
     await ui.unmount();
   });
 }
+
+test('a custom service named after a hosted model keeps its full name in the list and the detail', { options }, async ($, on) => {
+  const custom = 'anthropic-aigw-77df06ea-main.default.claude-sonnet-4-5';
+  const hosted = 'anthropic-aigw-77df06ea-system.ai.claude-sonnet-4-5';
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+    ? { v: 1, decision: { ...decision.decision, selected_model: custom,
+      candidates: [{ model: hosted, harness: 'claude' }, { model: custom, harness: 'claude' }] } }
+    : { v: 1, decisions: [{ ...gatewayRows[0], selected_model: custom }] }) } }));
+  await $.command.run(command);
+  // Narrow enough that the detail hides IDs, so only the label tells the two models apart.
+  const ui = await $.ui.mount({ ...pane, props: { ...pane.props, bodyColumns: 44 } });
+  let tree = JSON.stringify(await ui.drawn());
+  expect(tree).not.toContain('Claude Sonnet 4.5');
+  // The list cuts a long custom name from the start, keeping the model's own name.
+  // At 44 columns the model column is 14 wide.
+  expect(tree).toContain(`  ${fitStart('main.default.claude-sonnet-4-5', 14)}"`);
+  expect(fitStart('main.default.claude-sonnet-4-5', 14)).toBe('…de-sonnet-4-5');
+  await ui.press({ key: 'd1' });
+  tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('"props":{"color":"green","bold":true},"children":["● main.default.claude-sonnet-4-5"]');
+  expect(tree).toContain('"children":["○ Claude Sonnet 4.5"]');
+  await ui.unmount();
+});

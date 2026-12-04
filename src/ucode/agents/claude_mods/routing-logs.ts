@@ -87,6 +87,10 @@ export function modelLabels(models: readonly string[]): Map<string, string> {
 export const fit = (text: string, width: number): string =>
   text.length <= width ? text : width < 1 ? '' : text.slice(0, width - 1) + '…';
 
+// Shortens a custom service's catalog.schema.name from the start, so the cut keeps the model's own name.
+export const fitStart = (text: string, width: number): string =>
+  text.length <= width ? text : width < 1 ? '' : '…' + text.slice(text.length - width + 1);
+
 // The list row's model column: the full label when it fits in a third of the row.
 export const modelColumnWidth = (label: string, columns: number): number =>
   Math.min(label.length, Math.max(10, Math.floor(columns / 3)));
@@ -458,8 +462,8 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
     const modelRow = (marker: string, model: string, label: string, style: Record<string, unknown> = {}, note?: string) => {
       const id = modelId(model);
       const body = Math.max(1, columns - marker.length - 1);
-      // The ID adds nothing when it spells the label (claude-sonnet for Claude Sonnet).
-      const redundant = id.toLowerCase().replace(/-/g, ' ') === label.toLowerCase();
+      // The ID adds nothing when it is the label (a custom service) or spells it (claude-sonnet for Claude Sonnet).
+      const redundant = id === label || id.toLowerCase().replace(/-/g, ' ') === label.toLowerCase();
       const idWidth = !redundant && columns >= 48 ? Math.min(id.length, Math.floor(body * 0.45)) : 0;
       const rows = [Box({ flexDirection: 'row', children: [
         Box({ flexGrow: 1, children: [Text({ ...style, children: [`${marker} ${fit(label, idWidth ? body - idWidth - 2 : body)}`] })] }),
@@ -562,7 +566,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         key: row.decision_id, plain: true,
         // The label prop is the only portable form: 2.1.290 rejects mixed
         // string/Text children ("takes one string child, its label, or none").
-        label: `${age(row.at).padStart(8)}  ${label.padEnd(room)}  ${fit(model, modelWidth)}`,
+        label: `${age(row.at).padStart(8)}  ${label.padEnd(room)}  ${(model === modelId(row.selected_model) ? fitStart : fit)(model, modelWidth)}`,
         onPress: async () => {
           const request = ++detailRequest;
           const loaded = await openDecision($, options, row.decision_id);
