@@ -1023,12 +1023,13 @@ attempt and fresh tokens on async proxy retries. This suite
 does not assert live token-fetch counts, stale-profile recovery, or launch-time
 savings; credential/profile routing is unchanged.
 
-Overlapping the model-service listing with the gateway probe is covered only by
-component tests in `../test_cli.py`. Loopback HTTP checks cover skip-discovery web-search
-overlap, ordinary discovery with process-cache reuse, and no listing for a skip-discovery
-Codex-only launch. Controlled failure checks cover abandoning the listing after a failed
-probe and propagating listing exceptions without saving state. The `skip_preflight` checks
-remain separate. This suite does not assert live request overlap, probe/listing timing, or
+Overlapping the model-service listing with the gateway probe, and the cached gateway
+verification that lets warm launches skip that probe, are covered only by component tests
+in `../test_cli.py`. Loopback HTTP checks cover skip-discovery web-search overlap, ordinary
+discovery with process-cache reuse, and no listing for a skip-discovery Codex-only launch.
+Controlled failure checks cover abandoning the listing after a failed probe and propagating
+listing exceptions without saving state. The `skip_preflight` checks remain separate. This
+suite does not assert live request overlap, probe/listing timing, cached verification, or
 launch-time savings.
 
 `test_ug_configure_scope.py` runs, for Claude and Codex separately (Linux/macOS only), plain
