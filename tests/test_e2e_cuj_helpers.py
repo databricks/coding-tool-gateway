@@ -994,8 +994,11 @@ def test_mcp_completion_does_not_pool_results_from_different_sessions(monkeypatc
     [None, "same", ["openai/v1/chat/completions"]],
     ids=["one-target", "second-target-same-apis", "second-target-missing-api"],
 )
-def test_cuj2_mps_catalog_requires_fixture_apis(native_apis, accepted, second_target_apis):
-    accepted = accepted and second_target_apis in (None, "same")
+@pytest.mark.parametrize("include_sonnet", [True, False])
+def test_cuj2_mps_catalog_requires_fixture_apis(
+    native_apis, accepted, second_target_apis, include_sonnet
+):
+    accepted = accepted and second_target_apis in (None, "same") and include_sonnet
     services = {}
     for agent, (name, model) in constants.MODEL_PROVIDER_SERVICE_FIXTURES.items():
         name = f"model-provider-services/{name}"
@@ -1004,7 +1007,7 @@ def test_cuj2_mps_catalog_requires_fixture_apis(native_apis, accepted, second_ta
             config=SimpleNamespace(
                 allow_all_targets=False,
                 provider_type=(
-                    "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC"
+                    "EXTERNAL_MODEL_PROVIDER_TYPE_AMAZON_BEDROCK"
                     if agent == CLAUDE
                     else "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI"
                 ),
@@ -1018,7 +1021,17 @@ def test_cuj2_mps_catalog_requires_fixture_apis(native_apis, accepted, second_ta
                         else second_target_apis,
                     )
                     for index in range(1 if second_target_apis is None else 2)
-                ],
+                ]
+                + (
+                    [
+                        SimpleNamespace(
+                            model=constants.BEDROCK_RUNTIME_SONNET_MODEL,
+                            native_api_types=["anthropic/v1/messages"],
+                        )
+                    ]
+                    if agent == CLAUDE and include_sonnet
+                    else []
+                ),
             ),
         )
     gateway = SimpleNamespace(

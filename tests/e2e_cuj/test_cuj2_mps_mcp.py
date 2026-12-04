@@ -21,6 +21,7 @@ from ucode.config_io import parse_dotenv
 
 from .base import BaseCujTest
 from .helpers.constants import (
+    BEDROCK_RUNTIME_SONNET_MODEL,
     CLAUDE,
     CODEX,
     CODING_AGENT_BY_CLI_NAME,
@@ -48,7 +49,7 @@ WORKSPACE_URL = "https://dbc-0dcf95cf-e357.cloud.databricks.com"
 INFERENCE_WAIT_SECONDS = 240
 
 
-# Copilot runs on Claude's Anthropic MPS.
+# Copilot runs on Claude's Bedrock MPS.
 COPILOT_MPS = MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE]
 
 
@@ -102,9 +103,11 @@ def _assert_mps_catalog(workspace) -> None:
         assert config is not None, service
         targets = config.targets or []
         assert model in [target.model for target in targets], service
+        if agent == CLAUDE:
+            assert BEDROCK_RUNTIME_SONNET_MODEL in [target.model for target in targets], service
         assert config.allow_all_targets is not True, service
         expected_type = (
-            "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC"
+            "EXTERNAL_MODEL_PROVIDER_TYPE_AMAZON_BEDROCK"
             if agent == CLAUDE
             else "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI"
         )
@@ -242,9 +245,9 @@ class TestCuj2Configuration(_Cuj2Base):
         """Scenario: configure ug from the preconfigured three-agent MPS/MCP workspace.
 
         Expected: the read-only CodingAgentConfig selects the two exact MPS resources (Copilot
-        shares the Anthropic one) and sandbox MCP; both native MPS APIs advertise their selected model, generated agent settings use
+        shares the Bedrock one) and sandbox MCP; both native MPS APIs advertise their selected model, generated agent settings use
         the exact provider/model values, the complete Desktop profile/metadata match the
-        Anthropic MPS contract with the readable Claude Haiku 5.5 label, and agent MCP listings
+        Bedrock MPS contract with the readable Claude Haiku 5.5 label, and agent MCP listings
         exclude web_search.
         """
         session, workspace, _ = cuj
@@ -351,7 +354,7 @@ class TestCuj2CopilotInference(_Cuj2Base):
         """Scenario: configure through the recorder and run a real Copilot CLI headless file task
         with no `--model`.
 
-        Expected: Copilot starts on the managed default, claude-haiku-5-5 of the Anthropic MPS,
+        Expected: Copilot starts on the managed default Haiku 5.5 of the Bedrock MPS,
         and completes the task with the file's value. Its Messages requests that carry the task
         name the MPS in the provider header, ask for that model, and get a non-empty HTTP 200;
         no session registry is left.
@@ -471,8 +474,8 @@ class TestCuj2ClaudeInference(_Cuj2Base):
     def test_cuj_claude_inference(self, cuj):
         """Scenario: configure through the recorder and complete a real Claude inference.
 
-        Expected: Claude sends a Messages request for claude-haiku-5-5 with the
-        ug_e2e.providers.anthropic target header and receives its paired HTTP 200 response; its
+        Expected: Claude sends a Messages request for Bedrock Haiku 5.5 with the
+        ug_e2e.providers.bedrock_runtime header and receives its paired HTTP 200 response; its
         parent transcript contains a completed turn with a nonempty answer to the greeting prompt.
         """
         session, workspace, recorder = cuj

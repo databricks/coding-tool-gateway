@@ -30,8 +30,8 @@ from .helpers.constants import (
     CODEX,
     CODEX_LUNA_MODEL_SERVICE,
     COPILOT,
-    SOURCE_ANTHROPIC_PROVIDER,
-    SOURCE_ANTHROPIC_TARGET,
+    SOURCE_BEDROCK_PROVIDER,
+    SOURCE_BEDROCK_TARGET,
     SOURCE_CLAUDE_ALIAS,
     SOURCE_CLAUDE_PROVIDER_MODEL,
     SOURCE_CODEX_ALIAS,
@@ -112,7 +112,7 @@ def source_contract(cuj):
     assert shutil.which(COPILOT), "Install the pinned Copilot CLI before running CUJ9"
     provider_targets = {}
     for provider, target in (
-        (SOURCE_ANTHROPIC_PROVIDER, SOURCE_ANTHROPIC_TARGET),
+        (SOURCE_BEDROCK_PROVIDER, SOURCE_BEDROCK_TARGET),
         (SOURCE_OPENAI_PROVIDER, SOURCE_OPENAI_TARGET),
     ):
         service = workspace.client.ai_gateway.get_model_provider_service(
