@@ -226,7 +226,7 @@ def type_followup(desktop, text, *, task_page):
     if not on_task:
         pointer_click(desktop, "AXButton", task_label)
     desktop.wait_for(task_page, role="AXWebArea")
-    pointer_click(desktop, "AXTextArea", "Write your prompt to Claude")
+    pointer_click(desktop, "AXTextArea", "Write your prompt to Claude", task_page=task_page)
     if text.startswith("/"):
         keyboard(desktop, "text", text)
         return
@@ -238,9 +238,9 @@ def type_followup(desktop, text, *, task_page):
     keyboard(desktop, "paste")
 
 
-def pointer_click(desktop, role, label):
+def pointer_click(desktop, role, label, *, task_page=None):
     if role == "AXTextArea" and label == "Write your prompt to Claude":
-        desktop.wait_for_followup_prompt()
+        desktop.wait_for_followup_prompt(task_page=task_page)
     else:
         desktop.wait_for(label, enabled=True)
     result = process.run(

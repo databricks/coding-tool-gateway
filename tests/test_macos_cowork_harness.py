@@ -2479,7 +2479,7 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
         wait_for=lambda *args, **kwargs: json.dumps(
             [["AXWebArea", "Invoice - Claude", "", "", "", "1", "0"]]
         ),
-        wait_for_followup_prompt=lambda: None,
+        wait_for_followup_prompt=lambda **kwargs: None,
     )
     tasks.type_followup(desktop, prompt, task_page="Invoice - Claude")
     assert pasted == [prompt]
@@ -2574,6 +2574,46 @@ def test_followup_keeps_the_completed_task_after_desktop_returns_home(
             if current_page == task_page
             else (["Show sidebar"] if collapsed else []) + ["File reading subagent task"]
         )
+
+
+@pytest.mark.parametrize("prompt", ["/smart-router logs", "Read the follow-up file"])
+def test_followup_does_not_type_when_desktop_returns_home_during_composer_readiness(
+    harness, tasks, monkeypatch, prompt
+):
+    snapshots = 0
+    delivered = []
+    now = [0]
+
+    def native_ui(args, **kwargs):
+        nonlocal snapshots
+        if Path(args[0]).name == "desktop-ui" and args[1] == "snapshot":
+            snapshots += 1
+            page = "Invoice - Claude" if snapshots <= 2 else "New task - Claude"
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                stdout=json.dumps(
+                    [
+                        ["AXWebArea", page, "", "", "", "1", "0"],
+                        ["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"],
+                    ]
+                ),
+            )
+        delivered.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
+
+    def advance(seconds):
+        now[0] += seconds
+
+    # Desktop restarts at the OS snapshot boundary while the real composer wait runs.
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_ui))
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_ui))
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=advance)
+    )
+    with pytest.raises(RuntimeError, match="Timed out waiting"):
+        tasks.type_followup(harness.probe, prompt, task_page="Invoice - Claude")
+    assert not delivered
 
 
 @pytest.mark.parametrize("page", ["New task - Claude", "Existing task - Claude"])

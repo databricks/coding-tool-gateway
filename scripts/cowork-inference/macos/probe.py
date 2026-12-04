@@ -169,7 +169,7 @@ def wait_for_model_option(label, timeout=60):
     raise RuntimeError(f"Timed out waiting for model option {label}")
 
 
-def wait_for_followup_prompt():
+def wait_for_followup_prompt(*, task_page=None):
     label = "Write your prompt to Claude"
     deadline = time.monotonic() + 60
     busy_started = None
@@ -225,7 +225,11 @@ def wait_for_followup_prompt():
                 deadline += elapsed
                 busy_started = None
                 print(f"Cowork exit-busy state cleared after {busy_elapsed:.1f}s", flush=True)
-            if busy_started is None and matches_labels(last, label, enabled=True):
+            if (
+                busy_started is None
+                and matches_labels(last, label, enabled=True)
+                and (task_page is None or matches_labels(last, task_page, role="AXWebArea"))
+            ):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
