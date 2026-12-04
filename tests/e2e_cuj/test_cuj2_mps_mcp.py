@@ -21,8 +21,8 @@ from ucode.config_io import parse_dotenv
 
 from .base import BaseCujTest
 from .helpers.constants import (
-    BEDROCK_RUNTIME_SONNET_MODEL,
     CLAUDE,
+    CLAUDE_PROVIDER_FIXTURES,
     CODEX,
     CODING_AGENT_BY_CLI_NAME,
     COPILOT,
@@ -49,12 +49,10 @@ WORKSPACE_URL = "https://dbc-0dcf95cf-e357.cloud.databricks.com"
 INFERENCE_WAIT_SECONDS = 240
 
 
-# Copilot runs on Claude's Bedrock MPS.
-COPILOT_MPS = MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE]
-
-
-def expected_agent_config(agent: str) -> dict:
-    mps_name, model = COPILOT_MPS if agent == COPILOT else MODEL_PROVIDER_SERVICE_FIXTURES[agent]
+def expected_agent_config(agent: str, claude_mps: tuple[str, str]) -> dict:
+    mps_name, model = (
+        claude_mps if agent in (CLAUDE, COPILOT) else MODEL_PROVIDER_SERVICE_FIXTURES[agent]
+    )
     config = {
         "models": {"model_provider_service": mps_name},
         "default_models": {"default_model": model},
@@ -66,7 +64,11 @@ def expected_agent_config(agent: str) -> dict:
     return {"agent": CODING_AGENT_BY_CLI_NAME[agent], "config": config}
 
 
-def _assert_cuj2_config(config: dict) -> None:
+def _assert_cuj2_config(config: dict) -> tuple[str, str]:
+    claude = Workspace.agent_configs(config)[CODING_AGENT_BY_CLI_NAME[CLAUDE]]
+    provider = claude["models"]["model_provider_service"]
+    assert provider in CLAUDE_PROVIDER_FIXTURES, provider
+    claude_mps = (provider, CLAUDE_PROVIDER_FIXTURES[provider][0])
     actual = Workspace.policy(config)
     actual.pop("name", None)
     # The published order of agents isn't a contract.
@@ -75,16 +77,17 @@ def _assert_cuj2_config(config: dict) -> None:
         "spec_version": 1,
         "default_agent": CODING_AGENT_BY_CLI_NAME[CODEX],
         "enabled_agents": sorted(
-            (expected_agent_config(agent) for agent in (CLAUDE, CODEX, COPILOT)),
+            (expected_agent_config(agent, claude_mps) for agent in (CLAUDE, CODEX, COPILOT)),
             key=lambda entry: entry["agent"],
         ),
         "mcp_servers": {"names": [SANDBOX_MCP_SERVICE_NAME]},
         "skills": {"names": [FIXTURE_SUMMARY_SKILL_NAME]},
     }
     assert actual == expected, config
+    return claude_mps
 
 
-def _assert_mps_catalog(workspace) -> None:
+def _assert_mps_catalog(workspace, claude_mps: tuple[str, str]) -> None:
     listed = list(
         workspace.client.ai_gateway.list_model_provider_services(
             parent="schemas/ug_e2e.providers",
@@ -94,7 +97,7 @@ def _assert_mps_catalog(workspace) -> None:
     listed_by_name = {
         item.name.removeprefix("model-provider-services/"): item for item in listed if item.name
     }
-    for agent, (mps_name, model) in MODEL_PROVIDER_SERVICE_FIXTURES.items():
+    for agent, (mps_name, model) in {**MODEL_PROVIDER_SERVICE_FIXTURES, CLAUDE: claude_mps}.items():
         service = workspace.client.ai_gateway.get_model_provider_service(
             f"model-provider-services/{mps_name}"
         )
@@ -103,11 +106,9 @@ def _assert_mps_catalog(workspace) -> None:
         assert config is not None, service
         targets = config.targets or []
         assert model in [target.model for target in targets], service
-        if agent == CLAUDE:
-            assert BEDROCK_RUNTIME_SONNET_MODEL in [target.model for target in targets], service
         assert config.allow_all_targets is not True, service
         expected_type = (
-            "EXTERNAL_MODEL_PROVIDER_TYPE_AMAZON_BEDROCK"
+            CLAUDE_PROVIDER_FIXTURES[mps_name][1]
             if agent == CLAUDE
             else "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI"
         )
@@ -137,18 +138,18 @@ def _assert_mcp_services(workspace) -> None:
         assert service.name and service.name.endswith(name), service
 
 
-def _assert_configured_files(session, workspace_url: str) -> None:
+def _assert_configured_files(session, workspace_url: str, claude_mps: tuple[str, str]) -> None:
     installed = json.loads(WORKSPACE_POLICY_PATH.read_text(encoding="utf-8"))
     managed_config = installed.get("config")
     assert isinstance(managed_config, dict), installed
-    _assert_cuj2_config(managed_config)
+    assert _assert_cuj2_config(managed_config) == claude_mps
 
     claude_settings = session.home / ".claude" / "ucode-settings.json"
     assert claude_settings.is_file(), claude_settings
     settings = json.loads(claude_settings.read_text(encoding="utf-8"))
     claude_env = settings.get("env")
     assert isinstance(claude_env, dict), settings
-    claude_mps, claude_model = MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE]
+    claude_provider, claude_model = claude_mps
     custom_headers = claude_env.get("ANTHROPIC_CUSTOM_HEADERS")
     assert isinstance(custom_headers, str), claude_env
     claude_headers = {}
@@ -156,7 +157,7 @@ def _assert_configured_files(session, workspace_url: str) -> None:
         name, separator, value = line.partition(":")
         assert separator, line
         claude_headers[name.strip().casefold()] = value.strip()
-    assert claude_headers[PROVIDER_HEADER] == claude_mps, claude_headers
+    assert claude_headers[PROVIDER_HEADER] == claude_provider, claude_headers
     assert claude_env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == claude_model, claude_env
     assert claude_env["ANTHROPIC_BASE_URL"] == workspace_url.rstrip("/") + "/ai-gateway/anthropic"
 
@@ -245,17 +246,17 @@ class TestCuj2Configuration(_Cuj2Base):
         """Scenario: configure ug from the preconfigured three-agent MPS/MCP workspace.
 
         Expected: the read-only CodingAgentConfig selects the two exact MPS resources (Copilot
-        shares the Bedrock one) and sandbox MCP; both native MPS APIs advertise their selected model, generated agent settings use
+        shares the Claude one) and sandbox MCP; both native MPS APIs advertise their selected model, generated agent settings use
         the exact provider/model values, the complete Desktop profile/metadata match the
-        Bedrock MPS contract with the readable Claude Haiku 5.5 label, and agent MCP listings
+        Claude MPS contract with the readable Claude Haiku 5.5 label, and agent MCP listings
         exclude web_search.
         """
         session, workspace, _ = cuj
         published = workspace.config()
-        _assert_cuj2_config(published)
-        _assert_mps_catalog(workspace)
+        claude_mps = _assert_cuj2_config(published)
+        _assert_mps_catalog(workspace, claude_mps)
         _assert_mcp_services(workspace)
-        claude_mps, claude_model = MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE]
+        claude_provider, claude_model = claude_mps
         config_library = enable_claude_desktop(session, workspace.url)
 
         configured = session.run(
@@ -267,11 +268,11 @@ class TestCuj2Configuration(_Cuj2Base):
             timeout=300,
         )
         assert "Select coding agents to configure:" not in configured.stdout, configured.stdout
-        _assert_configured_files(session, workspace.url)
+        _assert_configured_files(session, workspace.url, claude_mps)
         profile = json.loads((config_library / f"{PROFILE_ID}.json").read_text(encoding="utf-8"))
         desktop_models = profile["inferenceModels"]
         claude_targets = workspace.client.ai_gateway.get_model_provider_service(
-            f"model-provider-services/{claude_mps}"
+            f"model-provider-services/{claude_provider}"
         ).config.targets
         assert sorted(model["name"] for model in desktop_models) == sorted(
             target.model for target in claude_targets
@@ -289,7 +290,7 @@ class TestCuj2Configuration(_Cuj2Base):
             mcp_services=(SANDBOX_MCP_SERVICE_NAME,),
             custom_headers={
                 "x-databricks-use-coding-agent-mode": "true",
-                PROVIDER_HEADER: claude_mps,
+                PROVIDER_HEADER: claude_provider,
             },
         )
         _assert_generated_mcp_listings(session)
@@ -305,8 +306,8 @@ class TestCuj2CodexInference(_Cuj2Base):
         """
         session, workspace, recorder = cuj
         published = workspace.config()
-        _assert_cuj2_config(published)
-        _assert_mps_catalog(workspace)
+        claude_mps = _assert_cuj2_config(published)
+        _assert_mps_catalog(workspace, claude_mps)
         _assert_mcp_services(workspace)
 
         recorder.configure_session(
@@ -317,7 +318,7 @@ class TestCuj2CodexInference(_Cuj2Base):
                 "--disable-databricks-ai-tools",
             ],
         )
-        _assert_configured_files(session, workspace.url)
+        _assert_configured_files(session, workspace.url, claude_mps)
         _assert_generated_mcp_listings(session)
 
         recorder.prepare_launch()
@@ -354,19 +355,19 @@ class TestCuj2CopilotInference(_Cuj2Base):
         """Scenario: configure through the recorder and run a real Copilot CLI headless file task
         with no `--model`.
 
-        Expected: Copilot starts on the managed default Haiku 5.5 of the Bedrock MPS,
+        Expected: Copilot starts on the managed default Haiku 5.5 of the selected MPS,
         and completes the task with the file's value. Its Messages requests that carry the task
         name the MPS in the provider header, ask for that model, and get a non-empty HTTP 200;
         no session registry is left.
         """
         session, workspace, recorder = cuj
-        _assert_cuj2_config(workspace.config())
+        claude_mps = _assert_cuj2_config(workspace.config())
         recorder.configure_session(
             session, ["configure", "--skip-upgrade", "--disable-databricks-ai-tools"]
         )
-        _assert_configured_files(session, workspace.url)
+        _assert_configured_files(session, workspace.url, claude_mps)
 
-        mps_name, model = COPILOT_MPS
+        mps_name, model = claude_mps
         task = FileTask(session)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -393,11 +394,11 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
     def test_cuj_claude_mps_smart_routing_header(self, cuj):
         """A managed MPS reaches the real router during a Claude TUI first prompt."""
         session, workspace, recorder = cuj
-        _assert_cuj2_config(workspace.config())
+        claude_mps = _assert_cuj2_config(workspace.config())
         recorder.configure_session(
             session, ["configure", "--skip-upgrade", "--disable-databricks-ai-tools"]
         )
-        _assert_configured_files(session, workspace.url)
+        _assert_configured_files(session, workspace.url, claude_mps)
         settings = {
             "SMART_ROUTER_CONFIG_VERSION": "first_prompt_and_subagent_no_orch_v0",
         }
@@ -419,7 +420,7 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
                 tui.wait_until(lambda: evidence.completed(task), "completed Claude task")
                 route = recorder.expect_request(method="POST", path=ROUTING_PATH, after=checkpoint)
                 assert route.payload["task"]["prompt"] == task.prompt
-                assert route.headers[PROVIDER_HEADER] == MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE][0]
+                assert route.headers[PROVIDER_HEADER] == claude_mps[0]
                 response = recorder.response_for(route)
                 assert response.status_code == 200
                 selections = response.payload["route_selection"]
@@ -431,7 +432,7 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
                 _assert_inference_request(
                     recorder,
                     request,
-                    provider=MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE][0],
+                    provider=claude_mps[0],
                     model=selected["model"],
                     marker=marker,
                 )
@@ -456,9 +457,7 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
                 ]
                 assert routes, "No route request matched the delegated task"
                 for route in routes:
-                    assert (
-                        route.headers[PROVIDER_HEADER] == MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE][0]
-                    )
+                    assert route.headers[PROVIDER_HEADER] == claude_mps[0]
                     assert recorder.response_for(route).status_code == 200
                 tui.wait_for_background_tasks()
                 tui.exit_normally()
@@ -474,14 +473,14 @@ class TestCuj2ClaudeInference(_Cuj2Base):
     def test_cuj_claude_inference(self, cuj):
         """Scenario: configure through the recorder and complete a real Claude inference.
 
-        Expected: Claude sends a Messages request for Bedrock Haiku 5.5 with the
-        ug_e2e.providers.bedrock_runtime header and receives its paired HTTP 200 response; its
+        Expected: Claude sends a Messages request for Haiku 5.5 with the
+        selected provider header and receives its paired HTTP 200 response; its
         parent transcript contains a completed turn with a nonempty answer to the greeting prompt.
         """
         session, workspace, recorder = cuj
         published = workspace.config()
-        _assert_cuj2_config(published)
-        _assert_mps_catalog(workspace)
+        claude_mps = _assert_cuj2_config(published)
+        _assert_mps_catalog(workspace, claude_mps)
         _assert_mcp_services(workspace)
 
         recorder.configure_session(
@@ -492,7 +491,7 @@ class TestCuj2ClaudeInference(_Cuj2Base):
                 "--disable-databricks-ai-tools",
             ],
         )
-        _assert_configured_files(session, workspace.url)
+        _assert_configured_files(session, workspace.url, claude_mps)
         _assert_generated_mcp_listings(session)
 
         recorder.prepare_launch()
@@ -516,8 +515,8 @@ class TestCuj2ClaudeInference(_Cuj2Base):
         _assert_inference_request(
             recorder,
             request,
-            provider=MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE][0],
-            model=MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE][1],
+            provider=claude_mps[0],
+            model=claude_mps[1],
             marker=marker,
         )
         turn = evidence.completed(task)

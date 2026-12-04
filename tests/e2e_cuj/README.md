@@ -66,6 +66,13 @@ uv run pytest -c tests/e2e_cuj/pytest.ini --confcutdir=tests/e2e_cuj \
 
 ## Model sources in CUJ9
 
+During the Bedrock Runtime cutover, CUJ2 and CUJ9 accept either the existing Anthropic
+provider and its Haiku target or the Bedrock Runtime provider and its Haiku target. Each
+workspace's published configuration selects the pair; Claude and Copilot must agree.
+CUJ7 always uses Bedrock Runtime. After the test change merges, update the CUJ2 and CUJ9
+published configurations and retain the old provider for several days for rollback. Remove
+the temporary Anthropic compatibility path after the rollback window.
+
 `test_cuj9_model_sources.py` uses
 `https://dbc-93fdd3cb-4b13.cloud.databricks.com`, workspace `7474659962444308`.
 Its 14 cases cover native discovery and default inference for Claude Code, Codex,
