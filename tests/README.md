@@ -2169,7 +2169,9 @@ with an empty owned slice, no workspace, and no keyword/marker filters. Unsharde
 filtered, configured-workspace and reportless empty selections still fail.
 `test_launch_shard_collection.py` exercises all four real Windows slices in subprocesses,
 checks per-shard JUnit and aggregate coverage, and guards those rejection paths without
-workspace credentials; this is not live OpenCode inference coverage.
+workspace credentials; this is not live OpenCode inference coverage. Empty slices are
+derived from the recorded plan and child pytest options are isolated. The configured-
+workspace guard runs directly at the hook boundary, avoiding live catalog collection.
 Windows OpenCode and Full Claude weights use each case's maximum duration across
 runs 46576959447, 46581021523 and 46581303711 (12 and 36 cases respectively).
 The existing balancer caps recorded work at 188 s for OpenCode and 174 s for Claude;

@@ -1,7 +1,7 @@
 - date: 2026-12-04
 - test: Windows `TestOpencodeLaunch` shards 1/4 and 2/4, run 47339558181
 - kind: test bug
-- PR: https://github.com/databricks/unity-gateway/pull/2089
+- PR: #2089
 
 Fork PRs have no workspace secret, so the class collects three credential-free cases
 instead of the live model catalog. The recorded four-shard plan owns no collected
@@ -13,5 +13,7 @@ Accept exit 5 only for a launch shard with a written, nonempty collection report
 an empty owned slice, no workspace and no keyword/marker filter. Keep all other
 empty-selection failures and existing JUnit/aggregate coverage proofs. Subprocess
 regressions reproduce the original failure, verify all credential-free cases remain
-covered exactly once, and check that filtered, unsharded, reportless and configured-
-workspace empty selections still fail. No product behavior or live task was changed.
+covered exactly once, and reject filtered, unsharded and reportless empty selections.
+A focused hook check rejects configured-workspace emptiness without collecting live
+parametrizations. Empty slices come from the recorded plan, and child processes ignore
+inherited pytest options. No product behavior or live task was changed.
