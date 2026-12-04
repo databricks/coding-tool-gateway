@@ -30,6 +30,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
+import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
@@ -1110,7 +1111,7 @@ export function register(on: On, options: PluginOptions): void {
       return result;
     });
     on('command.describe', { command: ['auto', 'smart-router', 'smart-router-orchestrator'] }, ($, e, next) =>
-      next({ ...e, isHidden: true }));
+      next({ ...e, isHidden: !(e.command === 'smart-router' && options.debugChatEnabled === '1') }));
     on('skill.prompt', { skill: ['smart-router', 'smart-router-orchestrator'] }, () =>
       ({ text: 'Routing is controlled only by the user selecting Auto in /model. Do not change routing controls through a skill.' }));
     // The native confirmation also fires when Auto was already selected. A model
@@ -1339,7 +1340,8 @@ export function register(on: On, options: PluginOptions): void {
     return next({...e, description: `${instructions}\n\n## Usage notes\n\n${notes}\n\n${guidance}`});
   });
 
-  // The installed smart-router skill already supplies the slash command.
+  // The debug preview supplies a native command even when the skill is absent.
+  registerSmartRouterDebug(on, options, auto, feedback);
   registerRoutingLogs(on, options, launchedEnabled, Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
   // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {

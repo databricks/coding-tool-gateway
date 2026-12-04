@@ -98,7 +98,10 @@ failure without re-enabling routing. This requirement applies outside Omnigent
 when Isaac sets `ISAAC_SMART_ROUTER_FEEDBACK` to `1`, `true`, `yes`, or `on`
 (case-insensitive); do not change that flag to bypass it.
 
-With no argument, explain that only `on`, `off`, and (in Codex) `logs` and `logs --id <ID>` are accepted. Do not edit the state file.
+If `debug` or `debug <question>` reaches this skill, say that the native preview is
+unavailable in this session. Do not substitute a shell command, change models or toggle routing.
+
+With no argument, explain that only `on`, `off`, and (in Codex) `logs` and `logs --id <ID>` are accepted by this skill. Do not edit the state file.
 This affects subsequent subagent model selection in the current session, not the root model
 or first prompt. In sessions launched with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`, it also controls Smart Router
 Orchestrator. When turned off, earlier Smart Router Orchestrator instructions

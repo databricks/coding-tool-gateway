@@ -1,5 +1,10 @@
 # Test suites and user journeys
 
+`native_claude/mod_tests/smart-router-debug.test.ts` checks the opt-in debug pane,
+feedback capture and follow-ups, cancellation and resume, failed saves, session isolation,
+malformed saved state and concurrent button presses. `test_claude_mod.py` checks the packaged guide and per-session launch options.
+These component tests control the model and Isaac CLI; they do not prove live delivery.
+
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
 
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable

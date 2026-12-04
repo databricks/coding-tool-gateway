@@ -58,22 +58,39 @@ export function createIsaacFeedbackState(): FeedbackState {
   return { submitted: false, reason: '' };
 }
 
-async function feedbackEnvironment($: EngineInterface): Promise<Record<string, string>> {
-  const env: Record<string, string> = {
-    CLAUDE_CODE_SESSION_ID: await $.session.id(),
+function feedbackEnvironmentValues(sessionId: string, values: Record<string, string | undefined>): Record<string, string> {
+  return {
+    CLAUDE_CODE_SESSION_ID: sessionId,
     // A nested Claude launch can inherit another harness's identity markers.
     CODEX_THREAD_ID: '', CODEX_CI: '', CODEX_HOME: '', CODEX_SANDBOX: '', OPENCODE: '', CURSOR_AGENT: '',
-    ENABLE_SMART_ROUTING_V2: (await $.env.get('ENABLE_SMART_ROUTING_V2')) === '1' ? '1' : '0',
-    ENABLE_SMART_ROUTING_SUBAGENT_ONLY: (await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY')) === '1' ? '1' : '0',
-    ENABLE_SMART_ROUTER_ORCHESTRATOR: (await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR')) ?? '',
-    SMART_ROUTER_NAME: (await $.env.get('SMART_ROUTER_NAME')) ?? '',
-    SMART_ROUTER_CONFIG_VERSION: (await $.env.get('SMART_ROUTER_CONFIG_VERSION')) ?? '',
+    ENABLE_SMART_ROUTING_V2: (values.ENABLE_SMART_ROUTING_V2) === '1' ? '1' : '0',
+    ENABLE_SMART_ROUTING_SUBAGENT_ONLY: (values.ENABLE_SMART_ROUTING_SUBAGENT_ONLY) === '1' ? '1' : '0',
+    ENABLE_SMART_ROUTER_ORCHESTRATOR: (values.ENABLE_SMART_ROUTER_ORCHESTRATOR) ?? '',
+    SMART_ROUTER_NAME: (values.SMART_ROUTER_NAME) ?? '',
+    SMART_ROUTER_CONFIG_VERSION: (values.SMART_ROUTER_CONFIG_VERSION) ?? '',
     UCODE_SESSION_ENV_FILE: '',
   };
-  const controls = await $.env.get('UCODE_SESSION_ENV_FILE');
+}
+
+export function restoreFeedbackEnvironment(value: unknown, sessionId: string): Record<string, string> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const stored = value as Record<string, string>;
+  const env = feedbackEnvironmentValues(sessionId, stored);
+  env.UCODE_SESSION_ENV_FILE = stored.UCODE_SESSION_ENV_FILE;
+  const keys = Object.keys(env);
+  if (Object.keys(stored).length !== keys.length
+      || keys.some(key => typeof stored[key] !== 'string' || stored[key] !== env[key])) return;
+  return env;
+}
+
+export async function freezeFeedbackEnvironment(
+  sessionId: string, values: Record<string, string | undefined>, readFile: (path: string) => Promise<string>,
+): Promise<Record<string, string>> {
+  const env = feedbackEnvironmentValues(sessionId, values);
+  const controls = values.UCODE_SESSION_ENV_FILE;
   if (controls) {
     try {
-      const overrides = JSON.parse(await $.fs.read(controls));
+      const overrides = JSON.parse(await readFile(controls));
       const keys = ['ENABLE_SMART_ROUTING_V2', 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY', 'ENABLE_SMART_ROUTER_ORCHESTRATOR'];
       if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)
           || Object.entries(overrides).some(([key, value]) => !keys.includes(key) || (value !== '0' && value !== '1'))) {
@@ -87,6 +104,17 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
   }
   // Valid controls are frozen here; a later toggle must not change this report.
   return env;
+}
+
+async function feedbackEnvironment($: EngineInterface): Promise<Record<string, string>> {
+  return freezeFeedbackEnvironment(await $.session.id(), {
+    ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
+    ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+    ENABLE_SMART_ROUTER_ORCHESTRATOR: await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR'),
+    SMART_ROUTER_NAME: await $.env.get('SMART_ROUTER_NAME'),
+    SMART_ROUTER_CONFIG_VERSION: await $.env.get('SMART_ROUTER_CONFIG_VERSION'),
+    UCODE_SESSION_ENV_FILE: await $.env.get('UCODE_SESSION_ENV_FILE'),
+  }, path => $.fs.read(path));
 }
 
 async function prepareFeedbackTarget(
