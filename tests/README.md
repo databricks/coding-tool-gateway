@@ -448,6 +448,10 @@ separate evidence and retains its source's blocking time budget. Contract covera
 `test_integration_contract.py` checks the capability matrix and inference prerequisite;
 these local contracts do not establish a live macOS pass. Apple Silicon, Code-tab, MCP
 services other than `system.ai.web_search`, and file writes remain uncovered.
+Native Cowork journeys now get one retry after safe cleanup, retaining failed evidence
+in `attempt-1/` and requiring a fresh task with the same strict assertions. Component
+checks cover bounded attempts, evidence retention, unsafe cleanup, CLI propagation and
+inference resume; native retry execution remains unverified. Existing budgets still apply.
 `test_macos_cowork_harness.py` checks sanitized evidence, private raw logs, multiline prompt
 fields, exact enabled controls, bounded Accessibility retries, unambiguous model labels,
 provider-service and relay-helper profile checks, model-picker switching from Desktop's

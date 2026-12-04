@@ -4624,6 +4624,12 @@ def test_staging_cowork_onboards_each_leg_without_repeating_inference():
 
 def test_cowork_tasks_enable_expected_response_model_checks():
     jobs = _integration_jobs()
+    for name in ("cowork-inference-windows", "cowork-inference-staging"):
+        job = jobs[name]
+        native = re.findall(r'(?m)^ +"\$PSHOME/pwsh.exe"[^\n]+test-(?:inference|task)\.ps1', job)
+        assert len(native) == (6 if name.endswith("windows") else 2)
+        assert job.count("scripts/cowork-inference/retry.py") == len(native)
+        assert "${{ runner.temp }}/cowork-inference/attempt-1/" in job
     for name in ("cowork-inference-windows", "cowork-inference-macos"):
         assert "UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}" in jobs[name]
         routing = jobs[name].split("      - name: Assert Cowork Smart Routing on then off\n", 1)[1]

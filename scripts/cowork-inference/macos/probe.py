@@ -242,6 +242,7 @@ def main(private, capability="inference"):
         "responseAsserted": False,
     }
     app = None
+    setup_complete = False
     task = None
     policy_backup = private / "desktop-profile.backup"
     profile_path = Path.home() / DESKTOP_PROFILE
@@ -251,7 +252,12 @@ def main(private, capability="inference"):
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     try:
         if capability == "inference":
-            model_label = configure()
+            if os.environ.get("UG_COWORK_ATTEMPT") == "2":
+                model_label = json.loads((baseline_evidence / "configuration.json").read_text())[
+                    "label"
+                ]
+            else:
+                model_label = configure()
             print("UG gateway profile configured", flush=True)
         else:
             import tasks
@@ -275,6 +281,7 @@ def main(private, capability="inference"):
             task = tasks.prepare_task(capability, sys.modules[__name__])
             save("task.json", json.dumps(task, indent=2))
             report.update(capability=capability, passed=False, submitted=False)
+        setup_complete = True
         if capability == "mcp":
             desktop_log = Path.home() / "Library/Logs/Claude-3p/main.log"
             log_offset, log_prefix = tasks.log_checkpoint(desktop_log)
@@ -289,14 +296,22 @@ def main(private, capability="inference"):
                 stderr=log,
             )
         if capability == "inference":
-            snapshot = wait_for(("Get started", "Continue"), timeout=60)
+            welcome = ("Get started", "Continue")
+            if os.environ.get("UG_COWORK_ATTEMPT") == "2":
+                welcome += ("Cowork",)
+            snapshot = wait_for(welcome, timeout=60)
             save("initial-ui.json", snapshot)
             if matches_labels(snapshot, "Get started"):
                 ui("click", "Get started")
-            wait_for("Continue")
-            ui("click", "Continue")
-            print("Gateway onboarding accepted", flush=True)
+            if matches_labels(snapshot, ("Get started", "Continue")):
+                wait_for("Continue")
+                ui("click", "Continue")
+                print("Gateway onboarding accepted", flush=True)
             snapshot = open_cowork()
+            if os.environ.get("UG_COWORK_ATTEMPT") == "2":
+                import tasks
+
+                snapshot = tasks.new_task(sys.modules[__name__])
         else:
             if capability == "mcp":
                 deadline = time.monotonic() + 300
@@ -326,6 +341,7 @@ def main(private, capability="inference"):
             report.update(responseAsserted=True, responseFinished=True, expectedResponse="48213")
     except Exception as exc:
         report["error"] = str(exc)
+        report["setupError"] = not setup_complete
         report["responseAsserted"] = False
     finally:
         signal.alarm(0)

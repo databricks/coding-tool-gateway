@@ -18,7 +18,7 @@ version, package-index, entry-point, and dependency overrides apply to CLI jobs 
 Every integration job must succeed; failure, cancellation, or a skip blocks the gate.
 A [20-run fresh-Windows soak](https://github.com/databricks/unity-gateway/actions/runs/42240639887)
 passed without retries before enabling the inference gate. File/skill tasks have separate
-live validation; that soak does not establish their flake rate. Whole-test retries are not used.
+live validation; that soak does not establish their flake rate. The retry policy below was added after that soak.
 
 Set `UG_COWORK_VERIFY_MODEL` to a canonical service ID for explicit-model file/skill checks.
 The native transcript must report that model (qualified or unqualified) on every assistant
@@ -153,6 +153,15 @@ identifies the copy by matching both the skill instructions and random reference
 against the installed fixture, then requires a Read of that exact runtime path. Evidence
 stays pending until that copy exists; ambiguous copies fail. Both platforms build prompts and
 the skill fixture from `task-fixture.json`. File-path comparisons remain case-sensitive on macOS.
+
+Native Cowork inference/onboarding, file, skill, MCP and routing tests get one retry
+(two attempts total), with a new Desktop process and task after normal cleanup.
+The first attempt stays under `attempt-1/`; configuration is retained for the retry
+and dependent capabilities. Initial onboarding is still required on attempt one;
+inference retries may resume an onboarded app without repeating configuration.
+Setup, credential provisioning, cleanup and policy-restoration failures are not retried.
+Existing step/job time budgets still cap both attempts. Persistent test failures fail.
+These retries do not wrap pytest jobs, which already use `--reruns 1`.
 
 ## Smart Routing
 

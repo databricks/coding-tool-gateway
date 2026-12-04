@@ -2277,3 +2277,73 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
     )
     tasks.type_followup(desktop, prompt)
     assert pasted == [prompt]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
+@pytest.mark.parametrize("attempt", [1, 2])
+def test_inference_retry_resumes_a_fresh_task_without_weakening_onboarding(
+    harness, tasks, monkeypatch, attempt
+):
+    monkeypatch.setenv("UG_COWORK_ATTEMPT", str(attempt))
+    evidence = harness.root / "macos-cowork-evidence"
+    (evidence / "configuration.json").write_text('{"label":"Haiku"}')
+    private = harness.root / "private"
+    private.mkdir()
+    actions = []
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
+    monkeypatch.setattr(
+        harness.probe,
+        "sys",
+        SimpleNamespace(
+            platform="darwin",
+            executable=sys.executable,
+            modules=sys.modules,
+        ),
+    )
+    monkeypatch.setattr(harness.probe, "configure", lambda: "Haiku")
+
+    def wait_for(labels, **kwargs):
+        if "Get started" in labels and "Cowork" not in labels:
+            raise RuntimeError("Onboarding is required on the first attempt")
+        return json.dumps([["AXButton", "New", "", "", "", "1", "0"]])
+
+    # Native UI and process boundaries are unavailable on this component runner.
+    monkeypatch.setattr(harness.probe, "wait_for", wait_for)
+    monkeypatch.setattr(harness.probe, "ui", lambda *args: actions.append(args) or "[]")
+    monkeypatch.setattr(harness.probe, "open_cowork", lambda: "[]")
+    monkeypatch.setattr(harness.probe, "select_model", lambda snapshot, label: "Haiku")
+    app = SimpleNamespace(terminate=lambda: None, wait=lambda **kwargs: None, poll=lambda: 0)
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            popen=lambda *args, **kwargs: app,
+            run=lambda *args, **kwargs: None,
+        ),
+    )
+    assert harness.probe.main(private) == (1 if attempt == 1 else 0)
+    report = json.loads((evidence / "result.json").read_text())
+    assert report["responseAsserted"] is (attempt == 2)
+    assert (("click", "New") in actions) is (attempt == 2)
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_terminal_retries_each_capability_at_the_native_boundary(harness, monkeypatch, timeout):
+    evidence = harness.root / "macos-cowork-evidence/file"
+    evidence.mkdir()
+    attempts = []
+
+    def run(capability, attempt):
+        attempts.append((capability, attempt))
+        (evidence / "result.json").write_text(json.dumps({"passed": attempt == 2}))
+        if timeout and attempt == 1:
+            raise harness.terminal.ProbeTimeoutError("Terminal timed out after safe cleanup")
+        return 0 if attempt == 2 else 1
+
+    monkeypatch.setattr(harness.terminal, "run_terminal", run)
+    monkeypatch.setattr(harness.terminal, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(sys, "argv", ["terminal.py", "--capability", "file"])
+    assert harness.terminal.main() == 0
+    assert attempts == [("file", 1), ("file", 2)]
+    assert (evidence / "attempt-1/result.json").is_file()

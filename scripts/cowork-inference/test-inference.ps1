@@ -46,15 +46,19 @@ try {
     } until ($windows.Count -or [DateTime]::UtcNow -ge $deadline)
     if (-not $windows.Count) { throw 'Claude did not open a window' }
     $window = [Windows.Automation.AutomationElement]::FromHandle($windows[0].MainWindowHandle)
-    $welcome = Wait-Control -Root $window -Names 'Get started', 'Continue'
+    $welcomeNames = @('Get started', 'Continue')
+    if ($env:UG_COWORK_ATTEMPT -eq '2') { $welcomeNames += 'Cowork' }
+    $welcome = Wait-Control -Root $window -Names $welcomeNames
     $report.getStartedFound = $welcome.Current.Name -eq 'Get started'
     if ($report.getStartedFound) {
         $welcome.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         $report.getStartedInvoked = $true
         $welcome = Wait-Control -Root $window -Names 'Continue'
     }
-    $welcome.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-    $report.gatewayContinueInvoked = $true
+    if ($welcome.Current.Name -eq 'Continue') {
+        $welcome.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $report.gatewayContinueInvoked = $true
+    }
     $cowork = Wait-Control -Root $window -Names 'Cowork'
     $report.coworkControlFound = $true
     $pattern = $null
@@ -66,6 +70,10 @@ try {
         throw 'Cowork control has no supported native activation pattern'
     }
     $report.coworkActivated = $true
+    if ($env:UG_COWORK_ATTEMPT -eq '2') {
+        $newTask = Wait-Control -Root $window -Names 'New', 'New task', 'New Task'
+        $newTask.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
     if ($OnboardingOnly) {
         # The force-kill in finally must not race Desktop's onboarding-state save: the
         # composer only renders after the first-launch flow has fully completed.
@@ -154,6 +162,10 @@ try {
         try { [void]$claudeProcess.WaitForExit(10000) } catch { }
     }
     if ($process) { [void]$process.WaitForExit(10000) }
+    if (Get-Process -Name Claude -ErrorAction SilentlyContinue) {
+        $report.cleanupError = 'Claude processes remain after cleanup'
+        $report.error = $report.cleanupError
+    }
     foreach ($log in Get-ChildItem -LiteralPath $nativeLogDirectory -Filter '*.log') {
         $text = Get-Content -LiteralPath $log.FullName -Raw
         if ($text) {

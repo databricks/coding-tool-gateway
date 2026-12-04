@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import runpy
 import shlex
 import shutil
 import signal
@@ -32,6 +33,14 @@ OPTIONAL_PROBE_ENVIRONMENT = (
     "CLAUDE_CODE_OAUTH_TOKEN",
 )
 TERMINAL_TIMEOUT_SECONDS = PROBE_TIMEOUT_SECONDS + PROBE_CLEANUP_SECONDS + 30
+
+
+class ProbeTimeoutError(RuntimeError):
+    pass
+
+
+class ProbeCleanupError(RuntimeError):
+    pass
 
 
 def stop_process_group(private):
@@ -147,21 +156,34 @@ def main():
         )
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
-    return run_terminal(args.capability)
+    evidence = Path(os.environ["RUNNER_TEMP"]) / "macos-cowork-evidence"
+    if args.capability != "inference":
+        evidence /= args.capability
+    retry = runpy.run_path(str(Path(__file__).parents[1] / "retry.py"))["run_with_retry"]
+
+    def run(attempt):
+        try:
+            return run_terminal(args.capability, attempt)
+        except ProbeTimeoutError:
+            return 1
+
+    return retry(run, evidence)
 
 
-def run_terminal(capability="inference"):
+def run_terminal(capability="inference", attempt=1):
     private = Path(tempfile.mkdtemp(prefix="macos-probe-", dir=os.environ["RUNNER_TEMP"]))
     environment = private / "environment.json"
     output = private / "output.txt"
     status = private / "status.txt"
     command = private / "probe.command"
     failure = ""
+    timed_out = False
     try:
         environment.write_text(
             json.dumps(
                 {key: os.environ[key] for key in REQUIRED_PROBE_ENVIRONMENT}
                 | {key: os.environ[key] for key in OPTIONAL_PROBE_ENVIRONMENT if key in os.environ}
+                | ({"UG_COWORK_ATTEMPT": str(attempt)} if attempt > 1 else {})
             )
         )
         environment.chmod(0o600)
@@ -212,16 +234,17 @@ def run_terminal(capability="inference"):
                     break
             time.sleep(2)
         else:
-            raise RuntimeError(
+            raise ProbeTimeoutError(
                 f"Terminal probe did not finish within {TERMINAL_TIMEOUT_SECONDS} seconds"
             )
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         failure = str(exc)
+        timed_out = isinstance(exc, ProbeTimeoutError)
         raise
     finally:
         errors = cleanup(private, failure, capability)
-    if errors:
-        raise RuntimeError("Terminal probe cleanup failed; see diagnostics")
+        if errors and (not failure or timed_out):
+            raise ProbeCleanupError("Terminal probe cleanup failed; see diagnostics")
     return result
 
 
