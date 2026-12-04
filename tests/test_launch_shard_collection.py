@@ -1,0 +1,115 @@
+"""Credential-free launch shards must distinguish an empty slice from a bad selection."""
+
+import json
+import os
+import subprocess
+import sys
+import xml.etree.ElementTree as ElementTree
+from pathlib import Path
+
+import pytest
+
+from tests import live_shard
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = "tests/test_e2e.py::TestOpencodeLaunch"
+
+
+def run_launch_shard(directory, spec="1/4", extra=(), *, report=True, workspace="", target=TARGET):
+    directory.mkdir()
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("UG_TEST_SHARD", "UG_E2E_SHARD"))
+    }
+    environment.update(UCODE_TEST_WORKSPACE=workspace, DATABRICKS_BEARER="")
+    if spec:
+        environment.update(UG_E2E_SHARD=spec, UG_E2E_SHARD_LANE="launch-opencode")
+    if report:
+        environment["UG_E2E_SHARD_REPORT"] = str(directory / "e2e-shard-report.json")
+    # Use the real Windows plan on every host; only the runner OS boundary is controlled.
+    return subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from tests import shard; shard.runner_os = lambda: 'Windows'; "
+            "import pytest; raise SystemExit(pytest.main())",
+            target,
+            "-o",
+            "addopts=",
+            "-n",
+            "0",
+            "--reruns",
+            "0",
+            "-q",
+            f"--junitxml={directory / 'junit.xml'}",
+            *extra,
+        ],
+        cwd=ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+
+
+def test_credential_free_launch_shards_cover_the_skipped_cases_once(tmp_path):
+    owned = []
+    empty = []
+    collected = []
+    for index in range(1, 5):
+        directory = tmp_path / f"shard{index}"
+        result = run_launch_shard(directory, f"{index}/4")
+        assert result.returncode == 0, result.stdout + result.stderr
+        report = directory / "e2e-shard-report.json"
+        junit = directory / "junit.xml"
+        data = json.loads(report.read_text())
+        collected.append(sum(data["files"].values()))
+        owned.extend(data["owned"])
+        if not data["owned"]:
+            empty.append(index)
+        live_shard.verify_shard(str(report), str(junit))
+        assert all(
+            case.find("skipped") is not None for case in ElementTree.parse(junit).iter("testcase")
+        )
+    assert empty and len(set(collected)) == 1
+    assert len(owned) == len(set(owned)) == collected[0]
+    proof = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/live_shard_times.py"),
+            "--launch",
+            str(tmp_path),
+            str(tmp_path / "times.json"),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proof.returncode == 0, proof.stdout + proof.stderr
+
+
+def test_configured_workspace_does_not_accept_an_empty_launch_shard(tmp_path):
+    # This non-parametrized target is collected but not owned; no live fixture or request runs.
+    result = run_launch_shard(
+        tmp_path / "shard",
+        workspace="https://workspace.example",
+        target=f"{TARGET}::test_launch_deepseek_v4_pro",
+    )
+    assert result.returncode == pytest.ExitCode.NO_TESTS_COLLECTED, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("extra", [("-k", "no_such_case"), ("-m", "no_such_marker")])
+def test_empty_launch_shard_does_not_hide_bad_filters(tmp_path, extra):
+    result = run_launch_shard(tmp_path / "shard", extra=extra)
+    assert result.returncode == pytest.ExitCode.NO_TESTS_COLLECTED, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("spec, report", [("", True), ("1/4", False)])
+def test_empty_selection_without_a_shard_report_still_fails(tmp_path, spec, report):
+    extra = ("-k", "no_such_case") if not spec else ()
+    result = run_launch_shard(tmp_path / "shard", spec, extra, report=report)
+    assert result.returncode == pytest.ExitCode.NO_TESTS_COLLECTED, result.stdout + result.stderr
