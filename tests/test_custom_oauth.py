@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 import ucode.cli as cli_mod
 import ucode.databricks as db_mod
 from tests.conftest import metric_observations
-from ucode import metrics
+from ucode import custom_oauth, metrics
 from ucode.cli import app
 from ucode.custom_oauth import (
     _custom_oauth_lock,
@@ -190,10 +190,89 @@ class TestCustomClientToken:
             get_custom_client_token(WS, client_id="custom-client", scopes=TEST_SCOPES)
         assert "sensitive server response" not in str(error.value)
 
-        [(count, error_labels)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-        assert count == 1
-        assert error_labels["operation"] == metrics.DATABRICKS_LOGIN_OPERATION
+        assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
+        assert len(metric_observations(metrics_recorder, metrics.DATABRICKS_LOGIN_DURATION_MS)) == 1
         assert "sensitive server response" not in str(list(metrics_recorder.pending))
+
+    @pytest.mark.parametrize("recovered", [True, False])
+    def test_browser_failure_at_caller_boundary(self, metrics_recorder, monkeypatch, recovered):
+        self.browser.side_effect = ValueError("sensitive server response")
+        monkeypatch.setattr(custom_oauth, "custom_oauth_cli_enabled", lambda config: False)
+        if recovered:
+            monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+            monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+            monkeypatch.setattr(
+                cli_mod,
+                "load_full_state",
+                lambda: {
+                    "workspaces": {
+                        WS: {
+                            "custom_oauth": {
+                                "client_id": "custom-client",
+                                "redirect_url": "http://localhost:8020",
+                                "scopes": list(TEST_SCOPES),
+                            }
+                        }
+                    }
+                },
+            )
+            assert cli_mod._router_hook_token(WS, None, False) is None
+        else:
+            monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": WS})
+            result = runner.invoke(
+                app,
+                ["auth-token", "--client-id", "custom-client", "--scopes", ",".join(TEST_SCOPES)],
+            )
+            assert result.exit_code == 1
+            assert "sensitive server response" not in result.output
+        [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+        assert error["continued_with_fallback"] is recovered
+        assert error["error_code"] == "authentication_failed"
+        assert error["operation"] == metrics.DATABRICKS_LOGIN_OPERATION
+        assert (
+            len(metric_observations(metrics_recorder, metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS))
+            == 1
+        )
+        assert len(metric_observations(metrics_recorder, metrics.DATABRICKS_LOGIN_DURATION_MS)) == 1
+
+    def test_native_mcp_token_failure_records_recovery(self, metrics_recorder, capsys):
+        from tests.test_published_agent_config import _manifest, _raw_config
+        from ucode import published_agent_config
+
+        self.browser.side_effect = ValueError("sensitive server response")
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "codex": {
+                        "requirements": {
+                            "mcp_servers": {"admin": {"identity": {"url": "https://a.example.com"}}}
+                        }
+                    }
+                }
+            )
+        )
+        manifest["mcp_servers"] = {"server_list": ["system.ai.ug"]}
+        state = {
+            "workspace": WS,
+            "codex_native_config_manifest": manifest,
+            "custom_oauth": {
+                "client_id": "custom-client",
+                "redirect_url": "http://localhost:8020",
+                "scopes": list(TEST_SCOPES),
+            },
+        }
+        requirements, _ = published_agent_config._compose_codex_native(state)
+        assert "admin" in requirements["mcp_servers"]
+        assert "Could not resolve managed Codex MCP servers" in capsys.readouterr().out
+        [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+        assert error["operation"] == metrics.DATABRICKS_LOGIN_OPERATION
+        assert error["continued_with_fallback"] is True
+        assert error["error_code"] == "authentication_failed"
+        assert (
+            len(metric_observations(metrics_recorder, metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS))
+            == 1
+        )
+        assert len(metric_observations(metrics_recorder, metrics.DATABRICKS_LOGIN_DURATION_MS)) == 1
 
     @pytest.mark.parametrize("scopes", [["offline_access"], ["catalog.catalogs:read"]])
     def test_api_scopes_are_required(self, scopes):

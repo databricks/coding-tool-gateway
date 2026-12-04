@@ -2387,7 +2387,7 @@ def fetch_databricks_token_untimed(
     profile: str | None = None,
 ) -> str:
     """The undecorated token fetch: the same implementation
-    :func:`get_databricks_token` times and reports, for callers that must stay out of the
+    :func:`get_databricks_token` times, for callers that must stay out of the
     token-fetch metrics (a failed best-effort fetch is reported by its own handler, not as
     a hard failure here). It never re-auths or opens a browser, and a credential failure
     raises :class:`DatabricksLoginRequiredError`."""
@@ -2451,9 +2451,6 @@ def _fetch_databricks_token(
     return token
 
 
-@metrics.timed(
-    metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS, token_source="cli", in_process_cache_hit=False
-)
 def get_databricks_token(
     workspace: str,
     profile: str | None = None,
@@ -2461,21 +2458,22 @@ def get_databricks_token(
     force_refresh: bool = False,
     browser_login: bool = False,
 ) -> str:
-    """Fetch the workspace's Databricks token, timing and reporting the fetch.
-
-    Best-effort callers that handle their own failures call
-    :func:`fetch_databricks_token_untimed` instead, so a recovered speculation is not
-    counted as a hard token-fetch failure and reports no duration observation of its
-    own; the timed caller that reuses its token reports the fetch's duration as the
-    launch's cache miss. Only the untimed path skips the non-interactive re-auth."""
-    return _fetch_databricks_token(
-        workspace,
-        profile,
-        force_refresh=force_refresh,
-        browser_login=browser_login,
-        allow_reauth=True,
-        untimed=False,
-    )
+    """Fetch the workspace's Databricks token, including reauthentication when needed."""
+    with metrics.measure(
+        metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS,
+        workspace=workspace,
+        deferred_operation=metrics.DATABRICKS_TOKEN_FETCH_OPERATION,
+        token_source="cli",
+        in_process_cache_hit=False,
+    ):
+        return _fetch_databricks_token(
+            workspace,
+            profile,
+            force_refresh=force_refresh,
+            browser_login=browser_login,
+            allow_reauth=True,
+            untimed=False,
+        )
 
 
 def _extract_apps_payload(payload: object) -> list[dict]:

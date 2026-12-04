@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple, cast
 
 import ucode.config_io as config_io
+from ucode import metrics
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
 from ucode.databricks import (
     fetch_managed_coding_agent_configs,
@@ -1122,6 +1123,7 @@ def refresh_managed_config(
     try:
         token = get_databricks_token(host, state.get("profile"))
     except RuntimeError as exc:
+        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True)
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
     if reason is not None:
@@ -1231,7 +1233,8 @@ def _reject_incompatible_spec_on_cached_read(host: str, profile: str | None) -> 
     """Check a cached explicit configure against the current spec without installing policy."""
     try:
         token = get_databricks_token(host, profile)
-    except RuntimeError:
+    except RuntimeError as exc:
+        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True)
         return  # An unavailable read keeps the existing cached-policy fallback.
     _, reason = get_managed_config(host, token)
     if reason is not None and is_unsupported_spec_reason(reason):
@@ -1257,6 +1260,7 @@ def _refresh_user_cache(
     try:
         token = get_databricks_token(host, state.get("profile"))
     except RuntimeError as exc:
+        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True)
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
     if reason is not None:

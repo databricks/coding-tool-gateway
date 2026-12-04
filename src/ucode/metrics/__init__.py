@@ -125,6 +125,7 @@ BOOL_LABELS = frozenset(
 )
 INT_LABELS = frozenset({"http_status_code", "attempt", "process_exit_code"})
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.+\-]{1,128}\Z")
+_DEFERRED_OPERATION = "_ug_metric_deferred_operation"
 _scope: ContextVar[dict[str, Any] | None] = ContextVar("ug_metric_scope", default=None)
 _runtime: Recorder | None = None
 _AGENT_SESSION_COMMANDS = frozenset(
@@ -502,6 +503,17 @@ def failure(
         if isinstance(error, BaseException):
             if already_reported(error):
                 return
+            deferred_operation = None
+            current_error = error
+            seen = set()
+            while current_error is not None and id(current_error) not in seen:
+                seen.add(id(current_error))
+                candidate = getattr(current_error, _DEFERRED_OPERATION, None)
+                if isinstance(candidate, str):
+                    deferred_operation = candidate
+                current_error = current_error.__cause__ or current_error.__context__
+            if deferred_operation is not None:
+                operation = deferred_operation
             # Tag the exception instead of retaining tracebacks (and their request bodies).
             vars(error)["_ug_metric_reported"] = True
             code = getattr(error, "returncode", None)
@@ -524,6 +536,7 @@ def measure(
     *,
     workspace: str | None = None,
     operation: str | None = None,
+    deferred_operation: str | None = None,
     continued_with_fallback: bool = False,
     **labels: Any,
 ) -> Iterator[dict[str, Any]]:
@@ -548,6 +561,9 @@ def measure(
     try:
         yield values
     except Exception as exc:
+        if deferred_operation and scope is not None:
+            with suppress(Exception):
+                vars(exc).setdefault(_DEFERRED_OPERATION, deferred_operation)
         if operation and scope is not None:
             failure(operation, exc, continued_with_fallback=continued_with_fallback)
         raise

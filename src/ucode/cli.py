@@ -2005,7 +2005,13 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
         if state.get("use_pat"):
             apply_pat_environment(state)
         with spinner("Refreshing live workspace models..."):
-            token = get_databricks_token(workspace, profile)
+            try:
+                token = get_databricks_token(workspace, profile)
+            except RuntimeError as exc:
+                metrics.failure(
+                    metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True
+                )
+                raise
             claude_models, codex_models, gemini_models, oss_models, shared_reason = (
                 discover_model_services(workspace, token)
             )
@@ -2064,7 +2070,13 @@ def _live_status_managed_state(state: dict, cached: dict | None) -> tuple[dict |
         if state.get("use_pat"):
             apply_pat_environment(state)
         with spinner("Refreshing live managed configuration..."):
-            token = get_databricks_token(workspace, profile)
+            try:
+                token = get_databricks_token(workspace, profile)
+            except RuntimeError as exc:
+                metrics.failure(
+                    metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True
+                )
+                raise
             raw, reason = get_managed_config(workspace, token)
     except RuntimeError as exc:
         print_warning(f"Live managed configuration failed ({exc}); showing cached configuration.")
@@ -3697,7 +3709,8 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | N
     state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
     try:
         return custom_oauth.launch_token(state, host, force_refresh=True)
-    except RuntimeError:
+    except RuntimeError as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
         return None
 
 
@@ -4441,10 +4454,14 @@ def _fetch_budget_recommendation(state: dict, managed: dict | None) -> dict | No
     recommendation = None
     with spinner("Checking your budget..."):
         try:
-            recommendation, reason = get_model_recommendation(
-                state["workspace"],
-                get_databricks_token(state["workspace"], state.get("profile")),
-            )
+            try:
+                token = get_databricks_token(state["workspace"], state.get("profile"))
+            except (RuntimeError, OSError) as exc:
+                metrics.failure(
+                    metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True
+                )
+                raise
+            recommendation, reason = get_model_recommendation(state["workspace"], token)
         except (RuntimeError, OSError) as exc:
             # A token that lapsed since the config refresh — or a Databricks CLI that isn't
             # installed or reachable — must not block the launch; the config's default_model stands.
@@ -4537,6 +4554,7 @@ def _configure_managed_skills(managed: dict | None) -> bool:
     try:
         written, removed = reconcile_managed_skills(managed or {})
     except (RuntimeError, OSError) as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
         print_warning(f"Could not sync your workspace's skills: {exc}")
         return False
     if written:
@@ -6635,7 +6653,7 @@ def _configure_global_from_agent_config(
                 ) from exc
             try:
                 token = published_agent_config.sign_in(host, profile)
-            except published_agent_config.SignInUnavailable:
+            except published_agent_config.SignInUnavailable as sign_in_error:
                 if published_agent_config_used():
                     raise
                 # Sign in as the merge would, so the published configuration decides the run.
@@ -6648,6 +6666,11 @@ def _configure_global_from_agent_config(
                         published_agent_config.EXIT_FETCH, f"Could not sign in to {host}: {exc}"
                     ) from exc
                 token = published_agent_config.sign_in(host, profile)
+                metrics.failure(
+                    metrics.DATABRICKS_TOKEN_FETCH_OPERATION,
+                    sign_in_error,
+                    continued_with_fallback=True,
+                )
             try:
                 raw = published_agent_config.fetch_published(host, token)
             except published_agent_config.ManagedRunError as exc:
@@ -6736,6 +6759,7 @@ def _configure_global_from_agent_config(
                     "longer enables Claude."
                 )
     except published_agent_config.ManagedRunError as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
         raise typer.Exit(exc.code) from None
     except KeyboardInterrupt:

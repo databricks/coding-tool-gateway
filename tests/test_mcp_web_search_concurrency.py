@@ -14,7 +14,8 @@ from urllib.request import Request
 
 import pytest
 
-from ucode import mcp_web_search
+from tests.conftest import metric_observations
+from ucode import mcp_web_search, metrics
 
 WAIT_SECONDS = 5
 HTTP_DEADLOCK_SECONDS = 15
@@ -376,6 +377,29 @@ def test_worker_error_does_not_interrupt_other_requests(
     ids = [response["id"] for response in server.stdout.responses()]
     assert set(ids) == {"initialize", "after-error", 1, 2}
     assert len(ids) == len(set(ids))
+
+
+def test_async_token_oserror_reports_failure_and_keeps_jsonrpc_response(
+    server: RunningServer, metrics_recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unavailable_token(*_args: Any) -> str:
+        raise OSError("credential source unavailable")
+
+    monkeypatch.setattr(mcp_web_search, "get_databricks_token", unavailable_token)
+    server.search(1, "token failure")
+
+    assert server.stdout.wait_for(1) == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {"code": -32603, "message": "Internal error"},
+    }
+    [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+    assert (error["operation"], error["continued_with_fallback"], error["error_code"]) == (
+        metrics.DATABRICKS_TOKEN_FETCH_OPERATION,
+        False,
+        "network_error",
+    )
+    server.catalog("after-token-failure")
 
 
 def test_worker_output_failure_stops_dispatch_and_cancels_queued_searches(

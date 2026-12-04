@@ -248,7 +248,8 @@ def _refresh_forever(state: dict, stop_event: threading.Event) -> None:
     while not stop_event.wait(TOKEN_REFRESH_INTERVAL_SECONDS):
         try:
             _refresh_token_once(state, force_refresh=True)
-        except RuntimeError:
+        except RuntimeError as exc:
+            metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
             continue
 
 

@@ -24,6 +24,7 @@ from typing import Any
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 
+from ucode import metrics
 from ucode.databricks import get_databricks_token
 from ucode.ug_headers import ug_headers
 from ucode.workspace import WORKSPACE_ID_ENV_VAR, pin, workspace_headers
@@ -177,7 +178,11 @@ def _call_responses_api(query: str) -> dict[str, Any]:
     try:
         token = get_databricks_token(workspace, profile)
     except RuntimeError as exc:
+        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc)
         raise RuntimeError(f"Failed to acquire Databricks token: {exc}") from exc
+    except Exception as exc:
+        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc)
+        raise
 
     body = json.dumps(
         {

@@ -31,7 +31,7 @@ from pathlib import Path
 import tomlkit
 from rich.markup import escape
 
-from ucode import managed_files, ownership
+from ucode import managed_files, metrics, ownership
 from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents.codex_catalog import prepare_codex_catalog
@@ -390,7 +390,13 @@ def _compose_codex_native(
         from ucode import custom_oauth, mcp
 
         try:
-            token = custom_oauth.launch_token(state, host)
+            try:
+                token = custom_oauth.launch_token(state, host)
+            except RuntimeError as exc:
+                metrics.failure(
+                    metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True
+                )
+                raise
             resolved, _ = mcp.resolve_machine_mcp_entries(
                 manifest, host, token=token, use_pat=use_pat
             )

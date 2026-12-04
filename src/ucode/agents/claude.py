@@ -1783,7 +1783,8 @@ def _saved_relay_backed_services(state: dict, candidates: list[str]) -> list[str
 def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[str]:
     try:
         token = get_databricks_token(state["workspace"], state.get("profile"))
-    except RuntimeError:  # the configure/launch path reports auth itself
+    except RuntimeError as exc:
+        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True)
         return []
     lookups = {
         model: model_service_relay_lookup(state["workspace"], token, model) for model in candidates
