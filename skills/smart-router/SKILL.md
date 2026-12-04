@@ -33,7 +33,7 @@ launching Unity Gateway installation. Keep its path quoted and do not substitute
 `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing` for `on` or
   `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing` for `off`.
 
-- For `usage`, show the current session's persisted savings estimate and local diagnostic sources.
+- For `usage`, show the current session's persisted savings summary and per-request costs.
   Claude Code handles `/smart-router usage` natively, including in Auto mode; do not toggle routing.
   In Codex, run exactly
   `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-usage --harness codex --session "$CODEX_SESSION_ID"`

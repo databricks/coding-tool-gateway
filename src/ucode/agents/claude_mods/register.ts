@@ -747,7 +747,6 @@ export function register(on: On, options: PluginOptions): void {
         void publishSavingsStatusline($);
       }
       let completed = false;
-      const requestStarted = trackSavings ? await savingsNow($) : undefined;
       try {
         const result = yield* forward(request);
         const requestCompleted = trackSavings ? await savingsNow($) : undefined;
@@ -771,8 +770,6 @@ export function register(on: On, options: PluginOptions): void {
                 state.requests.push({
                   entry: { agent: agent ?? 'main', baseline: base, served, before_user_switch: beforeUserSwitch, routed, usage: counts },
                   at: requestCompleted === undefined ? undefined : requestCompleted / 1000,
-                  duration_ms: requestStarted === undefined || requestCompleted === undefined
-                    ? undefined : Math.max(0, requestCompleted - requestStarted),
                 });
                 state.dirty = true;
               }
@@ -1488,7 +1485,7 @@ type SessionUsage = {
   sessionId: string;
   usagePath: string;
   entries: Map<string, Entry>;
-  requests: { entry: Entry; at?: number; duration_ms?: number }[];
+  requests: { entry: Entry; at?: number }[];
   requestHistoryComplete: boolean;
   routedAgents: Set<string>;
   // Captured before first-prompt routing; a preceding /model choice is honored.

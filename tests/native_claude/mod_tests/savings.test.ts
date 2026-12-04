@@ -1704,7 +1704,7 @@ test('saving a static Auto model away and back retains the intervening switch', 
   expect(recorded.before_user_switch).toBe(false);
 });
 
-test('request history keeps individual timestamps and durations beside cumulative totals', { options }, async ($, on) => {
+test('request history keeps individual timestamps beside cumulative totals', { options }, async ($, on) => {
   const { state, clock } = await savingsRow($, on);
   await $.prompt.submit({ text: 'next' });
   for (const index of [0, 1]) {
@@ -1720,6 +1720,5 @@ test('request history keeps individual timestamps and durations beside cumulativ
   for (const request of state.usage.requests) {
     expect(request.entry.served).toBe('claude-opus-4-8');
     expect(request.entry.usage.input_tokens).toBe(1);
-    expect(request.duration_ms).toBeGreaterThanOrEqual(0);
   }
 });

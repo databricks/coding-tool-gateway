@@ -45,7 +45,7 @@ def recorded(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
-def test_usage_costs_and_provenance(recorded, harness):
+def test_usage_costs_and_read_only_behavior(recorded, harness):
     usage, cache = recorded
     before = usage.read_bytes(), cache.read_bytes()
     result = CliRunner().invoke(
@@ -63,11 +63,10 @@ def test_usage_costs_and_provenance(recorded, harness):
         ],
     )
     assert result.exit_code == 0, result.output
-    for value in ("$4.00 (80%)", "$1.00", "$5.00", str(usage), str(cache)):
+    for value in ("$4.00 (80%)", "$1.00", "$5.00"):
         assert value in result.output
-    assert "Recorded routing decisions: 0" in result.output
-    assert "input 1,000,000; output 0; cache read 0; cache write 0" in result.output
-    assert "Task text can appear" in result.output
+    assert "Details" not in result.output
+    assert str(usage) not in result.output and str(cache) not in result.output
     assert before == (usage.read_bytes(), cache.read_bytes())
 
 
@@ -165,14 +164,17 @@ def test_per_request_table_preserves_distinct_requests_and_shared_time_format(re
     )
     usage.write_text(json.dumps(document))
     output = render_usage("claude", "session-one", usage_path=usage, price_cache=cache)
-    assert output.index("Estimated savings:") < output.index("WHEN") < output.index("Details")
+    assert output.index("Estimated savings:") < output.index("WHEN")
     rows = [
         line for line in output.splitlines() if line.startswith(session_log._age(at, time.time()))
     ]
     assert len(rows) == 2
     assert all("$1.00" in row and "cheap" in row for row in rows)
-    assert "$5.00" in rows[0] and "$4.00" in rows[0] and "1.2s" in rows[0]
-    assert "$0.00" in rows[1] and "—" in rows[1]
+    assert "$5.00" in rows[0] and "$4.00" in rows[0]
+    assert "$0.00" in rows[1]
+    assert "TIME" not in output
+    assert "Details" not in output
+    assert "1.2s" not in output
 
 
 def test_legacy_snapshots_do_not_invent_request_history(recorded):

@@ -2827,6 +2827,6 @@ live Claude/Codex usage command rendering remains unverified.
 
 Usage request history now has component coverage for distinct native Codex responses
 beside aggregate totals, request-level served/baseline cost comparisons, shared log
-age formatting, durations and legacy snapshots without request history. Claude's
-native `savings.test.ts` checks separate response records and timing across two
+age formatting and legacy snapshots without request history. Claude's
+native `savings.test.ts` checks separate response records and timestamps across two
 steps without changing cumulative totals. Live UI rendering remains unverified.

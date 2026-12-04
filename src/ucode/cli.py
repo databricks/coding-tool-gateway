@@ -3808,7 +3808,7 @@ def smart_router_usage_cmd(
     usage: Annotated[Path | None, typer.Option("--usage")] = None,
     price_cache: Annotated[Path | None, typer.Option("--price-cache")] = None,
 ) -> None:
-    """Show persisted savings and the local sources available for diagnosis."""
+    """Show persisted savings and per-request cost comparisons."""
     from ucode.smart_routing.usage import render_usage
 
     if harness not in (AGENT_CLAUDE, AGENT_CODEX) or not session.strip():

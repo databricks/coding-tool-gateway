@@ -921,11 +921,9 @@ select a preset, so choose one of the savings presets to include the estimate.
 Run `/smart-router usage` in Claude or `$smart-router usage` in Codex to inspect
 a savings summary followed by one row per newly recorded request: completion
 age (using the routing logs' time format), model, baseline model, counterfactual
-cost, actual cost, savings and request duration when available. Claude captures
-request duration; Codex's exact response events do not expose it, so it shows —.
-Older snapshots keep their totals without invented per-request history. The report explains unavailable estimates (including
-pending or incomplete usage), identifies the usage snapshot, launch price cache
-and routing log, and points to `smart-router logs` for routing choices. It reads
+cost, actual cost and savings. Older snapshots keep their totals without invented
+per-request history. The report explains unavailable estimates, including pending
+or incomplete usage. It reads
 local files without changing routing, contacting the gateway, or refreshing prices.
 These are token-cost estimates against captured baseline rates, not billing totals
 or measurements of time saved. Usage can lag while a turn is in flight. The report

@@ -1,11 +1,10 @@
-"""Read-only session savings and routing-log diagnostics; never refresh prices or usage."""
+"""Read-only session savings summary and per-request cost comparisons."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import time
-from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -52,12 +51,6 @@ def _request_table(document: dict, price_cache: Path | None) -> list[str]:
             costs = savings._response_costs(
                 prices, pricing.model_key(served), pricing.model_key(baseline), tokens
             )
-        duration = request.get("duration_ms")
-        duration_text = (
-            f"{duration / 1000:.1f}s"
-            if type(duration) in (int, float) and 0 <= duration < float("inf")
-            else "—"
-        )
         rows.append(
             (
                 session_log._age(request.get("at"), now),
@@ -66,19 +59,16 @@ def _request_table(document: dict, price_cache: Path | None) -> list[str]:
                 _money(costs[1]) if costs else "—",
                 _money(costs[0]) if costs else "—",
                 _money(costs[1] - costs[0]) if costs else "—",
-                duration_text,
             )
         )
-    headers = ("WHEN", "MODEL", "BASELINE", "WOULD COST", "ACTUAL", "SAVED", "TIME")
+    headers = ("WHEN", "MODEL", "BASELINE", "WOULD COST", "ACTUAL", "SAVED")
     widths = [max(map(len, column)) for column in zip(headers, *rows, strict=True)]
     lines = ["Requests (completed responses; newest last)", ""]
     lines.extend(
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
         for row in (headers, *rows)
     )
-    lines.append(
-        "When = response completed, as in routing logs. Time = request duration; — = unavailable."
-    )
+    lines.append("When = response completed, as in routing logs; — = unavailable.")
     if document.get("request_history_complete") is not True:
         lines.append(
             "Older usage has no per-request history; the summary includes those retained totals."
@@ -94,7 +84,7 @@ def render_usage(
     price_cache: Path | None = None,
 ) -> str:
     """Describe the persisted snapshot, including why an estimate cannot be shown."""
-    lines = [f"Session: {session} ({harness})"]
+    scope = []
     reason = None
     summary = []
     document = {}
@@ -110,13 +100,9 @@ def render_usage(
     if usage_path is None:
         reason = reason or "Savings collection is not configured for this launch."
     else:
-        lines.append(f"Usage snapshot: {usage_path}")
         try:
             document = json.loads(usage_path.read_text(encoding="utf-8"))
             entries, pending = savings._snapshot_fields(document)
-            updated = datetime.fromtimestamp(usage_path.stat().st_mtime, UTC)
-            lines.append(f"Snapshot updated (UTC): {updated.isoformat(timespec='seconds')}")
-            lines.append(f"Usage entries: {len(entries)}; pending steps: {pending}")
             if document.get("session_id") != session:
                 reason = "Snapshot belongs to a different session."
                 document = {}
@@ -137,7 +123,7 @@ def render_usage(
             else:
                 if harness == AGENT_CODEX and pending:
                     # Codex merges usage into entries only after the owning turn completes.
-                    lines.append(
+                    scope.append(
                         "Scope: completed turns only; excludes the current usage request and "
                         "all other pending turns."
                     )
@@ -155,10 +141,6 @@ def render_usage(
                         label = (
                             "Estimated savings" if segment["saved"] else "Estimated cost increase"
                         )
-                        lines.append(
-                            "Rates valid until (UTC): "
-                            + datetime.fromtimestamp(expires, UTC).isoformat(timespec="seconds")
-                        )
                         summary.extend(
                             [
                                 f"{label}: {segment['amount']} ({segment['percent']})",
@@ -166,20 +148,6 @@ def render_usage(
                                 f"Baseline estimated cost: {_money(baseline)}",
                             ]
                         )
-            if entries and all(
-                isinstance(entry, dict) and savings._valid_token_usage(entry.get("usage"))
-                for entry in entries
-            ):
-                tokens = [
-                    pricing.TokenUsage.from_message_usage(entry["usage"]) for entry in entries
-                ]
-                lines.append(
-                    "Recorded tokens: "
-                    f"input {sum(t.input for t in tokens):,}; "
-                    f"output {sum(t.output for t in tokens):,}; "
-                    f"cache read {sum(t.cache_read for t in tokens):,}; "
-                    f"cache write {sum(t.cache_write_5m + t.cache_write_1h for t in tokens):,}"
-                )
         except FileNotFoundError:
             reason = "No persisted usage snapshot yet."
         except (OSError, ValueError, TypeError, OverflowError):
@@ -187,29 +155,6 @@ def render_usage(
             document = {}
     if reason:
         summary.append(f"Savings unavailable: {reason}")
-    if price_cache is not None:
-        lines.append(f"Launch price cache: {price_cache}")
-    lines.append(
-        "Counterfactual uses the same tokens at each request's captured baseline rates; not a bill."
-    )
-    lines.append(f"Routing log: {session_log.session_log_path(harness, session)}")
-    try:
-        history = session_log.read_history(harness, session)
-        decisions = sum(record.get("type") == session_log.DECISION_TYPE for record in history)
-        lines.append(f"Recorded routing decisions: {decisions}")
-    except OSError:
-        lines.append("Routing log is unreadable.")
-    prefix = "$" if harness == AGENT_CODEX else "/"
-    lines.extend(
-        [
-            f"Routing details: {prefix}smart-router logs",
-            f"Logs store models, timings, rationale and a task preview (up to {session_log.PREVIEW_CHARS} characters).",
-            "Task text can appear in previews and routing explanations; inspect before sharing logs.",
-            "Local read only. Usage/log cleanup is activity-driven after 30 days; prices are launch-local.",
-        ]
-    )
-    scope = [line for line in lines if line.startswith("Scope:")]
-    diagnostics = [line for line in lines if not line.startswith("Scope:")]
     return "\n".join(
         [
             "Smart Router savings",
@@ -218,8 +163,5 @@ def render_usage(
             *scope,
             "",
             *_request_table(document, price_cache),
-            "",
-            "Details",
-            *diagnostics,
         ]
     )
