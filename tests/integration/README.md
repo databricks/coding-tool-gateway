@@ -2074,9 +2074,9 @@ it to `NPM_CONFIG_CACHE`. Agent installers keep their ordinary npm cache, and th
 hint, npm auth and user-config settings are not forwarded to native agents.
 Cache preparation is optional; native dependency checks and all tests remain mandatory.
 The OpenCode setup action primes `@opencode-ai/plugin` at the exact CLI version and keys
-`_cacache` by version, OS and architecture. PRs restore only; trusted main pushes save it
+`_cacache` by version, OS and architecture. PRs restore only; trusted scheduled main runs save it
 after native execution, before budget checks, so a budget failure cannot prevent the first
-trusted main run from populating that version key.
+trusted scheduled main run from populating that version key.
 Native config, auth, project files and all other npm settings remain isolated; no model or
 routing check is replaced by this dependency preparation.
 Selection after `--` accepts `-k`, `-m`, `-x`, and `--maxfail`; configuration and
@@ -2087,7 +2087,7 @@ selected agent). The two modes are mutually exclusive.
 
 ## Run in GitHub Actions
 
-The **CI** workflow calls **Integration** on pull requests and pushes to `main`,
+The **CI** workflow calls **Integration** on ready pull requests and hourly/manual `main` runs,
 starting alongside unit tests and the existing agent e2e shards. Integration has
 no dependency on agent e2e; a failure there does not prevent integration from running.
 The final required `e2e` check waits for both suites and requires both to succeed.
@@ -2202,7 +2202,7 @@ separate CI model-selection job; the full agent lanes include scoped model
 discovery. Real `ug configure` performs its normal workspace discovery inside
 each test; only explicit-model scenarios choose and record a discovered
 `system.ai` model as a test argument.
-Every same-repository PR and push to `main` runs **Smoke journeys** and **Full journeys**
+Every ready same-repository PR and hourly/manual `main` run executes **Smoke journeys** and **Full journeys**
 in parallel. Smoke runs the Hosted configure/TUI, headless argument, and custom OAuth CLI TUI
 journeys for each agent (six cases, two agent jobs per OS). Full excludes the smoke cases,
 which run separately on the same OS. Codex 0.156.0 remains the default for installation, smoke, general
