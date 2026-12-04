@@ -1751,9 +1751,8 @@ and a forwarded `/v1/responses` request that completes with HTTP 200.
 
 Mixed services require a gateway with per-destination credential selection ([gateway change](https://github.com/databricks-eng/universe/pull/3206056)).
 
-Locally, set `UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE` to run the same check through a UC model
-service. The recorder checks the UC model name, both credential headers, absence of the local
-session header and provider pin, and a paired successful response at the workspace boundary.
+The live CI journey covers a direct relay provider. Model-service relay has component coverage;
+no live model-service journey is configured in CI.
 
 Component tests in `../test_agent_codex.py` cover native browser sign-in for an explicitly
 selected seat service, reuse of a saved ChatGPT login or personal access token, and rejection

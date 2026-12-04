@@ -311,10 +311,8 @@ The Codex ChatGPT relay check in `integration/test_ug_codex_relayed.py` logs in 
 access token and requests a short `gpt-6-luna` reply, asserting the completed answer and
 HTTP 200 through the relay. Its dedicated protected Linux CI job maps `CODEX_OAUTH_TOKEN`
 to `CODEX_ACCESS_TOKEN`; `test_cuj_session.py` covers credential redaction from evidence.
-File tools, desktop configure/revert, desktop inference, and browser sign-in are not covered. Set
-`UG_INTEGRATION_CODEX_RELAY_MODEL_SERVICE` locally to run the journey against a seat-backed model
-service. The recorder checks the UC model name, both credential headers, absence of the local
-session header and provider pin, and a paired successful response at the workspace boundary.
+File tools, desktop configure/revert, desktop inference, and browser sign-in are not covered.
+Model-service relay has component coverage; no live model-service journey is configured in CI.
 
 First-run CLI component tests cover native login selection for an explicit Codex model service,
 Databricks auth for a stored-credential service, and preservation of existing machine policy.
