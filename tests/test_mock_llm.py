@@ -10,7 +10,9 @@ import urllib.request
 
 from scripts.mock_llm.engine import MockLlmEngine, classify_inference_endpoint
 from scripts.mock_llm.gateway import MockGateway, classify_endpoint
+from scripts.mock_llm.redaction import redact_text
 from scripts.mock_llm.server import LoopbackMockLlmServer
+from scripts.mock_llm.snapshots import SNAPSHOT_WHITELIST_GROUPS, SnapshotStore
 from scripts.mock_llm.summarize_network_calls import summarize
 from ucode.databricks import (
     build_copilot_base_url,
@@ -557,3 +559,147 @@ def test_mock_gateway_whitelist_strict_and_network_call_summary(tmp_path, monkey
     report = summarize(tmp_path)
     assert "`smart_routing_validate`" in report
     assert "`uc_model_services`" in report
+
+
+def test_wave2_codex_local_shell_toolsearch_antigravity_and_snapshots(tmp_path):
+    engine = MockLlmEngine()
+    # 1. Codex 0.156.0 local_shell tool schema
+    r_lsh = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-5-6-sol",
+                "stream": False,
+                "tools": [{"type": "local_shell"}],
+                "input": [
+                    {
+                        "role": "user",
+                        "content": "Read the local file input-z99.txt in the current directory using a tool.",
+                    }
+                ],
+            }
+        ).encode(),
+    )
+    out = json.loads(r_lsh.body)["output"]
+    assert out[0]["type"] == "local_shell_call"
+    assert "input-z99.txt" in " ".join(out[0]["action"]["command"])
+
+    # 2. Cowork ToolSearch deferred MCP -> Turn 2 MCP call
+    r_ts = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.claude-haiku-4-5",
+                "stream": False,
+                "tools": [
+                    {
+                        "name": "ToolSearch",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"query": {"type": "string"}},
+                        },
+                    }
+                ],
+                "messages": [{"role": "user", "content": "Call mcp__web_search__web_search once."}],
+            }
+        ).encode(),
+    )
+    b_ts = json.loads(r_ts.body)["content"]
+    assert b_ts[0]["name"] == "ToolSearch"
+    assert b_ts[0]["input"] == {"query": "select:mcp__web_search__web_search"}
+
+    # 3. Antigravity resolves relative file path from system workspace directory
+    r_agy = engine.handle(
+        "gemini_stream",
+        "/ai-gateway/gemini/v1beta/models/gemini-4-argon:streamGenerateContent?alt=sse",
+        {},
+        json.dumps(
+            {
+                "systemInstruction": {
+                    "parts": [
+                        {"text": "Workspace: /tmp/ug-integration-project-1/project with spaces"}
+                    ]
+                },
+                "tools": [
+                    {
+                        "functionDeclarations": [
+                            {
+                                "name": "read_file",
+                                "parameters": {
+                                    "type": "object",
+                                    "properties": {"Path": {"type": "string"}},
+                                },
+                            }
+                        ]
+                    }
+                ],
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "text": "Read the local file input-abc.txt in the current directory using a tool."
+                            }
+                        ],
+                    }
+                ],
+            }
+        ).encode(),
+    )
+    assert "/tmp/ug-integration-project-1/project with spaces/input-abc.txt" in r_agy.body.decode()
+
+    # 4. SnapshotStore caches GET 200 responses and scrubs emails
+    assert redact_text("owner=alice@databricks.com") == "owner=<redacted-email>"
+    store = SnapshotStore(capture_path=tmp_path / "captured.json")
+    gw = MockGateway(whitelist=set(SNAPSHOT_WHITELIST_GROUPS), snapshots=store)
+    _, miss = gw.handle(
+        "GET",
+        "/ai-gateway/anthropic/v1/models?limit=1000",
+        {"authorization": "Bearer tok"},
+        b"",
+        upstream_host="demo.cloud.databricks.com",
+    )
+    assert miss is None
+    store.put(
+        upstream_host="demo.cloud.databricks.com",
+        method="GET",
+        path_and_query="/ai-gateway/anthropic/v1/models?limit=1000",
+        headers={"authorization": "Bearer tok"},
+        status_code=200,
+        content_type="application/json",
+        body=b'{"data":[{"id":"system.ai.claude-haiku-4-5"}],"owner":"alice@databricks.com"}',
+    )
+    _, hit = gw.handle(
+        "GET",
+        "/ai-gateway/anthropic/v1/models?limit=1000",
+        {"authorization": "Bearer tok"},
+        b"",
+        upstream_host="demo.cloud.databricks.com",
+    )
+    assert hit is not None
+    assert json.loads(hit.body)["owner"] == "<redacted-email>"
+
+    # 5. routes:select prefers real model ID over bare family alias
+    gw_route = MockGateway(whitelist={"smart_routing_select"})
+    _, sel_resp = gw_route.handle(
+        "POST",
+        "/ai-gateway/routing/v1/routes:select",
+        {},
+        json.dumps(
+            {
+                "route_options": [
+                    {"model": "haiku", "harness": "claude"},
+                    {"model": "claude-haiku-5-5", "harness": "claude"},
+                ]
+            }
+        ).encode(),
+    )
+    assert sel_resp is not None
+    assert (
+        json.loads(sel_resp.body)["route_selection"][0]["route_option"]["model"]
+        == "claude-haiku-5-5"
+    )

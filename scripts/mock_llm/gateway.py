@@ -18,9 +18,10 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from scripts.mock_llm.engine import MockLlmEngine, MockResponse, classify_inference_endpoint
+from scripts.mock_llm.snapshots import SNAPSHOT_WHITELIST_GROUPS, SnapshotStore
 
-# Wave 1 default whitelist: deterministic, workspace-agnostic endpoints that are
-# safe across every CI workspace (primary, admin, staging, and CUJ 1-9).
+# Wave 2 default whitelist: deterministic Unity Gateway endpoints + snapshot-cached
+# read-only Unity Catalog / model-catalog / config endpoints.
 DEFAULT_WHITELIST: frozenset[str] = frozenset(
     {
         "llm_inference",
@@ -30,6 +31,8 @@ DEFAULT_WHITELIST: frozenset[str] = frozenset(
         "external_provider_models",
         "skills_usage",
         "otel_metrics",
+        "tokens_oidc",
+        *SNAPSHOT_WHITELIST_GROUPS,
     }
 )
 
@@ -198,8 +201,11 @@ def _safe_json(body: bytes) -> dict[str, Any]:
         return {}
 
 
+_BARE_FAMILY_ALIASES = frozenset({"haiku", "sonnet", "opus", "fable", "default"})
+
+
 def _choose_route_model(route_options: list[dict[str, Any]]) -> str:
-    """Pick a deterministic model from the offered route_options (preferring lighter tiers)."""
+    """Pick a deterministic model from the offered route_options (preferring full IDs over bare aliases)."""
     models = [
         str(opt["model"])
         for opt in route_options
@@ -207,19 +213,27 @@ def _choose_route_model(route_options: list[dict[str, Any]]) -> str:
     ]
     if not models:
         return "system.ai.claude-haiku-4-5"
+    full_models = [m for m in models if m.lower() not in _BARE_FAMILY_ALIASES]
+    candidates = full_models or models
     for preferred in ("haiku", "luna", "flash", "mini", "sonnet"):
-        for model in models:
+        for model in candidates:
             if preferred in model.lower():
                 return model
-    return models[0]
+    return candidates[0]
 
 
 class MockGateway:
     """Dispatches whitelisted Unity Gateway & LLM endpoints to deterministic mock handlers."""
 
-    def __init__(self, *, whitelist: set[str] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        whitelist: set[str] | None = None,
+        snapshots: SnapshotStore | None = None,
+    ) -> None:
         self.llm_engine = MockLlmEngine()
         self._explicit_whitelist = whitelist
+        self.snapshots = snapshots
 
     @property
     def whitelist(self) -> set[str]:
@@ -233,11 +247,13 @@ class MockGateway:
         path: str,
         headers: dict[str, str],
         body: bytes,
+        *,
+        upstream_host: str = "",
     ) -> tuple[str, MockResponse | None]:
         """Return `(endpoint_group, MockResponse | None)`.
 
         Returns `None` as the response when the endpoint group is not whitelisted
-        (or has no mock handler yet), signalling the caller to forward upstream.
+        (or has no mock handler / snapshot hit yet), signalling the caller to forward upstream.
         """
         group = classify_endpoint(method, path)
         if group not in self.whitelist:
@@ -247,6 +263,12 @@ class MockGateway:
             protocol = classify_inference_endpoint(method, path)
             assert protocol is not None
             return group, self.llm_engine.handle(protocol, path, headers, body)
+
+        if group in SNAPSHOT_WHITELIST_GROUPS and self.snapshots is not None:
+            cached = self.snapshots.get(upstream_host, method, path, headers)
+            if cached is not None:
+                return group, cached
+            return group, None
 
         handler = getattr(self, f"_mock_{group}", None)
         if handler is None:
@@ -420,27 +442,27 @@ class MockGateway:
 
     def _mock_tokens_oidc(
         self, method: str, path: str, headers: dict[str, str], body: bytes
-    ) -> MockResponse:
+    ) -> MockResponse | None:
         base = urlsplit(path).path.rstrip("/")
         if base == "/oidc/.well-known/oauth-authorization-server":
             return _json_response(
                 {
                     "client_id_metadata_document_supported": True,
-                    "token_endpoint_auth_methods_supported": ["none"],
+                    "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
                 },
                 summary={"rule": "mock_oidc_well_known"},
             )
-        if base == "/api/2.0/token/create":
-            return _json_response(
-                {
-                    "token_info": {"token_id": f"mock-pat-{uuid.uuid4().hex[:12]}"},
-                    "token_value": f"dapi-mock-{uuid.uuid4().hex[:24]}",
-                },
-                summary={"rule": "mock_token_create"},
-            )
-        if base == "/api/2.0/token/delete":
-            return _json_response({}, summary={"rule": "mock_token_delete"})
-        return _json_response(
-            {"access_token": "mock-oidc-access-token", "token_type": "Bearer", "expires_in": 3600},
-            summary={"rule": "mock_oidc_token"},
-        )
+        if base == "/oidc/v1/token":
+            text = body.decode("utf-8", errors="replace")
+            if "ug-probe-invalid-code" in text:
+                return _json_response(
+                    {
+                        "error": "invalid_request",
+                        "error_description": "Invalid authorization code",
+                    },
+                    status_code=400,
+                    summary={"rule": "mock_oidc_cimd_probe"},
+                )
+            # Let real client_credentials M2M token minting pass through when not offline.
+            return None
+        return None

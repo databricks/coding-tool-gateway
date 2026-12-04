@@ -29,6 +29,10 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
         "<redacted-jwt>",
     ),
+    (
+        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+        "<redacted-email>",
+    ),
 )
 
 _SECRET_KEY_SUBSTRINGS = ("token", "secret", "password", "api_key", "apikey", "authorization")

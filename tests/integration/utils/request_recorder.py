@@ -405,7 +405,14 @@ class TuiRequestRecorder:
         stream_started = time.monotonic()
         if os.environ.get("UG_MOCK_LLM_MODE", "").strip().lower() == "mock":
             gateway_cls, classify_fn, norm_path_fn, _ = _load_mock_gateway()
-            group, mock_resp = gateway_cls().handle(handler.command, handler.path, headers, body)
+            upstream_host = urlsplit(self.upstream).hostname or ""
+            group, mock_resp = gateway_cls().handle(
+                handler.command,
+                handler.path,
+                headers,
+                body,
+                upstream_host=upstream_host,
+            )
             if mock_resp is not None:
                 is_sse = any(
                     k.lower() == "content-type" and "text/event-stream" in v.lower()

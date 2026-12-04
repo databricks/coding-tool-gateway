@@ -300,6 +300,8 @@ def _parse_openai_responses(path: str, payload: dict[str, Any]) -> TurnContext:
         name = item.get("name")
         if not name and isinstance(item.get("function"), dict):
             name = item["function"].get("name")
+        if not name and item.get("type") in ("local_shell", "shell"):
+            name = str(item["type"])
         if name:
             params = item.get("parameters")
             if not isinstance(params, dict) and isinstance(item.get("function"), dict):
@@ -337,7 +339,18 @@ def _parse_openai_responses(path: str, payload: dict[str, Any]) -> TurnContext:
                         arguments=_safe_json_loads(item.get("arguments")),
                     )
                 )
-            elif itype == "function_call_output":
+            elif itype == "local_shell_call":
+                cid = str(item.get("call_id") or item.get("id") or "")
+                call_id_to_name[cid] = "local_shell"
+                action_obj = item.get("action") if isinstance(item.get("action"), dict) else {}
+                tool_calls_made.append(
+                    ToolCallRecord(
+                        call_id=cid,
+                        name="local_shell",
+                        arguments=dict(action_obj),
+                    )
+                )
+            elif itype in ("function_call_output", "local_shell_call_output"):
                 cid = str(item.get("call_id") or "")
                 out_raw = item.get("output", "")
                 out_text = (
@@ -348,7 +361,9 @@ def _parse_openai_responses(path: str, payload: dict[str, Any]) -> TurnContext:
                 tool_results.append(
                     ToolResultRecord(
                         call_id=cid,
-                        tool_name=call_id_to_name.get(cid, ""),
+                        tool_name=call_id_to_name.get(
+                            cid, "local_shell" if itype == "local_shell_call_output" else ""
+                        ),
                         content=out_text,
                     )
                 )
@@ -356,8 +371,20 @@ def _parse_openai_responses(path: str, payload: dict[str, Any]) -> TurnContext:
                 text = _extract_text_from_content(item.get("content", ""))
                 cleaned = _strip_system_reminders(text)
                 if cleaned:
-                    # Skip Codex's injected AGENTS.md / environment_context boilerplate items.
-                    if cleaned.startswith(("# AGENTS.md", "<environment_context>", "<permissions")):
+                    # Skip Codex's injected AGENTS.md / XML boilerplate items.
+                    if cleaned.startswith(
+                        (
+                            "# AGENTS.md",
+                            "<environment_context>",
+                            "<permissions",
+                            "<collaboration_mode>",
+                            "<user_instructions>",
+                            "<INSTRUCTIONS>",
+                            "<app-context>",
+                            "<personality_spec>",
+                            "<turn_aborted>",
+                        )
+                    ):
                         system_text = (system_text + "\n" + cleaned).strip()
                     else:
                         user_messages.append(cleaned)
@@ -569,9 +596,11 @@ _READ_TOOL_NAMES = (
 _SHELL_TOOL_NAMES = (
     "exec_command",
     "shell_command",
+    "local_shell",
     "shell",
     "Bash",
     "bash",
+    "powershell",
     "run_command",
     "run_in_terminal",
     "execute_command",
@@ -663,9 +692,61 @@ def _extract_file_path_from_prompt(prompt: str) -> str | None:
     return None
 
 
+def _extract_workspace_dir(ctx: TurnContext) -> str | None:
+    """Best-effort extraction of the active working/mounted directory from system context."""
+    haystack = f"{ctx.system_text}\n{json.dumps(ctx.raw_payload.get('system', ''))[:8000]}"
+    patterns = (
+        r"(/sessions/[^\s`'\">]+/mnt/[^\s`'\">/,;]+)",
+        r"([A-Za-z]:\\[^\r\n`'\">]+?CoworkProbe)",
+        r"(/[^\r\n`'\">]+?CoworkProbe)",
+        r"(?i)(?:workspace(?:\s+root)?|working\s+directory|current\s+(?:working\s+)?directory|cwd)\s*[:=]\s*[`'\"]?((?:/|[A-Za-z]:\\)[^\r\n`'\"]+)[`'\"]?",
+        r"(/tmp/ug-(?:integration-project|cuj)-[A-Za-z0-9_-]+/project with spaces)",
+        r"([A-Za-z]:\\[^\r\n`'\"]*?ug-integration-project-[A-Za-z0-9_-]+\\project with spaces)",
+    )
+    for pat in patterns:
+        match = re.search(pat, haystack)
+        if match:
+            candidate = match.group(1).strip().rstrip("/\\.,;:")
+            if candidate:
+                return candidate
+    return None
+
+
+def _resolve_relative_path(ctx: TurnContext, file_path: str, *, require_abs: bool = False) -> str:
+    is_abs = file_path.startswith("/") or bool(re.match(r"^[A-Za-z]:\\", file_path))
+    if is_abs:
+        return file_path
+    if require_abs or file_path == "input.txt":
+        base_dir = _extract_workspace_dir(ctx)
+        if base_dir:
+            sep = "\\" if "\\" in base_dir else "/"
+            return f"{base_dir}{sep}{file_path}"
+    return file_path
+
+
+def _build_shell_call(ctx: TurnContext, cmd_str: str) -> PlannedToolCall | None:
+    shell_tool = _find_tool(ctx, _SHELL_TOOL_NAMES)
+    if shell_tool is None:
+        return None
+    if shell_tool.name == "local_shell":
+        return PlannedToolCall(name="local_shell", arguments={"command": ["sh", "-c", cmd_str]})
+    props = shell_tool.property_names
+    if "cmd" in props:
+        return PlannedToolCall(name=shell_tool.name, arguments={"cmd": cmd_str})
+    if "command" in props:
+        param_schema = (shell_tool.parameters.get("properties") or {}).get("command", {})
+        cmd_val: Any = ["sh", "-c", cmd_str] if param_schema.get("type") == "array" else cmd_str
+        return PlannedToolCall(name=shell_tool.name, arguments={"command": cmd_val})
+    default_key = props[0] if props else "command"
+    return PlannedToolCall(name=shell_tool.name, arguments={default_key: cmd_str})
+
+
 def _build_read_call(ctx: TurnContext, file_path: str) -> PlannedToolCall | None:
     read_tool = _find_tool(ctx, _READ_TOOL_NAMES)
     if read_tool is not None:
+        resolved = _resolve_relative_path(
+            ctx, file_path, require_abs=(read_tool.name == "read_file")
+        )
         props = read_tool.property_names
         for key in (
             "file_path",
@@ -677,27 +758,67 @@ def _build_read_call(ctx: TurnContext, file_path: str) -> PlannedToolCall | None
             "filename",
         ):
             if key in props:
-                return PlannedToolCall(name=read_tool.name, arguments={key: file_path})
+                return PlannedToolCall(name=read_tool.name, arguments={key: resolved})
         default_key = props[0] if props else "file_path"
-        return PlannedToolCall(name=read_tool.name, arguments={default_key: file_path})
+        return PlannedToolCall(name=read_tool.name, arguments={default_key: resolved})
 
-    shell_tool = _find_tool(ctx, _SHELL_TOOL_NAMES)
-    if shell_tool is not None:
-        props = shell_tool.property_names
-        is_windows = bool(re.match(r"^[A-Za-z]:\\", file_path))
-        cmd_str = f'type "{file_path}"' if is_windows else f'cat "{file_path}"'
-        if "cmd" in props:
-            return PlannedToolCall(name=shell_tool.name, arguments={"cmd": cmd_str})
-        if "command" in props:
-            param_schema = (shell_tool.parameters.get("properties") or {}).get("command", {})
-            if param_schema.get("type") == "array":
-                cmd_val: Any = ["cmd", "/c", cmd_str] if is_windows else ["cat", file_path]
-            else:
-                cmd_val = cmd_str
-            return PlannedToolCall(name=shell_tool.name, arguments={"command": cmd_val})
-        default_key = props[0] if props else "command"
-        return PlannedToolCall(name=shell_tool.name, arguments={default_key: cmd_str})
+    is_windows = bool(re.match(r"^[A-Za-z]:\\", file_path))
+    cmd_str = f'type "{file_path}"' if is_windows else f'cat "{file_path}"'
+    return _build_shell_call(ctx, cmd_str)
+
+
+def _find_prior_agent_id(ctx: TurnContext) -> str | None:
+    raw_str = json.dumps(ctx.raw_payload.get("messages") or [])
+    for pat in (
+        r"agentId[:\s=\"']+([A-Za-z0-9_-]{6,})",
+        r"agent_id[\"'\s:=]+([A-Za-z0-9_-]{6,})",
+    ):
+        matches = re.findall(pat, raw_str)
+        if matches:
+            return matches[-1]
     return None
+
+
+def _build_call_mcp_tool_action(ctx: TurnContext, prompt: str) -> Action | None:
+    tool = ctx.tool_by_name("call_mcp_tool")
+    if tool is None:
+        return None
+    m = re.search(
+        r"(?i)call_mcp_tool\s+on\s+server\s+['\"]([^'\"]+)['\"],?\s+tool\s+['\"]([^'\"]+)['\"]",
+        prompt,
+    )
+    if not m:
+        return None
+    server_name, tool_name = m.group(1), m.group(2)
+    args_dict: dict[str, Any] = {"query": "Databricks official website"}
+    arg_match = re.search(r"(?i)arguments\s+(\{[^}]+\})", prompt)
+    if arg_match:
+        parsed = _safe_json_loads(arg_match.group(1))
+        if parsed:
+            args_dict = parsed
+    props = tool.property_names
+    payload: dict[str, Any] = {}
+    for k in ("ServerName", "server_name", "server"):
+        if k in props:
+            payload[k] = server_name
+            break
+    else:
+        payload["ServerName"] = server_name
+    for k in ("ToolName", "tool_name", "tool"):
+        if k in props:
+            payload[k] = tool_name
+            break
+    else:
+        payload["ToolName"] = tool_name
+    for k in ("Arguments", "arguments", "args"):
+        if k in props:
+            payload[k] = args_dict
+            break
+    else:
+        payload["Arguments"] = args_dict
+    return Action(
+        tool_calls=[PlannedToolCall(name=tool.name, arguments=payload)], rule="call_mcp_tool"
+    )
 
 
 def _build_subagent_call(
@@ -799,10 +920,15 @@ def _find_matching_mcp_tools(ctx: TurnContext, prompt: str) -> list[ToolSpec]:
     for tool in ctx.tools:
         tname = tool.name
         tlower = tname.lower()
-        # Direct mention of full tool name or leaf tool name (e.g. describe_fixture, read_fixture, web_search)
-        leaf = tlower.split("__")[-1]
+        if tlower in ("websearch", "web_search") and "do not use the websearch" in prompt_lower:
+            continue
+        leaf = re.split(r"__|-", tlower)[-1]
         if tlower in prompt_lower or (len(leaf) >= 6 and leaf in prompt_lower):
-            if "mcp" in tlower or leaf in ("describe_fixture", "read_fixture", "web_search"):
+            if (
+                "mcp" in tlower
+                or leaf in ("describe_fixture", "read_fixture", "web_search")
+                and tlower != "websearch"
+            ):
                 matched.append(tool)
     return matched
 
@@ -947,22 +1073,43 @@ def plan_action(ctx: TurnContext) -> Action:
             if url_match:
                 return Action(text=url_match.group(0).rstrip(".,;:"), rule="mcp_databricks_url")
 
-        # 3e. Subagent tool completed -> return child's answer
-        if last_result.tool_name in (*_SUBAGENT_TOOL_NAMES, *_WAIT_TOOL_NAMES):
-            # If user asked to resume the same child via SendMessage, handle SendMessage turn
-            if (
-                ("sendmessage" in prompt.lower() or "resume" in prompt.lower())
-                and ctx.tool_by_name("SendMessage")
-                and "SendMessage" not in called_names
-            ):
-                pass
-            else:
+        # 3e. ToolSearch loaded deferred tools -> now invoke the requested MCP tool!
+        if last_result.tool_name.lower() == "toolsearch":
+            loaded_mcp = _find_matching_mcp_tools(ctx, all_user)
+            if loaded_mcp:
                 return Action(
-                    text=_extract_subagent_result(last_result.content),
-                    rule="subagent_final_answer",
+                    tool_calls=[
+                        PlannedToolCall(name=t.name, arguments=_build_mcp_args(t, all_user))
+                        for t in loaded_mcp
+                    ],
+                    rule="call_loaded_mcp_tools",
                 )
 
-        # 3f. File / shell / skill reference read completed -> return extracted value
+        # 3f. Multi-step shell-first prompt ("First run this shell command ... Then: <FileTask>")
+        if (
+            "first run this shell command" in all_user.lower()
+            and last_result.tool_name in _SHELL_TOOL_NAMES
+            and not any(c.name in _READ_TOOL_NAMES for c in ctx.tool_calls_made)
+        ):
+            file_path = _extract_file_path_from_prompt(all_user)
+            if file_path:
+                read_call = _build_read_call(ctx, file_path)
+                if read_call is not None:
+                    return Action(tool_calls=[read_call], rule="shell_then_read_file")
+
+        # 3g. Subagent tool completed -> join all subagent answers (supports parallel tasks!)
+        if last_result.tool_name in (*_SUBAGENT_TOOL_NAMES, *_WAIT_TOOL_NAMES, "SendMessage"):
+            sub_results = [
+                _extract_subagent_result(r.content)
+                for r in ctx.tool_results
+                if r.tool_name in (*_SUBAGENT_TOOL_NAMES, *_WAIT_TOOL_NAMES, "SendMessage")
+            ]
+            return Action(
+                text="\n".join(s for s in sub_results if s) or "OK",
+                rule="subagent_final_answer",
+            )
+
+        # 3h. File / shell / skill reference read completed -> return extracted value
         cleaned = _clean_file_tool_output(last_result.content)
         # If this was a skill's SKILL.md read that points to a reference file, read the reference!
         if re.search(r"\breferences?/", cleaned) and not any(
@@ -980,27 +1127,86 @@ def plan_action(ctx: TurnContext) -> Action:
     # 4. Turn 1 (no tool results yet) — Tool-requiring tasks
     # ------------------------------------------------------------------
 
-    # 4a. Copilot parallel subagents ("two" explore `task` calls)
+    # 4a0. SendMessage follow-up to resume an existing Claude child subagent
+    if "sendmessage" in all_user.lower() and ctx.tool_by_name("SendMessage") is not None:
+        sm_tool = ctx.tool_by_name("SendMessage")
+        assert sm_tool is not None
+        prior_id = _find_prior_agent_id(ctx)
+        if prior_id:
+            file_path = _extract_file_path_from_prompt(all_user)
+            followup = (
+                f"Read the local file {file_path} using a tool. Reply with only its contents."
+                if file_path
+                else all_user
+            )
+            props = sm_tool.property_names
+            sm_args: dict[str, Any] = {}
+            for k in ("to", "agent_id", "target"):
+                if k in props:
+                    sm_args[k] = prior_id
+                    break
+            else:
+                sm_args["to"] = prior_id
+            for k in ("message", "prompt", "content"):
+                if k in props:
+                    sm_args[k] = followup
+                    break
+            else:
+                sm_args["message"] = followup
+            return Action(
+                tool_calls=[PlannedToolCall(name=sm_tool.name, arguments=sm_args)],
+                rule="resume_subagent_send_message",
+            )
+
+    # 4a1. Multi-step shell-first prompt ("First run this shell command ...: <cmd> Then: ...")
+    shell_first = re.search(
+        r"(?i)first\s+run\s+this\s+shell\s+command[^:]*:\s*(.+?)(?:\s+Then:|\r?\n|$)",
+        all_user,
+    )
+    if shell_first:
+        shell_call = _build_shell_call(ctx, shell_first.group(1).strip())
+        if shell_call is not None:
+            return Action(tool_calls=[shell_call], rule="run_first_shell_command")
+
+    # 4a2. Child folder-listing prompt (from Copilot parallel explore subagents)
+    folder_list_match = re.search(
+        r"(?i)list\s+the\s+files\s+in\s+folder\s+([A-Za-z0-9_.-]+)", all_user
+    )
+    if folder_list_match:
+        folder = folder_list_match.group(1)
+        glob_tool = ctx.tool_by_name("glob") or ctx.tool_by_name("Glob")
+        if glob_tool is not None:
+            props = glob_tool.property_names
+            key = "pattern" if "pattern" in props else (props[0] if props else "pattern")
+            return Action(
+                tool_calls=[PlannedToolCall(name=glob_tool.name, arguments={key: f"{folder}/*"})],
+                rule="list_folder_glob",
+            )
+        shell_call = _build_shell_call(ctx, f"ls {folder}")
+        if shell_call is not None:
+            return Action(tool_calls=[shell_call], rule="list_folder_shell")
+
+    # 4a. Copilot parallel subagents ("two" / "twice" explore `task` calls)
     if (
-        re.search(r"(?i)\btwo\b", all_user)
+        re.search(r"(?i)\b(?:two|twice)\b", all_user)
         and "explore" in all_user.lower()
         and ctx.tool_by_name("task") is not None
     ):
         task_tool = ctx.tool_by_name("task")
         assert task_tool is not None
+        if "north" in all_user.lower() and "south" in all_user.lower():
+            p1 = "List the files in folder north and reply with only the filename inside it."
+            p2 = "List the files in folder south and reply with only the filename inside it."
+        else:
+            p1 = "Inspect the workspace files (task 1). Reply with TASK1_OK."
+            p2 = "Inspect the workspace files (task 2). Reply with TASK2_OK."
         return Action(
             tool_calls=[
                 _build_subagent_call(
-                    task_tool,
-                    "Inspect the workspace files (task 1). Reply with TASK1_OK.",
-                    description="explore-1",
-                    subagent_type="explore",
+                    task_tool, p1, description="explore-1", subagent_type="explore"
                 ),
                 _build_subagent_call(
-                    task_tool,
-                    "Inspect the workspace files (task 2). Reply with TASK2_OK.",
-                    description="explore-2",
-                    subagent_type="explore",
+                    task_tool, p2, description="explore-2", subagent_type="explore"
                 ),
             ],
             rule="copilot_parallel_subagents",
@@ -1041,6 +1247,11 @@ def plan_action(ctx: TurnContext) -> Action:
                 rule="spawn_subagent",
             )
 
+    # 4c0. Antigravity generic call_mcp_tool
+    call_mcp_action = _build_call_mcp_tool_action(ctx, all_user)
+    if call_mcp_action is not None:
+        return call_mcp_action
+
     # 4c. Explicit MCP tool call (check before generic skill mentions)
     mcp_tools = _find_matching_mcp_tools(ctx, all_user)
     if mcp_tools:
@@ -1050,6 +1261,21 @@ def plan_action(ctx: TurnContext) -> Action:
                 for t in mcp_tools
             ],
             rule="call_mcp_tools",
+        )
+
+    # 4c2. Deferred MCP tool discovery via ToolSearch (Cowork Desktop)
+    deferred_mcp_match = re.search(r"\b(mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+)\b", all_user)
+    if deferred_mcp_match and ctx.tool_by_name("ToolSearch") is not None:
+        ts_tool = ctx.tool_by_name("ToolSearch")
+        assert ts_tool is not None
+        return Action(
+            tool_calls=[
+                PlannedToolCall(
+                    name=ts_tool.name,
+                    arguments={"query": f"select:{deferred_mcp_match.group(1)}"},
+                )
+            ],
+            rule="toolsearch_deferred_mcp",
         )
 
     # 4d. Explicit hidden-file read (FileTask / Cowork file — check before generic skill mentions)
@@ -1122,8 +1348,8 @@ def _sse(event: str | None, data: Any) -> bytes:
 
 
 def _normalize_anthropic_response_model(model: str) -> str:
-    """Mirror real AWS Bedrock Anthropic gateway responses that strip regional prefixes."""
-    normalized = re.sub(r"^(?:us|eu|ap|global)\.anthropic\.", "", model)
+    """Mirror real AWS Bedrock Anthropic gateway responses that strip regional/vendor prefixes."""
+    normalized = re.sub(r"^(?:(?:us|eu|ap|global)\.)?anthropic\.", "", model)
     return re.sub(r"-v\d+:\d+$", "", normalized)
 
 
@@ -1284,16 +1510,33 @@ def _render_openai_responses(model: str, stream: bool, action: Action) -> MockRe
             }
         )
     for call in action.tool_calls:
-        output_items.append(
-            {
-                "id": f"fc_{uuid.uuid4().hex[:12]}",
-                "type": "function_call",
-                "status": "completed",
-                "call_id": call.call_id,
-                "name": call.name,
-                "arguments": json.dumps(call.arguments, separators=(",", ":")),
-            }
-        )
+        if call.name == "local_shell":
+            cmd_arg = call.arguments.get("command") or ["sh", "-c", "true"]
+            output_items.append(
+                {
+                    "id": f"lsh_{uuid.uuid4().hex[:12]}",
+                    "type": "local_shell_call",
+                    "status": "completed",
+                    "call_id": call.call_id,
+                    "action": {
+                        "type": "exec",
+                        "command": cmd_arg
+                        if isinstance(cmd_arg, list)
+                        else ["sh", "-c", str(cmd_arg)],
+                    },
+                }
+            )
+        else:
+            output_items.append(
+                {
+                    "id": f"fc_{uuid.uuid4().hex[:12]}",
+                    "type": "function_call",
+                    "status": "completed",
+                    "call_id": call.call_id,
+                    "name": call.name,
+                    "arguments": json.dumps(call.arguments, separators=(",", ":")),
+                }
+            )
 
     final_resp = {
         "id": resp_id,
@@ -1427,6 +1670,17 @@ def _render_openai_responses(model: str, stream: bool, action: Action) -> MockRe
                 ev(
                     "response.function_call_arguments.done",
                     {"item_id": item_id, "output_index": out_idx, "arguments": args_str},
+                )
+            )
+            chunks.append(ev("response.output_item.done", {"output_index": out_idx, "item": item}))
+        elif item["type"] == "local_shell_call":
+            chunks.append(
+                ev(
+                    "response.output_item.added",
+                    {
+                        "output_index": out_idx,
+                        "item": {**item, "status": "in_progress"},
+                    },
                 )
             )
             chunks.append(ev("response.output_item.done", {"output_index": out_idx, "item": item}))

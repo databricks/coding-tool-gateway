@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from scripts.mock_llm.gateway import MockGateway, normalize_path_for_report
 from scripts.mock_llm.redaction import redact_json, redact_text
+from scripts.mock_llm.snapshots import SNAPSHOT_WHITELIST_GROUPS, SnapshotStore
 
 _HOP_BY_HOP_REQUEST = frozenset(
     {
@@ -169,7 +170,12 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
         self.strict = (
             strict if strict is not None else os.environ.get("UG_MOCK_STRICT", "").strip() == "1"
         )
-        self.gateway = MockGateway(whitelist=whitelist)
+        static_snapshots_dir = Path(__file__).resolve().parent / "snapshots"
+        self.snapshots = SnapshotStore(
+            static_dir=static_snapshots_dir if static_snapshots_dir.is_dir() else None,
+            capture_path=self.state_dir / "captured-snapshots.json",
+        )
+        self.gateway = MockGateway(whitelist=whitelist, snapshots=self.snapshots)
         self.upstream_ssl_ctx = ssl.create_default_context()
         self._lock = threading.Lock()
         self._seq = 0
@@ -274,6 +280,7 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
                 path,
                 {k.lower(): v for k, v in req_headers},
                 decoded_req,
+                upstream_host=upstream_host,
             )
             if mock_resp is not None:
                 self._write_mock_response(
@@ -457,6 +464,14 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
 
+            full_capture = bytearray()
+            should_snapshot = (
+                method == "GET"
+                and resp.status == 200
+                and group in SNAPSHOT_WHITELIST_GROUPS
+                and group in self.server.gateway.whitelist
+                and not is_sse
+            )
             if method != "HEAD" and resp.status not in (204, 304):
                 while True:
                     chunk = resp.read1(16384)
@@ -464,6 +479,8 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
                         break
                     if len(captured) < _MAX_SAMPLE_BYTES:
                         captured.extend(chunk[: _MAX_SAMPLE_BYTES - len(captured)])
+                    if should_snapshot and len(full_capture) < 4 * 1024 * 1024:
+                        full_capture.extend(chunk)
                     try:
                         if use_chunked:
                             self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
@@ -482,6 +499,16 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
                         pass
 
             self.close_connection = True
+            if should_snapshot and full_capture:
+                self.server.snapshots.put(
+                    upstream_host=upstream_host,
+                    method=method,
+                    path_and_query=path,
+                    headers={k.lower(): v for k, v in req_headers},
+                    status_code=resp.status,
+                    content_type=content_type.split(";", 1)[0].strip() or "application/json",
+                    body=_decompress_body(bytes(full_capture), resp_encoding),
+                )
             elapsed_ms = int((time.monotonic() - started) * 1000)
             req_encoding = next(
                 (v for k, v in req_headers if k.lower() == "content-encoding"), None
