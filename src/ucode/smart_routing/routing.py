@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import textwrap
@@ -19,27 +20,35 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from ucode import metrics
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
 from ucode.smart_routing.rationale import format_rationale
-from ucode.ug_headers import ug_headers
+from ucode.string_utils import unqualified_model_name
+from ucode.telemetry import ucode_user_agent, ug_version
+from ucode.ug_headers import parse_header_line, ug_headers
 from ucode.workspace import workspace_headers
 
 ROUTER_NAME = "stable"
 ROUTER_NAME_ENV_VAR = "SMART_ROUTER_NAME"
 ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
+VALIDATION_PATH = "/ai-gateway/routing/v1/routes:validate"
+MAX_ROUTE_OPTIONS = 128
 REQUEST_TIMEOUT_S = 30.0
 SUBAGENT_ROUTING_DISCLAIMER = (
     "Spawned subagents are routed independently based on their own complexity."
 )
 ROUTING_BOX_WIDTH = 73
 _ANTHROPIC_AIGW_MODEL_RE = re.compile(r"^anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)$")
+_ANTHROPIC_AIGW_DESKTOP_MODEL_RE = re.compile(
+    r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[(?:1m|200k)\])?"
+)
 _FERNET_TOKEN_RE = re.compile(r"^gAAAAA[A-Za-z0-9_-]+={0,2}$")
+_EXPLANATION_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,159}")
 
 
 def format_switch_message(model: str, reason: str | None) -> str:
@@ -77,16 +86,22 @@ def format_subagent_message(
 
 
 def _format_box(lines: list[str]) -> str:
-    wrapped_lines = [
-        wrapped
-        for line in lines
-        for wrapped in (textwrap.wrap(line, width=ROUTING_BOX_WIDTH) or [""])
-    ]
+    return draw_box(
+        [
+            wrapped
+            for line in lines
+            for wrapped in (textwrap.wrap(line, width=ROUTING_BOX_WIDTH) or [""])
+        ]
+    )
+
+
+def draw_box(fitted_lines: list[str]) -> str:
+    """Draw lines already no wider than ROUTING_BOX_WIDTH in the routing-card box."""
     border = "─" * (ROUTING_BOX_WIDTH + 2)
     return "\n".join(
         [
             f"┌{border}┐",
-            *(f"│ {line:<{ROUTING_BOX_WIDTH}} │" for line in wrapped_lines),
+            *(f"│ {line:<{ROUTING_BOX_WIDTH}} │" for line in fitted_lines),
             f"└{border}┘",
         ]
     )
@@ -101,6 +116,7 @@ class RoutingDecision:
     route_options: tuple[tuple[str, str | None], ...] = ()
     router_name: str = ""
     raw_rationale: str | None = None
+    explanation: dict[str, Any] | None = None
 
     def display_message(
         self,
@@ -144,6 +160,7 @@ class SubagentNoticeConfig:
     display_model_mapper: Callable[[str], str] | None = None
     leading_newline: bool = False
     name_suffix: str = ""
+    show_message: bool = True
 
     def name(self, tool_input: dict[str, Any]) -> str | None:
         return _nonempty_string(tool_input.get(self.name_field))
@@ -186,11 +203,281 @@ def _plaintext_string(value: Any) -> str | None:
     return text
 
 
-def unwrap_anthropic_gateway_model(model: str) -> str:
-    """Strip Claude's synthetic Anthropic gateway prefix from a model id."""
+def claude_discovery_model_id(model_id: str) -> str:
+    """Match the reversible model IDs returned by Claude Code's gateway discovery."""
+    if "claude" in model_id.lower() or "anthropic" in model_id.lower():
+        return model_id
+    checksum = hashlib.sha256(model_id.encode("utf-8")).hexdigest()[:8]
+    return f"anthropic-aigw-{checksum}-{model_id}"
+
+
+def claude_desktop_model_id(model_id: str) -> str:
+    """Encode non-Claude system.ai IDs for Desktop, preserving all other routing IDs."""
+    return claude_desktop_model(model_id)[0]
+
+
+def claude_desktop_model(model_id: str) -> tuple[str, bool]:
+    """Return the Desktop ID and its GPT context preference together."""
+    from ucode.databricks import maybe_add_gpt_1m_suffix
+
+    original = unwrap_anthropic_gateway_model(model_id)
+    if not original.startswith("system.ai."):
+        return model_id, False
+    name = unqualified_model_name(original).lower().removeprefix("databricks-")
+    if name.startswith(("claude-", "claude_")):
+        return model_id, False
+
+    model = maybe_add_gpt_1m_suffix(original)
+    hint = re.search(r"\[(?:1m|200k)\]$", model)
+    suffix = ""
+    if hint:
+        model, suffix = model[: hint.start()], hint.group()
+    prefers_1m = suffix == "[1m]" and maybe_add_gpt_1m_suffix(model) == model + suffix
+    return encode_anthropic_gateway_model(model) + suffix, prefers_1m
+
+
+def encode_anthropic_gateway_model(model: str) -> str:
+    """Encode a literal routing ID; callers own any context hints."""
+    return "anthropic-aigw-" + ".".join(
+        "".join(f"{byte:03d}" for byte in part.encode("utf-8")) for part in model.split(".")
+    )
+
+
+def unwrap_anthropic_gateway_model(model: str, *, hosted_only: bool = True) -> str:
+    """Decode aliases; hosted_only=False also decodes numeric custom/provider IDs.
+
+    Outer context hints apply only to system.ai; custom brackets belong inside the payload.
+    """
+    if match := _ANTHROPIC_AIGW_DESKTOP_MODEL_RE.fullmatch(model):
+        payload, suffix = match.groups()
+        parts = payload.split(".")
+        if any(len(part) % 3 for part in parts):
+            return model
+        try:
+            original = ".".join(
+                bytes(int(part[index : index + 3]) for index in range(0, len(part), 3)).decode(
+                    "utf-8"
+                )
+                for part in parts
+            )
+        except ValueError:
+            return model
+        if (
+            (hosted_only and not original.startswith("system.ai."))
+            or not original.removeprefix("system.ai.")
+            or not original.isprintable()
+            or any(character.isspace() for character in original)
+        ):
+            return model
+        if original.startswith("system.ai."):
+            return original + (suffix or "")
+        return original
     if match := _ANTHROPIC_AIGW_MODEL_RE.fullmatch(model):
         return match.group(1)
     return model
+
+
+def _explanation_model_id(model: str) -> str:
+    model = unwrap_anthropic_gateway_model(model)
+    if model.startswith("system.ai."):
+        return model.removeprefix("system.ai.").removesuffix("[1m]")
+    # Brackets can be part of a catalog-qualified custom service name.
+    return model if len(model.split(".")) >= 3 else model.removesuffix("[1m]")
+
+
+def _safe_explanation_text(value: Any, limit: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    clean = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", value)
+    clean = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", clean)
+    clean = re.sub(r"\s+", " ", clean).strip()[:limit]
+    return clean or None
+
+
+def _valid_explanation_number(value: Any, *, non_negative: bool = False) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and abs(value) <= 1e12
+        and math.isfinite(value)
+        and (not non_negative or value >= 0)
+    )
+
+
+def _valid_explanation_details(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and len(value) <= 8
+        and all(
+            isinstance(key, str)
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_. -]{0,63}", key)
+            and _valid_explanation_number(number)
+            for key, number in value.items()
+        )
+    )
+
+
+def _parse_routing_explanation(
+    value: Any,
+    routed_model: str,
+    offered_routes: tuple[tuple[str, str | None], ...],
+) -> dict[str, Any] | None:
+    if isinstance(value, str):
+        try:
+            if len(value.encode("utf-8")) > 65536:
+                return None
+            value = json.loads(value)
+        except (UnicodeEncodeError, ValueError, RecursionError):
+            return None
+    if not isinstance(value, dict) or len(value) > 32:
+        return None
+    try:
+        if len(json.dumps(value, allow_nan=False).encode("utf-8")) > 65536:
+            return None
+    except (TypeError, ValueError, UnicodeEncodeError, RecursionError):
+        return None
+
+    selected_model = value.get("selected_model")
+    summary = _safe_explanation_text(value.get("summary"), 2000)
+    task_understanding = value.get("task_understanding")
+    models = value.get("models")
+    if not isinstance(task_understanding, list) or len(task_understanding) > 8:
+        return None
+    normalized_task_understanding = []
+    for item in task_understanding:
+        text = _safe_explanation_text(item, 240)
+        if not text:
+            return None
+        normalized_task_understanding.append(text)
+    if (
+        not isinstance(selected_model, str)
+        or not _EXPLANATION_MODEL_ID_RE.fullmatch(selected_model)
+        or selected_model != _explanation_model_id(routed_model)
+        or not summary
+        or not isinstance(models, list)
+        or len(models) < 1
+    ):
+        return None
+
+    offered_models = {_explanation_model_id(model) for model, _ in offered_routes}
+    model_ids: list[str] = []
+    selected_ids: list[str] = []
+    numeric_fields = {
+        "quality_estimate": False,
+        "estimated_cost_usd": True,
+        "routing_score": False,
+    }
+    detail_fields = ("components", "difference_from_winner")
+    normalized_models = []
+    for candidate in models:
+        if not isinstance(candidate, dict):
+            return None
+        model_id = candidate.get("id")
+        name = _safe_explanation_text(candidate.get("name"), 128)
+        reason = _safe_explanation_text(candidate.get("reason"), 1200)
+        selected = candidate.get("selected")
+        considered = candidate.get("considered")
+        if (
+            not isinstance(model_id, str)
+            or not _EXPLANATION_MODEL_ID_RE.fullmatch(model_id)
+            or not name
+            or not reason
+            or not isinstance(selected, bool)
+            or not isinstance(considered, bool)
+            or (selected and not considered)
+        ):
+            return None
+        model_ids.append(model_id)
+        if selected:
+            selected_ids.append(model_id)
+        if any(
+            field in candidate
+            and not _valid_explanation_number(candidate[field], non_negative=non_negative)
+            for field, non_negative in numeric_fields.items()
+        ):
+            return None
+        if any(
+            field in candidate and not _valid_explanation_details(candidate[field])
+            for field in detail_fields
+        ):
+            return None
+        normalized_candidate = {
+            "id": model_id,
+            "name": name,
+            "selected": selected,
+            "considered": considered,
+            "reason": reason,
+        }
+        normalized_candidate.update(
+            {field: candidate[field] for field in numeric_fields if field in candidate}
+        )
+        normalized_candidate.update(
+            {field: dict(candidate[field]) for field in detail_fields if field in candidate}
+        )
+        normalized_models.append(normalized_candidate)
+
+    if (
+        len(model_ids) != len(offered_models)
+        or set(model_ids) != offered_models
+        or len(model_ids) != len(set(model_ids))
+        or selected_ids != [selected_model]
+    ):
+        return None
+    normalized = {
+        "selected_model": selected_model,
+        "summary": summary,
+        "task_understanding": normalized_task_understanding,
+        "models": normalized_models,
+    }
+    if "formula" in value:
+        formula = _safe_explanation_text(value["formula"], 500)
+        if not formula:
+            return None
+        normalized["formula"] = formula
+
+    identity_fields = ("session_id", "tool_use_id")
+    evidence = value.get("evidence")
+    normalized_evidence = {}
+    for source, destination in ((value, normalized), (evidence, normalized_evidence)):
+        if not isinstance(source, dict):
+            continue
+        for field in identity_fields:
+            if field not in source:
+                continue
+            identity = source[field]
+            if identity is None:
+                destination[field] = None
+                continue
+            if (
+                not isinstance(identity, str)
+                or len(identity.encode("utf-16-le", errors="surrogatepass")) // 2 > 256
+                or re.search(r"[\x00-\x1f\x7f-\x9f]", identity)
+            ):
+                return None
+            destination[field] = identity
+    if normalized_evidence:
+        normalized["evidence"] = normalized_evidence
+    return normalized
+
+
+def _explanation_matches_request_ids(explanation: dict[str, Any], payload: dict[str, Any]) -> bool:
+    """Reject explanation identities that do not describe this spawn request."""
+    evidence = explanation.get("evidence")
+    sources = (explanation, evidence) if isinstance(evidence, dict) else (explanation,)
+    for field in ("session_id", "tool_use_id"):
+        identities = [
+            source[field] for source in sources if field in source and source[field] is not None
+        ]
+        if not identities:
+            continue
+        expected = payload.get(field)
+        if (
+            not isinstance(expected, str)
+            or not expected
+            or any(identity != expected for identity in identities)
+        ):
+            return False
+    return True
 
 
 def configured_router_name() -> str:
@@ -201,6 +488,60 @@ def configured_router_name() -> str:
 def route_options_for(models: Iterable[str], harness: str) -> list[tuple[str, str]]:
     """Return one ``(model, harness)`` option per distinct model id, unchanged and in order."""
     return [(model, harness) for model in dict.fromkeys(models)]
+
+
+def capped_route_models(models: list[str]) -> list[str]:
+    """Keep a model list at or below MAX_ROUTE_OPTIONS, preferring Claude families.
+
+    Over the limit, the highest-versioned Claude of each family comes first so
+    routing keeps working. Aliases are decoded only to recognize the family; the
+    original ids are returned, so lists at or below the limit keep their order.
+    """
+    if len(models) <= MAX_ROUTE_OPTIONS:
+        return models
+    from ucode.databricks import map_claude_family_models
+
+    original_by_decoded: dict[str, str] = {}
+    for model in models:
+        original_by_decoded.setdefault(
+            unwrap_anthropic_gateway_model(model, hosted_only=False), model
+        )
+    preferred = [
+        original_by_decoded[decoded]
+        for decoded in map_claude_family_models(list(original_by_decoded)).values()
+    ]
+    return list(dict.fromkeys([*preferred, *models]))[:MAX_ROUTE_OPTIONS]
+
+
+# Per-harness session and subagent header names that AI Gateway reads.
+_SESSION_HEADER_NAMES = {
+    "claude": ("x-claude-code-session-id", "x-claude-code-agent-id"),
+    "codex": ("session-id", "thread-id"),
+}
+
+
+def attribution_headers(
+    harness: str,
+    *,
+    session_id: Any = None,
+    agent_id: Any = None,
+    harness_headers: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Headers that attribute a routing call to the harness session and subagent that made it.
+
+    ``harness_headers`` are the custom headers the harness sends on its own inference requests;
+    without a User-Agent there, it names ucode. Session and agent IDs come from the hook payload.
+    Absent or unsendable values are omitted, never sent empty.
+    """
+    session_name, agent_name = _SESSION_HEADER_NAMES[harness]
+    ids = {session_name: session_id, agent_name: agent_id}
+    headers: dict[str, tuple[str, str]] = {}
+    for name, value in [*(harness_headers or {}).items(), *ids.items()]:
+        parsed = parse_header_line(f"{name}: {value}") if isinstance(value, str) else None
+        if parsed:
+            headers[parsed[0].casefold()] = parsed
+    headers.setdefault("user-agent", ("User-Agent", ucode_user_agent(ug_version())))
+    return dict(headers.values())
 
 
 @metrics.timed(
@@ -215,6 +556,7 @@ def select_route(
     router_name: str,
     provider: str | None = None,
     timeout: float = REQUEST_TIMEOUT_S,
+    attribution_headers: Mapping[str, str] | None = None,
 ) -> tuple[RoutingDecision | None, str | None]:
     """POST one ``routes:select`` request and return the router's pick.
 
@@ -236,6 +578,7 @@ def select_route(
         workspace.rstrip("/") + ROUTING_PATH,
         data=json.dumps(body).encode("utf-8"),
         headers={
+            **(attribution_headers or {}),
             **ug_headers(),
             **workspace_headers(workspace),
             **({MODEL_PROVIDER_SERVICE_HEADER: provider} if provider else {}),
@@ -283,6 +626,13 @@ def select_route(
     raw_rationale = payload.get("rationale")
     raw_rationale = raw_rationale if isinstance(raw_rationale, str) else ""
     rationale = format_rationale(payload["route_selection"][0], raw_rationale)
+    params = payload["route_selection"][0].get("params")
+    raw_explanation = params.get("routing_explanation") if isinstance(params, dict) else None
+    explanation = _parse_routing_explanation(raw_explanation, model, offered_routes)
+    if raw_explanation is not None and explanation is None:
+        logging.getLogger(__name__).debug(
+            "Discarded routing explanation: invalid schema or offered-model identities"
+        )
     return (
         RoutingDecision(
             model=model,
@@ -290,6 +640,18 @@ def select_route(
             route_options=offered_routes,
             router_name=router_name,
             raw_rationale=raw_rationale if rationale != raw_rationale else None,
+            explanation=explanation,
+        ),
+        None,
+    )
+
+
+def spawn_assignment(tool_input: dict[str, Any]) -> str | None:
+    return next(
+        (
+            value
+            for field in ("prompt", "description", "message")
+            if (value := _plaintext_string(tool_input.get(field))) is not None and value.strip()
         ),
         None,
     )
@@ -300,7 +662,6 @@ def resolve_spawn_route(
     *,
     is_spawn_agent: Callable[[Any], bool],
     decision_fn: Callable[[str], tuple[RoutingDecision | None, str | None]],
-    default_task_label: str,
     model_id_mapper: Callable[[str], str],
 ) -> SpawnRoute | None:
     """Resolve one subagent-spawn payload to a routed model."""
@@ -309,18 +670,13 @@ def resolve_spawn_route(
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return None
-    # Derive the routing task from the first available plaintext field. The
-    # harness-specific names are tried in order: `prompt`/`description` (Claude
-    # Code's Agent tool), `message` (Codex's plaintext native spawn_agent assignment), then `task_name` /
-    # `agent_name` (weaker labels for other payloads), then the generic default.
-    task = next(
-        (
-            value
-            for field in ("prompt", "description", "message", "task_name", "agent_name")
-            if (value := _plaintext_string(tool_input.get(field))) is not None
-        ),
-        default_task_label,
-    )
+    # Agent names and encrypted messages carry no assignment the router can judge.
+    task = spawn_assignment(tool_input)
+    if task is None:
+        logging.getLogger(__name__).debug(
+            "Smart Router skipped subagent: no plaintext assignment text"
+        )
+        return None
     with metrics.subagent_routing():
         decision, reason = decision_fn(task)
     if decision is None:
@@ -328,6 +684,13 @@ def resolve_spawn_route(
             "Smart Router could not route subagent: %s", reason or "no routing decision"
         )
         return None
+    if decision.explanation is not None and not _explanation_matches_request_ids(
+        decision.explanation, payload
+    ):
+        logging.getLogger(__name__).debug(
+            "Discarded routing explanation: session or tool-call identity does not match request"
+        )
+        decision = replace(decision, explanation=None)
     routed_model = model_id_mapper(decision.model)
     return SpawnRoute(tool_input, task, decision, routed_model)
 
@@ -337,36 +700,37 @@ def route_spawn_tool(
     *,
     is_spawn_agent: Callable[[Any], bool],
     decision_fn: Callable[[str], tuple[RoutingDecision | None, str | None]],
-    default_task_label: str,
     model_id_mapper: Callable[[str], str],
     notice_config: SubagentNoticeConfig,
     record_decision: Callable[[dict[str, Any], str, RoutingDecision, str], None] | None = None,
 ) -> dict[str, Any] | None:
-    """Route one subagent-spawn tool call, rewriting its ``model`` input."""
+    """Route one subagent-spawn call, omitting the notice when the config hides it."""
     route = resolve_spawn_route(
         payload,
         is_spawn_agent=is_spawn_agent,
         decision_fn=decision_fn,
-        default_task_label=default_task_label,
         model_id_mapper=model_id_mapper,
     )
     if route is None:
         return None
     if record_decision is not None:
         record_decision(payload, route.task, route.decision, route.routed_model)
-    # Include the same routing notice in both hook response fields.
-    routing_message = notice_config.message(
-        route.decision,
-        route.routed_model,
-        route.tool_input,
-    )
     output: dict[str, Any] = {
         "hookEventName": "PreToolUse",
         "permissionDecision": "allow",
         "updatedInput": {**route.tool_input, "model": route.routed_model},
-        "permissionDecisionReason": routing_message,
     }
-    return {"systemMessage": routing_message, "hookSpecificOutput": output}
+    result: dict[str, Any] = {"hookSpecificOutput": output}
+    if notice_config.show_message:
+        # Include the same routing notice in both hook response fields.
+        routing_message = notice_config.message(
+            route.decision,
+            route.routed_model,
+            route.tool_input,
+        )
+        output["permissionDecisionReason"] = routing_message
+        result["systemMessage"] = routing_message
+    return result
 
 
 def record_session_start(canary_path: Path, payload: dict[str, Any]) -> None:
@@ -453,6 +817,11 @@ def write_decision_record(
                 {"model": model, "harness": harness} for model, harness in decision.route_options
             ],
             "router_name": decision.router_name,
+            **(
+                {"explanation": decision.explanation}
+                if include_task_text and decision.explanation is not None
+                else {}
+            ),
             # Persisted for diagnosis: an empty value means the gateway returned
             # no rationale (vs. a placement bug in how we surface it).
             "rationale": decision.rationale,

@@ -65,13 +65,18 @@ if operation == "snapshot" {
 }
 guard arguments.count >= 2 else { fail("Expected a control label") }
 let label = arguments[1]
-guard let control = activeControls.first(where: { element in
+let occurrence = operation == "click-last" ? -1 : 0
+let matchingControls = activeControls.filter { element in
+    field(element, "AXRole") == "AXButton" && labelAttributes.contains(where: { field(element, $0) == label })
+}
+let fallbackControl = activeControls.first { element in
     labelAttributes.contains(where: { field(element, $0) == label })
-}) else { fail("Control unavailable: \(label)") }
+}
+guard let control = (occurrence == -1 ? matchingControls.last : fallbackControl) else { fail("Control unavailable: \(label)") }
 guard (attribute(control, "AXEnabled") as? Bool) == true else {
     fail("Control disabled: \(label)")
 }
-if operation == "click" {
+if operation == "click" || operation == "click-last" {
     let result = AXUIElementPerformAction(control, "AXPress" as CFString)
     guard result == .success else { fail("AXPress failed for \(label): \(result.rawValue)") }
     print("clicked")

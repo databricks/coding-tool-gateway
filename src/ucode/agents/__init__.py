@@ -572,17 +572,32 @@ def refuse_user_scope_over_managed_files(tools: list[str]) -> None:
         return
     for tool in tools:
         if tool == AGENT_CLAUDE:
-            display, path = "Claude Code", claude.managed_settings_path()
+            display = "Claude Code"
+            managed_paths = [claude.managed_settings_path()]
         elif tool == AGENT_CODEX:
-            display, path = "Codex", codex.codex_managed_config_path()
+            display = "Codex"
+            primary = codex.codex_managed_config_path()
+            managed_paths = [primary]
+            if primary is not None:
+                from ucode import managed_files as _managed_files
+
+                if (
+                    _managed_files.current_os()
+                    in (_managed_files.OS.LINUX, _managed_files.OS.MACOS)
+                    and _managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH != primary
+                    and codex._requirements_locks_provider()
+                ):
+                    managed_paths.append(_managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH)
         else:
             continue
-        if path is not None and path.exists():
-            raise RuntimeError(
-                f"`ug configure --user` can't be used while {display} managed settings exist at "
-                f"{path}; they take precedence over user settings. Run `ug configure` without "
-                "--user, run `ug revert` if ug wrote them, or ask your administrator to remove them."
-            )
+        for path in managed_paths:
+            if path is not None and path.exists():
+                raise RuntimeError(
+                    f"`ug configure --user` can't be used while {display} managed settings exist "
+                    f"at {path}; they take precedence over user settings. Run `ug configure` "
+                    "without --user, run `ug revert` if ug wrote them, or ask your administrator "
+                    "to remove them."
+                )
 
 
 def refuse_user_scope_over_managed_config(workspace: str | None, managed: dict | None) -> None:
@@ -751,11 +766,19 @@ def request_vscode_with_copilot(requested: bool = True) -> None:
     _vscode_with_copilot = requested
 
 
+def request_vscode_code(path: str | None) -> None:
+    """The `code` command ``ug configure --vscode-code`` names for this run, instead of the one ug
+    finds."""
+    from . import vscode
+
+    vscode.request_code(path)
+
+
 def configure_vscode(state: dict, *, provider: str | None, parent_schema: str | None) -> None:
     """Set up Copilot Chat in VS Code with the models the Copilot CLI was configured with, or remove
     an earlier setup when the workspace's managed config turns VS Code off."""
     if state.get("copilot_vscode_integration") is False:
-        _remove_vscode_for_managed_config()
+        _remove_vscode_for_managed_config(state)
         return
     if not _vscode_with_copilot:
         return
@@ -767,17 +790,27 @@ def configure_vscode(state: dict, *, provider: str | None, parent_schema: str | 
     vscode.configure(state, provider=provider, location=parent_schema)
 
 
-def _remove_vscode_for_managed_config() -> None:
+def _remove_vscode_for_managed_config(state: dict) -> None:
     if is_dry_run():
         print_note("Dry run: VS Code isn't changed.")
         return
     from . import vscode
 
-    removed = vscode.revert() == "removed"
+    removed = vscode.revert(state) == "removed"
     print_note(
         "This workspace's managed configuration turns off GitHub Copilot in VS Code, so "
         + ("the VS Code extension was removed." if removed else "VS Code was skipped.")
     )
+
+
+def configure_copilot_app(state: dict, *, provider: str | None, parent_schema: str | None) -> None:
+    """Install ug's plugin in the GitHub Copilot desktop app when it is installed."""
+    from ucode.agents.desktop import setup as desktop_setup
+
+    if not desktop_setup.copilot_app_installed():
+        print_note("GitHub Copilot app: not found, skipped.")
+        return
+    desktop_setup.configure_copilot_app(state, provider=provider, location=parent_schema)
 
 
 def configure_single_tool(
@@ -806,6 +839,7 @@ def configure_single_tool(
         state = _configure_one(tool, state, provider, parent_schema=parent_schema)
     if with_vscode and tool == AGENT_COPILOT:
         configure_vscode(state, provider=provider, parent_schema=parent_schema)
+        configure_copilot_app(state, provider=provider, parent_schema=parent_schema)
     available_tools = list(set((state.get("available_tools") or []) + [tool]))
     state["available_tools"] = available_tools
     save_state(state)
@@ -905,6 +939,7 @@ def configure_selected_tools(
             # `ug configure` sets up Copilot Chat in VS Code along with the Copilot CLI.
             if tool == AGENT_COPILOT:
                 configure_vscode(state, provider=provider, parent_schema=parent_schema)
+                configure_copilot_app(state, provider=provider, parent_schema=parent_schema)
 
     existing = state.get("available_tools") or []
     state["available_tools"] = sorted(set(existing) | set(configured))

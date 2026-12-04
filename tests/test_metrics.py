@@ -46,6 +46,30 @@ def test_concurrent_observations_keep_individual_labels(metrics_recorder):
     assert sum(attrs["in_process_cache_hit"] for attrs in labels) == 25
 
 
+def test_awaited_duration_override_replaces_the_measured_duration(metrics_recorder):
+    with metrics.measure("databricks_token_fetch_duration_ms", token_source="cli"):
+        metrics.record_awaited_duration("databricks_token_fetch_duration_ms", 4321)
+    [(value, attrs)] = observations(metrics_recorder, "databricks_token_fetch_duration_ms")
+    assert value == 4321
+    assert attrs["token_source"] == "cli"
+    assert "awaited_duration_ms" not in attrs
+
+
+def test_awaited_duration_targets_the_named_measurement_when_nested(metrics_recorder):
+    with metrics.measure("databricks_token_fetch_duration_ms", token_source="cli"):
+        with metrics.measure("http_request_duration_ms", api_operation="models_list"):
+            metrics.record_awaited_duration("databricks_token_fetch_duration_ms", 4321)
+
+    # The inner http measurement keeps its own wall time; the named token-fetch
+    # measurement gets the awaited duration.
+    [(inner_ms, inner_attrs)] = observations(metrics_recorder, "http_request_duration_ms")
+    assert inner_ms < 4321
+    assert "awaited_duration_ms" not in inner_attrs
+    [(outer_ms, outer_attrs)] = observations(metrics_recorder, "databricks_token_fetch_duration_ms")
+    assert outer_ms == 4321
+    assert "awaited_duration_ms" not in outer_attrs
+
+
 def test_workspace_handoffs_do_not_mix_tokens_or_selected_ids(metrics_recorder, monkeypatch):
     shared = "https://shared.cloud.databricks.com"
     workspace.activate(shared, "111")
@@ -123,17 +147,37 @@ def test_periodic_export_uses_60_seconds_and_stops(monkeypatch):
         }
     )
     uploaded = []
-    monkeypatch.setattr(exporter, "export_batch", uploaded.append)
     waits = []
+    real_wait = buffer.wake.wait
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb", buffering=0) as reader, os.fdopen(write_fd, "wb") as writer:
 
-    def wait(seconds):
-        waits.append(seconds)
-        buffer.closed.set()
+        def upload(batch):
+            uploaded.append((batch, buffer.closed.is_set(), writer.closed))
+            writer.close()
 
-    monkeypatch.setattr(buffer.wake, "wait", wait)
-    buffer.run(io.BytesIO())
-    assert waits == [60]
-    assert uploaded[0]["observations"] == [("ug_usage_duration_ms", 12, {})]
+        def wait(seconds):
+            waits.append(seconds)
+            if len(waits) == 1:
+                # Expire the interval while stdin remains open, without sleeping a minute.
+                assert not buffer.closed.is_set()
+                assert not buffer.wake.is_set()
+                return False
+            assert real_wait(2), "exporter did not stop after EOF"
+            return True
+
+        monkeypatch.setattr(exporter, "export_batch", upload)
+        monkeypatch.setattr(buffer.wake, "wait", wait)
+        try:
+            buffer.run(reader)
+        finally:
+            writer.close()
+            assert buffer.closed.wait(2), "stdin reader did not stop"
+    assert waits == [60, 60]
+    assert len(uploaded) == 1
+    batch, reader_closed, writer_closed = uploaded[0]
+    assert not reader_closed and not writer_closed
+    assert batch["observations"] == [("ug_usage_duration_ms", 12, {})]
 
 
 @pytest.fixture
@@ -147,6 +191,35 @@ def reporter_pipe():
             yield child, reader
         finally:
             child.stdin.close()
+
+
+def test_reporter_replacement_closes_pipe_under_lock_but_spawns_outside(
+    metrics_recorder, reporter_pipe, monkeypatch
+):
+    runtime = metrics_recorder
+    closed_under_lock = []
+    spawned_under_lock = []
+
+    class RetiredPipe(io.BytesIO):
+        def close(self):
+            closed_under_lock.append(runtime.lock.locked())
+            super().close()
+
+    runtime.reporter = Mock(stdin=RetiredPipe())
+    runtime.reporter.poll.return_value = 0
+    child, _ = reporter_pipe
+
+    def spawn():
+        spawned_under_lock.append(runtime.lock.locked())
+        runtime.stop.set()
+        return child
+
+    monkeypatch.setattr(exporter, "start_exporter", spawn)
+    runtime._export_loop()
+    assert closed_under_lock == [True]
+    assert spawned_under_lock == [False]
+    assert runtime.reporter is child
+    assert child.stdin.closed
 
 
 def fill_pipe(child):
@@ -610,26 +683,83 @@ def test_interactive_dependency_prompt_is_visible_through_nested_installer(metri
     assert observations(metrics_recorder, "dependency_setup_duration_ms")[0][1]["interactive_wait"]
 
 
-def test_partial_pipe_writes_preserve_complete_batches(metrics_recorder, reporter_pipe):
+def test_partial_pipe_writes_preserve_complete_batches(
+    metrics_recorder, reporter_pipe, monkeypatch
+):
     child, reader = reporter_pipe
     for n in range(1000):
         metrics.record("ug_usage_duration_ms", n)
     metrics_recorder.reporter = child
     metrics.bind(HOST, "fake-token")
     assert metrics_recorder.unsent, "batch should exceed the OS pipe capacity"
-    buffer = exporter.ExportBuffer()
-    receiver = threading.Thread(target=buffer.read, args=(reader,), daemon=True)
+
+    progress = threading.Condition()
+    bytes_read = 0
+    frames_received = 0
+
+    class ProgressReader(io.RawIOBase):
+        def readable(self):
+            return True
+
+        def readinto(self, target):
+            nonlocal bytes_read
+            count = reader.readinto(target)
+            with progress:
+                bytes_read += count
+                progress.notify_all()
+            return count
+
+    class CountingBuffer(exporter.ExportBuffer):
+        def receive(self, message):
+            nonlocal frames_received
+            super().receive(message)
+            with progress:
+                frames_received += 1
+                progress.notify_all()
+
+    buffer = CountingBuffer()
+    buffered_reader = io.BufferedReader(ProgressReader())
+
+    def receive():
+        try:
+            buffer.read(buffered_reader)
+        finally:
+            with progress:
+                progress.notify_all()
+
+    def diagnostics():
+        return f"bytes remaining={len(metrics_recorder.unsent)}, frames received={frames_received}"
+
+    # Keep the test's producer in control of writes; worker behavior has separate coverage.
+    monkeypatch.setattr(metrics_recorder, "start_periodic", lambda: None)
+    receiver = threading.Thread(target=receive, daemon=True)
     receiver.start()
     try:
-        deadline = time.monotonic() + 3
-        while metrics_recorder.unsent and time.monotonic() < deadline:
-            metrics.flush()
-            time.sleep(0.001)
-        assert not metrics_recorder.unsent
+        deadline = time.monotonic() + 30
+        seen_bytes = 0
+        with progress:
+            while metrics_recorder.unsent:
+                remaining = deadline - time.monotonic()
+                assert remaining > 0, diagnostics()
+                ready = progress.wait_for(
+                    lambda seen=seen_bytes: bytes_read > seen or buffer.closed.is_set(),
+                    timeout=min(5, remaining),
+                )
+                assert ready and not buffer.closed.is_set(), diagnostics()
+                seen_bytes = bytes_read
+                metrics.flush()
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, diagnostics()
+            ready = progress.wait_for(
+                lambda: frames_received > 0 or buffer.closed.is_set(), timeout=min(5, remaining)
+            )
+            assert ready and frames_received > 0, diagnostics()
     finally:
         metrics.finish()
         receiver.join(timeout=2)
-    assert not receiver.is_alive()
+        if not receiver.is_alive():
+            buffered_reader.close()
+    assert not receiver.is_alive(), diagnostics()
     batch = buffer.drain()[0]
     assert batch["token"] == "fake-token"
     assert [row[1] for row in batch["observations"]] == list(range(1000))

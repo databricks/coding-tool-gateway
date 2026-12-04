@@ -16,10 +16,12 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from rich.markup import escape
 
 from ucode import managed_resolve, metrics
 from ucode.config_io import (
@@ -35,6 +37,7 @@ from ucode.config_io import (
     write_json_file,
 )
 from ucode.constants import (
+    AGENT_CLAUDE,
     AI_GATEWAY_REQUEST_TAGS_HEADER,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
     LOOPBACK_HOST,
@@ -50,20 +53,24 @@ from ucode.custom_oauth import (
     CustomOAuthConfig,
     build_custom_auth_shell_command,
     custom_oauth_cli_enabled,
+    launch_token,
 )
 from ucode.databricks import (
+    ANTHROPIC_FAMILIES,
     AnthropicModelCatalog,
     RelayLookup,
     _debug,
+    anthropic_model_catalog_from_models,
     build_auth_shell_command,
     build_otel_headers_shell_command,
     build_otel_traces_endpoint,
     build_tool_base_url,
+    fetch_anthropic_gateway_models,
     get_databricks_token,
     maybe_add_gpt_1m_suffix,
     model_service_relay_lookup,
     model_services_need_subscription_relay,
-    relay_candidate_model_services,
+    subscription_relay_candidates,
     ug_binary,
 )
 from ucode.env import env_bool
@@ -75,6 +82,7 @@ from ucode.managed_files import (
     ManagedFileWriteUnavailable,
     SettingsPassthrough,
     apply_settings_passthrough,
+    claude_header_mod_install_root,
     claude_header_mod_root,
     current_os,
     explicit_managed_writes,
@@ -126,6 +134,7 @@ from ucode.smart_routing.claude_hooks import (
     remove_smart_routing_hooks,
     sync_smart_routing_hooks,
 )
+from ucode.smart_routing.config import auto_mode_enabled, version_chosen, with_default_version
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import (
     CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY,
@@ -141,6 +150,7 @@ from ucode.ui import print_note, print_success, print_warning
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
+    mcp_entry_matches_workspace,
     workspace_headers,
     workspace_id_args,
 )
@@ -161,6 +171,10 @@ CLAUDE_CONFIG_LOCK_TIMEOUT_SECONDS = 5
 CLAUDE_USER_SETTINGS_PATH = CLAUDE_CONFIG_DIR / "settings.json"
 CLAUDE_BACKUP_PATH = APP_DIR / "claude-ucode-settings.backup.json"
 WEB_SEARCH_MCP_STATE_KEY = "claude_web_search_mcp"
+WEB_SEARCH_MODEL_PREFERENCES = (
+    "system.ai.gpt-6-luna",
+    "system.ai.gpt-5-mini",
+)
 MINIMUM_CLAUDE_VERSION = (2, 1, 290)
 MINIMUM_CLAUDE_VERSION_TEXT = "2.1.290"
 MANAGED_MCP_SETTINGS_KEY = "managedMcpServers"
@@ -196,19 +210,23 @@ def minimum_version_error() -> str | None:
     )
 
 
+def select_web_search_model(models: list[str]) -> str | None:
+    """Keep web search on its preferred models as new coding models become available."""
+    models = [model.strip() for model in models if isinstance(model, str) and model.strip()]
+    return next(
+        (model for model in WEB_SEARCH_MODEL_PREFERENCES if model in models),
+        next(iter(models), None),
+    )
+
+
 def _resolve_web_search_model(state: dict) -> str | None:
-    """Pick the model the web_search MCP server should call. Prefers an
-    explicit override in state, otherwise the first endpoint discovered as
-    Responses-API-capable. Returns None if no GPT endpoint is available —
-    callers should skip the MCP wiring in that case."""
+    """Use an explicit search override before selecting from discovered models."""
     override = state.get("web_search_model")
     if isinstance(override, str) and override.strip():
         return override.strip()
     codex_models = state.get("codex_models") or []
-    if isinstance(codex_models, list) and codex_models:
-        first = codex_models[0]
-        if isinstance(first, str) and first.strip():
-            return first.strip()
+    if isinstance(codex_models, list):
+        return select_web_search_model(codex_models)
     return None
 
 
@@ -278,6 +296,11 @@ CLAUDE_REMOVED_ENV_KEYS = ("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",)
 # settings `env` value beats the shell's, so ug blanks them for the Claude process only.
 CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
 CLAUDE_BLANKED_CREDENTIAL_PATHS = [["env", key] for key in CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS]
+# Provider switches Claude Code also honors from the shell or user settings; a stale one left over
+# from using the provider directly routes around the gateway. ug blanks them like the credentials.
+CLAUDE_BLANKED_PROVIDER_ENV_KEYS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
+CLAUDE_BLANKED_ENV_KEYS = CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS + CLAUDE_BLANKED_PROVIDER_ENV_KEYS
+CLAUDE_BLANKED_ENV_PATHS = [["env", key] for key in CLAUDE_BLANKED_ENV_KEYS]
 CLAUDE_MANAGED_PICKER_KEYS = ("availableModels", "enforceAvailableModels", "modelPicker")
 CLAUDE_PERMISSIONS_DENY_PATH = ["permissions", "deny"]
 CLAUDE_ALLOWED_MCP_SERVERS_KEY = "allowedMcpServers"
@@ -368,6 +391,12 @@ def _parse_managed_settings(text: str) -> dict:
     return settings
 
 
+def read_native_settings(path: Path) -> dict:
+    """Read a Claude settings object. A missing file contributes no settings."""
+    text = read_managed_file(path)
+    return _parse_managed_settings(text) if text is not None else {}
+
+
 def get_family_defaults(
     state: dict, *, managed_config: bool, provider: str | None, parent_schema: str | None
 ) -> dict[str, str] | None:
@@ -385,8 +414,7 @@ def get_family_defaults(
     if path is None or managed_settings_skipped():
         return None
     try:
-        text = read_managed_file(path)
-        settings = _parse_managed_settings(text) if text is not None else {}
+        settings = read_native_settings(path)
     except RuntimeError:
         return None
     env = settings.get("env")
@@ -465,8 +493,16 @@ def revert_managed_settings() -> str:
     # out with ug's entries. When an admin has since added to the list, put the guard back: a
     # non-empty list without it turns the guard off.
     guard_listed = _CLAUDE_GUARD_MOD_ID in _managed_prepend_plugins()
+    removes_parent_settings_merge = _ug_added_parent_settings_merge()
 
     def dump(settings: dict) -> str:
+        # Value-aware rather than an owned path: an admin's later "replace" must survive revert.
+        if (
+            removes_parent_settings_merge
+            and settings.get(CLAUDE_PARENT_SETTINGS_BEHAVIOR_PATH[0])
+            == CLAUDE_PARENT_SETTINGS_BEHAVIOR
+        ):
+            del settings[CLAUDE_PARENT_SETTINGS_BEHAVIOR_PATH[0]]
         prepend = settings.get("prependPlugins")
         if guard_listed and isinstance(prepend, list) and prepend:
             if _CLAUDE_GUARD_MOD_ID not in prepend:
@@ -478,6 +514,119 @@ def revert_managed_settings() -> str:
     )
     _remove_header_mod()
     return status
+
+
+def auto_configuration_enabled(managed_manifest: dict | None = None) -> bool:
+    """Whether configure should write Claude Auto settings.
+
+    A workspace that enables smart routing for Claude launches with ``DEFAULT_ENABLED_VERSION``
+    unless a known version was chosen, so configure resolves the same version.
+    """
+    managed = (((managed_manifest or {}).get("enabled_agents") or {}).get(AGENT_CLAUDE) or {}).get(
+        "smart_routing_enabled"
+    ) is True
+    env = with_default_version() if managed and not version_chosen() else None
+    return auto_mode_enabled(env) and smart_routing_v2.smart_routing_enabled(
+        env, default=False, agent=AGENT_CLAUDE
+    )
+
+
+def _auto_configuration_files() -> tuple[dict[Path, dict], Path | None]:
+    managed_path = None if managed_settings_skipped() else _managed_settings_path()
+    paths = [] if machine_wide_only() else [CLAUDE_USER_SETTINGS_PATH, CLAUDE_SETTINGS_PATH]
+    if managed_path is not None:
+        paths.append(managed_path)
+    documents = {}
+    for path in paths:
+        try:
+            text = (
+                read_managed_file(path)
+                if path == managed_path
+                else (path.read_text(encoding="utf-8") if path.exists() else None)
+            )
+            if text is not None:
+                documents[path] = _parse_managed_settings(text)
+        except (OSError, RuntimeError) as exc:
+            raise RuntimeError(f"Cannot read Claude Auto settings at {path}: {exc}") from exc
+    return documents, managed_path
+
+
+def _auto_model_targets(documents: dict[Path, dict]) -> dict[str, str]:
+    from ucode.agents.claude_auto import is_auto_model
+
+    targets = {}
+    for document in documents.values():
+        overrides = document.get("modelOverrides")
+        if isinstance(overrides, dict):
+            targets.update(
+                (alias, target)
+                for alias, target in overrides.items()
+                if isinstance(alias, str) and is_auto_model(alias) and isinstance(target, str)
+            )
+    return targets
+
+
+def auto_model_targets() -> dict[str, str]:
+    """Capture mappings before revert restores files that may contain the saved model's target."""
+    documents, _ = _auto_configuration_files()
+    return _auto_model_targets(documents)
+
+
+def cleanup_auto_configuration(*, alias_targets: dict[str, str] | None = None) -> None:
+    """Remove UG Auto settings in the command's scope, preserving all other settings."""
+    from ucode.agents.claude_auto import remove_auto_configuration
+
+    if is_dry_run():
+        return
+    documents, managed_path = _auto_configuration_files()
+    targets = {**(alias_targets or {}), **_auto_model_targets(documents)}
+    cleaned = {}
+    try:
+        for path, document in documents.items():
+            if path != CLAUDE_USER_SETTINGS_PATH:
+                cleaned[path] = remove_auto_configuration(document, alias_targets=targets)
+        if CLAUDE_USER_SETTINGS_PATH in documents:
+            policy = {
+                **cleaned.get(CLAUDE_SETTINGS_PATH, {}),
+                **cleaned.get(managed_path, {}),
+            }
+            cleaned[CLAUDE_USER_SETTINGS_PATH] = remove_auto_configuration(
+                documents[CLAUDE_USER_SETTINGS_PATH], alias_targets=targets, model_policy=policy
+            )
+    except ValueError as exc:
+        raise RuntimeError(f"Cannot remove Claude Auto settings: {exc}") from exc
+    changed = {path: document for path, document in cleaned.items() if document != documents[path]}
+    for path in changed:
+        if path.is_symlink():
+            raise RuntimeError(
+                f"Cannot remove Claude Auto settings through symlink {path}. "
+                "Remove its Auto settings at the link target and retry."
+            )
+    ordered_paths = sorted(changed, key=lambda path: path != CLAUDE_USER_SETTINGS_PATH)
+    for path in ordered_paths:
+        document = changed[path]
+        try:
+            if path == managed_path:
+                reconcile_privileged_files(
+                    {path: _dump_managed_settings(document)}, display="Claude Code"
+                )
+            else:
+                mode = path.stat().st_mode & 0o777
+                atomic_write_json(path, document)
+                path.chmod(mode)
+        except (OSError, RuntimeError) as exc:
+            raise RuntimeError(
+                f"Could not remove Claude Auto settings at {path}: {exc}. Fix the file and retry."
+            ) from exc
+
+
+def _ug_added_parent_settings_merge() -> bool:
+    snapshots = managed_file_snapshots("claude", _parse_managed_settings)
+    key = CLAUDE_PARENT_SETTINGS_BEHAVIOR_PATH[0]
+    return (
+        key not in (snapshots.original_before_ug or {})
+        and (snapshots.last_applied_by_ug or {}).get(key) == CLAUDE_PARENT_SETTINGS_BEHAVIOR
+    )
 
 
 def _managed_prepend_plugins() -> list:
@@ -636,6 +785,7 @@ def render_overlay(
         "CLAUDE_CODE_USE_GATEWAY": "1",
         # Also outrank the subscription login, so relayed launches blank them too.
         **dict.fromkeys(CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS, ""),
+        **dict.fromkeys(CLAUDE_BLANKED_PROVIDER_ENV_KEYS, ""),
     }
     # Intentionally NOT setting ANTHROPIC_MODEL by default. Setting it produces a
     # duplicate catalog row in Claude Code's /model picker (e.g. "Opus 4.8 (1M
@@ -749,7 +899,8 @@ def render_overlay(
 
 
 _CLAUDE_PICKER_LABEL_RE = re.compile(
-    r"^Claude (Fable|Opus|Sonnet|Haiku) (\d+(?:\.\d+)*)$", re.IGNORECASE
+    rf"^Claude ({'|'.join(f.capitalize() for f in ANTHROPIC_FAMILIES)}) (\d+(?:\.\d+)*)$",
+    re.IGNORECASE,
 )
 
 
@@ -937,7 +1088,10 @@ def add_claude_mcp_server(
             timeout=30,
         )
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Failed to add MCP server '{name}' via claude CLI.") from exc
+        raise RuntimeError(
+            f"Failed to add MCP server '{name}' via claude CLI: "
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
+        ) from exc
 
 
 def add_claude_http_mcp_server(
@@ -980,7 +1134,10 @@ def add_claude_http_mcp_server(
             timeout=30,
         )
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Failed to add HTTP MCP server '{name}' via claude CLI.") from exc
+        raise RuntimeError(
+            f"Failed to add HTTP MCP server '{name}' via claude CLI: "
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
+        ) from exc
 
 
 def remove_claude_mcp_server(name: str, scope: str) -> bool:
@@ -1141,8 +1298,7 @@ def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
                 f"Claude Code config at {path} is invalid. Fix it or install the CLI."
             )
         for name in remove:
-            # Clean every scope (not short-circuited), recording the name if any scope had it.
-            if [scope for scope in MCP_CLEANUP_SCOPES if remove_claude_mcp_server(name, scope)]:
+            if remove_claude_mcp_server(name, MCP_USER_SCOPE):
                 removed.add(name)
         for name, entry in add.items():
             if entry.get("type") == "http":
@@ -1265,7 +1421,7 @@ def reconcile_managed_mcp(
     return True
 
 
-def read_managed_mcp_urls() -> dict[str, str]:
+def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
     """``{name: url}`` for ug's managed MCP servers in Claude's OS-managed file (empty if none).
 
     Read-only, for ``ug mcp list`` to tag managed servers now that the managed file is their source
@@ -1284,7 +1440,9 @@ def read_managed_mcp_urls() -> dict[str, str]:
     return {
         name: entry["url"]
         for name, entry in servers.items()
-        if isinstance(entry, dict) and isinstance(entry.get("url"), str)
+        if isinstance(entry, dict)
+        and isinstance(entry.get("url"), str)
+        and (workspace is None or mcp_entry_matches_workspace(entry, workspace))
     }
 
 
@@ -1581,7 +1739,7 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
     if machine_wide_only():  # `--global` serves every user on the machine; the relay is per-user
         return False
     models = state.get("claude_static_models")
-    candidates = relay_candidate_model_services(models if isinstance(models, list) else [])
+    candidates = subscription_relay_candidates(models if isinstance(models, list) else [])
     if not candidates:
         state.pop(CLAUDE_RELAY_DETECTION_KEY, None)
         return False
@@ -1908,6 +2066,13 @@ def write_tool_config(
                 elif not ug_picker:
                     _warn_unrecorded_allow_list(merged, managed_settings_snapshots)
         sync_smart_routing_hooks(merged, state, enabled=False)
+        if _explicit_configure and not auto_configuration_enabled(managed_manifest):
+            from ucode.agents.claude_auto import remove_auto_configuration
+
+            try:
+                merged = remove_auto_configuration(merged)
+            except ValueError as exc:
+                raise RuntimeError(f"Cannot remove Claude Auto settings: {exc}") from exc
         return merged
 
     managed_snapshots = managed_file_snapshots("claude", _parse_managed_settings)
@@ -1939,6 +2104,11 @@ def write_tool_config(
     warn_skipped_settings_passthrough(
         state, SETTINGS_PASSTHROUGH_IGNORED_STATE_KEY, passthrough, "Claude Code", print_warning
     )
+    if state.get("claude_legacy_native_settings_ignored") and explicit_managed_writes():
+        print_warning(
+            "Ignoring legacy agent_native_settings for Claude Code because "
+            "agent_native_config.claude_code.managed_settings is set."
+        )
     previous_leaves = (managed_snapshots.settings_passthrough if managed_snapshots else None) or []
     _warn_if_settings_disable_smart_routing(passthrough, previous_leaves)
     # Only an explicit configure removes a deny already in the managed file. A relayed session
@@ -1990,6 +2160,21 @@ def write_tool_config(
             *(["WebSearch"] if withdraws_web_search else []),
         ],
         passthrough_leaves=passthrough.record(),
+        auto_picker=not (provider or parent_schema or relayed)
+        and auto_configuration_enabled(managed_manifest),
+        # Managed smart routing whose configure-time environment resolves to the
+        # Auto config version serves Auto from the static catalog itself. The
+        # managed config carries no version of its own: it is the version selected for
+        # configure (SMART_ROUTER_CONFIG_VERSION), else DEFAULT_ENABLED_VERSION.
+        managed_auto_catalog=(
+            not (provider or parent_schema or relayed)
+            and auto_configuration_enabled(managed_manifest)
+            and (managed_manifest or {})
+            .get("enabled_agents", {})
+            .get(AGENT_CLAUDE, {})
+            .get("smart_routing_enabled")
+            is True
+        ),
     )
 
     custom_oauth = state.get("custom_oauth")
@@ -2116,7 +2301,7 @@ def _managed_settings_conflicts(
     owned_paths = [
         path
         for path in owned_paths
-        if path not in CLAUDE_HEADER_MOD_PATHS and path not in CLAUDE_BLANKED_CREDENTIAL_PATHS
+        if path not in CLAUDE_HEADER_MOD_PATHS and path not in CLAUDE_BLANKED_ENV_PATHS
     ]
     conflicts = managed_file_conflicts(existing, desired, owned_paths)
     header_path = f"env.{ANTHROPIC_CUSTOM_HEADERS_ENV_KEY}"
@@ -2183,44 +2368,79 @@ def _allow_ug_mcp_servers(settings: dict, admin_allowlist: list | None, names: s
     return settings
 
 
+# Without "merge", a hosting app's own policy (Claude Desktop's Cowork and Chat) is dropped in
+# favor of this file, and Desktop warns about it. An administrator's explicit value is kept.
+CLAUDE_PARENT_SETTINGS_BEHAVIOR_PATH = ["parentSettingsBehavior"]
+CLAUDE_PARENT_SETTINGS_BEHAVIOR = "merge"
+
 CLAUDE_HEADER_MOD_MARKETPLACE = "ucode-managed"
 _HEADER_MOD_PREFIX = "ug-headers@"
 CLAUDE_HEADER_MOD_ID = f"{_HEADER_MOD_PREFIX}{CLAUDE_HEADER_MOD_MARKETPLACE}"
+CLAUDE_ROUTER_MOD_NAME = "ug-smart-router-recipe"
+CLAUDE_ROUTER_MOD_ID = f"{CLAUDE_ROUTER_MOD_NAME}@{CLAUDE_HEADER_MOD_MARKETPLACE}"
 _CLAUDE_GUARD_MOD_ID = "sec-default@builtin"
-# The header mod's managed-file entries. Revert removes them; they never count as conflicts, since
-# nothing in ug's own settings file can be overridden by them.
+# The managed mods' file entries. Revert removes them; they never count as conflicts, since nothing
+# in ug's own settings file can be overridden by them.
 CLAUDE_HEADER_MOD_PATHS = [
     ["extraKnownMarketplaces", CLAUDE_HEADER_MOD_MARKETPLACE],
     ["enabledPlugins", CLAUDE_HEADER_MOD_ID],
+    ["enabledPlugins", CLAUDE_ROUTER_MOD_ID],
     ["prependPlugins"],
 ]
 
 
-def _header_mod_files(root: Path) -> dict[Path, str]:
-    """The marketplace and plugin ug installs at ``root`` for its Claude header mod."""
+def managed_mod_files(root: Path) -> dict[Path, str]:
+    """The marketplace and plugins ug installs at ``root`` for its Claude managed mods.
+
+    Also the managed run's file contract: ``published_agent_config`` installs these files
+    itself, since it is the only writer its machines have.
+    """
     description = "Adds `ug --header` / UG_HEADERS to Claude's gateway requests."
+    recipe_description = "Adds the Unity Gateway smart-router recipe to Claude's requests."
     docs = {
         ".claude-plugin/marketplace.json": {
             "name": CLAUDE_HEADER_MOD_MARKETPLACE,
             "owner": {"name": "Unity Gateway"},
             # A relative source loads in place, which Claude requires of an organization's mod.
             "plugins": [
-                {"name": "ug-headers", "source": "./ug-headers", "description": description}
+                {"name": "ug-headers", "source": "./ug-headers", "description": description},
+                {
+                    "name": CLAUDE_ROUTER_MOD_NAME,
+                    "source": f"./{CLAUDE_ROUTER_MOD_NAME}",
+                    "description": recipe_description,
+                },
             ],
         },
         "ug-headers/.claude-plugin/plugin.json": {"name": "ug-headers", "description": description},
         "ug-headers/hooks/hooks.json": {"modules": ["./register.ts"]},
+        f"{CLAUDE_ROUTER_MOD_NAME}/.claude-plugin/plugin.json": {
+            "name": CLAUDE_ROUTER_MOD_NAME,
+            "description": recipe_description,
+        },
+        f"{CLAUDE_ROUTER_MOD_NAME}/hooks/hooks.json": {"modules": ["./register.ts"]},
     }
     files = {root / name: json.dumps(doc, indent=2) + "\n" for name, doc in docs.items()}
-    mod = Path(__file__).with_name("claude_header_mod") / "register.ts"
-    files[root / "ug-headers/hooks/register.ts"] = mod.read_text(encoding="utf-8")
+    source = Path(__file__).with_name("claude_header_mod") / "register.ts"
+    files[root / "ug-headers/hooks/register.ts"] = source.read_text(encoding="utf-8")
+    # The recipe mod shares the session mod's modules, so they stay one implementation.
+    recipe_mod = Path(__file__).with_name("claude_recipe_mod")
+    mods = Path(__file__).with_name("claude_mods")
+    for name, origin in (
+        ("register.ts", recipe_mod / "register.ts"),
+        ("constants.ts", mods / "constants.ts"),
+        ("extra-body.ts", mods / "extra-body.ts"),
+        ("routing-state.ts", mods / "routing-state.ts"),
+    ):
+        files[root / CLAUDE_ROUTER_MOD_NAME / "hooks" / name] = origin.read_text(encoding="utf-8")
     return files
 
 
-def _enable_header_mod(settings: dict, root: Path | None) -> dict:
-    """Enable ug's header mod in the managed file and run it ahead of every user's mod."""
-    if root is None:
-        return settings
+def enable_managed_mods(settings: dict, root: Path, mod_ids: tuple[str, ...]) -> dict:
+    """Enable ug's managed mods from ``root`` and run them ahead of every user's mod, in order.
+
+    Also the managed run's enablement contract: ``published_agent_config`` enables the recipe
+    mod in the settings it composes, which a plain launch never writes.
+    """
     marketplaces = settings.setdefault("extraKnownMarketplaces", {})
     plugins = settings.setdefault("enabledPlugins", {})
     if not isinstance(marketplaces, dict) or not isinstance(plugins, dict):
@@ -2228,15 +2448,24 @@ def _enable_header_mod(settings: dict, root: Path | None) -> dict:
     marketplaces[CLAUDE_HEADER_MOD_MARKETPLACE] = {
         "source": {"source": "directory", "path": str(root)}
     }
-    plugins[CLAUDE_HEADER_MOD_ID] = True
+    for mod_id in mod_ids:
+        plugins[mod_id] = True
     # An unset list means the built-in guard alone, which a set list has to name to keep it.
     prepend = settings.get("prependPlugins")
     prepend = prepend if isinstance(prepend, list) else [_CLAUDE_GUARD_MOD_ID]
     settings["prependPlugins"] = [
-        CLAUDE_HEADER_MOD_ID,
-        *(entry for entry in prepend if entry != CLAUDE_HEADER_MOD_ID),
+        *mod_ids,
+        *(entry for entry in prepend if entry not in mod_ids),
     ]
     return settings
+
+
+def _enable_header_mod(settings: dict, root: Path | None) -> dict:
+    """Enable ug's managed mods in the managed file and run them ahead of every user's mod: the
+    header mod first, then the recipe mod, which re-applies the recipe before each request."""
+    if root is None:
+        return settings
+    return enable_managed_mods(settings, root, (CLAUDE_HEADER_MOD_ID, CLAUDE_ROUTER_MOD_ID))
 
 
 _explicit_configure = False
@@ -2253,17 +2482,17 @@ def request_explicit_configure(requested: bool = True) -> None:
 
 
 def _install_header_mod(root: Path | None, *, managed_file_exists: bool) -> bool:
-    """Install or update the header mod's files, returning whether this run did.
+    """Install or update the managed mods' files, returning whether this run did.
 
-    They are installed only where the managed file can be written, since the mod is enabled in
-    that file. A failure only costs ``ug --header`` for Claude; the caller then doesn't enable
-    the mod."""
+    They are installed only where the managed file can be written, since the mods are enabled in
+    that file. A failure only costs ``ug --header`` and the managed recipe write for Claude; the
+    caller then doesn't enable the mods."""
     if root is None or is_dry_run():
         return False
     if not managed_writes_allowed(repair_existing=managed_file_exists):
         return False
     try:
-        reconcile_privileged_files(_header_mod_files(root), display="Claude Code")
+        reconcile_privileged_files(managed_mod_files(root), display="Claude Code")
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         hint = (
             ""
@@ -2286,39 +2515,97 @@ def _remove_header_mod() -> None:
         print_warning(f"Couldn't remove ug's Claude header mod at {root}: {exc}")
 
 
+def _managed_settings_doc() -> dict | None:
+    """The parsed managed settings file, or ``None`` when absent or unreadable."""
+    path = _managed_settings_path()
+    if path is None:
+        return None
+    try:
+        return _parse_managed_settings(read_managed_file(path) or "{}")
+    except (OSError, RuntimeError, ValueError):  # ValueError: a file that isn't UTF-8
+        return None
+
+
+def _installed_header_mod_root() -> Path | None:
+    """Where Claude Code loads ug's managed mods from, even when this run skips writing them."""
+    root = claude_header_mod_root()
+    if root is not None:
+        return root
+    if managed_settings_skipped():
+        return claude_header_mod_install_root()
+    return None
+
+
 def header_mod_active(*, require_current: bool = False) -> bool:
     """Whether a header mod is installed and enabled, so ``UG_HEADERS`` reaches Claude.
 
     That is ug's own mod, or another installer's copy enabled in the managed settings.
-    ``require_current`` requires ug's current files for its language-context hooks.
+    ``require_current`` requires ug's current source and files for its language and cache hooks.
     """
-    root = claude_header_mod_root()
-    path = _managed_settings_path()
-    if path is None:
+    settings = _managed_settings_doc()
+    if settings is None:
         return False
+    plugins = settings.get("enabledPlugins")
+    if not isinstance(plugins, dict):
+        return False
+    # TODO: remove once other installers use ug to update managed settings.
+    if not require_current and any(
+        key.startswith(_HEADER_MOD_PREFIX) and key != CLAUDE_HEADER_MOD_ID and value is True
+        for key, value in plugins.items()
+    ):
+        return True
+    root = _installed_header_mod_root()
+    if require_current:
+        marketplaces = settings.get("extraKnownMarketplaces")
+        marketplace = (
+            marketplaces.get(CLAUDE_HEADER_MOD_MARKETPLACE)
+            if isinstance(marketplaces, dict)
+            else None
+        )
+        if not isinstance(marketplace, dict) or marketplace.get("source") != {
+            "source": "directory",
+            "path": str(root),
+        }:
+            return False
+    return _managed_mod_current(settings, root, CLAUDE_HEADER_MOD_ID)
+
+
+def recipe_mod_active() -> bool:
+    """Whether the recipe mod is enabled with ug's current files, so routed requests carry one.
+
+    Without it a routed launch sends no recipe: the mod alone writes the extra body, since the
+    session mod's own write is what Claude's guard denies to the user tier.
+    """
+    settings = _managed_settings_doc()
+    return settings is not None and _managed_mod_current(
+        settings, _installed_header_mod_root(), CLAUDE_ROUTER_MOD_ID
+    )
+
+
+def _managed_mod_current(settings: dict, root: Path | None, mod_id: str) -> bool:
+    """Whether ``mod_id`` is enabled in the managed file with ug's current files at ``root``."""
+    plugins = settings.get("enabledPlugins")
+    if not isinstance(plugins, dict) or plugins.get(mod_id) is not True:
+        return False
+    if root is None:
+        return False
+    # The marketplace is shared, so it counts for either mod; each mod's own files don't.
+    marketplace = root / ".claude-plugin/marketplace.json"
+    mod_root = root / mod_id.partition("@")[0]
     try:
-        settings = _parse_managed_settings(read_managed_file(path) or "{}")
-        plugins = settings.get("enabledPlugins")
-        if not isinstance(plugins, dict):
-            return False
-        # TODO: remove once other installers use ug to update managed settings.
-        if not require_current and any(
-            key.startswith(_HEADER_MOD_PREFIX) and key != CLAUDE_HEADER_MOD_ID and value is True
-            for key, value in plugins.items()
-        ):
-            return True
-        if root is None or plugins.get(CLAUDE_HEADER_MOD_ID) is not True:
-            return False
-        for file, content in _header_mod_files(root).items():
+        for file, content in managed_mod_files(root).items():
+            if file != marketplace and not file.is_relative_to(mod_root):
+                continue
             if not file.is_file() or file.read_text(encoding="utf-8") != content:
                 return False
-    except (OSError, RuntimeError, ValueError):  # ValueError: a file that isn't UTF-8
+    except OSError:
+        # A folder the user can't enter (an earlier install under umask 027) reads as inactive.
         return False
     return True
 
 
-def _settle_credential_blanks(desired: dict, existing: dict, *, add: bool) -> None:
-    """Add ug's credential blanks to the managed file only when asked; otherwise keep it as found.
+def _settle_blank_env_keys(desired: dict, existing: dict, *, add: bool) -> None:
+    """Add ug's blank env keys to the managed file only when asked; otherwise keep it as found.
 
     Like the header mod, they are written by ``ug configure`` and never by a plain launch: another
     writer of the file drops keys it doesn't template, and re-adding them would rewrite the
@@ -2329,15 +2616,21 @@ def _settle_credential_blanks(desired: dict, existing: dict, *, add: bool) -> No
         return
     existing_env = existing.get("env")
     existing_env = existing_env if isinstance(existing_env, dict) else {}
-    for key in CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS:
+    for key in CLAUDE_BLANKED_ENV_KEYS:
         held = existing_env.get(key)
         if add and isinstance(held, str) and held.strip():
             # Someone else's explicit value (e.g. IT's): never replace it silently.
             env[key] = held
+            if key in CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS:
+                detail = (
+                    "so Claude may use it instead of the gateway credential and fail with a 401"
+                )
+            else:
+                detail = "so Claude may route around the gateway and fail with a 400"
             print_warning(
                 f"Claude Code managed settings at {_managed_settings_path()} set env.{key}; "
-                f"ug left it as is, so Claude may use it instead of the gateway credential and "
-                f"fail with a 401. Ask your administrator to remove it, or blank it yourself."
+                f"ug left it as is, {detail}. Ask your administrator to remove it, or blank it "
+                f"yourself."
             )
         elif add:
             env[key] = ""
@@ -2392,6 +2685,8 @@ def _reconcile_managed_settings(
     picker_keys: list[str],
     withdrawn_denies: list | None = None,
     passthrough_leaves: list | None = None,
+    auto_picker: bool = False,
+    managed_auto_catalog: bool = False,
 ) -> None:
     """Reconcile Claude Code's OS-managed settings so a bare ``claude`` uses the gateway.
 
@@ -2457,8 +2752,54 @@ def _reconcile_managed_settings(
         header_mod_root, managed_file_exists=current_text is not None
     )
     desired_settings = _enable_header_mod(compose(existing), header_mod_root if installed else None)
+    if auto_picker or not _explicit_configure:
+        from ucode.agents.claude_auto import (
+            AUTO_CUSTOM_MODEL_ENV_KEYS,
+            add_picker_entry,
+            is_auto_model,
+            picker_has_auto_row,
+            picker_is_configured,
+        )
+
+        # The native picker and startup allowlist read their source directly,
+        # before the merged settings.read hook. Install the row at configure;
+        # subsequent launches preserve an installed row independently of their
+        # Auto flag. Only explicit configure may change the installed mode.
+        if "modelPicker" in picker_keys and (
+            _explicit_configure or picker_is_configured(managed_before)
+        ):
+            # Managed smart routing with the Auto config version keeps the static
+            # catalog's replacement picker and adds one Auto row to it; every
+            # other case exposes Auto through the native custom-model option.
+            static_auto_row = (
+                managed_auto_catalog if _explicit_configure else picker_has_auto_row(managed_before)
+            )
+            desired_settings = add_picker_entry(desired_settings, static_auto_row=static_auto_row)
+            before_env = managed_before.get("env")
+            before_env = before_env if isinstance(before_env, dict) else {}
+            desired_env = desired_settings.get("env")
+            desired_env = desired_env if isinstance(desired_env, dict) else {}
+            owned_paths = [
+                *owned_paths,
+                ["modelPicker"],
+                *[
+                    ["modelOverrides", key]
+                    for source in (managed_before, desired_settings)
+                    for key in (source.get("modelOverrides") or {})
+                    if isinstance(key, str) and is_auto_model(key)
+                ],
+                *[
+                    ["env", key]
+                    for key in AUTO_CUSTOM_MODEL_ENV_KEYS
+                    if key in before_env and key not in desired_env
+                ],
+            ]
     # Only the explicit `ug configure` path adds the blanks.
-    _settle_credential_blanks(desired_settings, managed_before, add=_explicit_configure)
+    _settle_blank_env_keys(desired_settings, managed_before, add=_explicit_configure)
+    if _explicit_configure:
+        desired_settings.setdefault(
+            CLAUDE_PARENT_SETTINGS_BEHAVIOR_PATH[0], CLAUDE_PARENT_SETTINGS_BEHAVIOR
+        )
     if header_mod_root is not None:
         owned_paths = [*owned_paths, *CLAUDE_HEADER_MOD_PATHS]
     _preserve_permission_denies(managed_before, desired_settings, withdrawn=withdrawn_denies or [])
@@ -2656,8 +2997,7 @@ def _denies_web_search_or_unreadable(path: Path) -> bool:
     Reads BOM-tolerantly like Claude Code, so a BOM-prefixed policy file is not mistaken for empty.
     """
     try:
-        text = read_managed_file(path)
-        settings = _parse_managed_settings(text) if text is not None else {}
+        settings = read_native_settings(path)
     except (RuntimeError, OSError, ValueError):
         return True
     permissions = settings.get("permissions")
@@ -2665,18 +3005,12 @@ def _denies_web_search_or_unreadable(path: Path) -> bool:
     return isinstance(deny, list) and "WebSearch" in deny
 
 
-def _use_server_side_web_search(state: dict) -> bool:
-    """Whether this launch swaps ug's search MCP for Claude's native WebSearch.
-
-    A deny in a scope the launch can't override (managed, user, or project settings) would leave
-    no search tool at all, so the launch then keeps ug's MCP instead.
-    """
-    if not server_side_web_search_enabled(state):
-        return False
+def native_settings_paths() -> tuple[Path, ...]:
+    """Native managed, user and project settings that can affect a Claude launch."""
     managed_path = _managed_settings_path()
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     directories = [Path.cwd(), *Path.cwd().parents]
-    for blocker in (
+    return (
         *(
             [
                 managed_path,
@@ -2696,7 +3030,18 @@ def _use_server_side_web_search(state: dict) -> bool:
             for d in directories
             for name in ("settings.json", "settings.local.json")
         ),
-    ):
+    )
+
+
+def _use_server_side_web_search(state: dict) -> bool:
+    """Whether this launch swaps ug's search MCP for Claude's native WebSearch.
+
+    A deny in a scope the launch can't override (managed, user, or project settings) would leave
+    no search tool at all, so the launch then keeps ug's MCP instead.
+    """
+    if not server_side_web_search_enabled(state):
+        return False
+    for blocker in native_settings_paths():
         if _denies_web_search_or_unreadable(blocker):
             print_warning(
                 f"Server-side web search is enabled, but {blocker} denies WebSearch (or can't be "
@@ -2819,6 +3164,12 @@ def _relayed_credential_override() -> dict:
     }
 
 
+def relayed_launch_args(tool_args: list[str], *, settings: dict) -> list[str]:
+    """Protect subscription auth in launch settings and restore excluded user MCP servers."""
+    settings.update(_merge_claude_settings(settings, _relayed_credential_override()))
+    return ["--setting-sources", _RELAYED_SETTING_SOURCES, *_relayed_mcp_config_args(tool_args)]
+
+
 def _build_claude_argv(
     binary: str,
     tool_args: list[str],
@@ -2849,22 +3200,16 @@ def _build_claude_argv(
     servers, so they are handed back separately via ``--mcp-config`` (see
     :func:`_relayed_mcp_config_args`).
     """
-    source_args = (
-        ["--setting-sources", _RELAYED_SETTING_SOURCES, *_relayed_mcp_config_args(tool_args)]
-        if relayed
-        else []
-    )
     caller_values, remaining = _extract_caller_settings(tool_args)
-    credential_override = _relayed_credential_override() if relayed else None
     if (
         not caller_values
         and settings_override is None
         and not server_side_web_search
-        and credential_override is None
+        and not relayed
     ):
         # No caller --settings: hand Claude ucode's settings file directly (the
         # common path; behavior unchanged).
-        return [binary, *source_args, "--settings", str(CLAUDE_SETTINGS_PATH), *tool_args]
+        return [binary, "--settings", str(CLAUDE_SETTINGS_PATH), *tool_args]
     caller_settings: dict = {}
     for value in caller_values:
         caller_settings = _merge_claude_settings(caller_settings, _load_caller_settings(value))
@@ -2875,8 +3220,7 @@ def _build_claude_argv(
         merged = _merge_claude_settings(merged, settings_override)
     if server_side_web_search:
         _enable_server_side_web_search(merged)
-    if credential_override is not None:
-        merged = _merge_claude_settings(merged, credential_override)
+    source_args = relayed_launch_args(remaining, settings=merged) if relayed else []
     merged_env = merged.get("env")
     if isinstance(merged_env, dict):
         merged_env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
@@ -2987,10 +3331,65 @@ def _rewrite_relayed_port(state: dict, port: int) -> None:
         write_json_file(CLAUDE_SETTINGS_PATH, settings)
 
 
-def _launch_relayed(state: dict, binary: str, tool_args: list[str]) -> None:
-    """Relayed launch: sign into the Claude subscription, start the loopback
-    refresh proxy, then run Claude Code alongside it (the proxy must outlive the
-    exec, so we spawn-and-wait rather than replacing the process)."""
+def _refresh_gateway_models_cache(state: dict) -> AnthropicModelCatalog | None:
+    if os.environ.get(GATEWAY_MODEL_DISCOVERY_ENV_VAR) != "1" or not state.get("workspace"):
+        return None
+    workspace = state["workspace"]
+    custom_oauth = state.get("custom_oauth")
+    token = (
+        launch_token(state, workspace)
+        if custom_oauth
+        else get_databricks_token(workspace, state.get("profile"))
+    )
+    env = read_json_safe(CLAUDE_SETTINGS_PATH).get("env", {})
+    headers = {}
+    for line in env.get("ANTHROPIC_CUSTOM_HEADERS", "").splitlines():
+        name, separator, value = line.partition(":")
+        header_name = name.strip().casefold()
+        if (
+            separator
+            and header_name
+            not in {
+                "user-agent",
+                "x-app",
+                "databricks-custom-coding-agent",
+                SMART_ROUTER_RECIPE_HEADER.casefold(),
+            }
+            and not header_name.startswith(("x-stainless-", "x-client-", "x-claude-code-"))
+        ):
+            headers[name.strip()] = value.strip()
+    provider = state.get("_claude_launch_provider")
+    if isinstance(provider, str) and provider:
+        headers = {
+            name: value
+            for name, value in headers.items()
+            if name.casefold()
+            not in {
+                MODEL_PROVIDER_SERVICE_HEADER.casefold(),
+                MODEL_SERVICE_PARENT_SCHEMA_HEADER.casefold(),
+            }
+        }
+        headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
+    models, reason = fetch_anthropic_gateway_models(workspace, token, headers=headers)
+    if models is None:
+        # Claude's own startup discovery still refreshes the cache, as it does without this step.
+        print_warning(f"Couldn't refresh Claude's model list before launch: {reason}.")
+        return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)
+    config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or CLAUDE_CONFIG_DIR)
+    atomic_write_json(
+        config_dir / "cache" / "gateway-models.json",
+        {
+            "baseUrl": env.get("ANTHROPIC_BASE_URL") or build_tool_base_url("claude", workspace),
+            "fetchedAt": int(time.time() * 1000),
+            "models": models,
+        },
+    )
+    return anthropic_model_catalog_from_models(models)
+
+
+@contextmanager
+def _relayed_proxy(state: dict) -> Iterator[None]:
+    """Keep the subscription refresh proxy alive for the whole Claude session."""
     _ensure_subscription_login()
     workspace = state["workspace"]
     port = state.get("relayed_proxy_port")
@@ -3022,18 +3421,37 @@ def _launch_relayed(state: dict, binary: str, tool_args: list[str]) -> None:
     server_thread.start()
 
     try:
-        with _claude_launch_argv(binary, tool_args, relayed=True) as argv:
-            metrics.agent_handoff()
-            proc = subprocess_cross_os.popen(argv)
-            try:
-                returncode = proc.wait()
-            except KeyboardInterrupt:
-                proc.send_signal(signal.SIGINT)
-                returncode = proc.wait()
+        yield
     finally:
         cache.stop()
         server.shutdown()
+        server.server_close()
         client.close()
+
+
+def _launch_relayed(
+    state: dict,
+    binary: str,
+    tool_args: list[str],
+    *,
+    settings_override: dict | None = None,
+    server_side_web_search: bool = False,
+) -> None:
+    """Spawn and wait so the relay proxy survives until Claude exits."""
+    with _claude_launch_argv(
+        binary,
+        tool_args,
+        relayed=True,
+        settings_override=settings_override,
+        server_side_web_search=server_side_web_search,
+    ) as argv:
+        metrics.agent_handoff()
+        proc = subprocess_cross_os.popen(argv)
+        try:
+            returncode = proc.wait()
+        except KeyboardInterrupt:
+            proc.send_signal(signal.SIGINT)
+            returncode = proc.wait()
     raise SystemExit(returncode)
 
 
@@ -3052,6 +3470,47 @@ def _warn_if_launch_headers_dropped() -> None:
     )
 
 
+def _configure_gpt_cache_boundary(state: dict) -> None:
+    # An empty launch value prevents the mod's direct-Claude configuration fallback.
+    os.environ["UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL"] = ""
+    if (
+        state.get("claude_relayed")
+        or os.environ.get("UG_CLAUDE_GPT_CACHE_BOUNDARY") == "0"
+        or not state.get("workspace")
+    ):
+        return
+    if os.environ.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"):
+        _debug(
+            "GPT cache boundary",
+            "GPT cache-boundary preservation is inactive: Claude's nonessential-traffic policy "
+            "blocks edited authenticated requests. Keeping the network policy unchanged.",
+        )
+        return
+    version = _parse_version(agent_version(SPEC["binary"]))
+    if version is None:
+        _debug(
+            "GPT cache boundary",
+            "GPT cache-boundary preservation is inactive: could not determine Claude Code version.",
+        )
+        return
+    if version < (2, 1, 321):
+        _debug(
+            "GPT cache boundary",
+            "GPT cache-boundary preservation is inactive: it requires Claude Code 2.1.321 or newer.",
+        )
+        return
+    if not header_mod_active(require_current=True):
+        _debug(
+            "GPT cache boundary",
+            "GPT cache-boundary preservation is inactive: it requires the current UG managed mod. "
+            "Run `ug configure` without `--user` or UG_SKIP_OS_SETTINGS.",
+        )
+        return
+    os.environ["UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL"] = build_tool_base_url(
+        AGENT_CLAUDE, state["workspace"]
+    )
+
+
 def launch(
     state: dict,
     tool_args: list[str],
@@ -3059,15 +3518,32 @@ def launch(
     options: LaunchOptions,
 ) -> None:
     tool_args = _external_web_search_args(state, tool_args)
-    binary = SPEC["binary"]
     workspace = state.get("workspace")
     ensure_hooks_modules_gate()
     _warn_if_launch_headers_dropped()
+    _configure_gpt_cache_boundary(state)
     if workspace and os.environ.get(GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1":
         # Discovery is launch-scoped. Pass it in the process environment rather
         # than persisting it in Claude's private or OS-managed settings.
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-    if state.get("claude_relayed"):
+    with _relayed_proxy(state) if state.get("claude_relayed") else nullcontext():
+        _launch_configured_claude(state, tool_args, options=options)
+
+
+def _launch_configured_claude(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
+    binary = SPEC["binary"]
+    workspace = state.get("workspace")
+    relayed = bool(state.get("claude_relayed"))
+    # Routing can enable discovery late; refresh after proxy setup and before either handoff.
+    if (
+        workspace
+        and options.launch_smart_routing
+        and smart_routing_v2._model_picker_catalog(include_user=not relayed) is None
+    ):
+        os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
+        os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
+    discovery_catalog = _refresh_gateway_models_cache(state)
+    if relayed and not options.launch_smart_routing:
         # The relayed settings don't pin a picked or launch-only model, so pass it the way the
         # gateway path does: Claude Code's own `--model`, unless the caller forwarded one.
         relayed_start_model = options.user_pinned_model or options.launch_model
@@ -3094,13 +3570,64 @@ def launch(
         if options.launch_model and not pinned_model
         else None
     )
+    managed_path = _managed_settings_path()
+    managed = read_json_safe(managed_path) if managed_path is not None else {}
+    auto_mode = auto_mode_enabled() and options.launch_smart_routing
+    if not auto_mode:
+        from ucode.agents.claude_auto import (
+            AUTO_CUSTOM_MODEL_ENV_KEYS,
+            auto_model_target,
+            is_auto_model,
+            model_available,
+        )
+
+        managed_env = managed.get("env")
+        managed_env = managed_env if isinstance(managed_env, dict) else {}
+        saved = read_json_safe(CLAUDE_USER_SETTINGS_PATH).get("model")
+        if (
+            isinstance(saved, str)
+            and is_auto_model(saved)
+            and not managed_env.get("ANTHROPIC_MODEL")
+        ):
+            for source in (managed, read_json_safe(CLAUDE_SETTINGS_PATH)):
+                overrides = source.get("modelOverrides")
+                target = (
+                    overrides.get(saved, overrides.get(saved + "[1m]"))
+                    if isinstance(overrides, dict)
+                    else None
+                )
+                if isinstance(target, str) and not is_auto_model(target):
+                    session_model = session_model or target
+                    break
+            if not session_model and (target := auto_model_target(saved)):
+                if model_available(target, managed):
+                    session_model = target
+        if is_auto_model(os.environ.get("ANTHROPIC_CUSTOM_MODEL_OPTION", "")):
+            for key in AUTO_CUSTOM_MODEL_ENV_KEYS:
+                os.environ.pop(key, None)
     routing_setup_failed = False
     if options.launch_smart_routing:
-        if not header_mod_active(require_current=True):
+        # A missing recipe mod costs routed requests their recipe; a stale header mod only
+        # language inheritance. A managed run intentionally installs only the recipe mod.
+        managed_run = published_agent_config_used()
+        checks = (
+            (("the request recipe", recipe_mod_active()),)
+            if managed_run
+            else (
+                ("Smart Router language inheritance", header_mod_active(require_current=True)),
+                ("the request recipe", recipe_mod_active()),
+            )
+        )
+        unverifiable = [role for role, active in checks if not active]
+        if unverifiable:
+            remedy = (
+                "Have an administrator rerun `ug configure --global`."
+                if managed_run
+                else "Run `ug configure` without `--user` or UG_SKIP_OS_SETTINGS."
+            )
             print_warning(
-                "Cannot verify Smart Router language inheritance: it requires the current UG "
-                "managed mod. Run `ug configure` without `--user` or UG_SKIP_OS_SETTINGS. "
-                "Routing continues."
+                f"Cannot verify {' and '.join(unverifiable)}: it requires the current UG "
+                f"managed mods. {remedy} Routing continues."
             )
         try:
             smart_routing_v2.launch_claude(
@@ -3108,8 +3635,8 @@ def launch(
                 tool_args,
                 binary=binary,
                 user_settings_path=CLAUDE_USER_SETTINGS_PATH,
-                # With no user pin, let Claude resolve its starting model from its own settings.
                 launch_model=pinned_model,
+                default_model=session_model,
                 compose_settings=functools.partial(
                     _compose_v2_settings, server_side_web_search=server_side_search
                 ),
@@ -3119,9 +3646,12 @@ def launch(
                     else lambda args, model: _launch_model_args(args, model or session_model)
                 ),
                 model_name=_maybe_add_1m_suffix,
+                relayed=relayed,
+                discovery_catalog=discovery_catalog,
             )
-        except smart_routing_v2.ClaudeRoutingSetupError:
+        except smart_routing_v2.ClaudeRoutingSetupError as exc:
             _debug("Claude smart-routing setup failed; launching normally", traceback.format_exc())
+            print_warning(f"{exc}; starting Claude Code without Smart Routing.")
             routing_setup_failed = True
         else:
             return
@@ -3164,6 +3694,15 @@ def launch(
         }
         settings_override = _merge_claude_settings(settings_override or {}, {"env": fallback_env})
         os.environ.update(fallback_env)
+    if relayed:
+        _launch_relayed(
+            state,
+            binary,
+            launch_args,
+            settings_override=settings_override,
+            server_side_web_search=server_side_search,
+        )
+        return
     with _claude_launch_argv(
         binary,
         launch_args,

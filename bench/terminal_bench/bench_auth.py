@@ -30,6 +30,12 @@ def workspace() -> str:
     return host
 
 
+def _mask_in_github_actions(token: str) -> None:
+    """Register runtime tokens with the GitHub Actions log masker before they can reach stdout."""
+    if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
+        print(f"::add-mask::{token}", flush=True)
+
+
 def bearer(host: str) -> str:
     credentials = _sp_credentials()
     if credentials is None:
@@ -38,6 +44,9 @@ def bearer(host: str) -> str:
             raise RuntimeError(
                 "Set DATABRICKS_BEARER, or UG_BENCH_CLIENT_ID/UG_BENCH_CLIENT_SECRET"
             )
+        if any(character.isspace() for character in token):
+            raise RuntimeError("DATABRICKS_BEARER must not contain whitespace")
+        _mask_in_github_actions(token)
         return token
     basic = base64.b64encode(":".join(credentials).encode()).decode()
     request = urllib.request.Request(
@@ -48,7 +57,12 @@ def bearer(host: str) -> str:
         headers={"Authorization": f"Basic {basic}"},
     )
     with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)["access_token"]
+        payload = json.load(response)
+    token = payload.get("access_token") if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not token or any(character.isspace() for character in token):
+        raise RuntimeError("OAuth token endpoint returned no valid access_token")
+    _mask_in_github_actions(token)
+    return token
 
 
 def agent_env(base: dict[str, str]) -> dict[str, str]:

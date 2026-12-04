@@ -37,17 +37,42 @@ function Find-CoworkPlugin {
 }
 
 function New-CoworkTask {
-    param([string]$Capability, [string]$EvidenceDirectory)
+    param([string]$Capability, [string]$EvidenceDirectory, [bool]$RoutingEnabled = $true,
+        [string]$RoutingParentModel)
     $fixture = Get-Content -LiteralPath "$PSScriptRoot/task-fixture.json" -Raw | ConvertFrom-Json
     $task = [ordered]@{
         capability = $Capability
         expected = "$Capability-proof-" + [Guid]::NewGuid().ToString('N').Substring(0, 12)
         prompt = $fixture.prompts.$Capability
     }
+    if ($env:UG_COWORK_VERIFY_MODEL) { $task.expectedModel = $env:UG_COWORK_VERIFY_MODEL }
     $evidence = $EvidenceDirectory
     $previousConfigDirectory = $env:CLAUDE_CONFIG_DIR
     try {
         switch ($Capability) {
+        'routing' {
+            $mode = if ($RoutingEnabled) { 'on' } else { 'off' }
+            $output = & $env:UG_COWORK_TEST_BINARY cowork-smart-routing $mode 2>&1 | Out-String
+            Protect-DiagnosticText $output | Set-Content (Join-Path $evidence 'routing-configure.txt')
+            if ($LASTEXITCODE -ne 0) { throw 'Could not configure Cowork Smart Routing' }
+            $folder = Join-Path $env:USERPROFILE 'Documents/CoworkProbe'
+            New-Item -ItemType Directory -Path $folder -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $folder 'input.txt') -Value $task.expected -NoNewline
+            $task.folder = $folder
+            $task.expectedFile = Join-Path $folder 'input.txt'
+            $task.prompt = 'Use the Agent or Task tool to delegate to a general-purpose subagent: ' +
+                'use the Read tool to read input.txt at the top level of the selected local folder and return only its value. ' +
+                'Do not ask clarifying questions. ' +
+                'Do not delegate further. Wait for the child and copy its final text verbatim as your answer. ' +
+                'You must actually launch a subagent. Do not read the file in the parent.'
+            $configuration = Get-Content (Join-Path (Split-Path $evidence -Parent) 'configuration.json') -Raw | ConvertFrom-Json
+            $task.parentModel = if ($RoutingParentModel) { $RoutingParentModel } else { $configuration.targetModel }
+            $task.routingEnabled = $RoutingEnabled
+            $task.routerLogDirectory = Join-Path $env:USERPROFILE '.ucode/smart-router/sessions'
+            $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json'
+            $desktopProfile = Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json
+            $task.candidates = @($desktopProfile.inferenceModels | ForEach-Object { $_.name })
+        }
         'file' {
             $folder = Join-Path $env:USERPROFILE 'Documents/CoworkProbe'
             New-Item -ItemType Directory -Path $folder -Force | Out-Null
@@ -87,6 +112,23 @@ function New-CoworkTask {
             if ($installed.Count -ne 1) { throw 'Expected one enabled native skill plugin' }
             $task.expectedFile = Join-Path $installed[0].installPath 'skills/probe-summary/references/facts.txt'
             $task.skill = $fixture.skill
+        }
+        'mcp' {
+            $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json'
+            $desktopProfile = Get-Content -Raw -LiteralPath $profilePath | ConvertFrom-Json
+            $servers = @($desktopProfile.managedMcpServers | Where-Object { $_.name -eq $fixture.mcpServer })
+            if ($servers.Count -ne 1) { throw "Desktop profile is missing the $($fixture.mcpServer) connector" }
+            $arguments = @($servers[0].args)
+            $url = $arguments[[array]::IndexOf($arguments, '--url') + 1]
+            $expectedUrl = "$($env:UCODE_TEST_WORKSPACE.TrimEnd('/'))/ai-gateway/mcp-services/$($fixture.mcpService)"
+            if ($servers[0].transport -ne 'stdio' -or $url -ne $expectedUrl) {
+                throw "The $($fixture.mcpServer) connector does not proxy $($fixture.mcpService)"
+            }
+            # Diagnostic only: shows whether the connector starts outside Desktop and with Desktop's reduced env.
+            $check = & $python "$PSScriptRoot/mcp-connect-check.py" --profile $profilePath --server $fixture.mcpServer 2>&1 | Out-String
+            Protect-DiagnosticText $check | Set-Content -LiteralPath (Join-Path $evidence 'mcp-connect.json')
+            $task.mcpServer = $fixture.mcpServer
+            $task.mcpTool = $fixture.mcpTool
         }
         }
     } finally {

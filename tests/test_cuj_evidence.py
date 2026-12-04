@@ -1,11 +1,14 @@
 """Offline negative controls for the live CUJ's native-session evidence reader."""
 
 import copy
+import hashlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from tests.e2e_cuj.helpers import tui_request_recorder
 from tests.e2e_cuj.helpers.constants import CLAUDE, CODEX, INFERENCE_PATHS
 from tests.e2e_cuj.helpers.evidence import (
     BaseCujHelper,
@@ -17,16 +20,166 @@ from tests.e2e_cuj.helpers.evidence import (
     canonical_model,
     completed_turn,
     get_cuj_helper,
+    task_inference_request,
 )
 from tests.e2e_cuj.helpers.tui_request_recorder import RecordedRequest, RecordedResponse
 from tests.e2e_cuj.test_cuj4_smart_routing import (
+    _claude_savings_matches_selection,
+    _codex_savings_matches_selection,
     _smart_router_band_hidden,
     _smart_router_band_shown,
     _smart_router_hint_shown,
-    _task_inference_request,
 )
 from tests.integration.utils.evidence import FileTask, read_jsonl
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
+
+
+@pytest.mark.parametrize(
+    "delivery_workspace", ["https://ws.example.com", "https://other.example.com"]
+)
+def test_recorder_retargets_only_current_workspace_mcp_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivery_workspace: str
+):
+    upstream = "https://ws.example.com"
+    state_path = tmp_path / ".ucode" / "state.json"
+    state_path.parent.mkdir(exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "current_workspace": upstream,
+                "workspaces": {upstream: {"managed_mcp_servers": []}},
+                "user_mcp_delivery": {"workspace": delivery_workspace, "servers": []},
+            }
+        )
+    )
+    monkeypatch.setattr(tui_request_recorder, "WORKSPACE_POLICY_PATH", tmp_path / "no-policy")
+
+    with tui_request_recorder.TuiRequestRecorder(upstream) as recorder:
+        recorder.retarget_session(tmp_path)
+        state = json.loads(state_path.read_text())
+        assert state["current_workspace"] == recorder.url
+        assert state["workspaces"][recorder.url] == state["workspaces"][upstream]
+        assert state["user_mcp_delivery"]["workspace"] == (
+            recorder.url if delivery_workspace == upstream else delivery_workspace
+        )
+
+
+def test_recorder_retargets_machine_mcp_urls_with_session(tmp_path, monkeypatch):
+    upstream = "https://ws.example.com"
+    managed = tmp_path / "managed_config.toml"
+    original = (
+        f'[mcp_servers.fixture]\nurl = "{upstream}/mcp"\n'
+        f'[mcp_servers.other]\nurl = "{upstream}.evil/mcp"\n'
+    )
+    managed.write_text(original)
+    state_path = tmp_path / ".ucode" / "state.json"
+    state_path.parent.mkdir(exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "current_workspace": upstream,
+                "workspaces": {
+                    upstream: {
+                        "managed_file_fingerprints": {
+                            "codex": {"path": str(managed), "fingerprint": {"exists": False}}
+                        }
+                    }
+                },
+            }
+        )
+    )
+    backup_dir = state_path.parent / "managed-backups"
+    backup_dir.mkdir()
+    snapshot = backup_dir / "codex.last-applied.toml"
+    snapshot.write_text(original)
+    manifest_path = backup_dir / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "files": {
+                    "codex": {
+                        "path": str(managed),
+                        "last_applied_file": snapshot.name,
+                        "last_applied_sha256": hashlib.sha256(original.encode()).hexdigest(),
+                    }
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(tui_request_recorder, "WORKSPACE_POLICY_PATH", tmp_path / "no-policy")
+    monkeypatch.setattr(tui_request_recorder, "MANAGED_PATHS", (managed,))
+
+    def copy_managed(argv, *, check):
+        assert argv[:2] == ["sudo", "cp"] and check
+        Path(argv[3]).write_text(Path(argv[2]).read_text())
+
+    monkeypatch.setattr(tui_request_recorder.subprocess, "run", copy_managed)
+    with tui_request_recorder.TuiRequestRecorder(upstream) as recorder:
+        recorder.retarget_session(tmp_path)
+        assert f'url = "{recorder.url}/mcp"' in managed.read_text()
+        assert f'url = "{upstream}.evil/mcp"' in managed.read_text()
+        assert f'url = "{upstream}/mcp"' not in managed.read_text()
+        assert snapshot.read_text() == managed.read_text()
+        assert snapshot.read_bytes() == managed.read_bytes()
+        assert json.loads(manifest_path.read_text())["files"]["codex"]["last_applied_sha256"] == (
+            hashlib.sha256(managed.read_bytes()).hexdigest()
+        )
+        assert json.loads(state_path.read_text())["workspaces"][recorder.url][
+            "managed_file_fingerprints"
+        ]["codex"]["fingerprint"]["exists"]
+
+
+def test_cuj4_savings_matches_the_selection_in_the_native_footer_not_quoted_prose():
+    prompt = "› Ask Codex to do anything\n\n"
+    estimate = "smart router ON · est. saved $0.53 (53% vs main model) · Main model"
+    for footer in (
+        estimate,
+        estimate.replace("$0.53", "$0.00"),
+        estimate.replace("est. saved", "est. extra cost"),
+        "smart router ON ·\n est. saved <$0.01 (0% vs main\n model) · Main model",
+    ):
+        assert _codex_savings_matches_selection(prompt + footer, model_changed=True)
+        assert not _codex_savings_matches_selection(prompt + footer, model_changed=False)
+    unchanged = estimate + "\n\n" + prompt + "smart router ON · Main model"
+    assert _codex_savings_matches_selection(unchanged, model_changed=False)
+    assert not _codex_savings_matches_selection(unchanged, model_changed=True)
+    for model_changed in (False, True):
+        assert not _codex_savings_matches_selection(estimate, model_changed=model_changed)
+        assert not _codex_savings_matches_selection(
+            prompt + estimate.replace("ON", "OFF"), model_changed=model_changed
+        )
+
+
+def test_cuj4_claude_savings_requires_numeric_native_band_or_cost_line():
+    footer = "❯ \n────────────────────\nAuto (Sonnet) · smart router ON\n"
+    band = "💰 Est. saved with smart routing $0.53 (53%) — Unity Gateway Smart Router v1\n"
+    for row in (
+        band,
+        band.replace("$0.53", "<$0.01").replace("53%", "0%"),
+        band.replace("$0.53", "$0.00"),
+        band.replace("💰 Est. saved with smart routing", "Smart routing cost").replace(
+            "(53%)", "more (53%)"
+        ),
+    ):
+        screen = row + "────────────────────\n" + footer
+        assert _claude_savings_matches_selection(screen, model_changed=True)
+        assert not _claude_savings_matches_selection(screen, model_changed=False)
+    for label in ("savings", "extra cost"):
+        assert _claude_savings_matches_selection(
+            footer + f"Total cost: $0.80 · {label}: $0.53\n", model_changed=True
+        )
+        assert _claude_savings_matches_selection(footer + f" {label}: <$0.01\n", model_changed=True)
+    assert _claude_savings_matches_selection(footer, model_changed=False)
+    for screen in (
+        band,
+        footer,
+        band + "The assistant quoted a savings row.\n" + footer,
+        band.replace("$0.53", "$unknown") + "────────────────────\n" + footer,
+        (band + "────────────────────\n" + footer).replace("router ON", "router OFF"),
+        band + "❯ old prompt\nAssistant reply\n" + footer,
+    ):
+        assert not _claude_savings_matches_selection(screen, model_changed=True)
 
 
 @pytest.mark.parametrize("enabled, first_prompt", [(True, True), (True, False), (False, False)])
@@ -317,7 +470,7 @@ def _inference_request(agent, sequence, prompt, tools):
 def test_cuj_task_inference_skips_unrelated_empty_bodies(agent, method, path, sequence):
     unrelated = RecordedRequest(sequence, method, path or INFERENCE_PATHS[agent], {}, b"")
     task = _inference_request(agent, 3, "task prompt", [{"name": "Read"}])
-    assert _task_inference_request([unrelated, task], agent, "task prompt", after=1) is task
+    assert task_inference_request([unrelated, task], agent, "task prompt", after=1) is task
 
 
 def test_cuj_task_inference_selection_uses_exact_tool_prompt():
@@ -327,15 +480,15 @@ def test_cuj_task_inference_selection_uses_exact_tool_prompt():
         _inference_request(CLAUDE, 2, prompt, []),
         _inference_request(CLAUDE, 3, prompt, [{"name": "Read"}]),
     ]
-    assert _task_inference_request(claude, CLAUDE, prompt) is claude[2]
+    assert task_inference_request(claude, CLAUDE, prompt) is claude[2]
     child_prompt = "Read input-file.txt using a tool and return its contents."
     parent = _inference_request(
         CODEX, 4, "Delegate this task to one subagent.", [{"name": "spawn_agent"}]
     )
     child = _inference_request(CODEX, 5, child_prompt, [{"name": "read_file"}])
-    assert _task_inference_request([parent, child], CODEX, child_prompt, after=3) is child
+    assert task_inference_request([parent, child], CODEX, child_prompt, after=3) is child
     with pytest.raises(AssertionError, match="No tool-capable"):
-        _task_inference_request([parent, child], CODEX, child_prompt, after=5)
+        task_inference_request([parent, child], CODEX, child_prompt, after=5)
 
 
 @pytest.mark.parametrize("lite", [False, True], ids=["codex-0.154.0", "codex-0.162.1"])
@@ -351,15 +504,15 @@ def test_cuj_codex_task_inference_accepts_both_tool_formats(lite):
         }
         request.payload["input"].insert(0, tool_holder)
 
-    assert _task_inference_request([request], CODEX, prompt, after=1) is request
+    assert task_inference_request([request], CODEX, prompt, after=1) is request
     with pytest.raises(AssertionError, match="No tool-capable"):
-        _task_inference_request([request], CODEX, prompt + " Different task.")
+        task_inference_request([request], CODEX, prompt + " Different task.")
     with pytest.raises(AssertionError, match="No tool-capable"):
-        _task_inference_request([request], CODEX, prompt, after=2)
+        task_inference_request([request], CODEX, prompt, after=2)
     for invalid_tools in ([], {}, None):
         tool_holder["tools"] = invalid_tools
         with pytest.raises(AssertionError, match="No tool-capable"):
-            _task_inference_request([request], CODEX, prompt)
+            task_inference_request([request], CODEX, prompt)
 
 
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
@@ -369,40 +522,43 @@ def test_cuj_task_inference_only_allows_claude_child_transport_newline(agent, af
     prompt = "Read input-file.txt using a tool and return its contents."
     request = _inference_request(agent, 2, prompt + suffix, [{"name": "Read"}])
     if agent == CLAUDE and after and suffix == "\n":
-        assert _task_inference_request([request], agent, prompt, after=after) is request
+        assert task_inference_request([request], agent, prompt, after=after) is request
     else:
         with pytest.raises(AssertionError, match="No tool-capable"):
-            _task_inference_request([request], agent, prompt, after=after)
+            task_inference_request([request], agent, prompt, after=after)
 
 
-def test_cuj_codex_encrypted_child_inference_matches_routed_task_name():
+@pytest.mark.parametrize("suffix", ["", "__sr_on"])
+def test_cuj_codex_encrypted_child_inference_matches_routed_task_name(suffix):
     request = _inference_request(CODEX, 3, "parent prompt", [{"name": "exec"}])
     message = {
         "type": "agent_message",
         "author": "/root",
-        "recipient": "/root/read_file",
+        "recipient": "/root/read_file" + suffix,
         "content": [{"type": "encrypted_content", "encrypted_content": "gAAAAAopaque"}],
     }
     request.payload["input"].append(message)
-    assert _task_inference_request([request], CODEX, "read_file", after=2) is request
+    assert task_inference_request([request], CODEX, "read_file", after=2) is request
     for prompt, after in (("another_task", 2), ("read_file", 0), ("read_file", 3)):
         with pytest.raises(AssertionError, match="No tool-capable"):
-            _task_inference_request([request], CODEX, prompt, after=after)
+            task_inference_request([request], CODEX, prompt, after=after)
     for change in (
         {"type": "message", "role": "user"},
         {"recipient": "/root/another_task"},
+        {"recipient": "/root/read_file__sr_off"},
+        {"recipient": "/root/read_file_other"},
         {"content": [{"type": "input_text", "text": "read_file"}]},
         {"content": [{"type": "encrypted_content", "encrypted_content": ""}]},
     ):
         original = message.copy()
         message.update(change)
         with pytest.raises(AssertionError, match="No tool-capable"):
-            _task_inference_request([request], CODEX, "read_file", after=2)
+            task_inference_request([request], CODEX, "read_file", after=2)
         message.clear()
         message.update(original)
     request.payload["tools"] = []
     with pytest.raises(AssertionError, match="No tool-capable"):
-        _task_inference_request([request], CODEX, "read_file", after=2)
+        task_inference_request([request], CODEX, "read_file", after=2)
 
 
 @pytest.mark.parametrize("lite", [False, True], ids=["top-level-tools", "responses-lite"])
@@ -428,7 +584,7 @@ def test_cuj_codex_plaintext_child_inference_matches_routed_task(lite):
     }
     request.payload["input"].append(message)
 
-    assert _task_inference_request([request], CODEX, prompt, after=2) is request
+    assert task_inference_request([request], CODEX, prompt, after=2) is request
     for expected, after in (
         ("read_file", 2),
         (prompt + " Different task.", 2),
@@ -436,7 +592,7 @@ def test_cuj_codex_plaintext_child_inference_matches_routed_task(lite):
         (prompt, 3),
     ):
         with pytest.raises(AssertionError, match="No tool-capable"):
-            _task_inference_request([request], CODEX, expected, after=after)
+            task_inference_request([request], CODEX, expected, after=after)
     for change in (
         {"type": "message", "role": "user"},
         {"author": "/root/another_parent"},
@@ -450,13 +606,13 @@ def test_cuj_codex_plaintext_child_inference_matches_routed_task(lite):
         original = message.copy()
         message.update(change)
         with pytest.raises(AssertionError, match="No tool-capable"):
-            _task_inference_request([request], CODEX, prompt, after=2)
+            task_inference_request([request], CODEX, prompt, after=2)
         message.clear()
         message.update(original)
     for invalid_tools in ([], {}, None):
         tool_holder["tools"] = invalid_tools
         with pytest.raises(AssertionError, match="No tool-capable"):
-            _task_inference_request([request], CODEX, prompt, after=2)
+            task_inference_request([request], CODEX, prompt, after=2)
 
 
 def test_cuj_evidence_ignores_existing_session(tmp_path):

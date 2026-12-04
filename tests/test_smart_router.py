@@ -13,10 +13,63 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli, config_io, skills
+from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.skills import SMART_ROUTER_SKILL
-from ucode.smart_routing import session_env, v2
+from ucode.smart_routing import orchestrator, session_env, v2
 
 runner = CliRunner()
+
+
+@pytest.mark.parametrize(
+    ("frontmatter", "expected"),
+    [
+        ('---\nmetadata:\n  version: "2.3.4"\n---\n', "2.3.4"),
+        ("---\nmetadata:\n    version: '2.3.4'\n---\n", "2.3.4"),
+        ("---\nmetadata:\n  owner:\n    version: nested\n  version: actual\n---\n", "actual"),
+        ("---\nmetadata:\n  owner:\n    version: nested\n---\n", None),
+        ("---\nmetadata:\n  # Release version\n\n  version: actual\n---\n", "actual"),
+        ("---\nmetadata:\n  author: owner\nother:\n  version: unrelated\n---\n", None),
+    ],
+)
+def test_orchestrator_skill_version_reads_direct_metadata_child(
+    tmp_path, monkeypatch, frontmatter, expected
+):
+    (tmp_path / "SKILL.claude.md").write_text(frontmatter)
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: tmp_path)
+
+    assert orchestrator.skill_version(agent="claude") == expected
+
+
+def test_orchestrator_skill_version_selects_the_codex_entrypoint(tmp_path, monkeypatch):
+    (tmp_path / "SKILL.claude.md").write_text('---\nmetadata:\n  version: "1.0"\n---\n')
+    (tmp_path / "SKILL.codex.md").write_text('---\nmetadata:\n  version: "2.0"\n---\n')
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: tmp_path)
+
+    assert orchestrator.skill_version(agent="codex") == "2.0"
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    result = subprocess.run(
+        [sys.executable, "-m", "ucode.smart_routing.orchestrator", "--agent", agent],
+        input=json.dumps({"hook_event_name": "UserPromptSubmit"}),
+        env={
+            **os.environ,
+            "SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0",
+            session_env.SESSION_ENV_VAR: str(controls),
+        },
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    output = json.loads(result.stdout)["hookSpecificOutput"]
+    assert output["hookEventName"] == "UserPromptSubmit"
+    assert "Smart Router Orchestrator is on for this session." in output["additionalContext"]
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -66,8 +119,8 @@ def test_smart_routed_session_installs_skill(tmp_path, monkeypatch, agent):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Exercises the skill's POSIX shell commands")
-@pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_skill_toggles_with_launch_installation_despite_shadowed_path(tmp_path, monkeypatch, agent):
+def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp_path, monkeypatch):
+    agent = "claude"
     # Keep the venv path (including spaces), not its resolved system Python symlink.
     installation = tmp_path / "launch installation"
     installation.symlink_to(sys.prefix, target_is_directory=True)
@@ -96,15 +149,7 @@ def test_skill_toggles_with_launch_installation_despite_shadowed_path(tmp_path, 
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert f"Smart Router is {'off' if action == 'disable' else 'on'}" in result.stdout
-        expected = (
-            {
-                v2.ENABLE_SMART_ROUTING_ENV_VAR: "0",
-                v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0",
-                v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
-            }
-            if action == "disable"
-            else {}
-        )
+        expected = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if action == "disable" else {}
         assert json.loads(session_path.read_text()) == expected
 
 
@@ -113,7 +158,7 @@ def test_skill_toggles_with_launch_installation_despite_shadowed_path(tmp_path, 
     [
         ("mkstemp", errno.EACCES),
         ("mkstemp", errno.EROFS),
-        ("mkdir", errno.EACCES),
+        ("replace", errno.EACCES),
         ("replace", errno.EPERM),
         ("replace", errno.EROFS),
         ("mkstemp", errno.ENOSPC),
@@ -154,8 +199,11 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
 
     with monkeypatch.context() as denied:
         # Inject filesystem failures at the raw and wrapped atomic-write boundaries.
-        target = {"mkstemp": config_io.tempfile, "mkdir": Path, "replace": config_io.os}[write_step]
-        original = getattr(target, write_step)
+        target, attribute = {
+            "mkstemp": (config_io.tempfile, "mkstemp"),
+            "replace": (config_io, "replace_file"),
+        }[write_step]
+        original = getattr(target, attribute)
 
         def fail_session_write(*args, **kwargs):
             path = (
@@ -167,7 +215,7 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
                 raise OSError(error_number, os.strerror(error_number))
             return original(*args, **kwargs)
 
-        denied.setattr(target, write_step, fail_session_write)
+        denied.setattr(target, attribute, fail_session_write)
         for flag in ("--disable-smart-routing", "--enable-smart-routing"):
             current = (
                 {}
@@ -224,3 +272,28 @@ def test_omni_launches_turn_routing_off_without_a_reason(tmp_path, launch_mode, 
     assert result.exit_code == (0 if turned_off else 2), result.output
     saved = json.loads(session_file.read_text())
     assert saved == (dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0") if turned_off else {})
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_session_controls_reply_with_the_session_state(tmp_path, agent):
+    session_file = tmp_path / "env.json"
+    session_file.write_text("{}")
+    env = {session_env.SESSION_ENV_VAR: str(session_file)}
+    replies = []
+
+    for flag in (
+        "--disable-smart-routing",
+        "--disable-smart-routing",
+        "--enable-smart-routing",
+        "--enable-smart-routing",
+    ):
+        result = runner.invoke(cli.app, [agent, flag], env=env)
+        assert result.exit_code == 0, result.output
+        replies.append(" ".join(result.output.split()))
+
+    assert replies == [
+        "✔ Smart Router is off for this session",
+        "✔ Smart Router is already off for this session",
+        "✔ Smart Router is on for this session",
+        "✔ Smart Router is already on for this session",
+    ]

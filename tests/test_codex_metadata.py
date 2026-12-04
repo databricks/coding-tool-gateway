@@ -4,15 +4,17 @@ import asyncio
 import copy
 import json
 import threading
+from concurrent.futures import Future
 from contextlib import asynccontextmanager
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from typer.testing import CliRunner
 
 from ucode import cli
 from ucode.constants import SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import codex_interposer, session_env
+from ucode.smart_routing import codex_interposer, session_env, session_log
+from ucode.smart_routing.codex_auto import AUTO_MODEL
 from ucode.smart_routing.codex_metadata import (
     ROUTING_STATE_KEY,
     RoutingMetadata,
@@ -44,16 +46,24 @@ def test_spawn_stamp_preserves_routed_model_and_opaque_input(enabled, name):
     assert (payload, output) == before
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_real_hook_stamps_latest_shared_state_without_routing_when_disabled(
-    tmp_path, monkeypatch, enabled
-):
+@pytest.mark.parametrize("mode", ["routed", "disabled", "no-token", "no-route"])
+def test_real_hook_stamps_latest_state_and_records_routing_outcome(tmp_path, monkeypatch, mode):
+    enabled = mode != "disabled"
     controls = tmp_path / "controls.json"
     controls.write_text(json.dumps({} if enabled else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+    target = codex_interposer.codex_savings
+    target.config_path(controls).write_text("{}")
+    (tmp_path / "savings-spawns").mkdir()
     monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
-    token = Mock(return_value=None)
-    route = Mock(side_effect=AssertionError("No token should mean no routing call"))
+    token = Mock(return_value=None if mode == "no-token" else "existing-token")
+    route = Mock(
+        return_value={
+            "hookSpecificOutput": {"updatedInput": {"model": "gpt-6-luna"}},
+        }
+        if mode == "routed"
+        else None
+    )
     monkeypatch.setattr(cli, "_router_hook_token", token)
     monkeypatch.setattr("ucode.smart_routing.codex_routing.route_pre_tool_use", route)
     result = CliRunner().invoke(
@@ -62,15 +72,30 @@ def test_real_hook_stamps_latest_shared_state_without_routing_when_disabled(
         input=json.dumps(
             {
                 "tool_name": "collaboration.spawn_agent",
+                "session_id": "root",
+                "agent_id": "child",
+                "tool_use_id": "nested-spawn",
                 "tool_input": {"task_name": "nested", "message": "work"},
             }
         ),
     )
     assert result.exit_code == 0, result.output
     updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
-    assert updated == {"task_name": f"nested__sr_{'on' if enabled else 'off'}", "message": "work"}
+    assert updated == {
+        "task_name": f"nested__sr_{'on' if enabled else 'off'}",
+        "message": "work",
+        **({"model": "gpt-6-luna"} if mode == "routed" else {}),
+    }
+    receipts = list((tmp_path / "savings-spawns").glob("*.json"))
+    assert len(receipts) == 1
+    assert json.loads(receipts[0].read_text()) == {
+        "thread": "child",
+        "call": "nested-spawn",
+        "routed": mode == "routed",
+        "model": "gpt-6-luna" if mode == "routed" else None,
+    }
     assert token.call_count == int(enabled)
-    route.assert_not_called()
+    assert route.call_count == int(mode in ("routed", "no-route"))
 
 
 @pytest.mark.parametrize("failure", ["transient", "permission", "invalid", "missing"])
@@ -156,6 +181,39 @@ def test_controls_read_retries_denial_and_uses_latest_state(tmp_path, monkeypatc
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("validation", "logged"),
+    [
+        (
+            {
+                "routing_disabled": True,
+                "router_name": "stable",
+                "available_route_options": [{"model": "gpt-5", "harness": "codex"}],
+            },
+            1,
+        ),
+        ({"routing_disabled": False}, 0),
+        ({"routing_disabled": True, "router_name": "stable", "logged": True}, 0),
+    ],
+    ids=["unsupported", "supported", "toggle-already-logged"],
+)
+def test_route_validation_is_logged_once_for_the_root_thread(tmp_path, validation, logged):
+    async def run():
+        metadata, _, _ = controller(tmp_path)
+        turn = {"id": "input", "method": "turn/start", "params": {"threadId": "root"}}
+        # The first prompt can precede the startup check's result file.
+        await asyncio.wait_for(metadata.before_tui(copy.deepcopy(turn)), 2)
+        session_env.validation_result_path(metadata.controls).write_text(json.dumps(validation))
+        for _ in range(2):
+            await asyncio.wait_for(metadata.before_tui(copy.deepcopy(turn)), 2)
+
+    asyncio.run(run())
+    records = session_log.read_records("codex", "root", session_log.ROUTE_VALIDATION_TYPE)
+    assert [(r["harness"], r["session_id"], r["router_name"]) for r in records] == (
+        [("codex", "root", "stable")] if logged else []
+    )
+
+
 class StreamingWire(Wire):
     def __init__(self):
         super().__init__()
@@ -179,10 +237,28 @@ class StreamingWire(Wire):
 @pytest.fixture
 def running_interposer(tmp_path, monkeypatch):
     @asynccontextmanager
-    async def run(*, controls_text="{}", log=lambda _: None):
+    async def run(
+        *,
+        controls_text="{}",
+        log=lambda _: None,
+        auto_picker=False,
+        validate_model_list=None,
+        savings=False,
+        startup_verdict=None,
+    ):
         controls = tmp_path / "controls.json"
         if controls_text is not None:
             controls.write_text(controls_text)
+        if savings:
+            codex_interposer.codex_savings.config_path(controls).write_text(
+                json.dumps(
+                    {
+                        "usage_directory": str(tmp_path / "usage"),
+                        "price_cache": str(tmp_path / "prices.json"),
+                        "first_prompt": False,
+                    }
+                )
+            )
         upstream, tui = StreamingWire(), StreamingWire()
 
         @asynccontextmanager
@@ -195,7 +271,14 @@ def running_interposer(tmp_path, monkeypatch):
         monkeypatch.setattr(codex_interposer, "connect", connect)
         task = asyncio.create_task(
             codex_interposer._handle_tui(
-                tui, "ws://localhost", None, log, session_controls=controls
+                tui,
+                "ws://localhost",
+                None,
+                log,
+                session_controls=controls,
+                auto_picker=auto_picker,
+                validate_model_list=validate_model_list,
+                startup_verdict=startup_verdict,
             )
         )
         try:
@@ -210,6 +293,222 @@ def running_interposer(tmp_path, monkeypatch):
             await asyncio.gather(task, return_exceptions=True)
 
     return run
+
+
+@pytest.mark.parametrize("savings,stall", [(False, None), (True, "controls"), (True, "accounting")])
+@pytest.mark.parametrize("native_raw", [False, True])
+def test_native_usage_opt_in_and_forwarding_survive_stalled_accounting(
+    running_interposer, monkeypatch, savings, native_raw, stall
+):
+    entered, release = threading.Event(), threading.Event()
+    target = codex_interposer.codex_savings
+    owner, name = (target, "_read") if stall == "controls" else (target.Accounting, "engine")
+    original = getattr(owner, name)
+
+    def stalled(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return original(*args, **kwargs)
+
+    if savings:
+        monkeypatch.setattr(owner, name, stalled)
+
+    async def run():
+        async with running_interposer(savings=savings) as (task, upstream, tui, _):
+            try:
+                if savings:
+                    assert await asyncio.to_thread(entered.wait, 2)
+                tui.incoming.put_nowait(
+                    {
+                        "id": "start",
+                        "method": "thread/start",
+                        "params": {
+                            "model": "gpt-6-astra",
+                            "experimentalRawEvents": native_raw,
+                        },
+                    }
+                )
+                forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+                assert forwarded["params"]["experimentalRawEvents"] is (savings or native_raw)
+                approval = {
+                    "id": "start",
+                    "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": "main", "turnId": "t", "itemId": "command"},
+                }
+                upstream.incoming.put_nowait(approval)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == approval
+                opened = {"id": "start", "result": {"thread": {"id": "main"}}}
+                upstream.incoming.put_nowait(opened)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == opened
+                response = {
+                    "method": "rawResponse/completed",
+                    "params": {"threadId": "main", "turnId": "t", "responseId": "r", "usage": None},
+                }
+                ordinary = {"method": "item/agentMessage/delta", "params": {"delta": "native text"}}
+                upstream.incoming.put_nowait(response)
+                upstream.incoming.put_nowait(ordinary)
+                if native_raw or not savings:
+                    assert await asyncio.wait_for(tui.outgoing.get(), 2) == response
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == ordinary
+                assert not task.done()
+            finally:
+                release.set()
+
+    asyncio.run(run())
+
+
+def test_auto_savings_prices_real_models_before_presentation(
+    running_interposer, tmp_path, monkeypatch
+):
+    from decimal import Decimal
+
+    from ucode.smart_routing import codex_savings
+    from ucode.smart_routing.pricing import ModelPrice, write_price_cache
+    from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+    release = threading.Event()
+    original_engine = codex_savings.Accounting.engine
+
+    def delayed_engine(*args, **kwargs):
+        assert release.wait(5)
+        return original_engine(*args, **kwargs)
+
+    monkeypatch.setattr(codex_savings.Accounting, "engine", delayed_engine)
+
+    async def run():
+        async with running_interposer(auto_picker=True, savings=True) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            main, cheap = "gpt-6-astra", "gpt-6-luna"
+            write_price_cache(
+                tmp_path / "prices.json",
+                {
+                    main: ModelPrice(
+                        input=Decimal(10),
+                        output=Decimal(20),
+                        cache_read=Decimal(5),
+                        cache_write_5m=Decimal("12.5"),
+                    ),
+                    cheap: ModelPrice(
+                        input=Decimal(1),
+                        output=Decimal(2),
+                        cache_read=Decimal("0.5"),
+                        cache_write_5m=Decimal("1.25"),
+                    ),
+                },
+            )
+            await list_models(upstream, tui, "models")
+            root = await start_thread(upstream, tui, {"model": main})
+            # Native settings updates also show Auto, without changing the billed model.
+            upstream.incoming.put_nowait(
+                {
+                    "method": "thread/settings/updated",
+                    "params": {"threadId": root, "threadSettings": {"model": main}},
+                }
+            )
+            shown = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert shown["params"]["threadSettings"]["model"] == AUTO_MODEL
+            release.set()
+            (controls.parent / "savings-spawns").mkdir()
+            codex_savings.record_spawn(
+                {"agent_id": root, "tool_use_id": "spawn"},
+                {"hookSpecificOutput": {"updatedInput": {"model": cheap}}},
+                {SESSION_ENV_VAR: str(controls)},
+            )
+            messages = [
+                {
+                    "method": "thread/started",
+                    "params": {
+                        "thread": {"id": "priced-child", "parentThreadId": root, "model": cheap}
+                    },
+                },
+                {
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": root,
+                        "item": {
+                            "id": "spawn",
+                            "type": "subAgentActivity",
+                            "kind": "started",
+                            "agentThreadId": "priced-child",
+                            "model": cheap,
+                        },
+                    },
+                },
+            ]
+            for thread in (root, "priced-child"):
+                messages.extend(
+                    [
+                        {
+                            "method": "turn/started",
+                            "params": {"threadId": thread, "turn": {"id": "t"}},
+                        },
+                        {
+                            "method": "rawResponse/completed",
+                            "params": {
+                                "threadId": thread,
+                                "turnId": "t",
+                                "responseId": "response",
+                                "usage": {
+                                    "inputTokens": 1000,
+                                    "cachedInputTokens": 100,
+                                    "cacheWriteInputTokens": 400,
+                                    "outputTokens": 100,
+                                    "reasoningOutputTokens": 20,
+                                },
+                            },
+                        },
+                        {
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": thread,
+                                "turn": {"id": "t", "status": "completed"},
+                            },
+                        },
+                    ]
+                )
+            for message in messages:
+                upstream.incoming.put_nowait(message)
+            sentinel = {"method": "ping"}
+            upstream.incoming.put_nowait(sentinel)
+            while await asyncio.wait_for(tui.outgoing.get(), 2) != sentinel:
+                pass
+        # Closing the connection drains the collector before inspecting its output.
+        (ledger,) = (tmp_path / "usage").glob("*.json")
+        document = json.loads(ledger.read_text())
+        assert document["incomplete_usage"] is False
+        assert document["pending_steps"] == 0
+        assert {entry["baseline"] for entry in document["entries"]} == {main}
+        assert {entry["served"] for entry in document["entries"]} == {main, cheap}
+        assert all(
+            entry["usage"]["cache_creation_input_tokens"] == 400 for entry in document["entries"]
+        )
+        assert (
+            json.loads(codex_savings.footer_path(controls).read_text())["savings"]["saved"] is True
+        )
+
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("params", [{}, {"params": None}, {"params": []}])
+def test_savings_preserves_invalid_start_requests_for_native_errors(running_interposer, params):
+    async def run():
+        async with running_interposer(savings=True) as (task, upstream, tui, _):
+            request = {"id": "start", "method": "thread/start", **params}
+            tui.incoming.put_nowait(request)
+            assert await asyncio.wait_for(upstream.outgoing.get(), 2) == request
+            error = {"id": "start", "error": {"code": -32602, "message": "Invalid params"}}
+            upstream.incoming.put_nowait(error)
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == error
+            assert not task.done()
+
+    asyncio.run(run())
 
 
 def test_controls_recovery_gates_main_input_and_preserves_forwarding(
@@ -452,3 +751,1725 @@ def test_child_navigation_does_not_change_child_attribution(tmp_path):
         }
     )
     assert metadata.children == {"child"}
+
+
+async def register_native_router(upstream, tui):
+    thread_id = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
+    tui.incoming.put_nowait({"id": "native-start", "method": "thread/start", "params": {}})
+    request = await asyncio.wait_for(upstream.outgoing.get(), 2)
+    assert request["params"]["dynamicTools"][0]["name"] == "ug_smart_router"
+    reply = {"id": "native-start", "result": {"thread": {"id": thread_id}}}
+    upstream.incoming.put_nowait(reply)
+    assert await asyncio.wait_for(tui.outgoing.get(), 2) == reply
+    tui.incoming.put_nowait(
+        {
+            "id": "off-command",
+            "method": "turn/start",
+            "params": {
+                "threadId": thread_id,
+                "input": [
+                    {"type": "text", "text": "$smart-router off"},
+                    {
+                        "type": "skill",
+                        "name": "smart-router",
+                        "path": "/skills/smart-router/SKILL.md",
+                    },
+                ],
+            },
+        }
+    )
+    assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["method"] == "turn/start"
+    started = {"id": "off-command", "result": {"turn": {"id": "turn"}}}
+    upstream.incoming.put_nowait(started)
+    assert await asyncio.wait_for(tui.outgoing.get(), 2) == started
+    return thread_id
+
+
+def native_tool_request(thread_id, action="off"):
+    return {
+        "id": "native-call",
+        "method": "item/tool/call",
+        "params": {
+            "threadId": thread_id,
+            "turnId": "turn",
+            "callId": "call",
+            "tool": "ug_smart_router",
+            "arguments": {"action": action},
+        },
+    }
+
+
+def test_native_tool_is_serviced_by_host_and_other_requests_forward(
+    running_interposer, monkeypatch
+):
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "0")
+
+    async def run():
+        async with running_interposer() as (task, upstream, tui, controls):
+            thread_id = await register_native_router(upstream, tui)
+            request = native_tool_request(thread_id)
+            upstream.incoming.put_nowait(request)
+            response = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert response["id"] == request["id"]
+            assert response["result"]["success"] is True
+            assert "Smart Router is off" in response["result"]["contentItems"][0]["text"]
+            assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+            upstream.incoming.put_nowait(native_tool_request("child", "on"))
+            rejected = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert rejected["result"]["success"] is False
+            assert "only to this session's root" in rejected["result"]["contentItems"][0]["text"]
+            assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+            foreign = native_tool_request(thread_id)
+            foreign["params"]["tool"] = "another_tool"
+            upstream.incoming.put_nowait(foreign)
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == foreign
+            assert request not in tui.messages
+            assert not task.done()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("method", ["thread/start", "thread/resume"])
+def test_caller_owned_smart_router_calls_and_replies_forward(
+    running_interposer, monkeypatch, method
+):
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "0")
+
+    async def run():
+        async with running_interposer() as (task, upstream, tui, controls):
+            caller_thread = "2cbd36a0-177f-4df1-a5c2-5495a86a04a7"
+            tool = {
+                "type": "function",
+                "name": "ug_smart_router",
+                "description": "Caller-owned routing control",
+                "inputSchema": {"type": "object", "properties": {"action": {"type": "string"}}},
+            }
+            params = {"dynamicTools": [tool]}
+            if method == "thread/resume":
+                params["threadId"] = caller_thread
+            request = {"id": "caller-start", "method": method, "params": params}
+            tui.incoming.put_nowait(request)
+            assert await asyncio.wait_for(upstream.outgoing.get(), 2) == request
+            bound = {"id": "caller-start", "result": {"thread": {"id": caller_thread}}}
+            upstream.incoming.put_nowait(bound)
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == bound
+
+            async def caller_handles_tool():
+                before = controls.read_text()
+                call = native_tool_request(caller_thread, "on")
+                call["id"] = "caller-call"
+                upstream.incoming.put_nowait(call)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == call
+                reply = {
+                    "id": "caller-call",
+                    "result": {
+                        "success": True,
+                        "contentItems": [{"type": "inputText", "text": "Caller handled routing"}],
+                    },
+                }
+                tui.incoming.put_nowait(reply)
+                assert await asyncio.wait_for(upstream.outgoing.get(), 2) == reply
+                assert controls.read_text() == before
+
+            await caller_handles_tool()
+            for tools in (None, []):
+                resume = {
+                    "id": "caller-resume",
+                    "method": "thread/resume",
+                    "params": {"threadId": caller_thread},
+                }
+                if tools is not None:
+                    resume["params"]["dynamicTools"] = tools
+                tui.incoming.put_nowait(resume)
+                assert await asyncio.wait_for(upstream.outgoing.get(), 2) == resume
+                resumed = {"id": resume["id"], "result": {"thread": {"id": caller_thread}}}
+                upstream.incoming.put_nowait(resumed)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == resumed
+                await caller_handles_tool()
+            thread_id = await register_native_router(upstream, tui)
+            upstream.incoming.put_nowait(native_tool_request(thread_id))
+            response = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert response["result"]["success"] is True
+            assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+            await caller_handles_tool()
+            caller_thread = thread_id
+            request = {
+                "id": "caller-takes-over",
+                "method": "thread/resume",
+                "params": {"threadId": caller_thread, "dynamicTools": [tool]},
+            }
+            tui.incoming.put_nowait(request)
+            assert await asyncio.wait_for(upstream.outgoing.get(), 2) == request
+            bound = {"id": request["id"], "result": {"thread": {"id": caller_thread}}}
+            upstream.incoming.put_nowait(bound)
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == bound
+            await caller_handles_tool()
+            assert not task.done()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "method,params",
+    [
+        ("item/tool/call", {"tool": "ug_smart_router", "threadId": "root"}),
+        ("item/tool/call", {"tool": "ug_smart_router", "turnId": "turn"}),
+        (
+            "item/tool/call",
+            {"tool": "ug_smart_router", "threadId": {}, "turnId": "turn"},
+        ),
+        (
+            "item/tool/call",
+            {"tool": "ug_smart_router", "threadId": "root", "turnId": []},
+        ),
+        ("turn/completed", None),
+        ("turn/completed", {"threadId": "root", "turn": None}),
+        ("turn/completed", {"threadId": "root", "turn": []}),
+        ("turn/completed", {"threadId": {}, "turn": {"id": "turn"}}),
+        ("turn/completed", {"threadId": "root", "turn": {"id": []}}),
+        ("turn/interrupt", None),
+        ("turn/interrupt", []),
+        ("turn/interrupt", {"threadId": {}, "turnId": "turn"}),
+        ("turn/interrupt", {"threadId": "root", "turnId": []}),
+    ],
+)
+def test_malformed_feedback_frames_preserve_relay_and_subsequent_toggle(
+    running_interposer, monkeypatch, method, params
+):
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "0")
+
+    async def run():
+        async with running_interposer() as (task, upstream, tui, controls):
+            thread_id = await register_native_router(upstream, tui)
+            malformed = {"id": "malformed", "method": method, "params": params}
+            source, destination = (tui, upstream) if method == "turn/interrupt" else (upstream, tui)
+            source.incoming.put_nowait(malformed)
+            assert await asyncio.wait_for(destination.outgoing.get(), 2) == malformed
+            assert json.loads(controls.read_text()) == {}
+
+            upstream.incoming.put_nowait(native_tool_request(thread_id))
+            reply = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert reply["id"] == "native-call"
+            assert reply["result"]["success"]
+            assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+            completed = {
+                "method": "turn/completed",
+                "params": {"threadId": thread_id, "turn": {"id": "turn"}},
+            }
+            upstream.incoming.put_nowait(completed)
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == completed
+            ping = {"id": "after-malformed", "method": "ping"}
+            tui.incoming.put_nowait(ping)
+            assert await asyncio.wait_for(upstream.outgoing.get(), 2) == ping
+            assert not task.done()
+
+    asyncio.run(run())
+
+
+def test_native_tool_preparation_does_not_block_interrupts_or_other_frames(
+    running_interposer, monkeypatch
+):
+    started, release = threading.Event(), threading.Event()
+
+    def execute(self, params):
+        started.set()
+        if not release.wait(5):
+            raise RuntimeError("test did not release preparation")
+        return {"message": "preparation finished"}
+
+    monkeypatch.setattr(codex_interposer.CodexSmartRouter, "execute", execute)
+
+    async def run():
+        async with running_interposer() as (_, upstream, tui, _):
+            thread_id = await register_native_router(upstream, tui)
+            upstream.incoming.put_nowait(native_tool_request(thread_id))
+            try:
+                assert await asyncio.to_thread(started.wait, 2)
+                interrupt = {
+                    "id": "interrupt",
+                    "method": "turn/interrupt",
+                    "params": {"threadId": thread_id, "turnId": "turn"},
+                }
+                tui.incoming.put_nowait(interrupt)
+                assert await asyncio.wait_for(upstream.outgoing.get(), 2) == interrupt
+                notice = {"method": "turn/completed", "params": {"threadId": thread_id}}
+                upstream.incoming.put_nowait(notice)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == notice
+            finally:
+                release.set()
+            reply = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert reply["result"]["success"] is True
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "delivery,error", [("submitted", False), ("unconfirmed", False), ("unconfirmed", True)]
+)
+def test_native_delivery_notice_after_turn_without_model_or_shell(
+    running_interposer, monkeypatch, delivery, error
+):
+    process = object()
+
+    def execute(self, _params):
+        self.uploads["report"] = process
+        return {"delivery": "pending", "feedback_id": "report"}
+
+    monkeypatch.setattr(codex_interposer.CodexSmartRouter, "execute", execute)
+    checked = threading.Event()
+
+    async def status(_self, _report_id, upload):
+        assert upload is process
+        checked.set()
+        if error:
+            raise OSError("status unavailable")
+        return {"delivery": delivery, "message": "Feedback " + delivery}
+
+    monkeypatch.setattr(codex_interposer.CodexSmartRouter, "delivery", status)
+
+    async def run():
+        async with running_interposer() as (_, upstream, tui, _):
+            thread_id = await register_native_router(upstream, tui)
+            upstream.incoming.put_nowait(native_tool_request(thread_id))
+            assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["result"]["success"]
+            assert await asyncio.to_thread(checked.wait, 3)
+            await asyncio.sleep(0.05)
+            assert tui.outgoing.empty(), "delivery must wait for the model's final reply"
+            completed = {
+                "method": "turn/completed",
+                "params": {"threadId": thread_id, "turn": {"id": "turn", "status": "completed"}},
+            }
+            upstream.incoming.put_nowait(completed)
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == completed
+            started = await asyncio.wait_for(tui.outgoing.get(), 3)
+            ended = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert started["method"] == "item/started"
+            assert ended["method"] == "item/completed"
+            assert isinstance(started["params"]["startedAtMs"], int)
+            assert ended["params"]["completedAtMs"] >= started["params"]["startedAtMs"]
+            assert ended["params"]["item"] == started["params"]["item"]
+            text = ended["params"]["item"]["text"]
+            assert ("unconfirmed" if error else delivery) in text
+            assert upstream.outgoing.empty(), "notices must not start a new model turn"
+
+    asyncio.run(run())
+
+
+def test_overlapping_pending_deliveries_keep_each_process_during_backpressure(
+    running_interposer, monkeypatch
+):
+    processes, monitored = [], []
+
+    def execute(self, _params):
+        process = object()
+        processes.append(process)
+        report_id = f"report-{len(processes)}"
+        self.uploads[report_id] = process
+        return {"delivery": "pending", "feedback_id": report_id}
+
+    async def wait_for_feedback(process):
+        monitored.append(process)
+        return True
+
+    monkeypatch.setattr(codex_interposer.CodexSmartRouter, "execute", execute)
+    from ucode.smart_routing import feedback
+
+    monkeypatch.setattr(feedback, "wait_for_feedback", wait_for_feedback)
+
+    async def run():
+        async with running_interposer() as (_, upstream, tui, _):
+            thread_id = await register_native_router(upstream, tui)
+            blocked, release = asyncio.Queue(), asyncio.Event()
+            send = upstream.send
+
+            async def backpressure(raw):
+                message = json.loads(raw)
+                if message.get("id") in ("call-1", "call-2"):
+                    blocked.put_nowait(message["id"])
+                    await release.wait()
+                await send(raw)
+
+            monkeypatch.setattr(upstream, "send", backpressure)
+            try:
+                for n, call_id in enumerate(("call-1", "call-2"), start=1):
+                    request = native_tool_request(thread_id, "on")
+                    request["id"] = call_id
+                    request["params"]["turnId"] = f"turn-{n}"
+                    upstream.incoming.put_nowait(request)
+                    assert await asyncio.wait_for(blocked.get(), 2) == call_id
+            finally:
+                release.set()
+            for _ in range(2):
+                assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["result"]["success"]
+            notice_items = []
+            for n in (1, 2):
+                completed = {
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": {"id": f"turn-{n}"}},
+                }
+                upstream.incoming.put_nowait(completed)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == completed
+                notices = [await asyncio.wait_for(tui.outgoing.get(), 2) for _ in range(2)]
+                assert all(item["params"]["turnId"] == f"turn-{n}" for item in notices)
+                notice_items.extend(notices)
+            assert sum(item["method"] == "item/completed" for item in notice_items) == 2
+            assert len(monitored) == 2
+            assert set(monitored) == set(processes)
+
+    asyncio.run(run())
+
+
+def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypatch):
+    inputs = []
+
+    real_input = codex_interposer.CodexFeedbackInput
+
+    class SpyInput(real_input):
+        def __init__(self, send):
+            super().__init__(send)
+            inputs.append(self)
+
+    monkeypatch.setattr(codex_interposer, "CodexFeedbackInput", SpyInput)
+
+    def execute(self, _params):
+        return {"needs_reason": True}
+
+    monkeypatch.setattr(codex_interposer.CodexSmartRouter, "execute", execute)
+
+    async def run():
+        async with running_interposer() as (_, upstream, tui, _):
+            thread_id = await register_native_router(upstream, tui)
+            upstream.incoming.put_nowait(native_tool_request(thread_id))
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["method"] == (
+                "item/tool/requestUserInput"
+            )
+            interrupt = {
+                "id": "interrupt",
+                "method": "turn/interrupt",
+                "params": {"threadId": thread_id, "turnId": "turn"},
+            }
+            tui.incoming.put_nowait(interrupt)
+            assert await asyncio.wait_for(upstream.outgoing.get(), 2) == interrupt
+            feedback_input = inputs[0]
+            assert feedback_input.canceled_turns == {(thread_id, "turn")}
+            resolved = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert resolved == {
+                "method": "serverRequest/resolved",
+                "params": {"threadId": thread_id, "requestId": resolved["params"]["requestId"]},
+            }
+            for _ in range(2):
+                completed = {
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": {"id": "turn"}},
+                }
+                upstream.incoming.put_nowait(completed)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == completed
+            assert feedback_input.canceled_turns == set(), (
+                "a second completed turn must not re-mark the pruned turn as canceled"
+            )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("ending", ["cancel", "interrupt", "completed", "disconnect", "error"])
+def test_native_selector_replies_stay_local_and_cancel_cleanly(
+    running_interposer, monkeypatch, ending
+):
+    calls = []
+
+    def execute(self, params):
+        calls.append(params["arguments"])
+        return (
+            {"needs_reason": True}
+            if params["arguments"]["action"] == "off"
+            else {"message": "Canceled"}
+        )
+
+    monkeypatch.setattr(codex_interposer.CodexSmartRouter, "execute", execute)
+
+    async def run():
+        async with running_interposer() as (task, upstream, tui, controls):
+            thread_id = await register_native_router(upstream, tui)
+            upstream.incoming.put_nowait(native_tool_request(thread_id))
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert prompt["method"] == "item/tool/requestUserInput"
+            assert prompt["params"]["threadId"] == thread_id
+            assert prompt["params"]["turnId"] == "turn"
+            question = prompt["params"]["questions"][0]
+            assert [option["label"] for option in question["options"]] == [
+                "Provide a reason",
+                "Cancel",
+            ]
+            approval = {"id": "unrelated-approval", "result": {"decision": "accept"}}
+            tui.incoming.put_nowait(approval)
+            assert await asyncio.wait_for(upstream.outgoing.get(), 2) == approval
+            if ending == "disconnect":
+                tui.incoming.put_nowait(None)
+                await asyncio.wait_for(task, 2)
+                assert calls == [{"action": "off"}]
+                assert upstream.outgoing.empty()
+                return
+            if ending == "interrupt":
+                message = {
+                    "id": "escape",
+                    "method": "turn/interrupt",
+                    "params": {"threadId": thread_id, "turnId": "turn"},
+                }
+                tui.incoming.put_nowait(message)
+                assert await asyncio.wait_for(upstream.outgoing.get(), 2) == message
+            elif ending == "completed":
+                message = {
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": {"id": "turn"}},
+                }
+                upstream.incoming.put_nowait(message)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == message
+            else:
+                result = {"answers": {question["id"]: {"answers": ["Cancel"]}}}
+                reply = (
+                    {"id": prompt["id"], "result": result}
+                    if ending == "cancel"
+                    else {"id": prompt["id"], "error": {"code": -32601, "message": "unsupported"}}
+                )
+                tui.incoming.put_nowait(reply)
+            resolved = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert resolved == {
+                "method": "serverRequest/resolved",
+                "params": {"threadId": thread_id, "requestId": prompt["id"]},
+            }
+            reply = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert reply["id"] == "native-call"
+            assert reply["result"]["success"] == (ending != "error")
+            assert calls == (
+                [{"action": "off"}]
+                if ending == "error"
+                else [{"action": "off"}, {"action": "cancel"}]
+            )
+            assert json.loads(controls.read_text()) == {}
+            tui.incoming.put_nowait({"id": prompt["id"], "result": {"answers": {}}})
+            sentinel = {"id": "after-stale", "method": "ping"}
+            tui.incoming.put_nowait(sentinel)
+            assert await asyncio.wait_for(upstream.outgoing.get(), 2) == sentinel
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+async def register_auto_picker(upstream, tui, *, base_effort="medium", real_effort=None):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
+    tui.incoming.put_nowait({"id": "models", "method": "model/list", "params": {}})
+    assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["method"] == "model/list"
+    rows = catalog_rows(base_effort)
+    upstream.incoming.put_nowait({"id": "models", "result": {"data": rows}})
+    catalog = await asyncio.wait_for(tui.outgoing.get(), 2)
+    assert [row["model"] for row in catalog["result"]["data"]] == [AUTO_MODEL, "gpt-one", "gpt-two"]
+    auto_row = catalog["result"]["data"][0]
+    assert (auto_row["supportedReasoningEfforts"], auto_row["defaultReasoningEffort"]) == (
+        [],
+        "medium",
+    )
+    thread_id = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
+    tui.incoming.put_nowait({"id": "auto-start", "method": "thread/start", "params": {}})
+    assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"]["dynamicTools"]
+    upstream.incoming.put_nowait(
+        {
+            "id": "auto-start",
+            "result": {
+                "thread": {"id": thread_id},
+                "model": "gpt-one",
+                "reasoningEffort": "medium",
+            },
+        }
+    )
+    assert (await asyncio.wait_for(tui.outgoing.get(), 2))["result"]["model"] == AUTO_MODEL
+    settings = dict.fromkeys(
+        ("approvalPolicy", "approvalsReviewer", "cwd", "modelProvider", "sandboxPolicy"), None
+    )
+    settings.update(model="gpt-one", effort="medium", collaborationMode={"mode": "default"})
+    upstream.incoming.put_nowait(
+        {
+            "method": "thread/settings/updated",
+            "params": {"threadId": thread_id, "threadSettings": settings},
+        }
+    )
+    assert (await asyncio.wait_for(tui.outgoing.get(), 2))["params"]["threadSettings"][
+        "model"
+    ] == AUTO_MODEL
+    if real_effort is not None:
+        settings["effort"] = real_effort
+        await notify_thread_settings(upstream, tui, thread_id, settings)
+    return thread_id, settings
+
+
+async def open_auto_selection(upstream, tui, thread_id, model, effort=None, main="gpt-one"):
+    message = {
+        "id": "pick",
+        "method": "thread/settings/update",
+        "params": {"threadId": thread_id, "model": model, "effort": effort},
+    }
+    tui.incoming.put_nowait(message)
+    forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+    assert forwarded["params"] == {"threadId": thread_id, "model": main}
+    upstream.incoming.put_nowait({"id": "pick", "result": {}})
+    assert await asyncio.wait_for(tui.outgoing.get(), 2) == {"id": "pick", "result": {}}
+    prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+    assert prompt["method"] == "item/tool/requestUserInput"
+    return prompt
+
+
+async def answer_auto_prompt(upstream, tui, prompt, answers):
+    question = prompt["params"]["questions"][0]
+    tui.incoming.put_nowait(
+        {"id": prompt["id"], "result": {"answers": {question["id"]: {"answers": answers}}}}
+    )
+    assert await asyncio.wait_for(tui.outgoing.get(), 2) == {
+        "method": "serverRequest/resolved",
+        "params": {"threadId": prompt["params"]["threadId"], "requestId": prompt["id"]},
+    }
+    assert not any(message.get("id") == prompt["id"] for message in upstream.messages), (
+        "native question replies must stay local"
+    )
+
+
+async def notify_thread_settings(upstream, tui, thread_id, settings):
+    """Feed an app-server settings notification through and return its TUI relay."""
+    upstream.incoming.put_nowait(
+        {
+            "method": "thread/settings/updated",
+            "params": {"threadId": thread_id, "threadSettings": settings},
+        }
+    )
+    return await asyncio.wait_for(tui.outgoing.get(), 2)
+
+
+async def reselect_auto_with_placeholder(
+    upstream, tui, thread_id, settings, *, notification_before_save=True, before_save=None
+):
+    """Reselect Auto; returns the forwarded native defaults batchWrite.
+
+    The placeholder must never reach Codex: the forwarded effort is the real one.
+    """
+    from ucode.smart_routing.codex_auto import AUTO_MODEL, PLACEHOLDER_EFFORT
+
+    tui.incoming.put_nowait(
+        {
+            "id": "native-effort",
+            "method": "thread/settings/update",
+            "params": {
+                "threadId": thread_id,
+                "model": None,
+                "effort": PLACEHOLDER_EFFORT,
+                "collaborationMode": {
+                    "mode": "default",
+                    "settings": {"model": AUTO_MODEL, "reasoning_effort": PLACEHOLDER_EFFORT},
+                },
+            },
+        }
+    )
+    forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+    assert forwarded["params"]["collaborationMode"]["settings"]["model"] == "gpt-one"
+    # The placeholder is rewritten to the real effort (or dropped when unset) before
+    # forwarding; Codex applies the collaboration mode in preference to the top level.
+    assert forwarded["params"].get("effort") == settings["effort"]
+    mode_settings = forwarded["params"]["collaborationMode"]["settings"]
+    assert mode_settings.get("reasoning_effort") == settings["effort"]
+    notification = {
+        "method": "thread/settings/updated",
+        "params": {
+            "threadId": thread_id,
+            "threadSettings": {**settings, "effort": settings["effort"]},
+        },
+    }
+    if notification_before_save:
+        upstream.incoming.put_nowait(notification)
+        await asyncio.wait_for(tui.outgoing.get(), 2)
+    upstream.incoming.put_nowait({"id": "native-effort", "result": {}})
+    assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-effort"
+    if before_save is not None:
+        await before_save()
+    tui.incoming.put_nowait(
+        {
+            "id": "native-save",
+            "method": "config/batchWrite",
+            "params": {
+                "edits": [
+                    {"keyPath": "model", "value": AUTO_MODEL},
+                    {"keyPath": "model_reasoning_effort", "value": PLACEHOLDER_EFFORT},
+                ]
+            },
+        }
+    )
+    saved = await asyncio.wait_for(upstream.outgoing.get(), 2)
+    if not notification_before_save:
+        # The applied settings can also reach us only after the save has been sent.
+        upstream.incoming.put_nowait(notification)
+        await asyncio.wait_for(tui.outgoing.get(), 2)
+    return saved
+
+
+def test_auto_catalog_never_uses_advanced_effort(running_interposer):
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            # A max base default must not leak into the synthetic Auto row and reopen
+            # the native effort popup; the helper asserts the Auto row's empty effort
+            # list and non-advanced default on this max-default catalog.
+            await register_auto_picker(upstream, tui, base_effort="max")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("turn_id", [None, "previous-turn"])
+def test_auto_picker_interrupt_restores_input_and_can_reopen(running_interposer, turn_id):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (task, upstream, tui, controls):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            for _ in range(2):
+                prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL)
+                interrupt = {
+                    "id": "escape",
+                    "method": "turn/interrupt",
+                    "params": {"threadId": thread_id, "turnId": turn_id},
+                }
+                tui.incoming.put_nowait(interrupt)
+                assert await asyncio.wait_for(upstream.outgoing.get(), 2) == interrupt
+                assert (await asyncio.wait_for(tui.outgoing.get(), 2))[
+                    "method"
+                ] == "serverRequest/resolved"
+                assert (await asyncio.wait_for(tui.outgoing.get(), 2))[
+                    "method"
+                ] == "thread/settings/updated"
+                tui.incoming.put_nowait({"id": prompt["id"], "result": {"answers": {}}})
+                tui.incoming.put_nowait(
+                    {
+                        "id": "next",
+                        "method": "turn/start",
+                        "params": {
+                            "threadId": thread_id,
+                            "model": AUTO_MODEL,
+                            "collaborationMode": {"settings": {"model": AUTO_MODEL}},
+                        },
+                    }
+                )
+                forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+                assert forwarded["method"] == "turn/start"
+                assert forwarded["params"]["model"] == "gpt-one"
+                assert forwarded["params"]["collaborationMode"]["settings"]["model"] == "gpt-one"
+                assert json.loads(controls.read_text()) == {}
+            assert not task.done()
+
+    asyncio.run(run())
+
+
+def test_auto_mode_switch_preserves_collaboration_and_config_opens_picker(running_interposer):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            mode = {"mode": "plan", "settings": {"model": AUTO_MODEL, "reasoning_effort": "high"}}
+            tui.incoming.put_nowait(
+                {
+                    "id": "mode",
+                    "method": "thread/settings/update",
+                    "params": {"threadId": thread_id, "collaborationMode": mode},
+                }
+            )
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert forwarded["params"] == {
+                "threadId": thread_id,
+                "collaborationMode": {
+                    **mode,
+                    "settings": {"model": "gpt-one", "reasoning_effort": "high"},
+                },
+            }
+            upstream.incoming.put_nowait({"id": "mode", "result": {}})
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == {"id": "mode", "result": {}}
+            tui.incoming.put_nowait(
+                {
+                    "id": "save",
+                    "method": "config/value/write",
+                    "params": {"keyPath": "model", "value": AUTO_MODEL},
+                }
+            )
+            assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"][
+                "value"
+            ] == "gpt-one"
+            upstream.incoming.put_nowait({"id": "save", "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "save"
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            await answer_auto_prompt(upstream, tui, prompt, [])
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))[
+                "method"
+            ] == "thread/settings/updated"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("explicit_model", [False, True])
+@pytest.mark.parametrize("current_effort", [None, "medium"])
+def test_auto_session_effort_update_does_not_open_picker(
+    running_interposer, current_effort, explicit_model
+):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui)
+            settings["effort"] = current_effort
+            await notify_thread_settings(upstream, tui, thread_id, settings)
+            # The TUI emits the update with an explicit null model; both shapes are
+            # treated the same and a real effort choice is never stripped.
+            update_params = {
+                "threadId": thread_id,
+                **({"model": None} if explicit_model else {}),
+                "effort": "high",
+                "collaborationMode": {
+                    "mode": "default",
+                    "settings": {"model": AUTO_MODEL, "reasoning_effort": "high"},
+                },
+            }
+            tui.incoming.put_nowait(
+                {"id": "effort", "method": "thread/settings/update", "params": update_params}
+            )
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert forwarded["params"] == {
+                "threadId": thread_id,
+                **({"model": None} if explicit_model else {}),
+                "effort": "high",
+                "collaborationMode": {
+                    "mode": "default",
+                    "settings": {"model": "gpt-one", "reasoning_effort": "high"},
+                },
+            }
+            upstream.incoming.put_nowait({"id": "effort", "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "effort"
+            tui.incoming.put_nowait(
+                {
+                    "id": "save-effort",
+                    "method": "config/value/write",
+                    "params": {"keyPath": "model_reasoning_effort", "value": "high"},
+                }
+            )
+            assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"]["value"] == "high"
+            upstream.incoming.put_nowait({"id": "save-effort", "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "save-effort"
+            assert tui.outgoing.empty()
+            settings["effort"] = "high"
+            await notify_thread_settings(upstream, tui, thread_id, settings)
+            tui.incoming.put_nowait(
+                {
+                    "id": "select-auto",
+                    "method": "config/value/write",
+                    "params": {"keyPath": "model", "value": AUTO_MODEL},
+                }
+            )
+            assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"][
+                "value"
+            ] == "gpt-one"
+            upstream.incoming.put_nowait({"id": "select-auto", "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "select-auto"
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert prompt["params"]["questions"][0]["id"] == "auto_main_model"
+            assert upstream.outgoing.empty()
+            await answer_auto_prompt(upstream, tui, prompt, [])
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == "high"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("notification_before_save", [False, True])
+@pytest.mark.parametrize("real_effort", [None, "high"])
+def test_reselect_auto_cancel_keeps_real_effort(
+    running_interposer, real_effort, notification_before_save
+):
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui)
+            settings["effort"] = real_effort
+            await notify_thread_settings(upstream, tui, thread_id, settings)
+            saved = await reselect_auto_with_placeholder(
+                upstream,
+                tui,
+                thread_id,
+                settings,
+                notification_before_save=notification_before_save,
+            )
+            assert {edit["keyPath"]: edit["value"] for edit in saved["params"]["edits"]} == {
+                "model": "gpt-one",
+                "model_reasoning_effort": real_effort,
+            }
+            upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert prompt["params"]["questions"][0]["id"] == "auto_main_model"
+            await answer_auto_prompt(upstream, tui, prompt, [])
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == real_effort
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+def test_reselect_auto_capture_survives_intervening_request(running_interposer):
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
+
+            async def send_ping():
+                # An unrelated request between the placeholder update and the save
+                # must not disturb the rewrite: the save still carries the real effort.
+                ping = {"id": "other", "method": "ping", "params": {}}
+                tui.incoming.put_nowait(ping)
+                assert await asyncio.wait_for(upstream.outgoing.get(), 2) == ping
+
+            saved = await reselect_auto_with_placeholder(
+                upstream, tui, thread_id, settings, before_save=send_ping
+            )
+            assert {edit["keyPath"]: edit["value"] for edit in saved["params"]["edits"]} == {
+                "model": "gpt-one",
+                "model_reasoning_effort": "high",
+            }
+
+    asyncio.run(run())
+
+
+def test_reselect_auto_controls_read_failure_warns(running_interposer):
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, controls):
+            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
+            saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
+            controls.unlink()
+            upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
+            # The failure only warns: the real effort is already on the thread and
+            # stays reported, and no routing rollback or restore is attempted.
+            warning = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert warning["method"] == "warning"
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == "high"
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("real_effort,chosen", [(None, "medium"), ("high", "high")])
+def test_reselect_auto_confirmation_saves_real_effort(running_interposer, real_effort, chosen):
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui)
+            settings["effort"] = real_effort
+            await notify_thread_settings(upstream, tui, thread_id, settings)
+            saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
+            assert {edit["keyPath"]: edit["value"] for edit in saved["params"]["edits"]} == {
+                "model": "gpt-one",
+                "model_reasoning_effort": real_effort,
+            }
+            upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert prompt["params"]["questions"][0]["id"] == "auto_main_model"
+            await answer_auto_prompt(upstream, tui, prompt, ["gpt-one"])
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            question = prompt["params"]["questions"][0]
+            # The prefill is the real effort; an unset one falls back to the row default
+            # and completing the flow makes the user's pick an explicit choice.
+            assert (question["id"], question["options"][0]["label"]) == ("auto_effort", chosen)
+            await answer_auto_prompt(upstream, tui, prompt, [chosen])
+            update = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert update["params"] == {"threadId": thread_id, "model": "gpt-one", "effort": chosen}
+            upstream.incoming.put_nowait({"id": update["id"], "result": {}})
+            request = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert {edit["keyPath"]: edit["value"] for edit in request["params"]["edits"]} == {
+                "model": "gpt-one",
+                "model_reasoning_effort": chosen,
+            }
+            upstream.incoming.put_nowait({"id": request["id"], "result": {}})
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == chosen
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+def test_reselect_auto_failed_save_keeps_real_effort(running_interposer):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            # The placeholder never landed, so a failed save needs no undo: the real
+            # effort stays on the thread and the picker gate reopens.
+            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
+            saved = await reselect_auto_with_placeholder(upstream, tui, thread_id, settings)
+            upstream.incoming.put_nowait({"id": saved["id"], "error": {"code": -32602}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
+            assert upstream.outgoing.empty()
+            prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL)
+            await answer_auto_prompt(upstream, tui, prompt, [])
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == "high"
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+def test_reselect_auto_lone_model_save_keeps_real_effort(running_interposer):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL, PLACEHOLDER_EFFORT
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
+            tui.incoming.put_nowait(
+                {
+                    "id": "native-effort",
+                    "method": "thread/settings/update",
+                    "params": {
+                        "threadId": thread_id,
+                        "model": None,
+                        "effort": PLACEHOLDER_EFFORT,
+                        "collaborationMode": {
+                            "mode": "default",
+                            "settings": {
+                                "model": AUTO_MODEL,
+                                "reasoning_effort": PLACEHOLDER_EFFORT,
+                            },
+                        },
+                    },
+                }
+            )
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert forwarded["params"].get("effort") == "high"
+            upstream.incoming.put_nowait({"id": "native-effort", "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-effort"
+            await notify_thread_settings(upstream, tui, thread_id, settings)
+            # A save without an effort edit must not touch the saved default.
+            tui.incoming.put_nowait(
+                {
+                    "id": "native-save",
+                    "method": "config/batchWrite",
+                    "params": {"edits": [{"keyPath": "model", "value": AUTO_MODEL}]},
+                }
+            )
+            saved = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert saved["params"]["edits"] == [{"keyPath": "model", "value": "gpt-one"}]
+            upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
+            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["id"] == "native-save"
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            await answer_auto_prompt(upstream, tui, prompt, [])
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == "high"
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+def test_auto_selection_ignores_synthetic_effort(running_interposer):
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, _):
+            thread_id, settings = await register_auto_picker(upstream, tui, real_effort="high")
+            prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL, "medium")
+            assert prompt["params"]["questions"][0]["id"] == "auto_main_model"
+            await answer_auto_prompt(upstream, tui, prompt, ["gpt-two"])
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            question = prompt["params"]["questions"][0]
+            assert question["id"] == "auto_effort"
+            assert question["options"][0]["label"] == "high"
+            await answer_auto_prompt(upstream, tui, prompt, [])
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["effort"] == "high"
+            assert upstream.outgoing.empty()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("ending", ["save", "reject", "cancel", "unsupported"])
+def test_auto_effort_selection_applies_and_saves_or_rolls_back(running_interposer, ending):
+    reject = ending == "reject"
+    from ucode.smart_routing.codex_auto import AUTO_MODEL
+
+    validate = Mock(return_value={"routing_disabled": True}) if ending == "unsupported" else None
+
+    async def run():
+        async with running_interposer(auto_picker=True, validate_model_list=validate) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL)
+            await answer_auto_prompt(upstream, tui, prompt, ["gpt-two"])
+            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+            question = prompt["params"]["questions"][0]
+            assert question["id"] == "auto_effort"
+            assert [option["label"] for option in question["options"]] == ["medium", "low", "high"]
+            await answer_auto_prompt(upstream, tui, prompt, [] if ending == "cancel" else ["high"])
+            if ending == "cancel":
+                updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+                assert updated["params"]["threadSettings"]["effort"] == "medium"
+                assert json.loads(controls.read_text()) == {}
+                assert upstream.outgoing.empty()
+                return
+            if ending == "unsupported":
+                assert (await asyncio.wait_for(tui.outgoing.get(), 2))["method"] == "warning"
+                updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+                assert updated["params"]["threadSettings"]["model"] == "gpt-one"
+                assert json.loads(controls.read_text()) == dict.fromkeys(
+                    SMART_ROUTING_ENV_KEYS, "0"
+                )
+                assert upstream.outgoing.empty()
+                validate.assert_called_once_with()
+                return
+            update = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert update["params"] == {"threadId": thread_id, "model": "gpt-two", "effort": "high"}
+            upstream.incoming.put_nowait(
+                {"id": update["id"], **({"error": {"code": -32602}} if reject else {"result": {}})}
+            )
+            request = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            if reject:
+                assert request["params"] == {
+                    "threadId": thread_id,
+                    "model": "gpt-one",
+                    "effort": "medium",
+                }
+            else:
+                assert request["method"] == "config/batchWrite"
+                assert {edit["keyPath"]: edit["value"] for edit in request["params"]["edits"]} == {
+                    "model": "gpt-two",
+                    "model_reasoning_effort": "high",
+                }
+            upstream.incoming.put_nowait({"id": request["id"], "result": {}})
+            if reject:
+                assert (await asyncio.wait_for(tui.outgoing.get(), 2))["method"] == "warning"
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["params"]["threadSettings"]["model"] == AUTO_MODEL
+            assert updated["params"]["threadSettings"]["effort"] == ("medium" if reject else "high")
+            assert json.loads(controls.read_text()) == {}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("accept", [False, True])
+def test_auto_manual_selection_feedback_preserves_effort_and_monitors_delivery(
+    running_interposer, monkeypatch, accept
+):
+    from ucode.smart_routing import feedback
+
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
+    monkeypatch.delenv("ISAAC_LAUNCH_MODE", raising=False)
+    # Keep transcript inspection and network upload outside this in-memory wire test.
+    monkeypatch.setattr(feedback, "prepare_codex_feedback", Mock(return_value=None))
+    process = object()
+    submit = Mock(return_value=process)
+    delivery = AsyncMock(return_value=True)
+    monkeypatch.setattr(feedback, "submit_codex_feedback", submit)
+    monkeypatch.setattr(feedback, "wait_for_feedback", delivery)
+
+    async def run():
+        async with running_interposer(auto_picker=True) as (_, upstream, tui, controls):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            prompt = await open_auto_selection(upstream, tui, thread_id, "gpt-two", "high")
+            assert prompt["params"]["questions"][0]["id"] == "smart_router_feedback"
+            await answer_auto_prompt(
+                upstream,
+                tui,
+                prompt,
+                ["Provide a reason", "user_note: I want a fixed manual model."]
+                if accept
+                else ["Cancel"],
+            )
+            if not accept:
+                updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+                assert updated["params"]["threadSettings"]["effort"] == "medium"
+                assert json.loads(controls.read_text()) == {}
+                submit.assert_not_called()
+                delivery.assert_not_called()
+                assert upstream.outgoing.empty()
+                return
+            update = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert update["params"] == {"threadId": thread_id, "model": "gpt-two", "effort": "high"}
+            upstream.incoming.put_nowait({"id": update["id"], "result": {}})
+            saved = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert {edit["keyPath"]: edit["value"] for edit in saved["params"]["edits"]} == {
+                "model": "gpt-two",
+                "model_reasoning_effort": "high",
+            }
+            upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
+            messages = [await asyncio.wait_for(tui.outgoing.get(), 2) for _ in range(2)]
+            notice = next(message for message in messages if message["method"] == "warning")
+            report_id = submit.call_args.args[0]
+            assert "Feedback submitted successfully." in notice["params"]["message"]
+            assert report_id in notice["params"]["message"]
+            delivery.assert_awaited_once_with(process)
+            updated = next(
+                message for message in messages if message["method"] == "thread/settings/updated"
+            )
+            assert updated["params"]["threadSettings"]["model"] == "gpt-two"
+            assert updated["params"]["threadSettings"]["effort"] == "high"
+            assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+
+    asyncio.run(run())
+
+
+LATE_UNSUPPORTED = {"routing_disabled": True, "validation_ms": 120}
+LATE_FAILED = {"routing_disabled": True, "validation_failed": True, "validation_ms": 90}
+PASSED = {"routing_disabled": False}
+ZEROS = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+
+
+def finish_startup_check(startup, controls, verdict):
+    """Mirror the startup thread: turn routing off before publishing a disabled verdict."""
+    if verdict["routing_disabled"]:
+        controls.write_text(json.dumps(ZEROS))
+    startup.set_result(verdict)
+
+
+async def pick_auto(upstream, tui, thread_id, main="gpt-one"):
+    prompt = await open_auto_selection(upstream, tui, thread_id, AUTO_MODEL, main=main)
+    await answer_auto_prompt(upstream, tui, prompt, ["gpt-two"])
+    prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+    await answer_auto_prompt(upstream, tui, prompt, ["high"])
+    update = await asyncio.wait_for(upstream.outgoing.get(), 2)
+    upstream.incoming.put_nowait({"id": update["id"], "result": {}})
+    saved = await asyncio.wait_for(upstream.outgoing.get(), 2)
+    upstream.incoming.put_nowait({"id": saved["id"], "result": {}})
+    return await asyncio.wait_for(tui.outgoing.get(), 2)
+
+
+def catalog_rows(base_effort="medium"):
+    return [
+        {
+            "id": model,
+            "model": model,
+            "displayName": model,
+            "defaultReasoningEffort": base_effort,
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": effort, "description": effort}
+                for effort in ("low", "medium", "high")
+            ],
+        }
+        for model in ("gpt-one", "gpt-two")
+    ]
+
+
+async def list_models(upstream, tui, request_id):
+    tui.incoming.put_nowait({"id": request_id, "method": "model/list", "params": {}})
+    assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["method"] == "model/list"
+    upstream.incoming.put_nowait({"id": request_id, "result": {"data": catalog_rows()}})
+    catalog = await asyncio.wait_for(tui.outgoing.get(), 2)
+    return [row["model"] for row in catalog["result"]["data"]]
+
+
+async def ack_picker_requests(upstream, count):
+    for _ in range(count):
+        request = await asyncio.wait_for(upstream.outgoing.get(), 2)
+        assert str(request["id"]).startswith("ug-auto-")
+        upstream.incoming.put_nowait({"id": request["id"], "result": {}})
+
+
+async def start_thread(upstream, tui, result_extra):
+    tui.incoming.put_nowait({"id": "auto-start", "method": "thread/start", "params": {}})
+    assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["params"]["dynamicTools"]
+    thread_id = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
+    upstream.incoming.put_nowait(
+        {
+            "id": "auto-start",
+            "result": {
+                "thread": {"id": thread_id},
+                "model": "gpt-one",
+                "reasoningEffort": "medium",
+                **result_extra,
+            },
+        }
+    )
+    assert (await asyncio.wait_for(tui.outgoing.get(), 2))["result"]["model"] == AUTO_MODEL
+    return thread_id
+
+
+def blocked_recheck(verdict):
+    """A validate call that holds the recheck in flight until the test releases it."""
+    release, called, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def validate():
+        called.set()
+        release.wait(2)
+        finished.set()
+        return verdict
+
+    return Mock(side_effect=validate), release, called, finished
+
+
+# Captured from the live TUI: a same-model re-pick sends the model as null, with the current model in the collaboration settings.
+SAME_MODEL_PICK = {
+    "method": "thread/settings/update",
+    "params": {
+        "threadId": "THREAD",
+        "model": None,
+        "effort": "low",
+        "collaborationMode": {
+            "mode": "default",
+            "settings": {
+                "model": "gpt-one",
+                "reasoning_effort": "low",
+                "developer_instructions": None,
+            },
+        },
+    },
+}
+SAME_MODEL_BATCH = {
+    "method": "config/batchWrite",
+    "params": {
+        "edits": [
+            {"keyPath": "model", "value": "gpt-one", "mergeStrategy": "replace"},
+            {"keyPath": "model_reasoning_effort", "value": "low", "mergeStrategy": "replace"},
+        ]
+    },
+}
+# Captured from the live TUI: a change of effort alone, with the model still null.
+EFFORT_ONLY_UPDATE = {
+    "method": "thread/settings/update",
+    "params": {
+        "threadId": "THREAD",
+        "model": None,
+        "effort": "medium",
+        "collaborationMode": {
+            "mode": "default",
+            "settings": {
+                "model": "gpt-one",
+                "reasoning_effort": "medium",
+                "developer_instructions": "# Collaboration Mode: Default",
+            },
+        },
+    },
+}
+# A collaboration-mode change (plan) with no effort and no model.
+MODE_ONLY_UPDATE = {
+    "method": "thread/settings/update",
+    "params": {
+        "threadId": "THREAD",
+        "model": None,
+        "collaborationMode": {
+            "mode": "plan",
+            "settings": {"model": "gpt-one", "reasoning_effort": None},
+        },
+    },
+}
+STALE_AUTO_PICKS = {
+    "settings_update": {
+        "method": "thread/settings/update",
+        "params": {"model": AUTO_MODEL, "effort": None},
+    },
+    "batch_write": {
+        "method": "config/batchWrite",
+        "params": {
+            "edits": [{"keyPath": "model", "value": AUTO_MODEL, "mergeStrategy": "replace"}]
+        },
+    },
+}
+# The thread/start response shape from the generated protocol schema: no collaborationMode, and sandbox instead of sandboxPolicy.
+THREAD_START_RESULT = {
+    "approvalPolicy": "never",
+    "approvalsReviewer": "user",
+    "cwd": "/workspace",
+    "modelProvider": "databricks",
+    "sandbox": {"type": "workspaceWrite"},
+}
+
+
+@pytest.mark.parametrize("pick", list(STALE_AUTO_PICKS))
+def test_stale_auto_pick_after_unsupported_verdict_is_rejected_not_forwarded(
+    running_interposer, pick
+):
+    startup = Future()
+    validate = Mock(return_value=LATE_UNSUPPORTED)
+
+    async def run():
+        async with running_interposer(
+            auto_picker=True, validate_model_list=validate, startup_verdict=startup
+        ) as (_, upstream, tui, controls):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            finish_startup_check(startup, controls, LATE_UNSUPPORTED)
+            await asyncio.wait_for(tui.outgoing.get(), 2)
+            stale = json.loads(json.dumps(STALE_AUTO_PICKS[pick]))
+            stale["params"]["threadId"] = thread_id
+            tui.incoming.put_nowait({"id": "pick", **stale})
+            reply = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert reply["id"] == "pick"
+            assert reply["error"]["code"] == -32600
+            assert reply["error"]["message"].startswith("Auto is unavailable")
+            assert upstream.outgoing.empty()
+            assert json.loads(controls.read_text()) == ZEROS
+            validate.assert_not_called()
+
+    asyncio.run(run())
+
+
+def test_late_startup_refusal_turns_routing_off_and_resyncs_tui(running_interposer):
+    startup = Future()
+
+    async def run():
+        async with running_interposer(auto_picker=True, startup_verdict=startup) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            await register_auto_picker(upstream, tui)
+            finish_startup_check(startup, controls, LATE_UNSUPPORTED)
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["method"] == "thread/settings/updated"
+            assert updated["params"]["threadSettings"]["model"] == "gpt-one"
+            assert json.loads(controls.read_text()) == ZEROS
+
+    asyncio.run(run())
+
+
+def test_auto_pick_with_saved_supported_verdict_skips_validation(running_interposer):
+    startup = Future()
+    startup.set_result(PASSED)
+    validate = Mock(return_value=PASSED)
+
+    async def run():
+        async with running_interposer(
+            auto_picker=True, validate_model_list=validate, startup_verdict=startup
+        ) as (_, upstream, tui, controls):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            updated = await pick_auto(upstream, tui, thread_id)
+            assert updated["params"]["threadSettings"]["model"] == AUTO_MODEL
+            assert json.loads(controls.read_text()) == {}
+            validate.assert_not_called()
+
+    asyncio.run(run())
+
+
+def test_auto_pick_during_pending_check_routes_without_second_check(running_interposer):
+    startup = Future()
+    validate = Mock(return_value=PASSED)
+
+    async def run():
+        async with running_interposer(
+            auto_picker=True, validate_model_list=validate, startup_verdict=startup
+        ) as (_, upstream, tui, controls):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            updated = await pick_auto(upstream, tui, thread_id)
+            assert updated["params"]["threadSettings"]["model"] == AUTO_MODEL
+            assert json.loads(controls.read_text()) == {}
+            validate.assert_not_called()
+            finish_startup_check(startup, controls, LATE_UNSUPPORTED)
+            resynced = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert resynced["params"]["threadSettings"]["model"] == "gpt-two"
+            assert json.loads(controls.read_text()) == ZEROS
+            validate.assert_not_called()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("verdict", "listed"),
+    [(LATE_FAILED, True), (LATE_UNSUPPORTED, False)],
+    ids=["failed", "unsupported"],
+)
+def test_auto_row_is_listed_unless_the_verdict_is_unsupported(running_interposer, verdict, listed):
+    startup = Future()
+
+    async def run():
+        async with running_interposer(auto_picker=True, startup_verdict=startup) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            await register_auto_picker(upstream, tui)
+            finish_startup_check(startup, controls, verdict)
+            await asyncio.wait_for(tui.outgoing.get(), 2)
+            models = await list_models(upstream, tui, "relist")
+            assert (AUTO_MODEL in models) is listed
+            assert models[-2:] == ["gpt-one", "gpt-two"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("recheck", "verdict"), [("passed", PASSED), ("unsupported", LATE_UNSUPPORTED)]
+)
+def test_auto_pick_after_failed_check_routes_now_and_rechecks_in_background(
+    running_interposer, recheck, verdict
+):
+    startup = Future()
+    validate_mock, release, called, finished = blocked_recheck(verdict)
+
+    async def run():
+        async with running_interposer(
+            auto_picker=True, validate_model_list=validate_mock, startup_verdict=startup
+        ) as (_, upstream, tui, controls):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            finish_startup_check(startup, controls, LATE_FAILED)
+            await asyncio.wait_for(tui.outgoing.get(), 2)
+            updated = await pick_auto(upstream, tui, thread_id)
+            assert updated["params"]["threadSettings"]["model"] == AUTO_MODEL
+            assert json.loads(controls.read_text()) == {}
+            assert await asyncio.to_thread(called.wait, 2)
+            assert not finished.is_set()
+            release.set()
+            assert await asyncio.to_thread(finished.wait, 2)
+            validate_mock.assert_called_once_with()
+            if verdict["routing_disabled"]:
+                rechecked = await asyncio.wait_for(tui.outgoing.get(), 2)
+                assert rechecked["params"]["threadSettings"]["model"] == "gpt-two"
+                assert json.loads(controls.read_text()) == ZEROS
+
+    asyncio.run(run())
+
+
+def test_recheck_routing_off_survives_a_tui_disconnect(running_interposer):
+    startup = Future()
+    validate_mock, release, called, finished = blocked_recheck(LATE_UNSUPPORTED)
+
+    async def run():
+        async with running_interposer(
+            auto_picker=True, validate_model_list=validate_mock, startup_verdict=startup
+        ) as (task, upstream, tui, controls):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            finish_startup_check(startup, controls, LATE_FAILED)
+            await asyncio.wait_for(tui.outgoing.get(), 2)
+            await pick_auto(upstream, tui, thread_id)
+            assert await asyncio.to_thread(called.wait, 2)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            release.set()
+            assert await asyncio.to_thread(finished.wait, 2)
+            for _ in range(40):
+                if json.loads(controls.read_text()) == ZEROS:
+                    break
+                await asyncio.sleep(0.05)
+            assert json.loads(controls.read_text()) == ZEROS
+
+    asyncio.run(run())
+
+
+def test_second_auto_pick_during_a_recheck_does_not_start_another_check(running_interposer):
+    startup = Future()
+    validate_mock, release, called, finished = blocked_recheck(PASSED)
+
+    async def run():
+        async with running_interposer(
+            auto_picker=True, validate_model_list=validate_mock, startup_verdict=startup
+        ) as (_, upstream, tui, controls):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            finish_startup_check(startup, controls, LATE_FAILED)
+            await asyncio.wait_for(tui.outgoing.get(), 2)
+            await pick_auto(upstream, tui, thread_id)
+            assert await asyncio.to_thread(called.wait, 2)
+            await pick_auto(upstream, tui, thread_id, main="gpt-two")
+            assert json.loads(controls.read_text()) == {}
+            validate_mock.assert_called_once_with()
+            release.set()
+            assert await asyncio.to_thread(finished.wait, 2)
+
+    asyncio.run(run())
+
+
+def test_same_model_repick_clears_the_error_and_resyncs(running_interposer):
+    startup = Future()
+
+    async def run():
+        async with running_interposer(auto_picker=True, startup_verdict=startup) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            finish_startup_check(startup, controls, LATE_UNSUPPORTED)
+            session_env.validation_result_path(controls).write_text(json.dumps(LATE_UNSUPPORTED))
+            await asyncio.wait_for(tui.outgoing.get(), 2)
+            update = {
+                "id": "same",
+                **json.loads(json.dumps(SAME_MODEL_PICK).replace("THREAD", thread_id)),
+            }
+            tui.incoming.put_nowait(update)
+            assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["id"] == "same"
+            upstream.incoming.put_nowait({"id": "same", "result": {}})
+            await asyncio.wait_for(tui.outgoing.get(), 2)
+            tui.incoming.put_nowait({"id": "batch", **SAME_MODEL_BATCH})
+            assert (await asyncio.wait_for(upstream.outgoing.get(), 2))["id"] == "batch"
+            upstream.incoming.put_nowait({"id": "batch", "result": {}})
+            await ack_picker_requests(upstream, 2)
+            message = await asyncio.wait_for(tui.outgoing.get(), 2)
+            while message.get("method") != "thread/settings/updated":
+                message = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert message["params"]["threadSettings"]["model"] == "gpt-one"
+            assert not session_env.validation_result_path(controls).exists()
+            assert json.loads(controls.read_text()) == ZEROS
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("update", "routing_on"),
+    [(EFFORT_ONLY_UPDATE, True), (MODE_ONLY_UPDATE, False)],
+    ids=["effort_only_routing_on", "mode_only_routing_off"],
+)
+def test_update_without_a_model_is_not_a_pick(running_interposer, update, routing_on):
+    startup = Future()
+    if routing_on:
+        startup.set_result(PASSED)
+
+    async def run():
+        async with running_interposer(auto_picker=True, startup_verdict=startup) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            if not routing_on:
+                finish_startup_check(startup, controls, LATE_UNSUPPORTED)
+                await asyncio.wait_for(tui.outgoing.get(), 2)
+                session_env.validation_result_path(controls).write_text(
+                    json.dumps(LATE_UNSUPPORTED)
+                )
+            request = {
+                "id": "update",
+                **json.loads(json.dumps(update).replace("THREAD", thread_id)),
+            }
+            tui.incoming.put_nowait(request)
+            assert (await asyncio.wait_for(upstream.outgoing.get(), 2)) == request
+            upstream.incoming.put_nowait({"id": "update", "result": {}})
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == {"id": "update", "result": {}}
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(upstream.outgoing.get(), 0.3)
+            assert session_env.validation_result_path(controls).exists() is not routing_on
+            assert json.loads(controls.read_text()) == ({} if routing_on else ZEROS)
+
+    asyncio.run(run())
+
+
+def test_non_string_collaboration_model_is_forwarded_without_ending_the_session(
+    running_interposer,
+):
+    startup = Future()
+    startup.set_result(PASSED)
+
+    async def run():
+        async with running_interposer(auto_picker=True, startup_verdict=startup) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            tui.incoming.put_nowait(
+                {
+                    "id": "odd",
+                    "method": "thread/settings/update",
+                    "params": {
+                        "threadId": thread_id,
+                        "model": None,
+                        "effort": "low",
+                        "collaborationMode": {"settings": {"model": ["gpt-one"]}},
+                    },
+                }
+            )
+            forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert forwarded["id"] == "odd"
+            assert json.loads(controls.read_text()) == {}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("result", "expected_mode"),
+    [
+        (THREAD_START_RESULT, "default"),
+        (
+            {
+                **THREAD_START_RESULT,
+                "collaborationMode": {"mode": "plan", "settings": {"model": "gpt-one"}},
+            },
+            "plan",
+        ),
+        ({k: v for k, v in THREAD_START_RESULT.items() if k != "approvalsReviewer"}, None),
+    ],
+    ids=["thread_start_shape", "server_collaboration_mode", "approvals_reviewer_missing"],
+)
+def test_late_verdict_before_any_settings_update_resyncs_from_thread_start(
+    running_interposer, caplog, result, expected_mode
+):
+    startup = Future()
+
+    async def run():
+        async with running_interposer(auto_picker=True, startup_verdict=startup) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            await start_thread(upstream, tui, result)
+            finish_startup_check(startup, controls, LATE_UNSUPPORTED)
+            if expected_mode is None:
+                with pytest.raises(asyncio.TimeoutError):
+                    await asyncio.wait_for(tui.outgoing.get(), 0.5)
+                assert "approvalsReviewer" in caplog.text
+                return
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            settings = updated["params"]["threadSettings"]
+            assert updated["method"] == "thread/settings/updated"
+            assert settings["model"] == "gpt-one"
+            assert settings["sandboxPolicy"] == THREAD_START_RESULT["sandbox"]
+            assert settings["collaborationMode"]["mode"] == expected_mode
+
+    asyncio.run(run())
+
+
+UNSUPPORTED_WARNING = {"routing_disabled": True, "validation_ms": 120}
+
+
+def _prompt(metadata, turn_id):
+    async def send():
+        await asyncio.wait_for(
+            metadata.before_tui(
+                {"id": turn_id, "method": "turn/start", "params": {"threadId": "root"}}
+            ),
+            2,
+        )
+        metadata.observe(
+            {"method": "turn/started", "params": {"threadId": "root", "turn": {"id": turn_id}}}
+        )
+
+    asyncio.run(send())
+
+
+def _complete(metadata, turn_id):
+    metadata.observe(
+        {"method": "turn/completed", "params": {"threadId": "root", "turn": {"id": turn_id}}}
+    )
+
+
+def test_warning_hides_when_the_prompt_sent_while_it_showed_completes(tmp_path):
+    metadata, _, _ = controller(tmp_path)
+    session_env.validation_result_path(metadata.controls).write_text(
+        json.dumps(UNSUPPORTED_WARNING)
+    )
+    _prompt(metadata, "first")
+    _complete(metadata, "first")
+    assert session_env.validation_dismissed_path(metadata.controls).exists()
+
+
+def test_warning_stays_through_a_turn_already_running_when_it_arrives(tmp_path):
+    metadata, _, _ = controller(tmp_path)
+    dismissed = session_env.validation_dismissed_path(metadata.controls)
+    _prompt(metadata, "first")
+    session_env.validation_result_path(metadata.controls).write_text(
+        json.dumps(UNSUPPORTED_WARNING)
+    )
+    _complete(metadata, "first")
+    assert not dismissed.exists()
+    _prompt(metadata, "second")
+    _complete(metadata, "second")
+    assert dismissed.exists()

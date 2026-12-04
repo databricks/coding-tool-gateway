@@ -75,6 +75,29 @@ def state_workspace_key(state: dict) -> str | None:
     return workspace_key(workspace, workspace_id if isinstance(workspace_id, str) else None)
 
 
+def mcp_entry_matches_workspace(entry: dict, workspace: str) -> bool:
+    """Only treat an MCP entry as delivered when its workspace selector matches."""
+    expected = split_workspace_key(workspace)[1]
+    selector_headers = {name.casefold() for name in SELECTOR_HEADER_NAMES}
+    selectors: list[str] = []
+    args = entry.get("args")
+    if isinstance(args, list) and "--workspace-id" in args:
+        index = args.index("--workspace-id")
+        if index + 1 >= len(args) or not isinstance(args[index + 1], str):
+            return False
+        selectors.append(args[index + 1])
+    for key in ("headers", "http_headers"):
+        headers = entry.get(key)
+        if not isinstance(headers, dict):
+            continue
+        for name, value in headers.items():
+            if isinstance(name, str) and name.casefold() in selector_headers:
+                if not isinstance(value, str):
+                    return False
+                selectors.append(value)
+    return all(value == expected for value in selectors) if selectors else expected is None
+
+
 def validate_workspace_id(workspace_id: str) -> str:
     value = workspace_id.strip()
     try:
@@ -109,7 +132,11 @@ def host_type(host: str) -> str | None:
     )
     result: str | None = None
     try:
-        with urllib_request.urlopen(request, timeout=_HOST_TYPE_TIMEOUT_SECONDS) as response:
+        # Imported lazily: databricks imports this module. This unauthenticated request rides the
+        # same pooled HTTP client as every other workspace call.
+        from ucode.databricks import _http_open
+
+        with _http_open(request, timeout=_HOST_TYPE_TIMEOUT_SECONDS) as response:
             payload = json.loads(response.read().decode("utf-8"))
         value = payload.get("host_type") if isinstance(payload, dict) else None
         result = value.lower() if isinstance(value, str) else None

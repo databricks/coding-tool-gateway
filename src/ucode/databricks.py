@@ -4,7 +4,9 @@ discovery, Unity Gateway checks, and URL builders."""
 from __future__ import annotations
 
 import configparser
+import contextvars
 import functools
+import io
 import json
 import logging
 import logging.handlers
@@ -21,28 +23,39 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from email.message import Message
 from enum import Enum
 from http.client import HTTPException
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, NoReturn, TypeGuard, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn, TypeGuard, cast, overload
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 from urllib.parse import quote, urlencode, urlparse
 
-from ucode import metrics
+if TYPE_CHECKING:
+    import httpx
+
+from ucode import metrics, tls
 from ucode.codex_config import catalog_slugs
 from ucode.config_io import APP_DIR
 from ucode.constants import (
+    AGENT_CLAUDE,
+    AGENT_CODEX,
+    AGENT_COPILOT,
+    AGENT_VSCODE,
     API_ANTHROPIC_MESSAGES,
     API_GEMINI_GENERATE_CONTENT,
     API_OPENAI_RESPONSES,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
+from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
 from ucode.string_utils import unqualified_model_name
@@ -63,9 +76,11 @@ from ucode.workspace import (
     WorkspaceSelectionReason,
     response_workspace_mismatch,
     signin_redirect_reason,
+    split_workspace_url,
     workspace_failure_reason,
     workspace_headers,
     workspace_id_args,
+    workspace_key,
 )
 
 UNIX_DATABRICKS_INSTALL_URL = (
@@ -297,6 +312,19 @@ def _log_auth_diagnostics() -> None:
         _debug(f"databrickscfg ({cfg_path})", f"read error: {exc}")
 
 
+def _network_error_reason(error: object) -> str:
+    """``network error: ...``, with what to do when it is a failed certificate verification."""
+    if not tls.is_certificate_failure(error):
+        return f"network error: {error}"
+    # The OS store's verifier raises with a bare message, which prints as a tuple.
+    args = getattr(error, "args", ())
+    detail = str(args[0] if len(args) == 1 else error).rstrip(".")
+    return (
+        f"network error: certificate verification failed: {detail}. "
+        f"{tls.certificate_failure_hint()}"
+    )
+
+
 def _http_get_retry_delay(retry_after: str | None, retry_index: int) -> float:
     if retry_after is not None:
         try:
@@ -359,6 +387,218 @@ def clear_workspace_org_id_cache() -> None:
     _WORKSPACE_ORG_IDS.clear()
 
 
+class _RejectCookiesPolicy(DefaultCookiePolicy):
+    def set_ok(self, cookie, request) -> bool:
+        return False
+
+
+# The most recent 3xx response seen by this request, via a client response hook. A context
+# variable keeps concurrent callers on the shared client from seeing each other's redirects.
+_LAST_REDIRECT: contextvars.ContextVar[httpx.Response | None] = contextvars.ContextVar(
+    "pooled_last_redirect", default=None
+)
+_HTTP_TRACE: contextvars.ContextVar[Callable[[str, dict[str, Any]], None] | None] = (
+    contextvars.ContextVar("http_trace", default=None)
+)
+
+
+def _remember_redirect(response: httpx.Response) -> None:
+    if 300 <= response.status_code < 400:
+        _LAST_REDIRECT.set(response)
+
+
+POOLED_HTTP_DISABLE_ENV_VAR = "UG_NO_POOLED_HTTP"
+
+
+def _use_pooled_client() -> bool:
+    """Whether `_http_open` may use the pooled client: only the default setup, the OS trust
+    store with no http/https proxy configured (env or the macOS/Windows system settings).
+    Everything else keeps urllib's own path, byte for byte with main. ``all_proxy`` doesn't
+    count — urllib ignores it. ``UG_NO_POOLED_HTTP`` falls back to urllib everywhere."""
+    if env_bool(POOLED_HTTP_DISABLE_ENV_VAR):
+        return False
+    if tls.effective_trust_store() != tls.TRUST_STORE_OS:
+        return False
+    proxies = urllib_request.getproxies()
+    return not (proxies.get("http") or proxies.get("https"))
+
+
+_HTTP_CLIENT: httpx.Client | None = None
+_HTTP_CLIENT_PID: int | None = None
+_HTTP_CLIENT_LOCK = threading.Lock()
+
+
+def _reset_http_client_after_fork() -> None:
+    global _HTTP_CLIENT, _HTTP_CLIENT_PID, _HTTP_CLIENT_LOCK
+    _HTTP_CLIENT = None
+    _HTTP_CLIENT_PID = os.getpid()
+    _HTTP_CLIENT_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_http_client_after_fork)
+
+
+def _get_http_client() -> httpx.Client:
+    import httpx
+
+    global _HTTP_CLIENT, _HTTP_CLIENT_PID
+    pid = os.getpid()
+    if _HTTP_CLIENT is not None and _HTTP_CLIENT_PID == pid:
+        return _HTTP_CLIENT
+    with _HTTP_CLIENT_LOCK:
+        if _HTTP_CLIENT is None or _HTTP_CLIENT_PID != pid:
+            # Before any SSL context is built — the client's and the transport's — so httpx's
+            # default context verifies against the OS trust store tls.apply() selected for the
+            # whole process. AGENTS.md: never pass an ssl context or verify= to a client.
+            tls.apply()
+            limits = httpx.Limits(max_connections=100, max_keepalive_connections=20)
+            client = httpx.Client(
+                # urllib's HTTPRedirectHandler stops after 10 redirects; httpx defaults to 20.
+                max_redirects=urllib_request.HTTPRedirectHandler.max_redirections,
+                transport=httpx.HTTPTransport(trust_env=True, limits=limits),
+                # Only reached with no http/https proxy configured; trust_env stays off so
+                # httpx never mounts ALL_PROXY (and socks proxies needing socksio) behind
+                # our back.
+                trust_env=False,
+                event_hooks={"response": [_remember_redirect]},
+                follow_redirects=True,
+                cookies=CookieJar(policy=_RejectCookiesPolicy()),
+            )
+            _HTTP_CLIENT = client
+            _HTTP_CLIENT_PID = pid
+    return _HTTP_CLIENT
+
+
+class _PooledResponse:
+    def __init__(self, response: httpx.Response):
+        self.status = response.status_code
+        self.headers = Message()
+        for name, value in response.headers.multi_items():
+            self.headers.add_header(name, value)
+        self._body = response.content
+        self._url = str(response.url)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def geturl(self) -> str:
+        return self._url
+
+    def read(self) -> bytes:
+        return self._body
+
+
+def _os_error_reason(exc: BaseException) -> BaseException:
+    """The first OSError behind an httpx error (what urllib would have put in URLError.reason),
+    following __cause__/__context__; the deepest error when there's none."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    reason = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        reason = current
+        if isinstance(current, OSError):
+            return current
+        current = current.__cause__ or current.__context__
+    return reason
+
+
+def _http_open(request: urllib_request.Request, *, timeout: float):
+    trace = _HTTP_TRACE.get()
+    if not _use_pooled_client():
+        # Not the default setup (python trust store, or an http/https proxy configured): keep
+        # urllib's own path — its proxy handling and trust store — exactly as main ran it.
+        if trace:
+            trace("transport.urllib", {})
+        try:
+            response = urllib_request.urlopen(request, timeout=timeout)
+        except urllib_error.HTTPError as error:
+            if trace and error.headers:
+                trace("response.headers", {"headers": list(error.headers.items())})
+            raise
+        if trace:
+            trace("response.headers", {"headers": list(response.headers.items())})
+        return response
+    import httpx
+
+    if trace:
+        trace("transport.pooled", {})
+
+    request_headers = dict(request.header_items())
+    header_names = {name.casefold() for name in request_headers}
+    if "accept-encoding" not in header_names:
+        request_headers["Accept-Encoding"] = "identity"
+    if "connection" not in header_names:
+        request_headers["Connection"] = "keep-alive"
+    if "user-agent" not in header_names:
+        # urllib's own default: '%d.%d' % sys.version_info[:2].
+        request_headers["User-Agent"] = f"Python-urllib/{sys.version_info[0]}.{sys.version_info[1]}"
+    httpx_request = httpx.Request(
+        request.get_method(),
+        request.full_url,
+        # http.client encodes header values as latin-1; httpx would reject non-ascii ones.
+        headers=[
+            (name.encode("latin-1"), value.encode("latin-1"))
+            for name, value in request_headers.items()
+        ],
+        # The only Request built with data is `_http_send_json`'s, which sends bytes or None.
+        content=cast("bytes | None", request.data),
+        extensions={
+            "timeout": httpx.Timeout(timeout).as_dict(),
+            **({"trace": trace} if trace else {}),
+        },
+    )
+    try:
+        # urllib's redirect_request re-issues GET/HEAD on any redirect, re-issues a POST
+        # answered 301/302/303 as a bodiless GET, and raises HTTPError for every other
+        # method or 307/308. Mirror that instead of letting httpx replay request bodies.
+        method = httpx_request.method
+        client = _get_http_client()
+        response = client.send(httpx_request, follow_redirects=method in ("GET", "HEAD"))
+        if method == "POST" and response.status_code in (301, 302, 303) and response.next_request:
+            # httpx's next_request for a POST 301/302/303 is already that bodiless GET, with
+            # cross-origin Authorization stripped.
+            response = client.send(response.next_request, follow_redirects=True)
+    except httpx.TooManyRedirects as exc:
+        # urllib's redirect handler raises HTTPError when it exceeds its redirect budget, so
+        # callers see a status-shaped failure, not a network one — carrying the LAST 3xx's
+        # real code, reason, headers, and body, not a made-up status.
+        last = _LAST_REDIRECT.get()
+        if last is not None:
+            pooled = _PooledResponse(last)
+            raise urllib_error.HTTPError(
+                request.full_url,
+                pooled.status,
+                last.reason_phrase,
+                pooled.headers,
+                io.BytesIO(pooled.read()),
+            ) from exc
+        raise urllib_error.HTTPError(
+            request.full_url, 310, "Too Many Redirects", Message(), io.BytesIO(b"")
+        ) from exc
+    except httpx.RequestError as exc:
+        raise urllib_error.URLError(_os_error_reason(exc)) from exc
+    except httpx.HTTPError as exc:
+        # Other transport-level httpx errors (the pool closed, a stream broke): urllib has no
+        # counterpart, so surface them as network errors like the RequestError mapping above.
+        raise urllib_error.URLError(exc) from exc
+
+    pooled_response = _PooledResponse(response)
+    if not 200 <= response.status_code < 300:
+        raise urllib_error.HTTPError(
+            pooled_response.geturl(),
+            response.status_code,
+            response.reason_phrase,
+            pooled_response.headers,
+            io.BytesIO(pooled_response.read()),
+        )
+    return pooled_response
+
+
 @metrics.http_result
 def _http_get_bytes(
     url: str,
@@ -389,7 +629,7 @@ def _http_get_bytes(
         if attempt:
             metrics.record(metrics.HTTP_RETRY_COUNT, 1, api_operation=operation, http_method="GET")
         try:
-            with urllib_request.urlopen(request, timeout=timeout) as response:
+            with _http_open(request, timeout=timeout) as response:
                 status = response.status
                 body = response.read()
                 failure = _workspace_response_failure(url, response)
@@ -422,7 +662,7 @@ def _http_get_bytes(
             retry_after = exc.headers.get("Retry-After") if exc.headers is not None else None
         except urllib_error.URLError as exc:
             _debug(f"GET {url}", f"URLError: {exc.reason}")
-            reason = f"network error: {exc.reason}"
+            reason = _network_error_reason(exc.reason)
             if attempt == max_retries:
                 return None, reason
             retry_after = None
@@ -477,7 +717,10 @@ def _http_get_json(
     )
     if body is None:
         return None, reason
-    text = body.decode("utf-8")
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "response was not valid UTF-8"
     if _debug_enabled():
         _debug("body", text[:4000])
     try:
@@ -520,7 +763,7 @@ def _http_send_json(
     request_started = time.perf_counter()
     status = None
     try:
-        with urllib_request.urlopen(request, timeout=timeout) as response:
+        with _http_open(request, timeout=timeout) as response:
             status = response.status
             body = response.read().decode("utf-8")
             failure = _workspace_response_failure(url, response)
@@ -554,7 +797,7 @@ def _http_send_json(
         return None, reason
     except urllib_error.URLError as exc:
         _debug(f"{method} {url}", f"URLError: {exc.reason}")
-        return None, f"network error: {exc.reason}"
+        return None, _network_error_reason(exc.reason)
     except OSError as exc:
         # See `_http_get_json`: a bare socket timeout is an OSError, not a
         # URLError, and would otherwise escape the caller's error handling.
@@ -874,6 +1117,12 @@ def _iter_databricks_executables() -> list[str]:
         search_groups.append(
             ["/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin")]
         )
+    from ucode.state import recorded_databricks_cli
+
+    # The GitHub Copilot app starts `ug auth-token` and `ug otel-headers` with a PATH that may
+    # lack the CLI's directory.
+    if recorded := recorded_databricks_cli():
+        search_groups.append([os.path.dirname(recorded)])
 
     found: list[str] = []
     seen_dirs: set[str] = {""}  # seed with "" so empty PATH entries are skipped
@@ -1339,7 +1588,7 @@ def check_databricks_auth(workspace: str, profile: str | None = None) -> bool | 
             return None
 
 
-def list_profile_entries() -> list[dict]:
+def list_profile_entries(*, strict: bool = False) -> list[dict]:
     """Return raw profile dicts ({"name", "host", "auth_type", ...}) from
     `databricks auth profiles --skip-validate`.
 
@@ -1355,8 +1604,10 @@ def list_profile_entries() -> list[dict]:
     Returns ``[]`` on any failure (CLI missing, timeout, non-zero exit, JSON
     decode error). When ``UCODE_DEBUG=1`` each dropout path logs *why* the
     result was empty so a silently-disappearing workspace picker is
-    diagnosable from ``~/.ucode/debug.log``.
+    diagnosable from ``~/.ucode/debug.log``. ``strict`` raises on lookup failure so
+    configure cannot mistake an unreadable profile list for a new profile name.
     """
+    lookup_error = "Could not read Databricks profiles. Run `databricks auth profiles` and retry."
     try:
         result = run(
             [databricks_cli_path(), "auth", "profiles", "--skip-validate", "--output", "json"],
@@ -1367,15 +1618,34 @@ def list_profile_entries() -> list[dict]:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         _debug("list_profile_entries", f"subprocess error: {type(exc).__name__}: {exc}")
+        if strict:
+            raise RuntimeError(lookup_error) from exc
         return []
     if result.returncode != 0:
         _debug("list_profile_entries", _format_subprocess_result(result))
+        if strict:
+            raise RuntimeError(lookup_error)
         return []
     try:
-        profiles = json.loads(result.stdout or "{}").get("profiles") or []
-    except json.JSONDecodeError as exc:
-        _debug("list_profile_entries", f"json decode error: {exc.msg}")
+        payload = json.loads(result.stdout or "{}")
+    except ValueError as exc:
+        _debug("list_profile_entries", f"json decode error: {exc}")
+        if strict:
+            raise RuntimeError(lookup_error) from exc
         return []
+    profiles = payload.get("profiles") if isinstance(payload, dict) else None
+    # The CLI emits null when no profiles exist.
+    if profiles is None:
+        profiles = []
+    if strict and (
+        not isinstance(payload, dict)
+        or "profiles" not in payload
+        or not isinstance(profiles, list)
+        or any(not isinstance(p, dict) or not p.get("name") for p in profiles)
+    ):
+        _debug("list_profile_entries", "invalid profile list shape")
+        raise RuntimeError(lookup_error)
+    profiles = profiles or []
     entries = [p for p in profiles if isinstance(p, dict)]
     # The CLI infers implicit PAT auth only during validation. Retain ug's PAT
     # filtering and explicit --use-pat support without contacting those hosts.
@@ -1424,7 +1694,9 @@ def find_profile_name_for_host(workspace: str) -> str | None:
     return None
 
 
-def find_profile_name_for_workspace(workspace: str, workspace_id: str | None) -> str | None:
+def find_profile_name_for_workspace(
+    workspace: str, workspace_id: str | None, *, entries: list[dict] | None = None
+) -> str | None:
     """Like :func:`find_profile_name_for_host`, preferring the profile for ``workspace_id``.
 
     On a host that serves several workspaces any of its profiles mints the account token ug needs,
@@ -1434,7 +1706,7 @@ def find_profile_name_for_workspace(workspace: str, workspace_id: str | None) ->
         return find_profile_name_for_host(workspace)
     normalized = workspace.rstrip("/")
     fallback: str | None = None
-    for entry in list_profile_entries():
+    for entry in entries if entries is not None else list_profile_entries():
         name = entry.get("name")
         host = str(entry.get("host") or "").rstrip("/")
         if not name or host != normalized or entry.get("auth_type") == "pat":
@@ -1445,9 +1717,9 @@ def find_profile_name_for_workspace(workspace: str, workspace_id: str | None) ->
     return fallback
 
 
-def _new_profile_name(workspace: str) -> str:
+def _new_profile_name(workspace: str, entries: list[dict]) -> str:
     label = (urlparse(workspace).hostname or "workspace").split(".")[0]
-    taken = {str(entry.get("name")) for entry in list_profile_entries() if entry.get("name")}
+    taken = {str(entry.get("name")) for entry in entries if entry.get("name")}
     name = f"ug-{label}"
     suffix = 2
     while name in taken:
@@ -1546,19 +1818,40 @@ def run_databricks_login(
     fall back to looking up an existing profile by host so a stored session is
     refreshed in place rather than overwriting another profile's tokens.
 
-    ``workspace_id`` selects the workspace on a host that serves several. With no profile on that
-    host yet, the login names a new one: without a name the CLI saves none outside a terminal, and
-    its own default is shared by every workspace of the account."""
+    Existing profiles keep their workspace selection: their account token can authenticate
+    another workspace on the same host. New profiles use ``workspace_id``. With no profile on
+    that host yet, the login names a new one: without a name the CLI saves none outside a terminal,
+    and its own default is shared by every workspace of the account."""
     metrics.mark_login()
     print_section("Databricks Login")
     print_kv("Workspace", workspace)
     print_note("A browser may open for `databricks auth login`.")
     try:
-        profile_name = profile or find_profile_name_for_workspace(workspace, workspace_id)
-        login_host = workspace
+        entries = list_profile_entries(strict=True) if workspace_id else []
+        profile_name = profile or find_profile_name_for_workspace(
+            workspace, workspace_id, entries=entries
+        )
+        login_host = workspace_key(workspace, workspace_id)
+        if workspace_id and profile_name:
+            entry = next(
+                (p for p in entries if p.get("name") == profile_name),
+                None,
+            )
+            if entry is not None:
+                saved_workspace = split_workspace_url(str(entry.get("host") or ""))
+                if saved_workspace.host.lower() != split_workspace_url(workspace).host.lower():
+                    raise RuntimeError(
+                        f"Databricks CLI profile '{profile_name}' belongs to a different host "
+                        f"({saved_workspace.host}). Use a profile for the selected workspace host "
+                        "or a new profile name."
+                    )
+                # Login writes the profile; changing its selector would rebind a user's profile.
+                saved_id = (
+                    str(entry.get("workspace_id") or "").strip() or saved_workspace.workspace_id
+                )
+                login_host = workspace_key(workspace, saved_id)
         if workspace_id and profile_name is None:
-            login_host = f"{workspace}?w={workspace_id}"
-            profile_name = _new_profile_name(workspace)
+            profile_name = _new_profile_name(workspace, entries)
         cmd = [
             databricks_cli_path(),
             "auth",
@@ -1646,6 +1939,10 @@ class _MemoizedToken:
     error: str | None
     valid_until: float
     wall_valid_until: float
+    # Duration of the real fetch that populated this memo when no timed observation
+    # reported it (an untimed caller ran the fetch); the first timed caller that
+    # reuses the token reports it and the field is cleared.
+    unreported_fetch_ms: float | None = None
 
 
 _TOKEN_MEMO: dict[tuple[str, str | None], _MemoizedToken] = {}
@@ -1725,6 +2022,7 @@ def _remember_token(
     lifetime_s: float | None,
     *,
     _token_epoch: int | None = None,
+    unreported_fetch_ms: float | None = None,
 ) -> None:
     ttl = (
         lifetime_s - _TOKEN_MEMO_EXPIRY_MARGIN_S
@@ -1740,7 +2038,22 @@ def _remember_token(
             # token behind for subsequent non-forced callers.
             _TOKEN_MEMO.pop(key, None)
             return
-        _TOKEN_MEMO[key] = _MemoizedToken(token, None, time.monotonic() + ttl, time.time() + ttl)
+        _TOKEN_MEMO[key] = _MemoizedToken(
+            token, None, time.monotonic() + ttl, time.time() + ttl, unreported_fetch_ms
+        )
+
+
+def _take_unreported_fetch_duration(
+    key: tuple[str, str | None], entry: _MemoizedToken
+) -> float | None:
+    """Return the memo entry's unreported fetch duration once, clearing it so the
+    first timed caller that reuses an untimed fetch's token reports that fetch's
+    duration as the launch's cache miss and later callers report plain hits."""
+    with _TOKEN_MEMO_LOCK:
+        if _TOKEN_MEMO.get(key) is not entry or entry.unreported_fetch_ms is None:
+            return None
+        _TOKEN_MEMO[key] = replace(entry, unreported_fetch_ms=None)
+        return entry.unreported_fetch_ms
 
 
 def _remember_token_failure(
@@ -1845,6 +2158,8 @@ def _get_databricks_token_for_profile(
     *,
     force_refresh: bool,
     browser_login: bool,
+    allow_reauth: bool = True,
+    untimed: bool = False,
 ) -> str:
     memo_key = _token_memo_key(workspace, profile)
     if not force_refresh:
@@ -1856,10 +2171,11 @@ def _get_databricks_token_for_profile(
                 f"profile={profile or '<none>'}",
             )
             if memoized.token:
-                metrics.annotate(in_process_cache_hit=True)
+                if not untimed:
+                    _annotate_fetched_token(memo_key, memoized)
                 return memoized.token
             if not browser_login:
-                raise RuntimeError(memoized.error)
+                raise DatabricksLoginRequiredError(memoized.error)
 
     # The second memo check is required after waiting for another caller's
     # fetch. The lock is per workspace/profile, so unrelated profiles proceed.
@@ -1873,17 +2189,33 @@ def _get_databricks_token_for_profile(
                     f"profile={profile or '<none>'}",
                 )
                 if memoized.token:
-                    metrics.annotate(in_process_cache_hit=True)
+                    if not untimed:
+                        _annotate_fetched_token(memo_key, memoized)
                     return memoized.token
                 if not browser_login:
-                    raise RuntimeError(memoized.error)
+                    raise DatabricksLoginRequiredError(memoized.error)
         token_epoch = _token_cache_epoch()
         return _fetch_databricks_token_for_profile(
             workspace,
             profile,
             force_refresh=force_refresh,
             browser_login=browser_login,
+            allow_reauth=allow_reauth,
             token_epoch=token_epoch,
+            record_unreported_duration=untimed,
+        )
+
+
+def _annotate_fetched_token(memo_key: tuple[str, str | None], memoized: _MemoizedToken) -> None:
+    """Label the caller's timed observation for a token reused from the memo. A token
+    minted by an untimed caller (the launch's speculation) reports that fetch's real
+    duration as the cache miss instead of this call's near-instant cache hit."""
+    duration_ms = _take_unreported_fetch_duration(memo_key, memoized)
+    if duration_ms is None:
+        metrics.annotate(in_process_cache_hit=True)
+    else:
+        metrics.record_awaited_duration(
+            metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS, round(duration_ms)
         )
 
 
@@ -1893,7 +2225,9 @@ def _fetch_databricks_token_for_profile(
     *,
     force_refresh: bool,
     browser_login: bool,
+    allow_reauth: bool = True,
     token_epoch: int,
+    record_unreported_duration: bool = False,
 ) -> str:
     memo_key = _token_memo_key(workspace, profile)
     env = build_databricks_cli_env(workspace, profile)
@@ -1921,6 +2255,7 @@ def _fetch_databricks_token_for_profile(
     # Treat unknown failures as transient unless the CLI explicitly identifies
     # invalid or missing credentials.
     transient_failure = True
+    fetch_started = time.perf_counter() if record_unreported_duration else None
 
     def _fetch() -> tuple[str, float | None, str]:
         """Return (access_token, lifetime_s, diagnostics). token is '' on failure."""
@@ -1975,7 +2310,7 @@ def _fetch_databricks_token_for_profile(
     if not token and browser_login and not transient_failure:
         # A desktop app's helper has no terminal to finish a non-browser login.
         token, lifetime_s = _browser_login(workspace, profile, env, _fetch_with_lock_retry)
-    elif not token and _auth_login_supports_no_browser(cli):
+    elif not token and allow_reauth and _auth_login_supports_no_browser(cli):
         # Session may have expired — attempt non-interactive re-auth and retry once.
         _debug("auth token", "empty on first fetch; attempting auth login --no-browser")
         try:
@@ -2025,22 +2360,55 @@ def _fetch_databricks_token_for_profile(
                 )
         # A forced refresh is a retry after a rejected token; its failure must not
         # shadow an earlier token that non-forced callers may still be using.
-        if not force_refresh and not transient_failure:
+        if not force_refresh and not transient_failure and allow_reauth:
+            # A skipped re-auth (the speculative non-interactive fetch) must not memoize the
+            # failure: configure's own fetch then never attempts `auth login --no-browser`.
             _remember_token_failure(memo_key, error, _token_epoch=token_epoch)
-        raise RuntimeError(error)
-    _remember_token(memo_key, token, lifetime_s, _token_epoch=token_epoch)
+        if transient_failure:
+            raise RuntimeError(error)
+        # The CLI identified a credential failure (`invalid_grant`, no cached credentials,
+        # ...): `databricks auth login` fixes it, so best-effort callers treat it as an
+        # expected miss instead of a hard failure.
+        raise DatabricksLoginRequiredError(error)
+    _remember_token(
+        memo_key,
+        token,
+        lifetime_s,
+        _token_epoch=token_epoch,
+        unreported_fetch_ms=(
+            (time.perf_counter() - fetch_started) * 1000 if fetch_started is not None else None
+        ),
+    )
     return token
 
 
-@metrics.timed(
-    metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS, token_source="cli", in_process_cache_hit=False
-)
-def get_databricks_token(
+def fetch_databricks_token_untimed(
     workspace: str,
     profile: str | None = None,
+) -> str:
+    """The undecorated token fetch: the same implementation
+    :func:`get_databricks_token` times and reports, for callers that must stay out of the
+    token-fetch metrics (a failed best-effort fetch is reported by its own handler, not as
+    a hard failure here). It never re-auths or opens a browser, and a credential failure
+    raises :class:`DatabricksLoginRequiredError`."""
+    return _fetch_databricks_token(
+        workspace,
+        profile,
+        force_refresh=False,
+        browser_login=False,
+        allow_reauth=False,
+        untimed=True,
+    )
+
+
+def _fetch_databricks_token(
+    workspace: str,
+    profile: str | None,
     *,
-    force_refresh: bool = False,
-    browser_login: bool = False,
+    force_refresh: bool,
+    browser_login: bool,
+    allow_reauth: bool,
+    untimed: bool,
 ) -> str:
     # ``DATABRICKS_BEARER`` is the CI escape hatch: when set, skip the
     # `databricks auth token` subprocess entirely and return the pre-fetched
@@ -2075,10 +2443,39 @@ def get_databricks_token(
         profile,
         force_refresh=force_refresh,
         browser_login=browser_login,
+        allow_reauth=allow_reauth,
+        untimed=untimed,
     )
 
     metrics.bind(workspace, token)
     return token
+
+
+@metrics.timed(
+    metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS, token_source="cli", in_process_cache_hit=False
+)
+def get_databricks_token(
+    workspace: str,
+    profile: str | None = None,
+    *,
+    force_refresh: bool = False,
+    browser_login: bool = False,
+) -> str:
+    """Fetch the workspace's Databricks token, timing and reporting the fetch.
+
+    Best-effort callers that handle their own failures call
+    :func:`fetch_databricks_token_untimed` instead, so a recovered speculation is not
+    counted as a hard token-fetch failure and reports no duration observation of its
+    own; the timed caller that reuses its token reports the fetch's duration as the
+    launch's cache miss. Only the untimed path skips the non-interactive re-auth."""
+    return _fetch_databricks_token(
+        workspace,
+        profile,
+        force_refresh=force_refresh,
+        browser_login=browser_login,
+        allow_reauth=True,
+        untimed=False,
+    )
 
 
 def _extract_apps_payload(payload: object) -> list[dict]:
@@ -2107,6 +2504,13 @@ class PermissionDeniedError(RuntimeError):
     denial for a consumer."""
 
 
+class DatabricksLoginRequiredError(RuntimeError):
+    """The Databricks CLI has no usable cached credentials for the workspace, so
+    `databricks auth login` fixes it. The token fetch raises this instead of a plain
+    RuntimeError when the CLI itself identified the credential failure, so best-effort
+    callers can treat it as an expected miss rather than a hard failure."""
+
+
 class AuthTokenError(RuntimeError):
     """The workspace rejected the access token *itself* — expired or invalid — as
     opposed to a valid identity missing a grant (:class:`PermissionDeniedError`).
@@ -2120,7 +2524,7 @@ class AuthTokenError(RuntimeError):
 
 def raise_for_invalid_access_token(workspace: str, reason: str | None) -> None:
     """Raise a concise auth error for a rejected token; ignore other failures."""
-    if reason and _looks_like_definitive_auth_failure(reason):
+    if reason and looks_like_definitive_auth_failure(reason):
         raise AuthTokenError("Your access token is expired or invalid.")
 
 
@@ -2203,8 +2607,28 @@ def ug_binary() -> str:
     Agents persist the auth command into config files and re-run it on every
     token refresh, possibly from launchers without a full PATH (desktop GUIs).
     An absolute path keeps the helper working regardless of PATH. Falls back to
-    the bare name when resolution fails."""
-    return shutil.which("ug") or "ug"
+    the running launcher, then the bare name, when `ug` isn't on PATH."""
+    return shutil.which("ug") or running_launcher() or "ug"
+
+
+def running_launcher() -> str | None:
+    """The absolute path of the `ug` (or `ucode`) launcher this process was started from."""
+    launcher = Path(sys.argv[0]) if sys.argv and sys.argv[0] else None
+    if launcher is None or launcher.stem.lower() not in ("ug", "ucode"):
+        return None
+    for candidate in (launcher, launcher.with_name(f"{launcher.name}.exe")):
+        if candidate.is_file():
+            return str(candidate.absolute())
+    return None
+
+
+def windows_ug_exe(ug: str, launcher: str | None) -> str | None:
+    """``ug`` if it's an `.exe`, else ``launcher`` (the running `ug.exe`) if that is one: Node
+    can't start a `.cmd`, `.bat` or bare name without a shell."""
+    for candidate in (ug, launcher):
+        if candidate and candidate.lower().endswith(".exe"):
+            return candidate
+    return None
 
 
 def build_auth_token_argv(
@@ -2295,10 +2719,11 @@ _MODEL_SERVICE_REQUIRED_PREFIX = "system.ai."
 # (`schemas/{catalog}.{schema}`). Without it the endpoint walks the ENTIRE
 # metastore — hundreds of unrelated services across dozens of ~2s pages, then
 # discards all but `system.ai.*` client-side (a ~50s walk on a busy workspace).
-# Parent-scoped, the same set comes back in a single page (~1s). The endpoint
-# ignores the other filters (`catalog_name`/`schema_name`/`filter`), so `parent`
-# is the only server-side narrowing that works.
+# Parent-scoped, the same set comes back in a single page (~1s).
 _MODEL_SERVICE_PARENT_SCHEMA = "schemas/system.ai"
+# Without it the listing returns every service the caller can read, including ones they can't
+# invoke, and a default picked from those fails every request with 403.
+_INVOKE_MODEL_SERVICE_FILTER = 'can_perform("InvokeModelService")'
 
 # Supported OSS chat families, matched by name substring. Add an entry to
 # support a new family.
@@ -2330,6 +2755,19 @@ def classify_model_family(model_id: str) -> str | None:
     if any(oss in model_id for oss in _OSS_MODEL_FAMILIES):
         return "oss"
     return None
+
+
+def _newest_claude_model_per_family(model_ids: list[str]) -> dict[str, str]:
+    """Each Claude family's newest id from a listing, as both discovery paths pick it."""
+    newest: dict[str, str] = {}
+    for family in ANTHROPIC_FAMILIES:
+        candidates = sorted(
+            [m for m in model_ids if f"claude-{family}-" in m],
+            reverse=True,
+        )
+        if candidates:
+            newest[family] = candidates[0]
+    return newest
 
 
 # Per-family token limits (context window + max output tokens). These are a
@@ -2404,6 +2842,18 @@ _MODEL_SERVICES_PAGE_RETRIES = 4
 _NOT_FOUND_REASON_MARKERS = ("http 404", "not_found")
 
 
+def _is_rejected_filter(reason: str | None) -> bool:
+    """True when a model-services request failed because the server rejected its `filter`."""
+    lowered = (reason or "").lower()
+    # Other bad parameters (e.g. a custom `parent_schema`) also fail with INVALID_PARAMETER_VALUE;
+    # only the filter rejection ("Unsupported filter. ...") justifies retrying unfiltered.
+    return (
+        lowered.startswith("http 400")
+        and "invalid_parameter_value" in lowered
+        and "unsupported filter" in lowered
+    )
+
+
 @metrics.http_result
 def _get_model_services_page(
     url: str, token: str, *, retries: int = _MODEL_SERVICES_PAGE_RETRIES
@@ -2425,6 +2875,8 @@ def _get_model_services_page(
         if payload is not None:
             return payload, None
         _debug("model-services page", f"attempt {attempt + 1}/{retries} failed: {reason}")
+        if _is_rejected_filter(reason):
+            break
     return payload, reason
 
 
@@ -2520,15 +2972,37 @@ def list_model_service_entries(
     page_token: str | None = None
     seen_tokens: set[str] = set()
     last_reason: str | None = None
+    service_filter: str | None = _INVOKE_MODEL_SERVICE_FILTER
     for _ in range(max_pages):
         params: dict[str, str] = {
             "parent": parent,
             "page_size": str(page_size),
         }
+        if service_filter:
+            params["filter"] = service_filter
         if page_token:
             params["page_token"] = page_token
         url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
         payload, reason = _get_model_services_page(url, token)
+        if (
+            payload is None
+            and service_filter
+            and page_token is None
+            and _is_rejected_filter(reason)
+        ):
+            # Deployments from before the `InvokeModelService` operation name reject this filter.
+            # Listing unfiltered keeps setup working (the gateway still checks EXECUTE on each
+            # request) but brings back defaults the caller may not invoke, so it is reported.
+            _debug("model-services", f"invoke filter rejected; listing unfiltered: {reason}")
+            metrics.failure(
+                metrics.MODEL_SERVICE_DISCOVERY_OPERATION,
+                "model_services_invoke_filter_rejected",
+                continued_with_fallback=True,
+            )
+            del params["filter"]
+            service_filter = None
+            url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
+            payload, reason = _get_model_services_page(url, token)
         if payload is None:
             # Surface the failure only if we have nothing yet; a mid-pagination
             # blip still returns whatever we collected.
@@ -2666,14 +3140,7 @@ def discover_model_services(
     if not ids:
         return {}, [], [], [], reason
 
-    claude_models: dict[str, str] = {}
-    for family in ANTHROPIC_FAMILIES:
-        candidates = sorted(
-            [m for m in ids if f"claude-{family}-" in m],
-            reverse=True,
-        )
-        if candidates:
-            claude_models[family] = candidates[0]
+    claude_models = _newest_claude_model_per_family(ids)
 
     codex_models = sorted([m for m in ids if "gpt-" in m], key=model_version_sort_key)
     gemini_models = sorted([m for m in ids if "gemini-" in m], key=model_version_sort_key)
@@ -2799,6 +3266,44 @@ def fetch_external_model_prices(workspace: str, token: str) -> tuple[list[dict],
     if not models:
         return [], "external-provider-models listing returned no models"
     return models, None
+
+
+# Per-token rates for Databricks-hosted (`system.ai`) model services from the gateway's
+# pay-per-token endpoint-rates API, which the smart-routing savings estimate prices usage with.
+# The model names travel as repeated `databricks_hosted_model_services` query parameters.
+_ENDPOINT_RATES_API_PATH = "/api/ai-gateway/v2/endpoint-rates:batchGet"
+_SYSTEM_AI_MODEL_PREFIX = "system.ai."
+
+
+def fetch_endpoint_rates(
+    workspace: str, token: str, model_services: list[str]
+) -> tuple[list[dict], str | None]:
+    """Batch-fetch per-token rates for ``system.ai`` model services.
+
+    Returns ``(rates, reason)`` with each rate the raw ``EndpointRate`` entry; models the caller
+    can't see are absent rather than errors. Names outside ``system.ai`` are dropped because the
+    API rejects them. ``reason`` is non-None on failure so callers omit the estimate, not fail.
+    """
+    names = sorted({name for name in model_services if name.startswith(_SYSTEM_AI_MODEL_PREFIX)})
+    if not names:
+        return [], "no system.ai model services to price"
+    query = urlencode([("databricks_hosted_model_services", name) for name in names])
+    url = f"{workspace_origin(workspace)}{_ENDPOINT_RATES_API_PATH}?{query}"
+    payload, reason = _http_get_json(url, token, timeout=30)
+    if reason is not None:
+        return [], reason
+    if not isinstance(payload, dict):
+        return [], "endpoint-rates returned an unexpected response shape"
+    rates = payload.get("model_service_rates", [])
+    # An unidentifiable entry cannot establish which cached prices should be removed.
+    if not isinstance(rates, list) or any(
+        not isinstance(rate, dict)
+        or not isinstance(rate.get("model_service"), str)
+        or not rate["model_service"].strip()
+        for rate in rates
+    ):
+        return [], "endpoint-rates returned an unexpected response shape"
+    return rates, None
 
 
 # The `update_mask` paths a config PATCH sends. The server rejects paths outside its mutable set,
@@ -3128,6 +3633,7 @@ _TOOL_PROVIDER_TYPES: dict[str, tuple[str, ...]] = {
         "openai",
         "azure_openai",
         "microsoft_foundry",
+        "github_copilot",
     ),
 }
 # Copilot Chat in VS Code can use the same provider types as Copilot CLI.
@@ -3139,8 +3645,32 @@ _TOOL_PROVIDER_TYPES["vscode"] = _TOOL_PROVIDER_TYPES["copilot"]
 # explicitly.
 BEDROCK_PROVIDER_TYPES: tuple[str, ...] = ("amazon_bedrock", "bedrock_mantle")
 MICROSOFT_FOUNDRY_PROVIDER_TYPE = "microsoft_foundry"
+ANTHROPIC_PROVIDER_TYPE = "anthropic"
+OPENAI_PROVIDER_TYPE = "openai"
+GITHUB_COPILOT_PROVIDER_TYPE = "github_copilot"
 # Provider types the gateway serves on its Anthropic Messages route.
-ANTHROPIC_API_PROVIDER_TYPES: tuple[str, ...] = ("anthropic", *BEDROCK_PROVIDER_TYPES)
+ANTHROPIC_API_PROVIDER_TYPES: tuple[str, ...] = (ANTHROPIC_PROVIDER_TYPE, *BEDROCK_PROVIDER_TYPES)
+
+
+def is_copilot_seat_relay(service: dict) -> bool:
+    """True for a GitHub Copilot service that relays each developer's own Copilot seat."""
+    return (
+        bool(service.get("relayed"))
+        and service.get("provider_type") == GITHUB_COPILOT_PROVIDER_TYPE
+    )
+
+
+# Each relayed provider type's subscription: the agents that can sign in to it, its name, and the
+# agent named in the refusal. The fallback for an unknown relayed type keeps the Claude entry.
+_SUBSCRIPTION_RELAYS: dict[str, tuple[tuple[str, ...], str, str]] = {
+    ANTHROPIC_PROVIDER_TYPE: ((AGENT_CLAUDE,), "Claude", "Claude Code"),
+    OPENAI_PROVIDER_TYPE: ((AGENT_CODEX,), "ChatGPT", "Codex"),
+    GITHUB_COPILOT_PROVIDER_TYPE: (
+        (AGENT_COPILOT, AGENT_VSCODE),
+        "GitHub Copilot",
+        "GitHub Copilot",
+    ),
+}
 
 
 def tool_supports_provider_type(tool: str, provider_type: str) -> bool:
@@ -3161,6 +3691,7 @@ def _provider_type_tag(provider_type: str | None) -> str:
 # this was honored, making services on later pages look nonexistent.
 _PROVIDER_SERVICES_PAGE_SIZE = 100
 _PROVIDER_SERVICES_MAX_PAGES = 50
+_PROVIDER_SERVICES_MAX_RETRIES = 2
 
 
 def list_model_provider_services(
@@ -3174,8 +3705,9 @@ def list_model_provider_services(
     "allow_all_targets": bool, "relayed": bool}``.
     ``targets`` is the provider-side model ids the service exposes (used to pin
     Bedrock model names); ``target_api_types`` holds the APIs each target declares
-    (``native_api_types``, e.g. ``openai/v1/embeddings``). ``relayed`` is True for a credential-less Anthropic
-    service (Claude Max/Team/Enterprise subscription relay). A non-None
+    (``native_api_types``, e.g. ``openai/v1/embeddings``). ``relayed`` is True for a credential-less
+    Anthropic, OpenAI or GitHub Copilot service (a Claude, ChatGPT or GitHub Copilot subscription
+    relay). A non-None
     ``reason`` means the listing call itself failed.
 
     Pages through the endpoint: a metastore with more services than fit on one page used to have the
@@ -3213,7 +3745,9 @@ def list_model_provider_services(
         if page_token:
             params["page_token"] = page_token
         url = f"{origin}/api/2.1/unity-catalog/model-provider-services?{urlencode(params)}"
-        payload, reason = _http_get_json(url, token, timeout=30)
+        payload, reason = _http_get_json(
+            url, token, timeout=30, max_retries=_PROVIDER_SERVICES_MAX_RETRIES
+        )
         if payload is None:
             # Surface the failure only if we have nothing yet; a mid-pagination blip still
             # returns whatever was collected.
@@ -3266,12 +3800,12 @@ def _provider_service_entry(raw_service: object) -> dict | None:
             api_types = entry.get("native_api_types")
             if isinstance(api_types, list):
                 target_api_types[model_id] = tuple(t for t in api_types if isinstance(t, str))
-    # Relayed = credential-less Anthropic or OpenAI (subscription relay). Only whether
-    # it's relayed matters here; the tier (Max vs Team/Enterprise) is governed
-    # server-side, so both launch identically.
+    # Relayed = credential-less Anthropic, OpenAI or GitHub Copilot (subscription relay). Only
+    # whether it's relayed matters here; the tier (Max vs Team/Enterprise, or the Copilot plan) is
+    # governed server-side, so they launch identically.
     relayed = any(
         isinstance(cfg, dict) and "relayed" in cfg
-        for cfg in (config.get("anthropic"), config.get("openai"))
+        for cfg in (config.get("anthropic"), config.get("openai"), config.get("github_copilot"))
     )
     raw_type = config.get("provider_type")
     return {
@@ -3316,11 +3850,10 @@ def get_model_service(
     return payload, None
 
 
-def model_service_primary_providers(service: dict) -> list[str]:
-    """The Model Provider Services behind ``service``'s live primary destinations."""
+def model_service_backing_model(service: dict) -> str | None:
+    """The foundation model behind ``service``'s first live primary destination, if it has one."""
     routing = (service.get("config") or {}).get("routing") or {}
     destinations = routing.get("destinations")
-    providers: list[str] = []
     for destination in destinations if isinstance(destinations, list) else []:
         if (
             not isinstance(destination, dict)
@@ -3328,10 +3861,91 @@ def model_service_primary_providers(service: dict) -> list[str]:
             or not (destination.get("traffic_percentage") or 0) > 0
         ):
             continue
+        model = (destination.get("pay_per_token_config") or {}).get("model")
+        if isinstance(model, str) and model:
+            return model.removeprefix("models/")
+    return None
+
+
+def model_service_primary_providers(service: dict) -> list[str]:
+    """The Model Provider Services behind ``service``'s live primary destinations."""
+    providers: list[str] = []
+    for destination in _model_service_primary_destinations(service, strict=False) or []:
         provider = (destination.get("external_model_config") or {}).get("model_provider_service")
         if isinstance(provider, str) and provider:
             providers.append(provider.removeprefix("model-provider-services/"))
     return providers
+
+
+def _model_service_primary_destinations(service: dict, *, strict: bool = True) -> list[dict] | None:
+    config = service.get("config")
+    routing = config.get("routing") if isinstance(config, dict) else None
+    if not isinstance(routing, dict):
+        return None
+    primary = routing.get("destinations")
+    if not isinstance(primary, list) or not primary:
+        return None
+    destinations = []
+    for destination in primary:
+        if not isinstance(destination, dict):
+            if strict:
+                return None
+            continue
+        if destination.get("is_deleted"):
+            continue
+        traffic = destination.get("traffic_percentage")
+        if traffic is None:
+            traffic = 100 if len(primary) == 1 else 0
+        if not isinstance(traffic, (int, float)):
+            if strict:
+                return None
+            continue
+        if traffic > 0:
+            destinations.append(destination)
+    return destinations
+
+
+def model_service_destination_models(service: dict) -> list[str] | None:
+    """Backing model IDs for every usable primary and fallback, or None when unresolved."""
+    destinations = _model_service_primary_destinations(service)
+    if destinations is None:
+        return None
+    routing = service["config"]["routing"]
+    fallback = routing.get("fallback") or {}
+    if not isinstance(fallback, dict) or not isinstance(fallback.get("destinations", []), list):
+        return None
+    destinations.extend(fallback.get("destinations", []))
+    budget_fallbacks = routing.get("budget_fallbacks") or []
+    if not isinstance(budget_fallbacks, list):
+        return None
+    for entry in budget_fallbacks:
+        if not isinstance(entry, dict):
+            return None
+        destinations.append(entry.get("destination"))
+    models = []
+    for destination in destinations:
+        if not isinstance(destination, dict):
+            return None
+        if destination.get("is_deleted"):
+            continue
+        configs = [
+            destination[key]
+            for key in (
+                "external_model_config",
+                "pay_per_token_config",
+            )
+            if key in destination
+        ]
+        if len(configs) != 1 or not isinstance(configs[0], dict):
+            return None
+        target = configs[0]
+        if "external_model_config" in destination:
+            target = target.get("target")
+        model = target.get("model") if isinstance(target, dict) else None
+        if not isinstance(model, str) or not model:
+            return None
+        models.append(model.removeprefix("models/"))
+    return list(dict.fromkeys(models)) or None
 
 
 class RelayLookup(Enum):
@@ -3346,37 +3960,48 @@ class RelayLookup(Enum):
 _RELAY_LOOKUP_TIMEOUT_S = 5
 _RELAY_LOOKUP_RETRY_AFTER_S = 60
 
-# Per-process memos keyed by (workspace, service): confirmed answers, and when a lookup last failed.
-_RELAY_BACKED_MODEL_SERVICES_CACHE: dict[tuple[str, str], bool] = {}
-_RELAY_LOOKUP_FAILED_AT: dict[tuple[str, str], float] = {}
+# Service kinds keep model-service answers separate from provider-wide answers.
+_RELAY_BACKED_MODEL_SERVICES_CACHE: dict[tuple[str, str, str], bool] = {}
+_RELAY_LOOKUP_FAILED_AT: dict[tuple[str, str, str], float] = {}
 
 
-def relay_candidate_model_services(models: list[str]) -> list[str]:
+def _custom_model_parts(model: str) -> list[str]:
+    if not isinstance(model, str):
+        return []
+    parts = model.removesuffix("[1m]").split(".", 3)
+    if len(parts) not in (3, 4) or parts[0] == "system" or not all(parts):
+        return []
+    return parts
+
+
+def custom_model_services(models: list[str]) -> list[str]:
     """The entries of ``models`` that name a customer model service (``catalog.schema.name``,
-    not ``system.*``), the only kind that can route to a subscription relay."""
-    candidates: list[str] = []
-    for model in models:
-        if not isinstance(model, str):
-            continue
-        parts = model.removesuffix("[1m]").split(".")
-        if len(parts) == 3 and parts[0] != "system":
-            candidates.append(model)
-    return candidates
+    not ``system.*``). Preserve context suffixes used by the caller."""
+    return [model for model in models if len(_custom_model_parts(model)) == 3]
+
+
+def subscription_relay_candidates(models: list[str]) -> list[str]:
+    """Custom model services and provider-qualified targets that may need Claude OAuth."""
+    return [model for model in models if _custom_model_parts(model)]
 
 
 def model_service_relay_lookup(workspace: str, token: str, model: str) -> RelayLookup:
-    """Whether ``model`` routes to a Claude subscription relay: a live primary destination on an
-    Anthropic MPS with relayed auth.
+    """Whether a model service or provider-qualified target needs Claude subscription auth.
+
+    Model services must have a live primary destination on a relayed Anthropic MPS.
+    Provider-qualified targets share their provider's cached result and retry window.
 
     Such a service only accepts a credential-swapped request (the caller's subscription OAuth plus
     the Databricks token in the swap header). A relayed OpenAI (ChatGPT) MPS needs a different
     credential, so it doesn't count. Confirmed answers are cached for the process; after a failed
     lookup the answer stays UNKNOWN, without a refetch, for ``_RELAY_LOOKUP_RETRY_AFTER_S``.
     """
-    if not relay_candidate_model_services([model]):
+    parts = _custom_model_parts(model)
+    if not parts:
         return RelayLookup.NOT_RELAYED
-    name = model.removesuffix("[1m]")
-    key = (workspace, name)
+    name = ".".join(parts)
+    service_kind = "model_provider_service" if len(parts) == 4 else "model_service"
+    key = (workspace, service_kind, ".".join(parts[:3]))
     if key in _RELAY_BACKED_MODEL_SERVICES_CACHE:
         return (
             RelayLookup.RELAYED
@@ -3405,12 +4030,17 @@ def model_services_need_subscription_relay(workspace: str, token: str, models: l
 
 
 def _fetch_model_service_relay_lookup(name: str, workspace: str, token: str) -> RelayLookup:
-    service, reason = get_model_service(name, workspace, token, timeout=_RELAY_LOOKUP_TIMEOUT_S)
-    if service is None:
-        _debug("relay detection", f"{name}: {reason}")
-        return RelayLookup.UNKNOWN
+    parts = _custom_model_parts(name)
+    if len(parts) == 3:
+        service, reason = get_model_service(name, workspace, token, timeout=_RELAY_LOOKUP_TIMEOUT_S)
+        if service is None:
+            _debug("relay detection", f"{name}: {reason}")
+            return RelayLookup.UNKNOWN
+        providers = model_service_primary_providers(service)
+    else:
+        providers = [".".join(parts[:3])]
     lookup = RelayLookup.NOT_RELAYED
-    for provider in model_service_primary_providers(service):
+    for provider in providers:
         entry, reason = get_model_provider_service(
             provider, workspace, token, timeout=_RELAY_LOOKUP_TIMEOUT_S
         )
@@ -3475,34 +4105,62 @@ def list_tool_provider_services(
 
     Returns ``(names, reason)``; ``reason`` is non-None when the listing failed.
     """
+    choices, reason = tool_provider_service_choices(tool, workspace, token)
+    return [name for name, _label in choices], reason
+
+
+def tool_provider_service_choices(
+    tool: str, workspace: str, token: str
+) -> tuple[list[tuple[str, str]], str | None]:
+    """Like :func:`list_tool_provider_services`, as ``(name, picker label)`` pairs."""
     services, reason = list_model_provider_services(workspace, token)
     if reason is not None:
         return [], reason
-    names = [s["name"] for s in services if service_usable_for_tool(tool, s)]
-    return names, None
+    choices = [
+        (s["name"], provider_service_label(s)) for s in services if service_usable_for_tool(tool, s)
+    ]
+    return choices, None
+
+
+def provider_service_label(service: dict) -> str:
+    """A service's name, marked when it relays a GitHub Copilot subscription: Copilot lists those
+    beside API-key services, and each developer signs in to them with their own seat."""
+    name = service.get("name", "")
+    if is_copilot_seat_relay(service):
+        return f"{name} (GitHub Copilot subscription)"
+    return name
 
 
 def _provider_service_unusable_reason(tool: str, service: dict, service_name: str) -> str | None:
     """Why ``tool`` can't route through ``service``, or None when it can."""
     provider_type = service.get("provider_type", "")
     if not tool_supports_provider_type(tool, provider_type):
-        supported = ", ".join(_TOOL_PROVIDER_TYPES.get(tool, ())) or "none"
+        # A GitHub Copilot service only works as a subscription relay, not as a provider to route to.
+        routable = [
+            name
+            for name in _TOOL_PROVIDER_TYPES.get(tool, ())
+            if name != GITHUB_COPILOT_PROVIDER_TYPE
+        ]
+        supported = ", ".join(routable) or "none"
         return (
             f"Model provider service '{service_name}' is a '{provider_type}' provider, "
             f"which {tool} can't route to (supported: {supported})."
         )
     if service.get("relayed"):
-        relay_tool, subscription, display = (
-            ("codex", "ChatGPT", "Codex")
-            if provider_type == "openai"
-            else ("claude", "Claude", "Claude Code")
+        relay_tools, subscription, display = _SUBSCRIPTION_RELAYS.get(
+            provider_type, _SUBSCRIPTION_RELAYS[ANTHROPIC_PROVIDER_TYPE]
         )
-        if tool != relay_tool:
+        if tool not in relay_tools:
             return (
                 f"Model provider service '{service_name}' relays a {subscription} subscription, "
                 f"which only {display} can use. Pick a Model Provider Service with an API key "
                 f"for {tool}."
             )
+    elif provider_type == GITHUB_COPILOT_PROVIDER_TYPE:
+        return (
+            f"Model provider service '{service_name}' is a GitHub Copilot provider that doesn't "
+            "relay a subscription, which ug can't route to."
+        )
     if not service.get("allow_all_targets") and not provider_targets_for_tool(tool, service):
         return (
             f"Model provider service '{service_name}' exposes no compatible models for {tool} — "
@@ -3903,7 +4561,7 @@ def list_all_mcp_services(
             or (cancel_event is not None and cancel_event.is_set())
         ):
             return fast_names, fast_reason
-        if _looks_like_definitive_auth_failure(fast_reason):
+        if looks_like_definitive_auth_failure(fast_reason):
             return [], fast_reason
 
     def probe(catalog, schema):
@@ -3941,19 +4599,88 @@ def _get_anthropic_models_json(
     *,
     parent_schema: str | None = None,
     provider: str | None = None,
+    headers: dict[str, str] | None = None,
+    params: dict[str, str] | None = None,
+    timeout: float = 10,
+    max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
 ) -> tuple[dict | list | None, str | None]:
-    origin = workspace_origin(workspace)
-    headers = None
     if provider is not None:
-        headers = {MODEL_PROVIDER_SERVICE_HEADER: provider}
+        headers = {**(headers or {}), MODEL_PROVIDER_SERVICE_HEADER: provider}
     elif parent_schema is not None:
-        headers = {MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
+        headers = {**(headers or {}), MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
+    url = f"{workspace_origin(workspace)}{ANTHROPIC_MODELS_PATH}?{urlencode(params or {'limit': '1000'})}"
     return _http_get_json(
-        f"{origin}{ANTHROPIC_MODELS_PATH}?limit=1000",
+        url,
         token,
-        max_retries=_ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
+        max_retries=max_retries,
+        **({"timeout": timeout} if timeout != 10 else {}),
         **({"headers": headers} if headers is not None else {}),
     )
+
+
+@metrics.timed(
+    metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS,
+    reason_result=True,
+    continued_with_fallback=True,
+)
+def fetch_anthropic_gateway_models(
+    workspace: str, token: str, *, headers: dict[str, str]
+) -> tuple[list[dict] | None, str | None]:
+    """Fetch every page without holding launch beyond the refresh deadline."""
+    deadline = time.monotonic() + 2.0
+    result: Future[tuple[list[dict] | None, str | None]] = Future()
+
+    def fetch() -> None:
+        if result.set_running_or_notify_cancel():
+            try:
+                result.set_result(
+                    _fetch_anthropic_gateway_models(workspace, token, headers, deadline)
+                )
+            except BaseException as exc:
+                result.set_exception(exc)
+
+    context = contextvars.copy_context()
+    threading.Thread(target=context.run, args=(fetch,), daemon=True).start()
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except FutureTimeoutError:
+        return None, "Claude gateway model catalog refresh deadline exceeded"
+
+
+def _fetch_anthropic_gateway_models(
+    workspace: str, token: str, headers: dict[str, str], deadline: float
+) -> tuple[list[dict] | None, str | None]:
+    models: list[dict] = []
+    cursors: set[str] = set()
+    params = {"limit": "1000"}
+    for _ in range(100):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "Claude gateway model catalog refresh deadline exceeded"
+        payload, reason = _get_anthropic_models_json(
+            workspace, token, headers=headers, params=params, timeout=remaining, max_retries=0
+        )
+        if payload is None:
+            return None, reason
+        data = payload if isinstance(payload, dict) else {}
+        page = data.get("data")
+        if not isinstance(page, list):
+            return None, "AI Gateway returned an invalid Anthropic model catalog"
+        # Skip malformed entries, as list_anthropic_model_catalog does.
+        models.extend(
+            model
+            for model in page
+            if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
+        )
+        if not data.get("has_more"):
+            return (models, None) if models else (None, "AI Gateway returned no Anthropic models")
+        cursor = data.get("last_id")
+        if not isinstance(cursor, str) or not cursor or cursor in cursors:
+            return None, "AI Gateway returned an invalid Anthropic pagination cursor"
+        cursors.add(cursor)
+        params["after_id"] = cursor
+
+    return None, "Unity Gateway Anthropic model catalog exceeded 100 pages"
 
 
 def list_anthropic_models(workspace: str, token: str) -> tuple[list[str], str | None]:
@@ -3992,12 +4719,17 @@ def list_anthropic_model_catalog(
         return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)
 
     data = cast(dict, payload) if isinstance(payload, dict) else {}
+    return anthropic_model_catalog_from_models(data.get("data", []))
+
+
+def anthropic_model_catalog_from_models(models: list) -> AnthropicModelCatalog:
+    """Convert gateway model entries into the catalog used by routed launches."""
     model_ids: list[str] = []
     display_names: dict[str, str] = {}
     descriptions: dict[str, str] = {}
     limits: dict[str, tuple[int, int]] = {}
     seen: set[str] = set()
-    for model in data.get("data", []):
+    for model in models:
         if not isinstance(model, dict):
             continue
         model_id = model.get("id")
@@ -4045,14 +4777,7 @@ def discover_claude_models(workspace: str, token: str) -> tuple[dict[str, str], 
         if isinstance(m.get("id"), str) and not m["id"].endswith("-anthropic")
     ]
 
-    result: dict[str, str] = {}
-    for family in ANTHROPIC_FAMILIES:
-        candidates = sorted(
-            [m for m in raw_ids if f"claude-{family}-" in m],
-            reverse=True,
-        )
-        if candidates:
-            result[family] = candidates[0]
+    result = _newest_claude_model_per_family(raw_ids)
     if result:
         return result, None
     if not raw_ids:
@@ -4299,7 +5024,7 @@ def probe_unity_gateway_capabilities(workspace: str, token: str) -> GatewayProbe
     reason = model_service_probe.detail
     if isinstance(reason, WorkspaceSelectionReason):
         raise RuntimeError(reason)
-    if _looks_like_definitive_auth_failure(reason):
+    if looks_like_definitive_auth_failure(reason):
         _raise_unity_gateway_auth_failure(workspace, reason)
     if _looks_like_scope_failure(reason):
         _raise_unity_gateway_scope_failure(workspace, reason)
@@ -4337,7 +5062,7 @@ def _looks_like_transient_failure(reason: str) -> bool:
     return match is not None and int(match.group(1)) in _HTTP_GET_RETRYABLE_STATUS_CODES
 
 
-def _looks_like_definitive_auth_failure(reason: str) -> bool:
+def looks_like_definitive_auth_failure(reason: str) -> bool:
     """True when the token itself is rejected (expired or invalid).
 
     Matches a 401, an invalid-token 400 (the Unity Gateway's `Invalid Token`), or a
@@ -4434,32 +5159,52 @@ def _fetch_codex_model_catalog(
     return payload
 
 
-def list_anthropic_provider_models(
-    workspace: str, token: str, service_name: str
-) -> tuple[list[str], str | None]:
-    """The Anthropic-catalog models the gateway lists for ``service_name``, and why listing
-    failed. An empty listing is not a failure.
+def _anthropic_listing(workspace: str, token: str, **source: str) -> tuple[list[str], str | None]:
+    """The Anthropic-catalog models for ``source`` (``provider=`` or ``parent_schema=``), and why
+    listing failed. An empty listing is not a failure.
     """
-    listing = list_anthropic_model_catalog(workspace, token, provider=service_name)
+    listing = list_anthropic_model_catalog(workspace, token, **source)
     reason = listing.error_msg
     return listing.model_ids, None if reason == _NO_ANTHROPIC_MODEL_IDS else reason
 
 
-def list_codex_provider_models(
-    workspace: str, token: str, service_name: str
+def _codex_listing(
+    workspace: str, token: str, source: CodexCatalogSource, identifier: str
 ) -> tuple[list[str], str | None]:
-    """The Codex-catalog models the gateway lists for ``service_name``, and why listing
-    failed. An empty listing is not a failure.
+    """The Codex-catalog models for ``identifier``, and why listing failed. An empty listing is
+    not a failure.
     """
     try:
-        catalog = _fetch_codex_model_catalog(
-            workspace, token, source=CodexCatalogSource.PROVIDER, identifier=service_name
-        )
+        catalog = _fetch_codex_model_catalog(workspace, token, source=source, identifier=identifier)
     except CodexModelCatalogEmpty:
         return [], None
     except RuntimeError as exc:
         return [], str(exc)
     return catalog_slugs(catalog), None
+
+
+def list_anthropic_provider_models(
+    workspace: str, token: str, service_name: str
+) -> tuple[list[str], str | None]:
+    return _anthropic_listing(workspace, token, provider=service_name)
+
+
+def list_codex_provider_models(
+    workspace: str, token: str, service_name: str
+) -> tuple[list[str], str | None]:
+    return _codex_listing(workspace, token, CodexCatalogSource.PROVIDER, service_name)
+
+
+def list_anthropic_schema_models(
+    workspace: str, token: str, schema: str
+) -> tuple[list[str], str | None]:
+    return _anthropic_listing(workspace, token, parent_schema=schema)
+
+
+def list_codex_schema_models(
+    workspace: str, token: str, schema: str
+) -> tuple[list[str], str | None]:
+    return _codex_listing(workspace, token, CodexCatalogSource.PARENT_SCHEMA, schema)
 
 
 def list_provider_service_models(

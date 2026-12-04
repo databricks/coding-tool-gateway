@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import signal
 import subprocess
 import sys
@@ -12,10 +13,23 @@ from terminal import PROBE_TIMEOUT_SECONDS
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
+desktop_model_id = runpy.run_path(
+    str(Path(__file__).parents[3] / "tests/integration/utils/model_discovery.py")
+)["claude_desktop_model_id"]
+
 MODEL = os.environ.get("UG_COWORK_MODEL") or "system.ai.claude-haiku-4-5"
 PROVIDER = os.environ.get("UG_COWORK_PROVIDER", "")
 RELAY = os.environ.get("UG_COWORK_RELAY") == "true"
+MCP_SERVICE = (
+    json.loads((Path(__file__).parents[1] / "task-fixture.json").read_text())["mcpService"]
+    if os.environ.get("UG_COWORK_MCP") == "true"
+    else ""
+)
+DESKTOP_PROFILE = Path(
+    "Library/Application Support/Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+)
 MODEL_LABEL_SUFFIXES = ("", " Extended", " Low", " Medium", " High", " Max")
+EXIT_BUSY_TIMEOUT_SECONDS = 90
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
 )
@@ -24,7 +38,14 @@ EVIDENCE = TEMP / "macos-cowork-evidence"
 
 
 def save(name, text):
-    (EVIDENCE / name).write_text(redact(text))
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        safe_text = redact(text)
+    else:
+        safe_value = redact_json_value(value)
+        safe_text = text if safe_value == value else json.dumps(safe_value)
+    (EVIDENCE / name).write_text(safe_text)
 
 
 def ui(*args, wait_until_enabled=True, timeout=45):
@@ -42,8 +63,45 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     return result.stdout
 
 
+def redact_json_value(value):
+    if isinstance(value, dict):
+        return {redact(key): redact_json_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_json_value(item) for item in value]
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except (ValueError, RecursionError):
+            return redact(value)
+        if not isinstance(decoded, (dict, list)):
+            return redact(value)
+        redacted = redact_json_value(decoded)
+        # Keep clean embedded JSON byte-for-byte; only re-encode when redaction changed it.
+        return value if redacted == decoded else json.dumps(redacted)
+    return value
+
+
+def record_wait(condition, started, observation):
+    state = redact_json_value(
+        {
+            "condition": condition,
+            "elapsedSeconds": round(time.monotonic() - started, 1),
+            "lastObservation": observation,
+        }
+    )
+    (EVIDENCE / "wait-state.json").write_text(json.dumps(state, indent=2))
+    print("Cowork wait: " + json.dumps(state)[:1000], flush=True)
+
+
 def wait_for(label, timeout=60, require_all=False, enabled=False):
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
+    next_log = started + 30
+    condition = {
+        "labels": sorted(label) if not isinstance(label, str) else label,
+        "requireAll": require_all,
+        "enabled": enabled,
+    }
     last = ""
     while (remaining := deadline - time.monotonic()) > 0:
         try:
@@ -52,7 +110,11 @@ def wait_for(label, timeout=60, require_all=False, enabled=False):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
+        if time.monotonic() >= next_log:
+            record_wait(condition, started, last)
+            next_log = time.monotonic() + 30
         time.sleep(min(2, max(0, deadline - time.monotonic())))
+    record_wait(condition, started, last)
     save("last-ui.json", last)
     raise RuntimeError(f"Timed out waiting for {label}")
 
@@ -102,6 +164,97 @@ def wait_for_model_option(label, timeout=60):
     raise RuntimeError(f"Timed out waiting for model option {label}")
 
 
+def wait_for_followup_prompt():
+    label = "Write your prompt to Claude"
+    deadline = time.monotonic() + 60
+    busy_started = None
+    busy_elapsed = 0.0
+    busy_snapshot = last = ""
+    next_busy_log = 0.0
+    while True:
+        now = time.monotonic()
+        remaining = (
+            EXIT_BUSY_TIMEOUT_SECONDS - busy_elapsed - (now - busy_started)
+            if busy_started is not None
+            else deadline - now
+        )
+        if remaining <= 0:
+            if busy_started is not None:
+                save("last-ui.json", busy_snapshot)
+                print(
+                    f"Cowork exit-busy state timed out after {EXIT_BUSY_TIMEOUT_SECONDS}s",
+                    flush=True,
+                )
+                raise RuntimeError(
+                    f"Cowork exit-busy state did not clear within {EXIT_BUSY_TIMEOUT_SECONDS} seconds"
+                )
+            break
+        try:
+            last = ui("snapshot", timeout=min(45, remaining))
+            busy = any(
+                len(row) == 7
+                and (
+                    row[0] == "AXBusyIndicator"
+                    or any(
+                        marker in field.casefold()
+                        for field in row[1:5]
+                        for marker in ("cleanly exit", "finishing up")
+                    )
+                )
+                for row in json.loads(last)
+            )
+            now = time.monotonic()
+            if (
+                busy_started is not None
+                and busy_elapsed + now - busy_started >= EXIT_BUSY_TIMEOUT_SECONDS
+            ):
+                continue
+            if busy:
+                if busy_started is None:
+                    busy_started = now
+                    next_busy_log = now
+                busy_snapshot = last
+            elif busy_started is not None:
+                elapsed = now - busy_started
+                busy_elapsed += elapsed
+                deadline += elapsed
+                busy_started = None
+                print(f"Cowork exit-busy state cleared after {busy_elapsed:.1f}s", flush=True)
+            if busy_started is None and matches_labels(last, label, enabled=True):
+                return last
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            last = str(exc)
+            if (
+                busy_started is not None or busy_elapsed
+            ) and last == "Claude process is unavailable":
+                save("last-ui.json", busy_snapshot)
+                elapsed = busy_elapsed + (
+                    time.monotonic() - busy_started if busy_started is not None else 0
+                )
+                print(
+                    f"Cowork exit-busy state failed after {elapsed:.1f}s: Claude process unavailable",
+                    flush=True,
+                )
+                raise RuntimeError(
+                    "Claude process is unavailable after Cowork exit-busy state"
+                ) from exc
+        now = time.monotonic()
+        if busy_started is not None and now >= next_busy_log:
+            print(
+                f"Cowork exit-busy state active for {busy_elapsed + now - busy_started:.1f}s",
+                flush=True,
+            )
+            next_busy_log = now + 30
+        remaining = (
+            EXIT_BUSY_TIMEOUT_SECONDS - busy_elapsed - (now - busy_started)
+            if busy_started is not None
+            else deadline - now
+        )
+        time.sleep(min(2, max(0, remaining)))
+    save("last-ui.json", last)
+    raise RuntimeError(f"Timed out waiting for {label}")
+
+
 def check_model_source(profile):
     if profile["inferenceProvider"] != "gateway":
         raise RuntimeError("Expected gateway inference")
@@ -126,10 +279,11 @@ def check_model_source(profile):
 
 def configured_model_label(profile):
     models = profile["inferenceModels"]
-    targets = [model for model in models if model["name"] == MODEL]
+    target_id = MODEL if PROVIDER else desktop_model_id(MODEL)
+    targets = [model for model in models if model["name"] == target_id]
     if len(targets) != 1:
         raise RuntimeError(f"Expected model missing or ambiguous: {MODEL}")
-    label = targets[0].get("labelOverride") or MODEL
+    label = targets[0].get("labelOverride") or target_id
     matching_labels = [
         model for model in models if (model.get("labelOverride") or model["name"]) == label
     ]
@@ -145,8 +299,30 @@ def configure():
     if RELAY and not (PROVIDER and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()):
         raise RuntimeError("A relay test requires a provider service and CLAUDE_CODE_OAUTH_TOKEN")
     config = Path.home() / ".databrickscfg"
-    config.write_text(f"[desktop-ci]\nhost = {workspace}\nauth_type = databricks-cli\n")
-    config.chmod(0o600)
+    # Desktop gives connectors a near-empty environment, so MCP lanes use a PAT profile on disk.
+    if MCP_SERVICE:
+        minted = process.run(
+            [
+                sys.executable,
+                str(Path(__file__).parents[1] / "desktop-pat.py"),
+                "create",
+                "--config",
+                str(config),
+                "--state",
+                str(TEMP / "cowork-pat-id"),
+            ],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+        )
+        if minted.returncode or not minted.stdout.strip():
+            save("desktop-pat-stderr.txt", minted.stderr)
+            raise RuntimeError("Could not mint the Desktop PAT: " + redact(minted.stderr)[-500:])
+        os.environ["UG_COWORK_PAT"] = minted.stdout.strip()
+    else:
+        config.write_text(f"[desktop-ci]\nhost = {workspace}\nauth_type = databricks-cli\n")
+        config.chmod(0o600)
     result = process.run(
         [
             str(Path(sys.executable).parent / "ug"),
@@ -155,10 +331,11 @@ def configure():
             "desktop-ci",
             "--agents",
             "claude",
-            "--user",
             "--disable-databricks-ai-tools",
             "--skip-upgrade",
             *(["--provider", PROVIDER] if PROVIDER else []),
+            *(["--mcp", MCP_SERVICE] if MCP_SERVICE else []),
+            *(["--use-pat"] if MCP_SERVICE else []),
         ],
         capture_output=True,
         text=True,
@@ -168,12 +345,7 @@ def configure():
     save("configure.txt", result.stdout + result.stderr)
     if result.returncode:
         raise RuntimeError("UG configure failed; see configure.txt")
-    profile = json.loads(
-        (
-            Path.home() / "Library/Application Support/Claude-3p/configLibrary/"
-            "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
-        ).read_text()
-    )
+    profile = json.loads((Path.home() / DESKTOP_PROFILE).read_text())
     check_model_source(profile)
     label = configured_model_label(profile)
     save(
@@ -211,6 +383,9 @@ def main(private, capability="inference"):
     }
     app = None
     task = None
+    policy_backup = private / "desktop-profile.backup"
+    profile_path = Path.home() / DESKTOP_PROFILE
+    policy_script = Path(__file__).parents[1] / "desktop-policy.py"
     raw_log = private / "native.log"
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
@@ -224,9 +399,25 @@ def main(private, capability="inference"):
             model_label = json.loads((baseline_evidence / "configuration.json").read_text())[
                 "label"
             ]
+            if capability.startswith("routing-"):
+                model_label = configured_model_label(json.loads(profile_path.read_text()))
+            if capability == "mcp":
+                process.run(
+                    [
+                        sys.executable,
+                        str(policy_script),
+                        "apply",
+                        str(profile_path),
+                        str(policy_backup),
+                    ],
+                    check=True,
+                )
             task = tasks.prepare_task(capability, sys.modules[__name__])
             save("task.json", json.dumps(task, indent=2))
             report.update(capability=capability, passed=False, submitted=False)
+        if capability == "mcp":
+            desktop_log = Path.home() / "Library/Logs/Claude-3p/main.log"
+            log_offset, log_prefix = tasks.log_checkpoint(desktop_log)
         with os.fdopen(os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as log:
             app = process.popen(
                 [
@@ -247,6 +438,9 @@ def main(private, capability="inference"):
             print("Gateway onboarding accepted", flush=True)
             snapshot = open_cowork()
         else:
+            if capability == "mcp":
+                deadline = time.monotonic() + 300
+                tasks.wait_for_connector(desktop_log, log_offset, log_prefix, deadline)
             snapshot = tasks.new_task(sys.modules[__name__])
         report["coworkActivated"] = True
         print("Cowork task screen ready", flush=True)
@@ -254,7 +448,11 @@ def main(private, capability="inference"):
         report["initialModel"] = select_model(snapshot, model_label)
         print("Cowork model selected", flush=True)
         if task:
-            tasks.run_task(sys.modules[__name__], task, report)
+            tasks.run_task(
+                sys.modules[__name__], task, report, deadline if capability == "mcp" else None
+            )
+            if capability == "routing-on":
+                tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")
@@ -269,6 +467,7 @@ def main(private, capability="inference"):
     except Exception as exc:
         report["error"] = str(exc)
         report["responseAsserted"] = False
+        print("Cowork probe error: " + redact(str(exc)), flush=True)
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -302,6 +501,21 @@ def main(private, capability="inference"):
             except OSError as exc:
                 report["logError"] = str(exc)
                 report["responseAsserted"] = False
+            if policy_backup.exists():
+                try:
+                    process.run(
+                        [
+                            sys.executable,
+                            str(policy_script),
+                            "restore",
+                            str(profile_path),
+                            str(policy_backup),
+                        ],
+                        check=True,
+                    )
+                except (OSError, subprocess.SubprocessError) as exc:
+                    report["policyRestoreError"] = str(exc)
+                    report["responseAsserted"] = False
             if task:
                 report["passed"] = report["responseAsserted"]
                 try:

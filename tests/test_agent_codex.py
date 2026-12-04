@@ -13,8 +13,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from ucode import custom_oauth, gateway_proxy, managed_files
-from ucode.agents import LaunchOptions, codex
+from ucode import custom_oauth, gateway_proxy, managed_files, ui
+from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.config_io import read_toml_safe
 from ucode.smart_routing import codex_routing
 from ucode.telemetry import client_platform
@@ -40,8 +40,14 @@ class TestMinimumVersion:
             ("0.156.0", False),
             ("0.158.0", False),
             ("0.163.0", False),
-            ("0.164.0", True),
-            ("0.165.0", True),
+            ("0.164.0", False),
+            ("0.165.0", False),
+            ("0.170.0", False),
+            ("0.171.0-alpha.12", False),
+            ("0.171.0-rc.1", False),
+            ("0.171.0", True),
+            ("0.171.0+build-test", True),
+            ("0.172.0-alpha.1", True),
             ("1.0.0", True),
         ],
     )
@@ -68,7 +74,7 @@ class TestMinimumVersion:
 
     @pytest.mark.parametrize(
         ("version", "allowed"),
-        [("0.165.0", True), ("0.163.0", False), ("unknown", False), (None, False)],
+        [("0.171.0", True), ("0.170.0", False), ("unknown", False), (None, False)],
     )
     def test_smart_routing_rechecks_an_unknown_version_with_a_longer_bound(
         self, monkeypatch, version, allowed
@@ -1003,7 +1009,7 @@ class TestCodexAppCatalog:
         original_catalog = codex.CODEX_MODEL_CATALOG_PATH.read_bytes()
         monkeypatch.setattr(codex, "agent_version", lambda _: "0.154.0")
 
-        def reject(*args):
+        def reject(*args, **kwargs):
             raise RuntimeError("catalog is incompatible")
 
         monkeypatch.setattr(codex, "prepare_codex_catalog", reject)
@@ -2106,7 +2112,7 @@ class TestCodexManagedConfig:
 
     def _patch_catalog(self, tmp_path, monkeypatch, managed_path):
         """Stub the catalog builder and the privileged writer; returns ug's catalog path."""
-        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a: self.CATALOG)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: self.CATALOG)
 
         def fake_privileged(files, **kwargs):
             for path, text in files.items():
@@ -2132,6 +2138,29 @@ class TestCodexManagedConfig:
         assert read_toml_safe(config_path)["model_catalog_json"] == str(
             codex.CODEX_MODEL_CATALOG_PATH
         )
+
+    def test_static_catalog_uses_workspace_launch_credentials(self, tmp_path, monkeypatch):
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        state = {"workspace": WS, "profile": "chosen", "codex_static_models": ["main.team.opaque"]}
+        credentials = []
+
+        def token(current_state, workspace):
+            credentials.append((current_state["profile"], workspace))
+            return "selected-token"
+
+        def prepare(binary, names, *, workspace, get_token):
+            assert workspace == WS
+            assert names == ["main.team.opaque"]
+            assert get_token() == "selected-token"
+            return self.CATALOG
+
+        monkeypatch.setattr(codex, "launch_token", token)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", prepare)
+
+        codex.write_tool_config(state)
+
+        assert credentials == [("chosen", WS)]
 
     @pytest.mark.parametrize(
         "kwargs", [{}, {"provider": "main.default.openai"}, {"parent_schema": "main.models"}]
@@ -2187,7 +2216,7 @@ class TestCodexManagedConfig:
         state = {"workspace": WS}
         if replacement is not None:
             state["codex_static_models"] = ["gpt-6"]
-            monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a: replacement)
+            monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: replacement)
         codex.write_tool_config(state)
         assert catalog_path.exists() is (replacement is not None)
 
@@ -2213,7 +2242,7 @@ class TestCodexManagedConfig:
         original_toml = managed_path.read_text()
         original_catalog = catalog_path.read_text()
         replacement = {"models": [{"slug": "gpt-6"}]}
-        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a: replacement)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: replacement)
 
         def fail_toml(*args, **kwargs):
             assert json.loads(catalog_path.read_text()) == replacement
@@ -2236,7 +2265,7 @@ class TestCodexManagedConfig:
         original_toml = managed_path.read_text()
         replacement = {"models": [{"slug": "gpt-6"}]}
         external = {"models": [{"slug": "admin-model"}]}
-        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a: replacement)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: replacement)
 
         def fail_toml(*args):
             if concurrent_edit:
@@ -2326,7 +2355,7 @@ class TestCodexManagedConfig:
                 managed_files, "MANAGED_BACKUP_MANIFEST_PATH", backups / "manifest.json"
             )
         monkeypatch.setattr(
-            codex, "prepare_codex_catalog", lambda *a: {"models": [{"slug": "gpt-6"}]}
+            codex, "prepare_codex_catalog", lambda *a, **kw: {"models": [{"slug": "gpt-6"}]}
         )
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-6"]})
         external = {"models": [{"slug": "admin-model"}]}
@@ -2367,7 +2396,7 @@ class TestCodexManagedConfig:
         catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
         new_catalog = {"models": [{"slug": "gpt-6", "visibility": "list"}]}
-        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a: new_catalog)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: new_catalog)
         # No terminal: only a conflict makes the run write the machine-wide files.
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: False)
 
@@ -2386,7 +2415,7 @@ class TestCodexManagedConfig:
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
         # A Codex upgrade changes model details, not the admin's list: no sudo, no failed launch.
         upgraded = {"models": [{"slug": "gpt-5", "visibility": "list", "context_window": 1}]}
-        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a: upgraded)
+        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: upgraded)
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: False)
         monkeypatch.setattr(
             codex, "reconcile_privileged_files", lambda *a, **k: pytest.fail("wrote catalog")
@@ -2395,6 +2424,45 @@ class TestCodexManagedConfig:
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
         assert json.loads(catalog_path.read_text()) == self.CATALOG
+
+    def test_configure_refreshes_same_slug_managed_catalog_and_preserves_mcp(
+        self, tmp_path, monkeypatch
+    ):
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", tmp_path / "app-catalog.json")
+        previous = {
+            "models": [
+                {
+                    "slug": "gpt-5",
+                    "visibility": "list",
+                    "multi_agent_tools_in_code_mode": False,
+                }
+            ]
+        }
+        prepared = codex_catalog.build_codex_catalog(
+            [{"slug": "gpt-5", "display_name": "GPT 5", "visibility": "list"}], ["gpt-5"]
+        )
+        managed_path.parent.mkdir(parents=True, exist_ok=True)
+        catalog_path.write_text(json.dumps(previous), encoding="utf-8")
+        managed_path.write_text(
+            f"model_catalog_json = {json.dumps(str(catalog_path))}\n"
+            '\n[custom]\nkeep = "value"\n'
+            '\n[mcp_servers.admin]\nurl = "https://admin.example/mcp"\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(codex, "prepare_codex_catalog", lambda *a, **kw: prepared)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        assert json.loads(catalog_path.read_text()) == prepared
+        managed = read_toml_safe(managed_path)
+        assert managed["model_catalog_json"] == str(catalog_path)
+        assert managed["custom"] == {"keep": "value"}
+        assert managed["mcp_servers"]["admin"] == {"url": "https://admin.example/mcp"}
 
     def test_global_flag_rejects_relay_legacy_and_missing_managed_file(self, tmp_path, monkeypatch):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
@@ -3045,7 +3113,15 @@ class TestCodexManagedConfig:
         assert f"--relay-port {port} " in unit_path.read_text()
 
     @pytest.mark.skipif(sys.platform != "linux", reason="Linux systemd configuration")
-    def test_desktop_relay_preserves_user_provider_and_dry_run(self, tmp_path, monkeypatch, capsys):
+    @pytest.mark.parametrize("long_path", [False, True], ids=["standard", "long-path"])
+    def test_desktop_relay_preserves_user_provider_and_dry_run(
+        self, tmp_path, monkeypatch, capsys, long_path
+    ):
+        monkeypatch.setattr(ui.err_console, "_width", 4096)
+        if long_path:
+            # Align the warning with Rich's default 80-column wrap boundary.
+            extra = (130 - len(str(tmp_path / ".codex/config.toml")) - 1) % 80 or 80
+            tmp_path = tmp_path / ("x" * extra)
         self._sudo_counting_env(tmp_path, monkeypatch)
         app_path = codex._legacy_config_path()
         app_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3282,6 +3358,30 @@ class TestCodexManagedMcpUsesManagedFile:
         assert codex.read_managed_mcp_urls() == {}
 
 
+class TestCodexManagedMcpEntriesPresent:
+    @pytest.mark.parametrize(
+        "contents,expected",
+        [
+            (None, False),
+            ('model = "gpt-5"\n', False),
+            ('[mcp_servers.fixture]\nurl = "https://ws.example.com/mcp"\n', True),
+        ],
+    )
+    def test_reads_machine_entries(self, tmp_path, monkeypatch, contents, expected):
+        path = tmp_path / "managed_config.toml"
+        if contents is not None:
+            path.write_text(contents)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
+        assert codex.managed_mcp_entries_present() is expected
+
+    def test_malformed_machine_file_does_not_appear_empty(self, tmp_path, monkeypatch):
+        path = tmp_path / "managed_config.toml"
+        path.write_text("not valid = = toml")
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
+        with pytest.raises(RuntimeError, match="invalid TOML"):
+            codex.managed_mcp_entries_present()
+
+
 class TestCodexReconcileManagedMcp:
     URL = "https://w/ai-gateway/mcp-services/system.ai.github"
     ARGV = ["/opt/ug", "mcp-proxy", "--url", URL, "--host", WS]
@@ -3444,6 +3544,17 @@ class TestCodexReconcileManagedMcp:
 
 
 class TestCodexReadManagedMcpUrls:
+    def test_reads_native_http_url(self, monkeypatch):
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
+        )
+        monkeypatch.setattr(
+            codex,
+            "read_managed_file",
+            lambda path: '[mcp_servers.gh]\nurl = "https://w/mcp-services/x"\n',
+        )
+        assert codex.read_managed_mcp_urls() == {"gh": "https://w/mcp-services/x"}
+
     def test_reads_url_from_proxy_args(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
@@ -3455,6 +3566,32 @@ class TestCodexReadManagedMcpUrls:
         monkeypatch.setattr(codex, "read_managed_file", lambda path: text)
         assert codex.read_managed_mcp_urls() == {"gh": "https://w/mcp-services/x"}
 
+    def test_proxy_entry_only_matches_its_selected_workspace(self, monkeypatch):
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
+        )
+        text = (
+            '[mcp_servers.gh]\ncommand = "/opt/ug"\n'
+            'args = ["mcp-proxy", "--url", "https://w/mcp-services/x", '
+            '"--host", "https://w", "--workspace-id", "111"]\n'
+        )
+        monkeypatch.setattr(codex, "read_managed_file", lambda path: text)
+        assert codex.read_managed_mcp_urls("https://w?w=111") == {"gh": "https://w/mcp-services/x"}
+        assert codex.read_managed_mcp_urls("https://w?w=222") == {}
+        assert codex.read_managed_mcp_urls("https://w") == {}
+
+    def test_native_http_entry_only_matches_its_selected_workspace(self, monkeypatch):
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
+        )
+        text = (
+            '[mcp_servers.gh]\nurl = "https://w/mcp-services/x"\n'
+            '[mcp_servers.gh.http_headers]\nX-Databricks-Workspace-Id = "111"\n'
+        )
+        monkeypatch.setattr(codex, "read_managed_file", lambda path: text)
+        assert codex.read_managed_mcp_urls("https://w?w=111") == {"gh": "https://w/mcp-services/x"}
+        assert codex.read_managed_mcp_urls("https://w?w=222") == {}
+
     def test_empty_when_file_unreadable(self, monkeypatch):
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: Path("/etc/codex/managed_config.toml")
@@ -3465,6 +3602,101 @@ class TestCodexReadManagedMcpUrls:
 
         monkeypatch.setattr(codex, "read_managed_file", boom)
         assert codex.read_managed_mcp_urls() == {}
+
+    def test_reads_system_config_toml_and_lets_managed_config_override(self, tmp_path, monkeypatch):
+        sys_cfg = tmp_path / "config.toml"
+        sys_cfg.write_text(
+            '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/from-config"\n'
+            '[mcp_servers.ws]\ncommand = "/opt/ug"\n'
+            'args = ["mcp-proxy", "--url", "https://w/api/2.0/mcp/functions/system/ai", '
+            '"--host", "https://w"]\n'
+        )
+        managed_cfg = tmp_path / "managed_config.toml"
+        managed_cfg.write_text(
+            '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/from-managed"\n'
+        )
+        monkeypatch.setattr(
+            codex,
+            "published_agent_config_marker",
+            lambda: {"agents": {"codex": {"mcp_servers": ["gh", "ws"]}}},
+        )
+        monkeypatch.setattr(codex, "codex_system_config_path", lambda: sys_cfg)
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: tmp_path / "requirements.toml"
+        )
+        assert codex.read_managed_mcp_urls() == {
+            "gh": "https://w/ai-gateway/mcp-services/from-config",
+            "ws": "https://w/api/2.0/mcp/functions/system/ai",
+        }
+        assert codex.managed_mcp_entries_present() is True
+
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_cfg)
+        assert codex.read_managed_mcp_urls() == {
+            "gh": "https://w/ai-gateway/mcp-services/from-managed",
+            "ws": "https://w/api/2.0/mcp/functions/system/ai",
+        }
+
+    def test_unrelated_admin_mcp_in_system_config_is_excluded(self, tmp_path, monkeypatch):
+        sys_cfg = tmp_path / "config.toml"
+        sys_cfg.write_text(
+            '[mcp_servers.admin-genie]\nurl = "https://w/api/2.0/mcp/genie/123"\n'
+            '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/system.ai.github"\n'
+        )
+        monkeypatch.setattr(
+            codex,
+            "published_agent_config_marker",
+            lambda: {"agents": {"codex": {"mcp_servers": ["gh"]}}},
+        )
+        monkeypatch.setattr(codex, "codex_system_config_path", lambda: sys_cfg)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
+        assert codex.read_managed_mcp_urls() == {
+            "gh": "https://w/ai-gateway/mcp-services/system.ai.github"
+        }
+
+        monkeypatch.setattr(
+            codex,
+            "published_agent_config_marker",
+            lambda: {"agents": {"codex": {"paths": [str(sys_cfg)]}}},
+        )
+        assert codex.read_managed_mcp_urls() == {}
+        assert codex.managed_mcp_entries_present() is False
+
+    def test_managed_config_entry_shadows_system_config_for_other_workspace(
+        self, tmp_path, monkeypatch
+    ):
+        sys_cfg = tmp_path / "config.toml"
+        sys_cfg.write_text(
+            '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/x"\n'
+            '[mcp_servers.gh.http_headers]\nX-Databricks-Workspace-Id = "222"\n'
+        )
+        managed_cfg = tmp_path / "managed_config.toml"
+        managed_cfg.write_text(
+            '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/x"\n'
+            '[mcp_servers.gh.http_headers]\nX-Databricks-Workspace-Id = "111"\n'
+        )
+        monkeypatch.setattr(
+            codex,
+            "published_agent_config_marker",
+            lambda: {"agents": {"codex": {"mcp_servers": ["gh"]}}},
+        )
+        monkeypatch.setattr(codex, "codex_system_config_path", lambda: sys_cfg)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_cfg)
+        assert codex.read_managed_mcp_urls("https://w?w=222") == {}
+        assert codex.read_managed_mcp_urls("https://w?w=111") == {
+            "gh": "https://w/ai-gateway/mcp-services/x"
+        }
+
+    def test_malformed_system_config_toml_fails_strict_presence_check(self, tmp_path, monkeypatch):
+        sys_cfg = tmp_path / "config.toml"
+        sys_cfg.write_text("not valid = = toml")
+        monkeypatch.setattr(
+            codex,
+            "published_agent_config_marker",
+            lambda: {"agents": {"codex": {"mcp_servers": ["gh"]}}},
+        )
+        monkeypatch.setattr(codex, "codex_system_config_path", lambda: sys_cfg)
+        with pytest.raises(RuntimeError, match="invalid TOML"):
+            codex.managed_mcp_entries_present()
 
 
 class TestOtelTokenProvider:

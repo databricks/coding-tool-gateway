@@ -10,6 +10,7 @@ import pytest
 
 from tests.e2e_cuj import test_cuj2_mps_mcp as cuj2
 from tests.e2e_cuj import test_cuj3_mcp as mcp_registration
+from tests.e2e_cuj import test_cuj9_model_sources as cuj9
 from tests.e2e_cuj.base import bearer
 from tests.e2e_cuj.helpers import constants
 from tests.e2e_cuj.helpers import poll as poll_module
@@ -17,6 +18,7 @@ from tests.e2e_cuj.helpers.constants import (
     CLAUDE,
     CLAUDE_HAIKU_MODEL,
     CODEX,
+    COPILOT,
     INFERENCE_PATHS,
     CodingAgent,
 )
@@ -25,6 +27,7 @@ from tests.e2e_cuj.helpers.evidence import (
     assert_models,
     claude_file_task,
     served_inference_request,
+    task_inference_request,
 )
 from tests.e2e_cuj.helpers.poll import poll
 from tests.e2e_cuj.helpers.session import (
@@ -38,7 +41,6 @@ from tests.e2e_cuj.helpers.skills import codex_exec_final_answer
 from tests.e2e_cuj.helpers.terminal import Terminal
 from tests.e2e_cuj.helpers.workspace import Workspace
 from tests.e2e_cuj.test_cuj3_models import _catalog_display_names
-from tests.e2e_cuj.test_cuj4_smart_routing import _task_inference_request
 
 
 def _client(headers):
@@ -283,6 +285,14 @@ time.sleep(30)
     [
         "empty",
         "completed",
+        "completed_empty_history",
+        "completed_latest",
+        "running_latest",
+        "mixed_latest",
+        "scheduled_latest",
+        "partial_latest",
+        "empty_latest",
+        "transcript_latest",
         "detail",
         "routed_detail",
         "resumed",
@@ -291,8 +301,11 @@ time.sleep(30)
         "routed_detail_running",
         "detail_transcript",
         "mixed",
+        "mixed_empty_history",
         "scheduled",
         "partial",
+        "partial_empty_history",
+        "nonempty_history",
         "transcript",
     ],
 )
@@ -344,8 +357,38 @@ def test_claude_waits_for_background_task_completion_before_exit(tmp_path, view)
             "agent ›", "ug-smart-router:ucode-route-claude-haiku-4-5-83f7d1b2 ›"
         )
     views["detail_transcript"] = views["routed_detail"].split("← to go back")[0]
+    for name in ("completed", "mixed", "partial"):
+        views[f"{name}_empty_history"] = views[name].replace(
+            "↑/↓ to select", "  Earlier in this session (0)\n\n↑/↓ to select"
+        )
+    views["nonempty_history"] = views["completed_empty_history"].replace(
+        "Earlier in this session (0)", "Earlier in this session (1)"
+    )
+    for name in ("completed", "running", "mixed", "scheduled", "partial", "transcript"):
+        views[f"{name}_latest"] = (
+            views[name]
+            .replace("Completed (2)", "Completed")
+            .replace("Completed (1)", "Completed")
+            .replace("↑/↓ to select", "↑/↓ to navigate")
+        )
+    views["completed_latest"] = views["completed_latest"].replace(
+        "↑/↓ to navigate", "  Earlier in this session (0)\n\n↑/↓ to navigate"
+    )
+    views["partial_latest"] = views["partial_latest"].replace("done · Sonnet 5", "")
+    views["empty_latest"] = (
+        "Background\n\nCompleted\n\n↑/↓ to navigate · Enter to view · Esc to close"
+    )
     views["resumed"] = views["mixed"]
-    complete = view in ("empty", "completed", "detail", "routed_detail", "resumed")
+    complete = view in (
+        "empty",
+        "completed",
+        "completed_empty_history",
+        "completed_latest",
+        "nonempty_history",
+        "detail",
+        "routed_detail",
+        "resumed",
+    )
     script = tmp_path / "ug"
     script.write_text(
         f"""#!{sys.executable}
@@ -400,7 +443,12 @@ def test_mcp_list_poll_retries_a_failed_probe_until_rows_match(monkeypatch):
     healthy = "\n".join(
         rows[0] for rows in mcp_registration._expected_fixture_server_rows().values()
     )
-    failed = healthy.replace(f"{CLAUDE}, {CODEX} connected", f"{CLAUDE}:failed {CODEX}:enabled", 1)
+    failed = healthy.replace(
+        f"{CLAUDE}, {COPILOT}, {CODEX} connected",
+        f"{CLAUDE}:failed {COPILOT}:enabled {CODEX}:enabled",
+        1,
+    )
+    assert failed != healthy
     outputs = [failed, failed, healthy, "unused"]
     session = SimpleNamespace(
         run=lambda *args, timeout: SimpleNamespace(stdout=outputs.pop(0), stderr="")
@@ -542,7 +590,7 @@ def test_cuj_inference_accepts_verified_thinking_display_recovery(
     if contract == "catalog":
         assert_inference_evidence(recorder, 0, CLAUDE, task, model)
     else:
-        inference = _task_inference_request(requests, CLAUDE, task.prompt)
+        inference = task_inference_request(requests, CLAUDE, task.prompt)
         assert served_inference_request(recorder, requests, inference, CLAUDE) is requests[1]
 
 
@@ -601,7 +649,7 @@ def test_cuj_inference_rejects_unverified_recovery(thinking_display_exchange, fa
         if contract == "catalog":
             assert_inference_evidence(recorder, 0, agent, task, model)
         else:
-            inference = _task_inference_request(requests, agent, task.prompt)
+            inference = task_inference_request(requests, agent, task.prompt)
             served_inference_request(recorder, requests, inference, agent)
 
 
@@ -675,7 +723,7 @@ def test_cuj_inference_accepts_chained_native_compatibility_recovery(
     if contract == "catalog":
         assert_inference_evidence(recorder, 0, CLAUDE, task, model)
     else:
-        inference = _task_inference_request(requests, CLAUDE, task.prompt)
+        inference = task_inference_request(requests, CLAUDE, task.prompt)
         assert served_inference_request(recorder, requests, inference, CLAUDE) is requests[2]
 
 
@@ -738,7 +786,7 @@ def test_cuj_inference_rejects_unverified_safeguards_recovery(
         if contract == "catalog":
             assert_inference_evidence(recorder, 0, agent, task, model)
         else:
-            inference = _task_inference_request(requests, agent, task.prompt)
+            inference = task_inference_request(requests, agent, task.prompt)
             served_inference_request(recorder, requests, inference, agent)
 
 
@@ -942,26 +990,48 @@ def test_mcp_completion_does_not_pool_results_from_different_sessions(monkeypatc
         (None, False),
     ],
 )
-def test_cuj2_mps_catalog_requires_fixture_apis(native_apis, accepted):
+@pytest.mark.parametrize(
+    "second_target_apis",
+    [None, "same", ["openai/v1/chat/completions"]],
+    ids=["one-target", "second-target-same-apis", "second-target-missing-api"],
+)
+def test_cuj2_mps_catalog_requires_fixture_apis(native_apis, accepted, second_target_apis):
+    accepted = accepted and second_target_apis in (None, "same")
+    claude_mps = constants.MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE]
+    workspace, _ = _cuj2_catalog_workspace(claude_mps, native_apis, second_target_apis)
+    if accepted:
+        cuj2._assert_mps_catalog(workspace, claude_mps)
+    else:
+        with pytest.raises(AssertionError):
+            cuj2._assert_mps_catalog(workspace, claude_mps)
+
+
+def _cuj2_catalog_workspace(claude_mps, native_apis, second_target_apis):
     services = {}
-    for agent, (name, model) in constants.MODEL_PROVIDER_SERVICE_FIXTURES.items():
+    for agent, (name, model) in {
+        **constants.MODEL_PROVIDER_SERVICE_FIXTURES,
+        CLAUDE: claude_mps,
+    }.items():
         name = f"model-provider-services/{name}"
         services[name] = SimpleNamespace(
             name=name,
             config=SimpleNamespace(
                 allow_all_targets=False,
                 provider_type=(
-                    "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC"
+                    constants.CLAUDE_PROVIDER_FIXTURES[claude_mps[0]][1]
                     if agent == CLAUDE
                     else "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI"
                 ),
                 targets=[
                     SimpleNamespace(
-                        model=model,
+                        model=f"{model}-{index}" if index else model,
                         native_api_types=["anthropic/v1/messages"]
                         if agent == CLAUDE
-                        else native_apis,
+                        else native_apis
+                        if index == 0 or second_target_apis == "same"
+                        else second_target_apis,
                     )
+                    for index in range(1 if second_target_apis is None else 2)
                 ],
             ),
         )
@@ -970,21 +1040,108 @@ def test_cuj2_mps_catalog_requires_fixture_apis(native_apis, accepted):
         get_model_provider_service=services.__getitem__,
     )
     workspace = SimpleNamespace(client=SimpleNamespace(ai_gateway=gateway))
-    if accepted:
-        cuj2._assert_mps_catalog(workspace)
-    else:
+    return workspace, services
+
+
+@pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
+@pytest.mark.parametrize("wrong_type", [False, True])
+def test_cuj2_catalog_checks_selected_provider_type(provider, wrong_type):
+    model, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
+    claude_mps = (provider, model)
+    workspace, services = _cuj2_catalog_workspace(
+        claude_mps, ["openai/v1/chat/completions", "openai/v1/responses"], None
+    )
+    if wrong_type:
+        services[
+            f"model-provider-services/{provider}"
+        ].config.provider_type = "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI"
+    if wrong_type:
         with pytest.raises(AssertionError):
-            cuj2._assert_mps_catalog(workspace)
+            cuj2._assert_mps_catalog(workspace, claude_mps)
+    else:
+        cuj2._assert_mps_catalog(workspace, claude_mps)
+
+
+@pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
+@pytest.mark.parametrize(
+    "mismatch", [None, "copilot_provider", "copilot_model", "claude_model", "unknown"]
+)
+def test_cuj2_accepts_only_matching_published_provider_configs(provider, mismatch):
+    model, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
+    pair = (provider, model)
+    config = {
+        "spec_version": 1,
+        "default_agent": constants.CODING_AGENT_BY_CLI_NAME[CODEX],
+        "enabled_agents": [
+            cuj2.expected_agent_config(agent, pair) for agent in (CLAUDE, CODEX, COPILOT)
+        ],
+        "mcp_servers": {"names": [constants.SANDBOX_MCP_SERVICE_NAME]},
+        "skills": {"names": [constants.FIXTURE_SUMMARY_SKILL_NAME]},
+    }
+    claude, _, copilot = [entry["config"] for entry in config["enabled_agents"]]
+    if mismatch == "copilot_provider":
+        copilot["models"]["model_provider_service"] = next(
+            other for other in constants.CLAUDE_PROVIDER_FIXTURES if other != provider
+        )
+    elif mismatch == "copilot_model":
+        copilot["default_models"]["default_model"] = "other-model"
+    elif mismatch == "claude_model":
+        claude["default_models"]["default_model"] = "other-model"
+    elif mismatch == "unknown":
+        claude["models"]["model_provider_service"] = "other.provider"
+    if mismatch:
+        with pytest.raises(AssertionError):
+            cuj2._assert_cuj2_config(config)
+    else:
+        assert cuj2._assert_cuj2_config(config) == pair
+
+
+@pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
+@pytest.mark.parametrize("mismatch", [None, "copilot", "claude_unknown"])
+def test_cuj9_accepts_only_matching_published_provider_sources(provider, mismatch):
+    target, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
+    source = f"{provider}.{target}"
+    other = next(other for other in constants.CLAUDE_PROVIDER_FIXTURES if other != provider)
+    other_source = f"{other}.{constants.CLAUDE_PROVIDER_FIXTURES[other][0]}"
+    configs = {
+        "CODING_AGENT_CLAUDE_CODE": {
+            "models": {
+                "sources": ["other.provider.model" if mismatch == "claude_unknown" else source]
+            }
+        },
+        "CODING_AGENT_GITHUB_COPILOT": {
+            "models": {"sources": [other_source if mismatch == "copilot" else source]}
+        },
+    }
+    if mismatch:
+        with pytest.raises(AssertionError):
+            cuj9._selected_claude_source(configs)
+    else:
+        assert cuj9._selected_claude_source(configs) == (source, provider, target)
+
+
+@pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
+def test_cuj9_resolves_provider_case_without_changing_other_models(provider):
+    target, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
+    source = f"{provider}.{target}"
+    contract = (source, {})
+    assert cuj9._resolved_model(cuj9.CLAUDE_PROVIDER_CASE, contract) == source
+    for models in (cuj9.CLAUDE_MODELS, cuj9.COPILOT_MODELS):
+        expected = dict(models)
+        expected[source] = expected.pop(cuj9.CLAUDE_PROVIDER_CASE)
+        assert cuj9._resolved_models(models, contract) == expected
 
 
 def test_cuj2_mcp_listing_retries_a_banner_only_claude_listing(tmp_path, monkeypatch):
     suffix = ".EXE" if sys.platform == "win32" else ""
-    for agent in (CLAUDE, CODEX):
+    for agent in (CLAUDE, CODEX, COPILOT):
         (tmp_path / f"{agent}{suffix}").write_text("#!/bin/sh\n")
         (tmp_path / f"{agent}{suffix}").chmod(0o755)
     banner = "Checking MCP server health…\n\n\n"
-    rows = f"{cuj2.registered_name(cuj2.SANDBOX_MCP_SERVICE_NAME)}: ug mcp-proxy - ✓ Connected\n"
-    outputs = {CLAUDE: [banner, rows], CODEX: [rows]}
+    name = cuj2.registered_name(cuj2.SANDBOX_MCP_SERVICE_NAME)
+    rows = f"{name}: ug mcp-proxy - ✓ Connected\n"
+    copilot_rows = f"User servers:\n  {name} (http)\n"
+    outputs = {CLAUDE: [banner, rows], CODEX: [rows], COPILOT: [copilot_rows]}
     calls = []
 
     def run(*args, binary, timeout):
@@ -995,7 +1152,7 @@ def test_cuj2_mcp_listing_retries_a_banner_only_claude_listing(tmp_path, monkeyp
     monkeypatch.setattr(poll_module.time, "sleep", lambda seconds: None)
     cuj2._assert_generated_mcp_listings(SimpleNamespace(env={"PATH": str(tmp_path)}, run=run))
 
-    assert calls == [CLAUDE, CLAUDE, CODEX]
+    assert calls == [CLAUDE, CLAUDE, CODEX, COPILOT]
 
 
 def _codex_events(*events):

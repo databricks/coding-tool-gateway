@@ -525,6 +525,81 @@ class TestManagedConfigStub:
 
 
 class TestUnsupportedSpecFallback:
+    def test_warm_machine_cache_does_not_hide_newer_spec(self, monkeypatch):
+        save_managed_state(WORKSPACE, RAW_MANIFEST)
+        mc_mod._record_refresh(
+            WORKSPACE, mc_mod.ManagedConfigResult(normalize_managed_config(RAW_MANIFEST), False)
+        )
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "token")
+        reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, reason))
+        monkeypatch.setattr(
+            mc_mod,
+            "save_managed_state",
+            lambda *_a, **_kw: pytest.fail("cached configure must not install policy"),
+        )
+
+        with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version 3"):
+            refresh_managed_config(_state(), fail_on_incompatible_spec=True)
+
+    def test_warm_user_cache_does_not_hide_newer_spec(self, monkeypatch):
+        mc_mod._save_user_cache(WORKSPACE, RAW_MANIFEST, outcome="published")
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "_installed_config", lambda _ws: None)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "token")
+        reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, reason))
+
+        with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version 3"):
+            refresh_managed_config(_state(), fail_on_incompatible_spec=True)
+
+    @pytest.mark.parametrize("failure", ["token", "http 403", "network"])
+    def test_warm_user_cache_survives_non_spec_read_failure(self, monkeypatch, failure):
+        mc_mod._save_user_cache(WORKSPACE, RAW_MANIFEST, outcome="published")
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "_installed_config", lambda _ws: None)
+        if failure == "token":
+
+            def unavailable(*_args):
+                raise RuntimeError("token unavailable")
+
+            monkeypatch.setattr(mc_mod, "get_databricks_token", unavailable)
+        else:
+            monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_args: "token")
+            reason = "HTTP 403 denied" if failure == "http 403" else "network unavailable"
+            monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_args: (None, reason))
+
+        result = refresh_managed_config(
+            _state(), force_refresh=True, fail_on_incompatible_spec=True
+        )
+        assert result.manifest == normalize_managed_config(RAW_MANIFEST)
+
+    def test_explicit_configure_rejects_newer_spec_before_writing(self, monkeypatch):
+        reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "token")
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, token: (None, reason))
+        monkeypatch.setattr(
+            mc_mod,
+            "save_managed_state",
+            lambda *args, **kwargs: pytest.fail("incompatible policy must not be written"),
+        )
+        with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version 3"):
+            refresh_managed_config(_state(), force_refresh=True, fail_on_incompatible_spec=True)
+
+    def test_explicit_configure_rejects_newer_spec_without_machine_policy(self, monkeypatch):
+        reason = "Your managed configuration needs a newer Unity Gateway (spec_version 3)."
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "_installed_config", lambda workspace: None)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "token")
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, token: (None, reason))
+        monkeypatch.setattr(
+            mc_mod,
+            "_save_user_cache",
+            lambda *args, **kwargs: pytest.fail("incompatible policy must not be cached"),
+        )
+        with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version 3"):
+            refresh_managed_config(_state(), force_refresh=True, fail_on_incompatible_spec=True)
+
     def test_unsupported_spec_warns_on_cold_launch(self, monkeypatch):
         # No cache + a too-new spec_version is proof a policy exists, so surface it rather than
         # silently treating the workspace as having no managed config.
@@ -717,7 +792,7 @@ class TestFetchClient:
             captured["request"] = request
             return _FakeResponse()
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
         db_mod.fetch_managed_coding_agent_configs("https://ws", "tok")
         assert captured["request"].get_header("User-agent") == f"{expected} {client_platform()}"
 
@@ -742,6 +817,29 @@ def _state(**overrides) -> dict:
     state = {"workspace": WORKSPACE, "managed_configs": {"claude": {"keys": []}}}
     state.update(overrides)
     return state
+
+
+class TestManagedConfigAbsenceConfirmation:
+    def test_published_marker_with_missing_saved_copy_is_not_absence(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(mc_mod, "machine_wide_only", lambda: False)
+        monkeypatch.setattr(mc_mod, "load_managed_state", lambda _ws: None)
+        assert refresh_managed_config(_state()) == (None, False)
+        assert not mc_mod.managed_config_absence_confirmed(WORKSPACE)
+
+    def test_user_cache_distinguishes_confirmed_none_from_failed_first_read(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "_installed_config", lambda _ws: None)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "token")
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, "HTTP 503"))
+
+        assert refresh_managed_config(_state()) == (None, False)
+        assert not mc_mod.managed_config_absence_confirmed(WORKSPACE)
+
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, None))
+        assert refresh_managed_config(_state()) == (None, False)
+        assert mc_mod.managed_config_absence_confirmed(WORKSPACE)
 
 
 class TestRefreshManagedConfig:
@@ -954,6 +1052,7 @@ class TestRefreshManagedConfig:
         result, flag = refresh_managed_config(state)
         assert result is None
         assert flag is False
+        assert not mc_mod.managed_config_absence_confirmed(WORKSPACE)
 
     def test_successful_no_config_clears_the_flag(self, monkeypatch):
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, tok: (None, None))
@@ -1245,16 +1344,20 @@ class TestMachinePolicyRefresh:
         assert load_managed_configuration(WORKSPACE) == RAW_MANIFEST
         assert not mc_mod.REFRESH_TS_PATH.exists()
 
-    def test_no_remote_policy_never_creates_machine_file(self, monkeypatch):
-        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, token: (None, None))
+    @pytest.mark.parametrize("reason", [None, "FEATURE_DISABLED"])
+    def test_no_remote_policy_never_creates_machine_file(self, monkeypatch, reason):
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, token: (None, reason))
         monkeypatch.setattr(
             mc_mod,
             "update_workspace_policy",
             lambda *args, **kwargs: pytest.fail("no policy must not invoke sudo"),
         )
-        assert refresh_managed_config(_state()) == (None, False)
+        assert refresh_managed_config(_state()) == (None, reason is not None)
         assert not mc_mod.MANAGED_CONFIG_PATH.parent.exists()
-        assert json.loads(mc_mod.REFRESH_TS_PATH.read_text())[WORKSPACE]["outcome"] == "none"
+        assert json.loads(mc_mod.REFRESH_TS_PATH.read_text())[WORKSPACE]["outcome"] == (
+            "feature_disabled" if reason else "none"
+        )
+        assert mc_mod.managed_config_absence_confirmed(WORKSPACE)
 
     def test_removed_policy_is_deleted_instead_of_replaced_with_empty_file(self, monkeypatch):
         save_managed_state(WORKSPACE, RAW_MANIFEST)
@@ -2219,7 +2322,9 @@ class TestMdmOs:
 
     @pytest.mark.parametrize("mode", ["user_scope", "skip_os_settings"])
     @pytest.mark.parametrize("enabled", [True, False])
-    def test_without_machine_settings_mdm_is_a_no_op(self, monkeypatch, mode, enabled):
+    def test_without_machine_settings_mdm_is_saved_nowhere_but_still_read(
+        self, monkeypatch, mode, enabled
+    ):
         import ucode.managed_files as mf_mod
 
         save_managed_state(WORKSPACE, RAW_MANIFEST)
@@ -2235,10 +2340,11 @@ class TestMdmOs:
 
         assert mc_mod.MANAGED_CONFIG_PATH.read_bytes() == before
         assert not mc_mod.USER_MANAGED_CONFIG_PATH.exists()
-        assert os.environ["MDM_OS"] == "None"
+        # The machine's saved mark still reaches the run, as MDM aliases set UG_SKIP_OS_SETTINGS.
+        assert os.environ["MDM_OS"] == "Linux"
         assert len(warnings) == (1 if enabled else 0)
 
-    def test_scope_change_reads_the_selected_scope(self, monkeypatch):
+    def test_user_scope_still_reads_the_machine_mark(self, monkeypatch):
         import ucode.managed_files as mf_mod
 
         self._save(True)
@@ -2247,7 +2353,7 @@ class TestMdmOs:
         assert os.environ["MDM_OS"] == "Linux"
         monkeypatch.setattr(mf_mod, "_config_scope", "user")
         mc_mod.request_mdm_os(None)
-        assert os.environ["MDM_OS"] == "None"
+        assert os.environ["MDM_OS"] == "Linux"
 
     def test_windows_saves_machine_wide(self, monkeypatch):
         """An elevated MDM run (e.g. as SYSTEM) saves beside the ProgramData policy every user reads."""

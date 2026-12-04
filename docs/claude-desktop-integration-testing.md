@@ -17,7 +17,7 @@ external authentication and model-discovery boundaries. It covers:
 - complete replacement of the reserved profile on configure;
 - preservation of unrelated profiles and metadata;
 - repeat configure, workspace/profile changes, and deleted-profile recovery;
-- Claude-only model filtering and display labels;
+- discovery ID preservation, static discovery aliases, and display labels;
 - credential-helper arguments and token-only output;
 - atomic writes, concurrent-change detection, lock timeouts, and rollback;
 - revert deletion and previous-selection handling; and
@@ -40,8 +40,11 @@ text for inference, without matching generated wording. Both check repeat
 configure, preservation of unrelated settings, and profile/plugin cleanup on revert, within
 the existing Linux/Windows integration lanes and their model workspace.
 CUJ1 and CUJ2 compare complete Desktop profile/metadata JSON for system.ai models and non-relay
-Anthropic MPS. CUJ3's existing configure journey checks its incompatible scoped model aliases
-leave every existing Desktop profile/metadata byte untouched. These tests do not
+Anthropic MPS. CUJ3's existing configure journey checks Desktop includes its scoped
+`claude_haiku` and `claude_sonnet` routes, retains GPT/Kimi aliases, and preserves unrelated
+profile data. The custom-service Desktop lifecycle test uses a service whose ID has no
+`claude-` marker, verifies its discovered ID is in the generated profile, and completes
+ordinary and streamed Messages requests using the generated helper and headers. These tests do not
 launch Desktop, exercise its scheduling of the helper, execute connector skills, or run
 browser consent.
 

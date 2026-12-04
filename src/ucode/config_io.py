@@ -11,7 +11,7 @@ from typing import TypedDict, cast
 import tomlkit
 import tomlkit.exceptions
 
-from ucode.ui import console
+from ucode.os_compatibility.file_io_cross_os import replace_file
 
 
 class ToolSpec(TypedDict):
@@ -43,20 +43,21 @@ def ensure_parent_dir(path: Path) -> None:
         raise RuntimeError(f"Failed to create directory for {path}") from exc
 
 
-def atomic_write_json(path: Path, payload: object) -> None:
-    """Write ``payload`` as indented JSON to ``path`` atomically (temp file + ``os.replace``).
+def atomic_write_json(path: Path, payload: object, *, create_parent: bool = True) -> None:
+    """Write ``payload`` as indented JSON to ``path`` with a closed temp file + atomic rename.
 
     The temp file is created in the destination directory and renamed into place, so a crash, a
     full disk, or a concurrent reader never sees a half-written file. This is a raw writer: unlike
     ``write_json_file`` it does not honor dry-run, so callers that should be skipped under dry-run
     must guard the call themselves.
     """
-    ensure_parent_dir(path)
+    if create_parent:
+        ensure_parent_dir(path)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(payload, indent=2))
-        os.replace(tmp_name, path)
+        replace_file(tmp_name, path)
     except OSError as exc:
         Path(tmp_name).unlink(missing_ok=True)
         raise RuntimeError(f"Failed to write file: {path}") from exc
@@ -94,6 +95,8 @@ def restore_file(config_path: Path, backup_path: Path, managed: bool) -> bool:
 
 def write_text_file(path: Path, content: str, *, encoding: str = "utf-8") -> None:
     if _dry_run:
+        from ucode.ui import console
+
         console.print(f"\n[bold]\\[dry run] {path}[/bold]\n{content}")
         return
     ensure_parent_dir(path)
@@ -106,6 +109,8 @@ def write_text_file(path: Path, content: str, *, encoding: str = "utf-8") -> Non
 def write_json_file(path: Path, payload: dict) -> None:
     content = json.dumps(payload, indent=2) + "\n"
     if _dry_run:
+        from ucode.ui import console
+
         console.print(f"\n[bold]\\[dry run] {path}[/bold]\n{content}")
         return
     ensure_parent_dir(path)
@@ -217,6 +222,8 @@ def read_toml_safe(path: Path) -> tomlkit.TOMLDocument:
 def write_toml_file(path: Path, doc: tomlkit.TOMLDocument) -> None:
     content = tomlkit.dumps(doc)
     if _dry_run:
+        from ucode.ui import console
+
         console.print(f"\n[bold]\\[dry run] {path}[/bold]\n{content}")
         return
     ensure_parent_dir(path)

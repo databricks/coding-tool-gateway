@@ -1,8 +1,12 @@
 """Unit checks for interpreting terminal evidence, not live agent substitutes."""
 
+import hashlib
 import json
+import os
 import re
-from pathlib import PurePosixPath, PureWindowsPath
+import sys
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,13 +17,156 @@ from tests.integration.utils.evidence import (
     SubagentCalculation,
     assert_no_terminal_api_error,
     assistant_answer_contains,
+    claude_telemetry_debug_summary,
     tool_outputs,
 )
+from tests.integration.utils.harness import UserSession
 from tests.integration.utils.terminal import (
+    TerminalProcess,
+    claude_workspace_trust_dialog_shown,
     codex_command_approval_pending,
     codex_session_footer_shown,
     codex_trust_dialog_shown,
 )
+
+
+def test_claude_telemetry_debug_summary_records_only_bounded_signals(tmp_path):
+    debug_file = tmp_path / "debug.log"
+    debug_file.write_text(
+        "prompt secret-session-bearer\n"
+        "[DEBUG] OpenTelemetry trace export failed HTTP status 503 token=secret-session-bearer\n"
+        "[DEBUG] OTel exporter sent spans HTTP 200\n"
+    )
+
+    assert claude_telemetry_debug_summary(debug_file) == {
+        "debug_file_present": True,
+        "debug_bytes": debug_file.stat().st_size,
+        "tail_truncated": False,
+        "telemetry_lines": 2,
+        "telemetry_failure_lines": 1,
+        "telemetry_http_statuses": {"503": 1, "200": 1},
+    }
+
+
+def test_antigravity_native_log_evidence_is_bounded_and_redacted(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    session = UserSession(
+        tmp_path / "session", project, Path(sys.executable), tmp_path / "artifacts"
+    )
+    session.env["DATABRICKS_BEARER"] = "secret-session-bearer"
+    directory = session.home / antigravity.STATE_DIRECTORY / "log"
+    directory.mkdir(parents=True)
+    for index in range(7):
+        text = f"Making Gateway streaming request to: http://127.0.0.1/models/model-{index}\n"
+        text += "x" * 70_000 + "secret-session-bearer\nrequest timed out; retrying\n"
+        (directory / f"cli-{index}.log").write_text(text)
+        os.utime(directory / f"cli-{index}.log", (index + 1, index + 1))
+
+    assert antigravity.requested_urls(session) == [
+        f"http://127.0.0.1/models/model-{index}" for index in range(7)
+    ]
+    artifact = (session.artifacts / "antigravity-logs.json").read_text()
+    assert "secret-session-bearer" not in artifact
+    value = json.loads(artifact)
+    assert value["files_omitted"] == 2
+    assert [log["name"] for log in value["logs"]] == [f"cli-{index}.log" for index in range(2, 7)]
+    for log in value["logs"]:
+        assert log["truncated"]
+        assert len(log["tail"]) == 64_000
+        assert log["tail"].endswith("<redacted>\nrequest timed out; retrying\n")
+
+
+def test_antigravity_native_log_evidence_without_logs(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    session = UserSession(
+        tmp_path / "session", project, Path(sys.executable), tmp_path / "artifacts"
+    )
+
+    assert antigravity.requested_urls(session) == []
+    assert json.loads((session.artifacts / "antigravity-logs.json").read_text()) == {
+        "files_omitted": 0,
+        "logs": [],
+    }
+
+
+def test_antigravity_terminal_cleanup_saves_logs_without_masking_failure(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    session = UserSession(
+        tmp_path / "session", project, Path(sys.executable), tmp_path / "artifacts"
+    )
+    log_dir = session.home / antigravity.STATE_DIRECTORY / "log"
+    log_dir.mkdir(parents=True)
+    (log_dir / "cli-1.log").write_text("native diagnostic\n")
+    child = SimpleNamespace(kill=lambda: None, send=lambda _: None, exitstatus=0, signalstatus=None)
+    monkeypatch.setattr("tests.integration.utils.terminal.spawn_pty", lambda *_: child)
+
+    with TerminalProcess(session, "antigravity", ["ug", "antigravity"], "tui"):
+        pass
+    assert (
+        json.loads((session.artifacts / "antigravity-logs.json").read_text())["logs"][0]["tail"]
+        == "native diagnostic\n"
+    )
+
+    def fail_to_read(_session):
+        raise OSError("native log unavailable")
+
+    monkeypatch.setattr(antigravity, "requested_urls", fail_to_read)
+    with pytest.raises(RuntimeError, match="original task failure"):
+        with TerminalProcess(session, "antigravity", ["ug", "antigravity"], "failed-tui"):
+            raise RuntimeError("original task failure")
+
+
+def test_antigravity_native_log_evidence_keeps_recent_files_by_modification_time(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    session = UserSession(
+        tmp_path / "session", project, Path(sys.executable), tmp_path / "artifacts"
+    )
+    directory = session.home / antigravity.STATE_DIRECTORY / "log"
+    directory.mkdir(parents=True)
+    for index in range(12):
+        path = directory / f"cli-{index}.log"
+        path.write_text(f"Making Gateway streaming request to: http://127.0.0.1/{index}\n")
+        os.utime(path, (index + 1, index + 1))
+
+    urls = antigravity.requested_urls(session)
+
+    assert urls == [
+        f"http://127.0.0.1/{index}" for index in sorted(range(12), key=lambda i: f"cli-{i}.log")
+    ]
+    value = json.loads((session.artifacts / "antigravity-logs.json").read_text())
+    assert value["files_omitted"] == 7
+    assert {log["name"] for log in value["logs"]} == {f"cli-{index}.log" for index in range(7, 12)}
+    assert all(not log["truncated"] for log in value["logs"])
+
+
+def test_antigravity_native_log_redacts_token_crossing_tail_boundary(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    session = UserSession(
+        tmp_path / "session", project, Path(sys.executable), tmp_path / "artifacts"
+    )
+    session.env["DATABRICKS_BEARER"] = "secret-session-bearer"
+    directory = session.home / antigravity.STATE_DIRECTORY / "log"
+    directory.mkdir(parents=True)
+    (directory / "cli-1.log").write_text("prefixsecret-session-bearer" + "x" * 63_990)
+
+    antigravity.requested_urls(session)
+
+    value = json.loads((session.artifacts / "antigravity-logs.json").read_text())
+    assert value["logs"][0]["tail"] == "<redacted>" + "x" * 63_990
+
+
+@pytest.mark.parametrize("wrap", ["", "\n "])
+def test_claude_workspace_trust_requires_full_project_path(wrap):
+    cwd = PureWindowsPath(r"D:\a\_temp\ug-integration-project-8725e2e1b7c0\project with spaces")
+    screen = f"Accessing workspace:\n{str(cwd).replace('with spaces', 'with' + wrap + ' spaces')}\n❯ No, exit\n  Yes, I trust this folder"
+    assert claude_workspace_trust_dialog_shown(screen, cwd)
+    assert not claude_workspace_trust_dialog_shown(screen.replace("8725e2e1b7c0", "other"), cwd)
+    assert not claude_workspace_trust_dialog_shown(screen.replace("Accessing workspace:", ""), cwd)
 
 
 @pytest.mark.parametrize(
@@ -152,6 +299,7 @@ def test_codex_session_footer_accepts_the_warning_badge(change, shown):
 )
 @pytest.mark.parametrize("extra_command", ["", "; Remove-Item important.txt"])
 @pytest.mark.parametrize("guard_style", ["exit", "else"])
+@pytest.mark.parametrize("write_output", ["Write-Output ", ""])
 @pytest.mark.parametrize("selected", ["›", "\ufffd"], ids=["native", "windows-conpty"])
 @pytest.mark.parametrize(
     "condition",
@@ -163,12 +311,12 @@ def test_codex_session_footer_accepts_the_warning_badge(change, shown):
     ids=["unset", "whitespace"],
 )
 def test_codex_windows_toggle_approval_accepts_only_the_known_guard(
-    extra_command, missing_message, guard_style, selected, condition
+    extra_command, missing_message, guard_style, write_output, selected, condition
 ):
     command = '& "$env:UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing'
     branch = "; exit 2 }; &" if guard_style == "exit" else " } else { &"
     suffix = "" if guard_style == "exit" else " }"
-    guard = f"if ({condition}) {{ Write-Output {missing_message}{branch}"
+    guard = f"if ({condition}) {{ {write_output}{missing_message}{branch}"
     screen = (
         "Would you like to run the following command?\nEnvironment: local\n"
         f"  $ {guard}\n  {command[2:]}{suffix}{extra_command}\n\n\n"
@@ -386,6 +534,129 @@ def _claude_peer_delivery(child_id, value):
         },
         "origin": {"kind": "peer", "from": child_id, "senderTaskId": child_id, "body": body},
     }
+
+
+@pytest.mark.parametrize("assignment_model", ["routed-model", "wrong-model"])
+def test_codex_routing_requires_the_assignment_child_model(tmp_path, assignment_model):
+    task = SubagentCalculation("1+1", "2")
+    parent = [
+        {"type": "session_meta", "payload": {"id": "parent", "source": "cli"}},
+        {"type": "turn_context", "payload": {"turn_id": "parent-turn", "model": "routed-model"}},
+    ]
+    transcripts = {"parent.jsonl": parent}
+    for child_id, model in [("assignment-child", assignment_model), ("retry", "routed-model")]:
+        transcripts[f"{child_id}.jsonl"] = [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": child_id,
+                    "source": {"subagent": {"thread_spawn": {"parent_thread_id": "parent"}}},
+                },
+            },
+            parent[1],
+            {"type": "turn_context", "payload": {"turn_id": child_id, "model": model}},
+            {
+                "type": "event_msg",
+                "payload": {
+                    "type": "task_complete",
+                    "turn_id": child_id,
+                    "last_agent_message": task.value,
+                },
+            },
+        ]
+    session = _transcript_session(tmp_path, "codex", transcripts)
+    directory = tmp_path / ".ucode"
+    directory.mkdir(exist_ok=True)
+    (directory / "codex-smart-routing-decisions.jsonl").write_text(
+        json.dumps(
+            {
+                "decision_id": "decision",
+                "session_id": "parent",
+                "requested_model": "routed-model",
+                "router_model": "routed-model",
+            }
+        )
+        + "\n"
+    )
+    # A successful retry with the right model cannot stand in for the assigned child.
+    evidence.assert_subagent_routed(session, "codex", task)
+    if assignment_model == "wrong-model":
+        with pytest.raises(AssertionError, match="No routed native child"):
+            evidence.assert_subagent_routed(session, "codex", task, child_ids={"assignment-child"})
+    else:
+        evidence.assert_subagent_routed(session, "codex", task, child_ids={"assignment-child"})
+
+
+def test_codex_routing_file_read_must_use_selected_child_turn(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    parent = [
+        {"type": "session_meta", "payload": {"id": "parent", "source": "cli"}},
+        {"type": "turn_context", "payload": {"turn_id": "parent-turn", "model": "parent-model"}},
+    ]
+    child = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "child",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "parent"}}},
+            },
+        },
+        {"type": "turn_context", "payload": {"turn_id": "child-turn", "model": "routed-model"}},
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "turn_id": "child-turn",
+                "item": {
+                    "type": "CommandExecution",
+                    "status": "completed",
+                    "exit_code": 0,
+                    "command": ["cat", task.filename],
+                    "aggregated_output": task.value + "\n",
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "child-turn",
+                "last_agent_message": "done",
+            },
+        },
+    ]
+    session = _transcript_session(tmp_path, "codex", {"parent.jsonl": parent, "child.jsonl": child})
+    directory = tmp_path / ".ucode"
+    directory.mkdir(exist_ok=True)
+    decision = {
+        "decision_id": "decision",
+        "session_id": "parent",
+        "requested_model": "routed-model",
+        "router_model": "routed-model",
+    }
+    path = directory / "codex-smart-routing-decisions.jsonl"
+    path.write_text(json.dumps(decision) + "\n")
+    with pytest.raises(AssertionError, match="file_read_evidence requires a Codex FileTask"):
+        evidence.assert_subagent_routed(
+            session, "codex", SubagentCalculation("1+1", "2"), file_read_evidence=True
+        )
+    evidence.assert_subagent_routed(
+        session, "codex", task, child_ids={"child"}, file_read_evidence=True
+    )
+    child[2]["payload"]["item"]["aggregated_output"] = "wrong value"
+    _transcript_session(tmp_path, "codex", {"child.jsonl": child})
+    with pytest.raises(AssertionError, match="No routed native child"):
+        evidence.assert_subagent_routed(
+            session, "codex", task, child_ids={"child"}, file_read_evidence=True
+        )
+    child[2]["payload"]["item"]["aggregated_output"] = task.value + "\n"
+    _transcript_session(tmp_path, "codex", {"child.jsonl": child})
+    decision["requested_model"] = "wrong-model"
+    path.write_text(json.dumps(decision) + "\n")
+    with pytest.raises(AssertionError, match="No routed native child"):
+        evidence.assert_subagent_routed(
+            session, "codex", task, child_ids={"child"}, file_read_evidence=True
+        )
 
 
 def _claude_child_handback(value):
@@ -718,6 +989,57 @@ def test_tagged_calculation_uses_a_short_native_task_name():
     assert re.fullmatch(r"[a-z][a-z0-9_]{0,11}", task.marker)
 
 
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_codex_assignment_digests_match_native_delivery(encrypted):
+    marker = "ug_123abc"
+    assignment = f"Calculate 1+1 and reply {marker}=2"
+    ciphertext = "gAAAAABrAFzz" + "a" * 80
+    content = [
+        {
+            "type": "input_text",
+            "text": f"Message Type: NEW_TASK\nTask name: /root/{marker}__sr_on\n"
+            "Sender: /root\nPayload:\n" + ("" if encrypted else assignment),
+        }
+    ]
+    if encrypted:
+        content.append({"type": "encrypted_content", "encrypted_content": ciphertext})
+    call = {
+        "type": "function_call",
+        "name": "spawn_agent",
+        "arguments": json.dumps(
+            {"task_name": marker, "message": ciphertext if encrypted else assignment}
+        ),
+    }
+    delivery = {"type": "agent_message", "content": content}
+    sessions = {
+        "parent": [{"type": "response_item", "payload": call}],
+        "child": [{"type": "response_item", "payload": delivery}],
+    }
+    expected = marker if encrypted else assignment
+    assert codex.routed_assignment_digests(sessions, marker) == {
+        hashlib.sha256(expected.encode()).hexdigest()
+    }
+    assert not codex.routed_assignment_digests(sessions, "ug_other")
+    if not encrypted:
+        assert hashlib.sha256(marker.encode()).hexdigest() not in codex.routed_assignment_digests(
+            sessions, marker
+        )
+        return
+    for changed in (
+        {"task_name": "ug_other", "message": ciphertext},
+        {"task_name": marker, "message": ciphertext + "different"},
+        {"task_name": marker, "message": {"encrypted": ciphertext}},
+    ):
+        call["arguments"] = json.dumps(changed)
+        assert not codex.routed_assignment_digests(sessions, marker)
+    call["arguments"] = json.dumps({"task_name": marker, "message": ciphertext})
+    call["name"] = "send_message"
+    assert not codex.routed_assignment_digests(sessions, marker)
+    call["name"] = "spawn_agent"
+    content.pop()
+    assert not codex.routed_assignment_digests(sessions, marker)
+
+
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("child", [False, True])
 def test_tagged_calculation_rejects_mistyped_marker_and_wrong_result(tmp_path, agent, child):
@@ -937,6 +1259,44 @@ def test_completed_task_models_excludes_child_only_and_conflicting_child_evidenc
     assert evidence.completed_task_models(session, agent, "value") == expected
 
 
+def test_codex_completed_models_without_echo_and_file_read_share_turn():
+    records = [
+        {"type": "turn_context", "payload": {"turn_id": "child", "model": "routed"}},
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "turn_id": "child",
+                "item": {
+                    "type": "CommandExecution",
+                    "status": "completed",
+                    "exit_code": 0,
+                    "command": ["cat", "input.txt"],
+                    "aggregated_output": "99127e\n",
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "turn_id": "child", "last_agent_message": "99127"},
+        },
+    ]
+    assert codex.completed_task_models(records, None) == {"routed"}
+    assert codex.completed_file_read_turns(records, "input.txt", "99127e") == {"child"}
+    assert not codex.completed_file_read_turns(records, "wrong.txt", "99127e")
+    assert not codex.completed_file_read_turns(records, "input.txt", "99127")
+    records[1]["payload"]["item"]["aggregated_output"] = "/project\n99127e\n"
+    assert codex.completed_file_read_turns(records, "input.txt", "99127e") == {"child"}
+    records[1]["payload"]["item"]["aggregated_output"] = "/project\n99127ee\n"
+    assert not codex.completed_file_read_turns(records, "input.txt", "99127e")
+    records[1]["payload"]["item"]["aggregated_output"] = "99127e\n"
+    records[-1]["payload"]["turn_id"] = "other"
+    assert not codex.completed_file_read_turns(records, "input.txt", "99127e")
+    del records[1]["payload"]["turn_id"]
+    del records[-1]["payload"]["turn_id"]
+    assert not codex.completed_file_read_turns(records, "input.txt", "99127e")
+
+
 def test_codex_completed_task_models_requires_context_in_same_session(tmp_path):
     context, completion = completed_records("codex", "model")
     session = _transcript_session(
@@ -1086,6 +1446,45 @@ def test_codex_compacted_prompt_uses_adjacent_native_spawn():
     )
 
 
+def test_codex_skill_confirmation_allows_only_guarded_duplicates_after_success():
+    successful = {
+        "type": "DynamicToolCall",
+        "tool": "ug_smart_router",
+        "arguments": {"action": "off"},
+        "status": "completed",
+        "success": True,
+        "content_items": [{"type": "inputText", "text": '{"message":"Smart Router is off"}'}],
+    }
+    denied = {
+        **successful,
+        "status": "failed",
+        "success": False,
+        "content_items": [
+            {
+                "type": "inputText",
+                "text": "Use $smart-router off to turn Smart Router off. Routing is unchanged.",
+            }
+        ],
+    }
+
+    def records(*items):
+        return [
+            {"type": "event_msg", "payload": {"type": "item_completed", "item": item}}
+            for item in items
+        ]
+
+    assert codex.completed_smart_router_results(records(successful, denied), "off") == [
+        {"message": "Smart Router is off"}
+    ]
+    with pytest.raises(AssertionError):
+        codex.completed_smart_router_results(records(denied), "off")
+    with pytest.raises(AssertionError):
+        codex.completed_smart_router_results(records(denied, successful), "off")
+    denied["content_items"][0]["text"] = "Another failure. Routing is unchanged."
+    with pytest.raises(AssertionError):
+        codex.completed_smart_router_results(records(successful, denied), "off")
+
+
 def test_claude_follow_ups_accept_repeated_resumes_of_the_same_child():
     calls = [_call(1), _call(2)]
     assert claude.assert_follow_ups_resumed(calls, _records(_RESUMED, _RESUMED)) == "child-id"
@@ -1145,3 +1544,66 @@ def test_claude_follow_up_spawned_nothing_rejects_new_children_or_spawns(after):
     before = {_PARENT: [_spawn("a")], **_child("one")}
     with pytest.raises(AssertionError):
         claude.assert_follow_up_spawned_nothing(before, after)
+
+
+@pytest.mark.parametrize("action", ["on", "off"])
+def test_native_smart_router_evidence_requires_correlated_completed_result(action):
+    item = {
+        "type": "DynamicToolCall",
+        "tool": "ug_smart_router",
+        "arguments": {"action": action},
+        "status": "completed",
+        "success": True,
+        "content_items": [
+            {"type": "inputText", "text": json.dumps({"message": "Smart Router is " + action})}
+        ],
+    }
+    records = [{"type": "event_msg", "payload": {"type": "item_completed", "item": item}}]
+    assert codex.completed_smart_router_results(records, action) == [
+        {"message": "Smart Router is " + action}
+    ]
+    assert codex.completed_smart_router_results(records, "cancel") == []
+    item["success"] = False
+    with pytest.raises(AssertionError):
+        codex.completed_smart_router_results(records, action)
+    item["tool"] = "unrelated"
+    assert codex.completed_smart_router_results(records, action) == []
+
+
+def _codex_turn(output, answer):
+    return [
+        {
+            "type": "response_item",
+            "payload": {"type": "function_call_output", "output": f"Output:\n{output}\n"},
+        },
+        {
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "last_agent_message": answer},
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("output", "answer", "wrong"),
+    [("VALUE", "VALUF", "VALUF"), ("VALUE", "VALUE", None), ("other", "nothing", None)],
+)
+def test_wrong_final_answer_needs_a_finished_turn_that_read_the_value(
+    monkeypatch, output, answer, wrong
+):
+    task = FileTask.__new__(FileTask)
+    task.value = "VALUE"
+    records = _codex_turn(output, answer)
+    monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"s.jsonl": records})
+    assert task.wrong_final_answer(None, "codex") == wrong
+    assert task.wrong_final_answer(None, "claude") is None
+
+
+def test_wrong_final_answer_ignores_a_child_session(monkeypatch):
+    task = FileTask.__new__(FileTask)
+    task.value = "VALUE"
+    child = [
+        {"type": "session_meta", "payload": {"source": {"subagent": {}}}},
+        *_codex_turn("VALUE", "a summary"),
+    ]
+    monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"child.jsonl": child})
+    assert task.wrong_final_answer(None, "codex") is None

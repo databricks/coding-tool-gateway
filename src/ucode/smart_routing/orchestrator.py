@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -11,6 +12,7 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from ucode import claude_answer_delivery, skills
 from ucode.constants import (
@@ -80,6 +82,43 @@ def skill_directory() -> Path:
     return skills._skills_source() / skills.SMART_ROUTER_ORCHESTRATOR_SKILL
 
 
+def skill_version(*, agent: str) -> str | None:
+    """The ``metadata.version`` in the agent's skill frontmatter, or None when it can't be read."""
+    try:
+        text = skills.skill_entrypoint(skill_directory(), agent).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    in_metadata = False
+    metadata_indent: int | None = None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith((" ", "\t")):
+            in_metadata = line.rstrip() == "metadata:"
+            metadata_indent = None
+            continue
+        if not in_metadata:
+            continue
+        indent = len(line) - len(line.lstrip())
+        if metadata_indent is None:
+            metadata_indent = indent
+        if indent != metadata_indent:
+            continue
+        key, separator, value = line.strip().partition(":")
+        if separator and key == "version":
+            return value.strip().strip("\"'") or None
+    return None
+
+
+def role_names() -> tuple[str, ...]:
+    return tuple(sorted(path.stem for path in (skill_directory() / "agents").glob("*.md")))
+
+
 def add_claude_agents(plugin_dir: Path) -> None:
     """Load roles alongside the router's exact-model agents, only for this launch."""
     if feature_enabled(agent=AGENT_CLAUDE):
@@ -104,6 +143,84 @@ def sync_hooks(doc: dict, *, agent: str) -> None:
     sync_managed_hooks(doc, HOOK_MODULE, groups)
 
 
+_OWNER_CONTRACT_BEGIN = "<!-- DELEGATED_OWNER_CONTRACT_BEGIN -->"
+_OWNER_CONTRACT_END = "<!-- DELEGATED_OWNER_CONTRACT_END -->"
+
+
+def bound_owner_contract(binding: Mapping[str, Any]) -> str | None:
+    """The marked owner contract inside a bundled skill, or None without markers.
+
+    ``binding`` carries the skill body and its sha256, so a caller that received them
+    separately still fails closed on a mismatch. Malformed marker pairs raise ValueError:
+    the skill is corrupt and must not be activated.
+    """
+    body = binding.get("body")
+    if not isinstance(body, str) or hashlib.sha256(body.encode("utf-8")).hexdigest() != binding.get(
+        "sha256"
+    ):
+        raise ValueError("owner contract requires the complete hash-bound skill")
+    if _OWNER_CONTRACT_BEGIN not in body and _OWNER_CONTRACT_END not in body:
+        return None
+    if (
+        body.count(_OWNER_CONTRACT_BEGIN) != 1
+        or body.count(_OWNER_CONTRACT_END) != 1
+        or body.index(_OWNER_CONTRACT_BEGIN) >= body.index(_OWNER_CONTRACT_END)
+    ):
+        raise ValueError("owner contract markers must form exactly one ordered pair")
+    contract = body.split(_OWNER_CONTRACT_BEGIN, 1)[1].split(_OWNER_CONTRACT_END, 1)[0].strip()
+    if not contract:
+        raise ValueError("owner contract must not be empty")
+    digest = hashlib.sha256(contract.encode("utf-8")).hexdigest()
+    return f'<delegated_owner_contract sha256="{digest}">\n{contract}\n</delegated_owner_contract>'
+
+
+def _codex_owner_contract(workflow: str) -> str:
+    """Build the marked owner-contract appendix for parent forwarding."""
+    contract = bound_owner_contract(
+        {
+            "body": workflow,
+            "sha256": hashlib.sha256(workflow.encode("utf-8")).hexdigest(),
+        }
+    )
+    if contract is None:
+        return ""
+    # The workflow above already carries the marked contract once; this states how it
+    # reaches children now that no relay delivers it as a trusted developer message.
+    return (
+        "This harness does not deliver the owner contract to children directly. "
+        "Include the marked owner contract in the workflow above in every child "
+        "brief, alongside the execution contract."
+    )
+
+
+def active_context(agent: str, *, role_plugin: str | None = None, note: str = "") -> str | None:
+    from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
+
+    directory = skill_directory()
+    try:
+        entrypoint = skills.skill_entrypoint(directory, agent)
+        workflow = entrypoint.read_text(encoding="utf-8")
+        appendix = _codex_owner_contract(workflow) if agent == AGENT_CODEX else ""
+    except (OSError, UnicodeError, ValueError):
+        # An unreadable skill or corrupt owner-contract markers never activate a
+        # half-trusted workflow.
+        return None
+    if role_plugin:
+        workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
+    guidance = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
+    context = (
+        "Smart Router Orchestrator is on for this session. Apply the workflow below.\n"
+        f"{note}"
+        f"Skill directory: {directory}\n"
+        "If the workflow is truncated and not already in context, read "
+        f"{entrypoint.name} in that directory before proceeding.\n\n"
+        f"{guidance}{workflow}"
+    )
+    if appendix:
+        context = f"{context}\n\n{appendix}"
+    return context
+
+
 def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
@@ -114,20 +231,9 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         return None
     context = DISABLED_CONTEXT
     if enabled(agent=agent):
-        directory = skill_directory()
-        try:
-            entrypoint = skills.skill_entrypoint(directory, agent)
-            workflow = entrypoint.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
+        context = active_context(agent)
+        if context is None:
             return None
-        guidance = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
-        context = (
-            "Smart Router Orchestrator is on for this session. Apply the workflow below.\n"
-            f"Skill directory: {directory}\n"
-            "If the workflow is truncated and not already in context, read "
-            f"{entrypoint.name} in that directory before proceeding.\n\n"
-            f"{guidance}{workflow}"
-        )
         if agent == AGENT_CLAUDE:
             marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
             delivery = (

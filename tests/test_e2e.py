@@ -27,6 +27,9 @@ from urllib import request as urllib_request
 import pytest
 
 from tests.conftest import e2e_state_for
+from tests.e2e_diagnostics import sanitize
+from ucode.agents.request_tags import request_tags_header_value
+from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
     build_shared_base_urls,
     build_tool_base_url,
@@ -66,18 +69,50 @@ def _real_command_resolution(_isolate_ucode_state, monkeypatch):
     monkeypatch.setattr(subprocess_cross_os, "shutil", shutil)
 
 
+def _set_launch_case_tag(monkeypatch) -> str:
+    """Set one fresh per-attempt case tag, preserving valid inherited tags.
+
+    The single case-tag mechanism for every launch test: the tag sent to the
+    gateway equals the ID printed in diagnostics and failure messages.
+    """
+    case_id = secrets.token_hex(12)
+    inherited_tags = json.loads(request_tags_header_value(os.environ) or "{}")
+    monkeypatch.setenv(
+        AI_GATEWAY_REQUEST_TAGS_ENV_VAR,
+        json.dumps({**inherited_tags, "ug_ci_case": case_id}),
+    )
+    print(f"ug_ci_case={case_id}", flush=True)
+    return case_id
+
+
+@pytest.fixture(autouse=True)
+def _launch_case_tag(request, monkeypatch):
+    if request.node.originalname not in _PER_MODEL_CASES and request.node.cls not in (
+        TestOpencodeLaunch,
+        TestGeminiAuthRecovery,
+    ):
+        return
+    return _set_launch_case_tag(monkeypatch)
+
+
 def _run_agent(
     cmd: list[str], env: dict | None = None, timeout: int = 60
 ) -> subprocess.CompletedProcess:
     # The cross-OS helper resolves npm `.cmd` shims, which CreateProcess can't run by bare name.
-    return subprocess_cross_os.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        env=env,
-        stdin=subprocess.DEVNULL,
-    )
+    try:
+        return subprocess_cross_os.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired as exc:
+        for name, output in (("stdout", exc.stdout), ("stderr", exc.stderr)):
+            text = sanitize(_timeout_output(output), env or dict(os.environ))
+            print(f"partial {name}: {text[-4000:]!r}", file=sys.stderr, flush=True)
+        raise
 
 
 def _timeout_output(output: str | bytes | None) -> str:
@@ -85,6 +120,13 @@ def _timeout_output(output: str | bytes | None) -> str:
     if isinstance(output, bytes):
         return output.decode("utf-8", errors="replace")
     return output or ""
+
+
+def _safe_claude_launch_output(output: str | bytes | None, env: dict[str, str]) -> str:
+    text = sanitize(_timeout_output(output), env)
+    if len(text) > 4000:
+        return text[:2000] + " ... " + text[-2000:]
+    return text
 
 
 def _codex_home_outside_tmp() -> Path:
@@ -110,14 +152,20 @@ def _run_gemini_gateway_smoke(workspace: str, model: str, token: str) -> str:
             {"role": "user", "parts": [{"text": "say hi in 5 words or less"}]},
         ],
     }
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    tags = request_tags_header_value(os.environ)
+    if tags:
+        headers[AI_GATEWAY_REQUEST_TAGS_HEADER] = tags
+    case_id = json.loads(tags or "{}").get("ug_ci_case", "unavailable")
+    context = f"model={model} ug_ci_case={case_id}"
     req = urllib_request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
+        headers=headers,
         method="POST",
     )
     timeout_seconds = 30
@@ -126,14 +174,16 @@ def _run_gemini_gateway_smoke(workspace: str, model: str, token: str) -> str:
             body = response.read().decode("utf-8")
     except urllib_error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-        raise AssertionError(f"Gemini gateway smoke failed: HTTP {exc.code}: {body[:500]}") from exc
+        raise AssertionError(
+            f"Gemini gateway smoke failed: {context} HTTP {exc.code}: {body[:500]}"
+        ) from exc
     except (TimeoutError, urllib_error.URLError) as exc:
         if isinstance(exc, urllib_error.URLError) and not isinstance(exc.reason, TimeoutError):
             raise
         # Matches the e2e shards' `--only-rerun 'timed out after [0-9]+s'`, so a slow live
         # model gets the same single rerun as the CLI launch tests.
         raise AssertionError(
-            f"Gemini gateway smoke for model={model} timed out after {timeout_seconds}s"
+            f"Gemini gateway smoke for {context} timed out after {timeout_seconds}s"
         ) from exc
 
     data = json.loads(body)
@@ -619,12 +669,46 @@ class TestCodexLaunch:
                 f"stdout={result.stdout[-500:]!r} stderr={result.stderr[-1500:]!r}"
             )
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows ProgramData config.toml check")
+    def test_windows_programdata_config_toml_loaded_by_codex(self):
+        """Verify Windows Codex reads ``%ProgramData%\\OpenAI\\Codex\\config.toml`` with no user config."""
+        from ucode.managed_files import windows_codex_system_config_path
+
+        _require_binary("codex")
+        cfg_path = windows_codex_system_config_path()
+        assert not cfg_path.exists(), f"{cfg_path} must not exist before the test"
+        config_dir = _codex_home_outside_tmp() / ".codex"
+        config_dir.mkdir(parents=True)
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            cfg_path.write_text(
+                '[mcp_servers.ug-system-config-probe]\nurl = "https://example.invalid/mcp"\n',
+                encoding="utf-8",
+            )
+            result = _run_agent(
+                ["codex", "mcp", "list"],
+                env={**os.environ, "CODEX_HOME": str(config_dir)},
+                timeout=60,
+            )
+        finally:
+            cfg_path.unlink(missing_ok=True)
+        assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
+        lines = [ln for ln in result.stdout.splitlines() if "ug-system-config-probe" in ln]
+        assert lines and any("enabled" in ln.lower() for ln in lines), result.stdout
+
 
 class TestClaudeLaunch:
     """Run claude against every available claude model (sonnet, opus, haiku)."""
 
     def test_launch_claude_per_model(
-        self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
+        self,
+        model_case,
+        tmp_path,
+        monkeypatch,
+        e2e_state,
+        e2e_workspace,
+        e2e_token,
+        _launch_case_tag=None,
     ):
         import ucode.config_io as config_io_mod
         from ucode.agents import claude
@@ -642,6 +726,7 @@ class TestClaudeLaunch:
         monkeypatch.setattr(claude, "CLAUDE_BACKUP_PATH", tmp_path / "claude-settings.backup.json")
 
         base_url = build_tool_base_url("claude", e2e_workspace)
+        case_id = _launch_case_tag or _set_launch_case_tag(monkeypatch)
 
         with pytest.MonkeyPatch().context() as mp:
             mp.setattr("ucode.state.save_state", lambda s: None)
@@ -654,13 +739,25 @@ class TestClaudeLaunch:
             "ANTHROPIC_BASE_URL": base_url,
             "ANTHROPIC_API_KEY": e2e_token,
         }
+        # Keep repository instructions out of the greeting smoke test.
+        monkeypatch.chdir(tmp_path)
         cmd = claude.validate_cmd("claude")
-        result = _run_agent(cmd, env=env, timeout=90)
+        try:
+            result = _run_agent(cmd, env=env, timeout=90)
+        except subprocess.TimeoutExpired as exc:
+            pytest.fail(
+                f"Claude launch failure: family={family} model={model_id} ug_ci_case={case_id} "
+                f"TimeoutExpired after 90s stdout={_safe_claude_launch_output(exc.stdout, env)!r} "
+                f"stderr={_safe_claude_launch_output(exc.stderr, env)!r}",
+                pytrace=False,
+            )
         combined = (result.stdout + result.stderr).strip()
         if result.returncode != 0 or not combined:
             pytest.fail(
                 f"Claude launch failure: family={family} model={model_id} rc={result.returncode} "
-                f"stdout={result.stdout[:300]!r} stderr={result.stderr[:300]!r}"
+                f"ug_ci_case={case_id} stdout={_safe_claude_launch_output(result.stdout, env)!r} "
+                f"stderr={_safe_claude_launch_output(result.stderr, env)!r}",
+                pytrace=False,
             )
 
 
@@ -668,7 +765,14 @@ class TestGeminiLaunch:
     """Run the real Gemini CLI against every available gemini model."""
 
     def test_launch_gemini_per_model(
-        self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
+        self,
+        model_case,
+        tmp_path,
+        monkeypatch,
+        e2e_state,
+        e2e_workspace,
+        e2e_token,
+        _launch_case_tag,
     ):
         import ucode.config_io as config_io_mod
         from ucode.agents import gemini
@@ -713,13 +817,17 @@ class TestGeminiLaunch:
         # against the just-written config, to keep actual CLI smoke coverage
         # without bringing a validation probe back into `ucode configure`.
         env = gemini.build_runtime_env(e2e_workspace, model, e2e_token)
+        case_id = _launch_case_tag
+        # Gemini splits custom headers at commas, so send a single JSON tag.
+        tags = json.dumps({"ug_ci_case": case_id})
+        env["GEMINI_CLI_CUSTOM_HEADERS"] += f",{AI_GATEWAY_REQUEST_TAGS_HEADER}:{tags}"
         try:
             result = _run_agent(gemini.validate_cmd("gemini"), env=env, timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
-            pytest.fail(f"model={model} timed out after {timeout_seconds}s")
+            pytest.fail(f"model={model} timed out after {timeout_seconds}s (ug_ci_case={case_id})")
         if result.returncode != 0 or not result.stdout.strip():
             pytest.fail(
-                f"Gemini launch failure: model={model} rc={result.returncode} "
+                f"Gemini launch failure: model={model} rc={result.returncode} ug_ci_case={case_id} "
                 f"stdout={result.stdout[-500:]!r} stderr={result.stderr[-1500:]!r}"
             )
 
@@ -986,6 +1094,7 @@ class TestCopilotLaunch:
         # Copilot only ever sees the loopback proxy and a session secret; the proxy
         # forwards to the real gateway with the e2e token.
         session_secret = secrets.token_urlsafe(32)
+        monkeypatch.setenv("UG_E2E_SESSION_SECRET", session_secret)
         server, cache, client = gateway_proxy.start_gateway_auth_proxy(
             e2e_workspace,
             lambda force_refresh: e2e_token,

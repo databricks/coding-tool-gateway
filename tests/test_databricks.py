@@ -5,6 +5,7 @@ from __future__ import annotations
 import configparser
 import json
 import os
+import ssl
 import subprocess
 import sys
 import threading
@@ -18,7 +19,13 @@ import pytest
 
 import ucode.custom_oauth as custom_oauth_mod
 import ucode.databricks as db_mod
-from tests.conftest import metric_observations
+from tests.conftest import (
+    _clear_proxy_env,
+    _force_pooled,
+    _reset_pooled_client,
+    _stub_tls_apply,
+    metric_observations,
+)
 from ucode import metrics
 from ucode.databricks import (
     _format_subprocess_result,
@@ -44,6 +51,7 @@ from ucode.databricks import (
     databricks_cli_version,
     ensure_databricks_cli_version,
     ensure_pat_bearer,
+    fetch_databricks_token_untimed,
     get_databricks_profiles,
     get_databricks_token,
     install_ai_tools,
@@ -225,8 +233,8 @@ class _FakeResponseWithHeaders(_FakeResponse):
 class TestWorkspaceOrgId:
     def _stub_response(self, monkeypatch, headers: dict) -> None:
         monkeypatch.setattr(
-            db_mod.urllib_request,
-            "urlopen",
+            db_mod,
+            "_http_open",
             lambda request, timeout=None: _FakeResponseWithHeaders({"ok": True}, headers),
         )
 
@@ -338,6 +346,78 @@ class TestBuildSkillsMcpUrl:
         assert build_skills_mcp_url(WS, ["a.b", "c.d"]) == (
             f"{WS}/ai-gateway/skills/?schema=a.b&schema=c.d"
         )
+
+
+class TestFetchAnthropicGatewayModels:
+    def test_stops_before_accepting_an_unbounded_catalog(self, monkeypatch):
+        pages = iter(range(101))
+
+        def fetch(*args, **kwargs):
+            cursor = str(next(pages))
+            return {"data": [{"id": cursor}], "has_more": True, "last_id": cursor}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fetch)
+        models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+        assert models is None
+        assert "100 pages" in reason
+
+    def test_preserves_metadata_and_scope_across_pages(self, monkeypatch):
+        first = {"id": "claude/first", "display_name": "First", "description": "Model"}
+        second = {"id": "claude-second"}
+        requests = []
+        pages = iter(
+            [
+                {"data": [first], "has_more": True, "last_id": first["id"]},
+                {"data": [second], "has_more": False},
+            ]
+        )
+
+        def fetch(url, token, **kwargs):
+            requests.append((url, token, kwargs))
+            return next(pages), None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fetch)
+        headers = {"Databricks-Model-Provider-Service": "main.default.mps"}
+        assert db_mod.fetch_anthropic_gateway_models(WS, "token", headers=headers) == (
+            [first, second],
+            None,
+        )
+        assert [request[0] for request in requests] == [
+            f"{WS}/ai-gateway/anthropic/v1/models?limit=1000",
+            f"{WS}/ai-gateway/anthropic/v1/models?limit=1000&after_id=claude%2Ffirst",
+        ]
+        assert all(
+            request[1] == "token"
+            and request[2]["headers"] == headers
+            and request[2]["max_retries"] == 0
+            and 0 < request[2]["timeout"] <= 2
+            for request in requests
+        )
+
+    def test_skips_malformed_entries_without_rejecting_the_catalog(self, monkeypatch):
+        valid = {"id": "claude-valid", "display_name": "Valid"}
+        payload = {"data": [valid, {"id": ""}, {"id": None}, {"name": "no id"}, "claude-bare"]}
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda *args, **kwargs: (payload, None))
+        assert db_mod.fetch_anthropic_gateway_models(WS, "token", headers={}) == ([valid], None)
+
+    @pytest.mark.parametrize(
+        "responses",
+        [
+            [({"data": []}, None)],
+            [({"data": [{"id": ""}]}, None)],
+            [({"data": [{"id": "claude"}], "has_more": True, "last_id": "claude"}, None)] * 2,
+            [
+                ({"data": [{"id": "claude"}], "has_more": True, "last_id": "claude"}, None),
+                (None, "HTTP 403"),
+            ],
+        ],
+    )
+    def test_rejects_failed_or_invalid_catalog(self, monkeypatch, responses):
+        pages = iter(responses)
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda *args, **kwargs: next(pages))
+        models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+        assert models is None
+        assert reason
 
 
 class TestDiscoverClaudeModels:
@@ -770,6 +850,122 @@ class TestDiscoverModelServices:
         assert db_mod.list_model_service_entries(WS, "token") == ([], "HTTP 503")
         assert db_mod.cached_model_service_entries(WS) is None
 
+    def test_lists_only_services_the_caller_can_invoke(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_page(url, token):
+            urls.append(url)
+            return {"model_services": [_model_service("system.ai.gpt-5")]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        db_mod.list_model_service_entries(WS, "token")
+        db_mod.list_model_service_entries(WS, "token", parent_schema="main.team")
+
+        assert urls
+        for url in urls:
+            assert parse_qs(url.split("?", 1)[1])["filter"] == ['can_perform("InvokeModelService")']
+
+    def test_default_skips_a_model_the_caller_cannot_invoke(self, monkeypatch):
+        # The server drops services the caller lacks EXECUTE on only when asked to.
+        readable = ["system.ai.claude-opus-5-5", "system.ai.claude-opus-4-8"]
+        invocable = ["system.ai.claude-opus-4-8"]
+
+        def fake_page(url, token):
+            ids = invocable if "filter" in parse_qs(url.split("?", 1)[1]) else readable
+            return {"model_services": [_model_service(m) for m in ids]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        claude, _, _, _, reason = db_mod.discover_model_services(WS, "token")
+
+        assert reason is None
+        assert claude == {"opus": "system.ai.claude-opus-4-8"}
+
+    def test_every_page_carries_the_invoke_filter(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_page(url, token):
+            urls.append(url)
+            query = parse_qs(url.split("?", 1)[1])
+            if "page_token" not in query:
+                return {
+                    "model_services": [_model_service("system.ai.gpt-5")],
+                    "next_page_token": "page-2",
+                }, None
+            return {"model_services": [_model_service("system.ai.glm-5-2")]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        ids, reason = db_mod.list_model_services(WS, "token")
+
+        assert reason is None
+        assert ids == ["system.ai.glm-5-2", "system.ai.gpt-5"]
+        assert len(urls) == 2
+        assert all("filter" in parse_qs(u.split("?", 1)[1]) for u in urls)
+
+    def test_falls_back_to_unfiltered_listing_when_filter_is_rejected(
+        self, monkeypatch, metrics_recorder
+    ):
+        urls: list[str] = []
+
+        def fake_get(url, token, timeout=10):
+            urls.append(url)
+            if "filter" in parse_qs(url.split("?", 1)[1]):
+                return None, (
+                    'HTTP 400 Bad Request: {"error_code":"INVALID_PARAMETER_VALUE",'
+                    '"message":"Unsupported filter. Use can_perform with an operation supported '
+                    'by this List RPC."}'
+                )
+            return {"model_services": [_model_service("system.ai.gpt-5")]}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        ids, reason = db_mod.list_model_services(WS, "token")
+
+        assert reason is None
+        assert ids == ["system.ai.gpt-5"]
+        # The rejection is deterministic, so it is not retried before falling back.
+        assert ["filter" in parse_qs(u.split("?", 1)[1]) for u in urls] == [True, False]
+        [(count, error_labels)] = [
+            observation
+            for observation in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+            if observation[1]["operation"] == metrics.MODEL_SERVICE_DISCOVERY_OPERATION
+        ]
+        assert count == 1
+        assert error_labels["continued_with_fallback"] is True
+
+    def test_does_not_drop_the_filter_on_a_transient_failure(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_page(url, token):
+            urls.append(url)
+            return None, "HTTP 503 Service Unavailable"
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        assert db_mod.list_model_services(WS, "token") == ([], "HTTP 503 Service Unavailable")
+        assert all("filter" in parse_qs(u.split("?", 1)[1]) for u in urls)
+
+    def test_other_invalid_parameters_keep_the_filter(self, monkeypatch):
+        urls: list[str] = []
+        bad_parent = (
+            'HTTP 400 Bad Request: {"error_code":"INVALID_PARAMETER_VALUE",'
+            '"message":"Invalid parent: schemas/bad"}'
+        )
+
+        def fake_page(url, token):
+            urls.append(url)
+            return None, bad_parent
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        entries, reason = db_mod.list_model_service_entries(WS, "token", parent_schema="bad")
+
+        assert (entries, reason) == ([], bad_parent)
+        assert len(urls) == 1
+        assert "filter" in parse_qs(urls[0].split("?", 1)[1])
+
 
 class TestModelServiceExists:
     def test_true_when_listed_in_its_schema(self, monkeypatch):
@@ -901,7 +1097,7 @@ class TestListModelProviderServices:
 
     def test_strips_prefix_and_tags_provider_type(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (self._PAYLOAD, None)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         services, reason = db_mod.list_model_provider_services(WS, "token")
         assert reason is None
@@ -921,7 +1117,7 @@ class TestListModelProviderServices:
 
     def test_flags_relayed_anthropic(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (self._PAYLOAD, None)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         services, _ = db_mod.list_model_provider_services(WS, "token")
         by_name = {s["name"]: s for s in services}
@@ -941,9 +1137,24 @@ class TestListModelProviderServices:
         assert entry["relayed"] is True
         assert entry["provider_type"] == "openai"
 
+    def test_flags_relayed_github_copilot(self):
+        entry = db_mod._provider_service_entry(
+            {
+                "name": "model-provider-services/main.s.copilot-seats",
+                "config": {
+                    "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_GITHUB_COPILOT",
+                    "github_copilot": {"relayed": {}},
+                    "targets": [{"model": "claude-sonnet-5.5"}],
+                },
+            }
+        )
+        assert entry["relayed"] is True
+        assert entry["provider_type"] == "github_copilot"
+        assert entry["targets"] == ["claude-sonnet-5.5"]
+
     def test_extracts_targets(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (self._PAYLOAD, None)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         services, _ = db_mod.list_model_provider_services(WS, "token")
         bedrock = next(s for s in services if s["name"] == "main.schema2.bedrock-svc")
@@ -968,9 +1179,7 @@ class TestListModelProviderServices:
                 }
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
         services, _ = db_mod.list_model_provider_services(WS, "token")
 
@@ -981,7 +1190,7 @@ class TestListModelProviderServices:
 
     def test_returns_reason_on_failure(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (None, "HTTP 500 Server Error")
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (None, "HTTP 500 Server Error")
         )
         services, reason = db_mod.list_model_provider_services(WS, "token")
         assert services == []
@@ -989,7 +1198,7 @@ class TestListModelProviderServices:
 
     def test_claude_includes_anthropic_and_usable_bedrock(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (self._PAYLOAD, None)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         names, reason = db_mod.list_tool_provider_services("claude", WS, "token")
         assert reason is None
@@ -1004,7 +1213,7 @@ class TestListModelProviderServices:
 
     def test_codex_excludes_services_without_responses_targets(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (self._PAYLOAD, None)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         names, _ = db_mod.list_tool_provider_services("codex", WS, "token")
         assert names == ["main.schema1.openai-svc"]
@@ -1198,6 +1407,26 @@ class TestProviderServicePagination:
         assert services == []
         assert reason == "HTTP 403 Forbidden"
 
+    def test_listing_recovers_from_a_transient_tls_failure(self, monkeypatch):
+        requests = []
+        sleeps = []
+
+        def open_request(request, *, timeout):
+            requests.append(request)
+            if len(requests) == 1:
+                raise db_mod.urllib_error.URLError(ssl.SSLEOFError("handshake interrupted"))
+            return _FakeResponse(self._page(["main.s.one"]))
+
+        monkeypatch.setattr(db_mod, "_http_open", open_request)
+        monkeypatch.setattr(db_mod.time, "sleep", sleeps.append)
+        services, reason = db_mod.list_model_provider_services("https://ws", "tok")
+        assert reason is None
+        assert [service["name"] for service in services] == ["main.s.one"]
+        assert len(requests) == 2
+        assert all(request.get_method() == "GET" for request in requests)
+        assert all(request.get_header("Authorization") == "Bearer tok" for request in requests)
+        assert len(sleeps) == 1
+
     def test_parent_scopes_the_listing(self, monkeypatch):
         seen: dict = {}
 
@@ -1296,7 +1525,7 @@ class TestResolveProviderService:
 
     def _patch(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (self._PAYLOAD, None)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
 
     def test_anthropic_ok(self, monkeypatch):
@@ -1322,6 +1551,13 @@ class TestResolveProviderService:
         )
         assert service is None
         assert "can't route to" in error
+
+    def test_copilots_supported_list_leaves_out_github_copilot(self):
+        error = db_mod._provider_service_unusable_reason(
+            "copilot", {"provider_type": "gemini_enterprise"}, "main.a.gemini"
+        )
+        assert error is not None and "(supported: anthropic," in error
+        assert "github_copilot" not in error
 
     def test_copilot_accepts_openai(self, monkeypatch):
         self._patch(monkeypatch)
@@ -1351,9 +1587,7 @@ class TestResolveProviderService:
                 }
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
         service, error = db_mod.resolve_provider_service(
             "copilot", "main.schema1.relay-svc", WS, "token"
         )
@@ -1382,9 +1616,7 @@ class TestResolveProviderService:
                 }
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
         service, error = db_mod.resolve_provider_service(
             "claude", "main.schema2.bedrock-all-svc", WS, "token"
         )
@@ -1409,9 +1641,7 @@ class TestResolveProviderService:
                 }
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
         service, error = db_mod.resolve_provider_service(
             "claude", "main.schema2.mantle-svc", WS, "token"
         )
@@ -1442,9 +1672,7 @@ class TestResolveProviderService:
                 }
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
         service, error = db_mod.resolve_provider_service(
             "codex", "main.schema2.gpt-oss-svc", WS, "token"
         )
@@ -1516,7 +1744,7 @@ class TestResolveProviderService:
 
     def test_feature_unavailable(self, monkeypatch):
         reason = "HTTP 400 Bad Request: ModelProviderService feature is not available"
-        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, timeout=30: (None, reason))
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (None, reason))
         service, error = db_mod.resolve_provider_service("claude", "main.x.y", WS, "token")
         assert service is None
         assert "not available" in error
@@ -1533,9 +1761,7 @@ class TestResolveProviderService:
                 }
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
         service, error = db_mod.resolve_provider_service(
             "gemini", "main.schema1.gemini-svc", WS, "token"
         )
@@ -1830,6 +2056,69 @@ class TestServiceUsableForTool:
         assert not db_mod.service_usable_for_tool("copilot", service)
         assert db_mod.service_usable_for_tool("claude", service)
 
+    _COPILOT_RELAY = {
+        "name": "main.s.copilot-seats",
+        "provider_type": "github_copilot",
+        "targets": ["claude-sonnet-5.5"],
+        "relayed": True,
+    }
+
+    @pytest.mark.parametrize("tool", ["copilot", "vscode"])
+    def test_github_copilot_relay_is_for_copilot_and_vscode(self, tool):
+        assert db_mod.service_usable_for_tool(tool, self._COPILOT_RELAY)
+        assert not db_mod.service_usable_for_tool("claude", self._COPILOT_RELAY)
+
+    def test_choices_label_a_github_copilot_relay(self, monkeypatch):
+        api_key = {"name": "main.s.anthropic", "provider_type": "anthropic", "targets": ["c"]}
+        monkeypatch.setattr(
+            db_mod,
+            "list_model_provider_services",
+            lambda *a, **k: ([api_key, self._COPILOT_RELAY], None),
+        )
+
+        choices, reason = db_mod.tool_provider_service_choices("copilot", WS, "tok")
+
+        assert reason is None
+        assert choices == [
+            ("main.s.anthropic", "main.s.anthropic"),
+            ("main.s.copilot-seats", "main.s.copilot-seats (GitHub Copilot subscription)"),
+        ]
+
+    @pytest.mark.parametrize("tool", ["claude", "codex", "gemini"])
+    def test_other_agents_refuse_a_github_copilot_relay(self, tool):
+        reason = db_mod._provider_service_unusable_reason(tool, self._COPILOT_RELAY, "svc")
+        assert reason is not None
+        assert "'github_copilot' provider" in reason
+
+    def test_github_copilot_without_a_relay_is_refused(self):
+        service = {**self._COPILOT_RELAY, "relayed": False}
+        reason = db_mod._provider_service_unusable_reason("copilot", service, "svc")
+        assert reason is not None
+        assert "doesn't relay a subscription" in reason
+
+    def test_provider_flag_resolves_a_github_copilot_relay(self, monkeypatch):
+        monkeypatch.setattr(
+            db_mod, "list_model_provider_services", lambda *a, **k: ([self._COPILOT_RELAY], None)
+        )
+
+        service, error = db_mod.resolve_provider_service("copilot", "main.s.copilot-seats", WS, "t")
+
+        assert error is None
+        assert service is not None and db_mod.is_copilot_seat_relay(service)
+
+    def test_picker_lists_a_github_copilot_relay(self, monkeypatch):
+        api_key = {"name": "main.s.anthropic", "provider_type": "anthropic", "targets": ["c"]}
+        monkeypatch.setattr(
+            db_mod,
+            "list_model_provider_services",
+            lambda *a, **k: ([api_key, self._COPILOT_RELAY], None),
+        )
+
+        assert db_mod.list_tool_provider_services("copilot", WS, "tok") == (
+            ["main.s.anthropic", "main.s.copilot-seats"],
+            None,
+        )
+
 
 class TestModelProviderFeatureUnavailable:
     def test_detects_feature_not_available(self):
@@ -1861,9 +2150,7 @@ class TestListMcpServices:
                 },
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
         names, reason = db_mod.list_mcp_services(WS, "token")
 
@@ -1879,9 +2166,7 @@ class TestListMcpServices:
                 },
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
         names, reason = db_mod.list_mcp_services(WS, "token")
 
@@ -1903,9 +2188,7 @@ class TestListMcpServices:
                 },
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
         names, _reason = db_mod.list_mcp_services(WS, "token")
 
@@ -1919,9 +2202,7 @@ class TestListMcpServices:
                 {"name": "mcp-services/temp.erni.github_mcp"},
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
         names, _reason = db_mod.list_mcp_services(WS, "token")
 
@@ -1970,9 +2251,7 @@ class TestListMcpServices:
                 {"name": "mcp-services/system.ai.github"},
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
         names, reason = db_mod.list_mcp_services(WS, "token", parent="main.schema3")
 
@@ -2624,18 +2903,8 @@ class TestResolvePatToken:
         assert db_mod.resolve_pat_token(None) is None
 
 
+@pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestApplyPatEnvironment:
-    @pytest.fixture(autouse=True)
-    def _isolated_bearer(self):
-        # apply_pat_environment writes os.environ directly; restore it even
-        # though monkeypatch can't track writes made by code under test.
-        original = os.environ.pop("DATABRICKS_BEARER", None)
-        yield
-        if original is None:
-            os.environ.pop("DATABRICKS_BEARER", None)
-        else:
-            os.environ["DATABRICKS_BEARER"] = original
-
     def test_exports_bearer_for_use_pat_state(self, monkeypatch):
         monkeypatch.setattr(db_mod, "resolve_pat_token", lambda p: "dapi-pat")
 
@@ -2676,6 +2945,31 @@ class TestUgBinary:
 
     def test_falls_back_to_ug_without_path_entry(self, monkeypatch):
         monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
+        assert db_mod.ug_binary() == "ug"
+
+    @pytest.mark.parametrize("name", ["ug", "ucode"])
+    def test_without_ug_on_path_uses_the_running_launcher(self, monkeypatch, tmp_path, name):
+        launcher = tmp_path / "venv" / "bin" / name
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("")
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
+        monkeypatch.setattr("sys.argv", [str(launcher), "configure"])
+
+        assert db_mod.ug_binary() == str(launcher.absolute())
+
+    def test_finds_a_windows_launcher_named_without_exe(self, monkeypatch, tmp_path):
+        launcher = tmp_path / "Scripts" / "ug.exe"
+        launcher.parent.mkdir()
+        launcher.write_text("")
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "Scripts" / "ug")])
+
+        assert db_mod.ug_binary() == str(launcher.absolute())
+
+    def test_another_program_falls_back_to_the_bare_name(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "pytest")])
+
         assert db_mod.ug_binary() == "ug"
 
 
@@ -2783,20 +3077,10 @@ class TestBuildOtelHeadersShellCommand:
             assert "'weird name; rm -rf /'" in cmd
 
 
+@pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestEnsurePatBearer:
     """ensure_pat_bearer is the empty-aware DATABRICKS_BEARER export used by the
     --use-pat path on configure, launch, and the auth-token helper."""
-
-    @pytest.fixture(autouse=True)
-    def _isolated_bearer(self):
-        # ensure_pat_bearer writes os.environ directly; restore it even though
-        # monkeypatch can't track writes made by code under test.
-        original = os.environ.pop("DATABRICKS_BEARER", None)
-        yield
-        if original is None:
-            os.environ.pop("DATABRICKS_BEARER", None)
-        else:
-            os.environ["DATABRICKS_BEARER"] = original
 
     def test_exports_pat_when_env_absent(self, monkeypatch):
         monkeypatch.setattr(db_mod, "resolve_pat_token", lambda p: "dapi-pat")
@@ -3485,6 +3769,76 @@ class TestGetDatabricksToken:
         ]
         assert {attrs["token_source"] for attrs in labels} == {"cli"}
 
+    def test_untimed_fetch_duration_is_reported_once_by_timed_reuse(
+        self, monkeypatch, metrics_recorder
+    ):
+        """An untimed caller's real fetch is reported by the first timed reuse as the cache
+        miss with that fetch's duration; later reuses are plain cache hits."""
+        db_mod.clear_databricks_token_cache()
+
+        def fake_cli_run(cmd, **_kwargs):
+            time.sleep(0.1)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"access_token": "token", "expires_in": 3600}), ""
+            )
+
+        monkeypatch.setattr(db_mod, "run", fake_cli_run)
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        try:
+            assert fetch_databricks_token_untimed(WS, "spec") == "token"
+            memoized = db_mod._memoized_token(db_mod._token_memo_key(WS, "spec"))
+            assert memoized is not None and memoized.unreported_fetch_ms >= 100
+
+            assert get_databricks_token(WS, "spec") == "token"
+            assert get_databricks_token(WS, "spec") == "token"
+        finally:
+            db_mod.clear_databricks_token_cache()
+
+        observations = metric_observations(
+            metrics_recorder, metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS
+        )
+        assert len(observations) == 2
+        [(miss_ms, miss_labels), (hit_ms, hit_labels)] = observations
+        assert miss_labels["in_process_cache_hit"] is False
+        assert miss_labels["token_source"] == "cli"
+        assert miss_ms >= 100
+        assert hit_labels["in_process_cache_hit"] is True
+        assert "awaited_duration_ms" not in miss_labels
+        assert "awaited_duration_ms" not in hit_labels
+
+    def test_credential_failure_raises_login_required_and_transient_does_not(self, monkeypatch):
+        """A CLI-identified credential failure raises the login-required error best-effort
+        callers treat as an expected miss; unrecognized failures stay plain RuntimeErrors."""
+
+        def cli_run(stderr):
+            return lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 1, "", stderr)
+
+        monkeypatch.setattr(db_mod, "run", cli_run("no cached credentials"))
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        with pytest.raises(db_mod.DatabricksLoginRequiredError, match="auth login"):
+            fetch_databricks_token_untimed(WS, "spec")
+
+        monkeypatch.setattr(db_mod, "run", cli_run("connection reset by peer"))
+        with pytest.raises(RuntimeError, match="network connectivity") as excinfo:
+            fetch_databricks_token_untimed(WS, "spec")
+        assert not isinstance(excinfo.value, db_mod.DatabricksLoginRequiredError)
+
+    def test_memoized_failure_raises_login_required_for_the_speculation(self, monkeypatch):
+        """An untimed fetch reuse of an earlier fetch's memoized credential failure raises
+        the login-required error, so the speculation's join treats it as an expected miss
+        instead of reporting a hard token-fetch failure."""
+
+        def failing_cli_run(cmd, **_kwargs):
+            return subprocess.CompletedProcess(cmd, 1, "", "no cached credentials")
+
+        monkeypatch.setattr(db_mod, "run", failing_cli_run)
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        with pytest.raises(db_mod.DatabricksLoginRequiredError, match="auth login"):
+            get_databricks_token(WS, "spec")
+
+        with pytest.raises(db_mod.DatabricksLoginRequiredError, match="auth login"):
+            fetch_databricks_token_untimed(WS, "spec")
+
     def test_concurrent_same_key_misses_are_single_flight(self, monkeypatch):
         fetch_started = threading.Event()
         release_fetch = threading.Event()
@@ -3753,6 +4107,42 @@ class TestGetDatabricksToken:
         calls = log.read_text().splitlines()
         assert sum("auth token" in call for call in calls) == 2
         assert calls.count("auth login --help") == 1
+
+    def test_skipped_reauth_failure_is_not_memoized(self, tmp_path, monkeypatch):
+        """The speculative non-reauth fetch must not poison configure's own fetch: a
+        non-transient failure it memoizes would skip configure's auth login --no-browser."""
+        flag = tmp_path / "reauthed"
+        env, log = self._logging_fake(
+            tmp_path,
+            self._HELP_WITH_NO_BROWSER
+            + "if '--no-browser' in sys.argv[1:]:\n"
+            + f"    Path({str(flag)!r}).write_text('')\n"
+            + f"if Path({str(flag)!r}).exists():\n"
+            + "    print(json.dumps({'access_token': 'after-reauth'}))\n"
+            + "else:\n"
+            + "    print('no cached credentials', file=sys.stderr)\n"
+            + "    sys.exit(1)",
+        )
+        monkeypatch.setattr("os.environ", env)
+
+        with pytest.raises(RuntimeError, match="no access token"):
+            fetch_databricks_token_untimed(WS)
+
+        # The skipped re-auth made no `auth login` call at all — not even the --help probe.
+        calls_after_first_fetch = log.read_text().splitlines()
+        assert calls_after_first_fetch
+        assert not any("auth login" in call for call in calls_after_first_fetch)
+
+        # The default fetch still attempts the non-interactive re-auth (`auth login
+        # --no-browser`) instead of raising the memoized failure, and it repairs the cache.
+        assert get_databricks_token(WS) == "after-reauth"
+        assert (
+            sum(
+                "auth login" in call and "--no-browser" in call
+                for call in log.read_text().splitlines()
+            )
+            >= 1
+        )
 
     def test_force_refresh_retries_a_memoized_failure(self, tmp_path, monkeypatch):
         flag = tmp_path / "logged-in"
@@ -4097,6 +4487,27 @@ class TestGetDatabricksProfiles:
     def test_returns_empty_on_non_zero_exit(self, monkeypatch):
         self._patched_run(monkeypatch, {"profiles": []}, returncode=1)
         assert get_databricks_profiles() == []
+
+    @pytest.mark.parametrize("failure", ["exit", "timeout", "json", "shape"])
+    def test_strict_lookup_does_not_treat_failure_as_a_new_profile(self, monkeypatch, failure):
+        def fail(args, **kwargs):
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(args, 20)
+            return subprocess.CompletedProcess(
+                args,
+                1 if failure == "exit" else 0,
+                stdout="invalid" if failure == "json" else "{}",
+            )
+
+        monkeypatch.setattr(db_mod, "run", fail)
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        with pytest.raises(RuntimeError, match="Could not read Databricks profiles"):
+            db_mod.list_profile_entries(strict=True)
+
+    @pytest.mark.parametrize("profiles", [[], None])
+    def test_strict_lookup_accepts_an_empty_profile_list(self, monkeypatch, profiles):
+        self._patched_run(monkeypatch, {"profiles": profiles})
+        assert db_mod.list_profile_entries(strict=True) == []
 
     def test_lists_metadata_without_validating_other_workspaces(self, monkeypatch):
         entries = [
@@ -4564,13 +4975,13 @@ class TestProbeUnityGatewayCapabilities:
     def test_definitive_auth_failure_matches_invalid_token_403(self):
         # A stale PAT 403s with an "Invalid access token" body — that's the token being
         # rejected, not a missing grant, so it must classify as a definitive auth failure.
-        assert db_mod._looks_like_definitive_auth_failure(
+        assert db_mod.looks_like_definitive_auth_failure(
             'HTTP 403 Forbidden: {"error_code":403,"message":"Invalid access token."}'
         )
-        assert db_mod._looks_like_definitive_auth_failure("HTTP 401: Unauthorized")
-        assert db_mod._looks_like_definitive_auth_failure("HTTP 400: Invalid Token")
+        assert db_mod.looks_like_definitive_auth_failure("HTTP 401: Unauthorized")
+        assert db_mod.looks_like_definitive_auth_failure("HTTP 400: Invalid Token")
         # A plain permission 403 (missing grant) is left to permission routing.
-        assert not db_mod._looks_like_definitive_auth_failure(
+        assert not db_mod.looks_like_definitive_auth_failure(
             "HTTP 403: Missing Unity Catalog grants"
         )
 
@@ -4630,7 +5041,7 @@ class TestProbeUnityGatewayCapabilities:
                 raise outcome
             return outcome
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
         monkeypatch.setattr(db_mod.time, "sleep", sleeps.append)
 
         assert db_mod.probe_unity_gateway_capabilities(WS, "fake-token") == db_mod.GatewayProbe(
@@ -4679,7 +5090,7 @@ class TestProbeUnityGatewayCapabilities:
             calls.append(request)
             raise TestHttpGetJsonRetries._http_error(499, "Unknown")
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
         monkeypatch.setattr(db_mod.time, "sleep", lambda s: None)
 
         with pytest.raises(RuntimeError, match="Could not verify") as excinfo:
@@ -4726,7 +5137,7 @@ class TestHttpGetJsonReason:
         from ucode.databricks import _http_get_json
 
         exc = self._http_error(400, "Bad Request", body="Invalid Token")
-        with patch("ucode.databricks.urllib_request.urlopen", side_effect=exc):
+        with patch("ucode.databricks._http_open", side_effect=exc):
             payload, reason = _http_get_json("https://x/y", "tok")
         assert payload is None
         assert "HTTP 400" in reason
@@ -4738,7 +5149,7 @@ class TestHttpGetJsonReason:
         from ucode.databricks import _http_get_json
 
         exc = self._http_error(404, "Not Found")
-        with patch("ucode.databricks.urllib_request.urlopen", side_effect=exc):
+        with patch("ucode.databricks._http_open", side_effect=exc):
             payload, reason = _http_get_json("https://x/y", "tok")
         assert payload is None
         assert reason == "HTTP 404 Not Found"
@@ -4768,7 +5179,7 @@ class TestHttpGetJsonRetries:
         responses = [truncated, _FakeResponse({"complete": True})] if recovers else None
         urlopen = MagicMock(side_effect=responses, return_value=truncated)
         sleeps = []
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", urlopen)
         monkeypatch.setattr(db_mod.random, "uniform", lambda low, high: high)
         monkeypatch.setattr(db_mod.time, "sleep", sleeps.append)
 
@@ -4795,7 +5206,7 @@ class TestHttpGetJsonRetries:
                 _FakeResponse({"complete": True}),
             ]
         )
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", urlopen)
         monkeypatch.setattr(db_mod.time, "sleep", lambda delay: None)
 
         payload, reason = db_mod._http_get_json("https://x/y", "tok", max_retries=1)
@@ -4821,7 +5232,7 @@ class TestHttpGetJsonRetries:
                 raise outcome
             return outcome
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
         monkeypatch.setattr(db_mod.random, "uniform", lambda low, high: high)
         monkeypatch.setattr(db_mod.time, "sleep", sleeps.append)
 
@@ -4844,7 +5255,7 @@ class TestHttpGetJsonRetries:
                 raise outcome
             return outcome
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
         monkeypatch.setattr(db_mod.random, "uniform", lambda low, high: high)
         monkeypatch.setattr(db_mod.time, "sleep", sleeps.append)
 
@@ -4867,7 +5278,7 @@ class TestHttpGetJsonRetries:
                 raise outcome
             return outcome
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
         monkeypatch.setattr(db_mod.random, "uniform", lambda low, high: high)
         monkeypatch.setattr(db_mod.time, "sleep", sleeps.append)
 
@@ -4897,7 +5308,7 @@ class TestHttpGetJsonRetries:
             calls.append(request)
             raise self._http_error(code, "Nope")
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
         monkeypatch.setattr(db_mod.time, "sleep", sleeps.append)
 
         payload, reason = db_mod._http_get_json("https://x/y", "tok", max_retries=2)
@@ -4915,7 +5326,7 @@ class TestHttpGetJsonRetries:
             calls.append(request)
             raise self._http_error(429, "Too Many Requests")
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
         monkeypatch.setattr(db_mod.random, "uniform", lambda low, high: high)
         monkeypatch.setattr(db_mod.time, "sleep", sleeps.append)
 
@@ -4933,7 +5344,7 @@ class TestHttpGetJsonRetries:
             calls.append(request)
             raise self._http_error(500, "Internal Server Error")
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
         monkeypatch.setattr(
             db_mod.time,
             "sleep",
@@ -4955,7 +5366,7 @@ class TestHttpGetJsonRetries:
                 raise outcome
             return outcome
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
         monkeypatch.setattr(db_mod.time, "sleep", lambda delay: None)
 
         body, reason = db_mod._http_get_bytes("https://x/y", "tok", max_retries=2)
@@ -4973,7 +5384,7 @@ class TestHttpUgHeaders:
             requests.append(request)
             return _FakeResponse({})
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
 
         db_mod._http_get_json(f"{WS}/get", "tok")
         db_mod._http_post_json(f"{WS}/post", "tok", {})
@@ -4991,7 +5402,7 @@ class TestHttpUgHeaders:
             requests.append(request)
             return _FakeResponse({})
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
 
         db_mod._http_get_json(f"{WS}/get", "tok")
         db_mod._http_post_json(f"{WS}/post", "tok", {})
@@ -5472,6 +5883,11 @@ class TestEnsureDatabricksCliVersion:
 
 
 class TestInstallDatabricksCli:
+    @pytest.fixture(autouse=True)
+    def _restore_path(self, monkeypatch):
+        # Windows bootstrap refreshes PATH directly, outside monkeypatch's tracking.
+        monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
+
     @pytest.mark.parametrize(
         ("path_source", "cached_missing"),
         [("persisted_user_path", False), ("winget_alias", True), ("persisted_user_path", True)],
@@ -5716,45 +6132,63 @@ class TestRunDatabricksCliInstaller:
 
 
 class TestHttpGetJsonTimeout:
-    """A socket read timeout raises a bare TimeoutError (an OSError), not a
-    URLError. It must be returned as a reason, not propagated — otherwise it
-    escapes the best-effort MCP discovery flow and crashes the command."""
+    """Read timeouts — pooled httpx and urllib alike — surface as a `network error:` reason,
+    never raised, or they would escape the best-effort MCP discovery flow and crash the
+    command. urllib still runs for the python trust store and proxied setups."""
 
-    def test_read_timeout_returns_reason_instead_of_raising(self, monkeypatch):
+    @staticmethod
+    def _urlopen_timeout(monkeypatch):
         def raise_timeout(request, timeout=None):
             raise TimeoutError("The read operation timed out")
 
         monkeypatch.setattr(db_mod.urllib_request, "urlopen", raise_timeout)
+        monkeypatch.setattr(db_mod, "_use_pooled_client", lambda: False)
+
+    def test_urllib_get_read_timeout_returns_reason_instead_of_raising(self, monkeypatch):
+        self._urlopen_timeout(monkeypatch)
 
         payload, reason = db_mod._http_get_json(f"{WS}/api/2.0/anything", "tok")
 
-        assert payload is None
-        assert reason is not None
-        assert "timed out" in reason
+        assert (payload, reason) == (None, "network error: The read operation timed out")
 
-    def test_post_read_timeout_returns_reason_instead_of_raising(self, monkeypatch):
-        def raise_timeout(request, timeout=None):
-            raise TimeoutError("The read operation timed out")
-
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", raise_timeout)
+    def test_urllib_post_read_timeout_returns_reason_instead_of_raising(self, monkeypatch):
+        self._urlopen_timeout(monkeypatch)
 
         payload, reason = db_mod._http_post_json(f"{WS}/api/2.0/anything", "tok", {"k": "v"})
 
-        assert payload is None
-        assert reason is not None
-        assert "timed out" in reason
+        assert (payload, reason) == (None, "network error: The read operation timed out")
 
-    def test_bytes_read_timeout_returns_reason_instead_of_raising(self, monkeypatch):
-        def raise_timeout(request, timeout=None):
-            raise TimeoutError("The read operation timed out")
-
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", raise_timeout)
+    def test_urllib_bytes_read_timeout_returns_reason_instead_of_raising(self, monkeypatch):
+        self._urlopen_timeout(monkeypatch)
 
         body, reason = db_mod._http_get_bytes(f"{WS}/api/2.0/fs/files/anything", "tok")
 
-        assert body is None
-        assert reason is not None
-        assert "timed out" in reason
+        assert (body, reason) == (None, "network error: The read operation timed out")
+
+    def test_read_timeout_returns_reason_instead_of_raising(self, monkeypatch):
+        import httpx
+
+        attempts = []
+
+        def timeout(request):
+            attempts.append(request)
+            raise httpx.ReadTimeout("The read operation timed out", request=request)
+
+        client = httpx.Client(transport=httpx.MockTransport(timeout))
+        _force_pooled(monkeypatch)
+        monkeypatch.setattr(db_mod, "_get_http_client", lambda client=client: client)
+        monkeypatch.setattr(db_mod.random, "uniform", lambda low, high: high)
+        monkeypatch.setattr(db_mod.time, "sleep", lambda _seconds: None)
+
+        payload, reason = db_mod._http_get_json(f"{WS}/api/2.0/anything", "tok", max_retries=1)
+        assert (payload, reason) == (None, "network error: The read operation timed out")
+        assert len(attempts) == 2
+
+        payload, reason = db_mod._http_post_json(f"{WS}/api/2.0/anything", "tok", {"k": "v"})
+        assert (payload, reason) == (None, "network error: The read operation timed out")
+
+        body, reason = db_mod._http_get_bytes(f"{WS}/api/2.0/fs/files/anything", "tok")
+        assert (body, reason) == (None, "network error: The read operation timed out")
 
 
 class TestInstallAiTools:
@@ -5934,7 +6368,7 @@ class TestModelProviderServicesCache:
 
     @staticmethod
     def _counting_listing(calls: dict):
-        def get_json(url, token, timeout=10):
+        def get_json(url, token, **kwargs):
             calls["n"] = calls.get("n", 0) + 1
             return {
                 "model_provider_services": [
@@ -6087,7 +6521,7 @@ class TestHttpDelete:
     def test_empty_body_is_success_not_a_decode_error(self, monkeypatch, metrics_recorder):
         # Without `allow_empty_body` this would fail with "response was not valid JSON".
         monkeypatch.setattr(
-            db_mod.urllib_request, "urlopen", lambda request, timeout=None: self._empty_response()
+            db_mod, "_http_open", lambda request, timeout=None: self._empty_response()
         )
         payload, reason = db_mod._http_delete(f"{WS}/api/anything", "tok")
         assert reason is None
@@ -6101,8 +6535,8 @@ class TestHttpDelete:
 
     def test_empty_json_object_is_also_success(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod.urllib_request,
-            "urlopen",
+            db_mod,
+            "_http_open",
             lambda request, timeout=None: self._empty_response("{}"),
         )
         payload, reason = db_mod._http_delete(f"{WS}/api/anything", "tok")
@@ -6117,7 +6551,7 @@ class TestHttpDelete:
             seen["data"] = request.data
             return self._empty_response()
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", capture)
+        monkeypatch.setattr(db_mod, "_http_open", capture)
         db_mod._http_delete(f"{WS}/api/anything", "tok")
         assert seen["method"] == "DELETE"
         assert seen["data"] is None
@@ -6134,7 +6568,7 @@ class TestHttpDelete:
                 url="", code=403, msg="Forbidden", hdrs=MagicMock(), fp=io.BytesIO(body.encode())
             )
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", raise_http_error)
+        monkeypatch.setattr(db_mod, "_http_open", raise_http_error)
         _, reason = db_mod._http_delete(f"{WS}/api/anything", "tok")
         assert reason is not None
         assert "403" in reason
@@ -6166,7 +6600,7 @@ class TestHttpPatchJson:
             response.status = 200
             return response
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", capture)
+        monkeypatch.setattr(db_mod, "_http_open", capture)
         payload, reason = db_mod._http_patch_json(f"{WS}/api/anything", "tok", {"k": "v"})
         assert reason is None
         assert payload == {"name": "coding-agent-configs/x"}
@@ -6194,7 +6628,7 @@ class TestHttpPostJson:
             response.status = 200
             return response
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", capture)
+        monkeypatch.setattr(db_mod, "_http_open", capture)
         payload, reason = db_mod._http_post_json(
             f"{WS}/api/anything", "tok", {"k": "v"}, headers={"User-Agent": "ucode/1.2.3"}
         )
@@ -6321,7 +6755,7 @@ class TestGetUsageDashboardUrl:
             requests.append((request, timeout))
             return _FakeResponse({"dashboard_id": "dashboard", "dashboard_url": dashboard_url})
 
-        monkeypatch.setattr(db_mod.urllib_request, "urlopen", urlopen)
+        monkeypatch.setattr(db_mod, "_http_open", urlopen)
 
         assert db_mod.get_usage_dashboard_url(WS, "workspace-token") == dashboard_url
         assert len(requests) == 1
@@ -6358,9 +6792,7 @@ class TestListWorkspaceBudgets:
     SHARED = "ALERT_CONFIGURATION_SCOPE_TYPE_SHARED"
 
     def _stub(self, monkeypatch, payload):
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
     BLOCK = "BLOCK_USAGE"
     EMAIL = "EMAIL_NOTIFICATION"
@@ -6492,7 +6924,7 @@ class TestListWorkspaceBudgets:
 class TestAllUsersCanUseSchema:
     def _stub(self, monkeypatch, payload, reason=None):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, reason)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, reason)
         )
 
     def test_true_when_account_users_have_use_schema(self, monkeypatch):
@@ -6908,7 +7340,7 @@ class TestSharedHostProfiles:
 
     def _capture_login(self, monkeypatch, entries):
         calls = []
-        monkeypatch.setattr(db_mod, "list_profile_entries", lambda: entries)
+        monkeypatch.setattr(db_mod, "list_profile_entries", lambda **kw: entries)
         monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
         monkeypatch.setattr(db_mod, "run", lambda cmd, **kwargs: calls.append(cmd))
         return calls
@@ -6928,11 +7360,30 @@ class TestSharedHostProfiles:
             ]
         ]
 
-    def test_login_reuses_a_profile_on_the_host(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("profile", "workspace_id", "login_id", "login_profile"),
+        [
+            (None, "111", "111", "mine"),
+            ("mine", "222", "111", "mine"),
+            (None, "333", "222", "other"),
+            ("new", "333", "333", "new"),
+        ],
+    )
+    def test_login_preserves_existing_profile_workspace(
+        self, monkeypatch, profile, workspace_id, login_id, login_profile
+    ):
         calls = self._capture_login(monkeypatch, self.ENTRIES)
-        db_mod.run_databricks_login(self.SHARED, workspace_id="111")
+        db_mod.run_databricks_login(self.SHARED, profile, workspace_id=workspace_id)
         assert calls == [
-            ["databricks", "auth", "login", "--host", self.SHARED, "--profile", "mine"]
+            [
+                "databricks",
+                "auth",
+                "login",
+                "--host",
+                f"{self.SHARED}?w={login_id}",
+                "--profile",
+                login_profile,
+            ]
         ]
 
     def test_classic_login_argv_is_unchanged(self, monkeypatch):
@@ -6942,6 +7393,141 @@ class TestSharedHostProfiles:
         assert calls == [
             ["databricks", "auth", "login", "--host", "https://dbc-1.cloud.databricks.com"]
         ]
+
+    @pytest.mark.parametrize("saved_id", [None, "222"])
+    def test_login_rejects_profile_on_another_host(self, monkeypatch, saved_id):
+        calls = self._capture_login(
+            monkeypatch,
+            [{"name": "mine", "host": "https://other.databricks.com", "workspace_id": saved_id}],
+        )
+        with pytest.raises(RuntimeError, match="different host"):
+            db_mod.run_databricks_login(self.SHARED, "mine", workspace_id="111")
+        assert calls == []
+
+    def test_failed_profile_listing_never_starts_login(self, monkeypatch):
+        calls = []
+
+        def fail_listing(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unreadable config")
+
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
+        monkeypatch.setattr(db_mod, "run", fail_listing)
+        with pytest.raises(RuntimeError, match="Could not read Databricks profiles"):
+            db_mod.run_databricks_login(self.SHARED, workspace_id="111")
+        assert calls and all(cmd[1:3] == ["auth", "profiles"] for cmd in calls)
+
+
+class TestModelServiceDestinationModels:
+    def test_malformed_primary_keeps_known_relay_providers_but_not_catalog_identity(self):
+        service = {
+            "config": {
+                "routing": {
+                    "destinations": [
+                        None,
+                        {
+                            "traffic_percentage": 100,
+                            "external_model_config": {
+                                "model_provider_service": "model-provider-services/main.team.provider",
+                                "target": {"model": "gpt-6-luna"},
+                            },
+                        },
+                    ]
+                }
+            }
+        }
+
+        assert db_mod.model_service_primary_providers(service) == ["main.team.provider"]
+        assert db_mod.model_service_destination_models(service) is None
+
+    def test_single_primary_without_traffic_is_live_for_both_consumers(self):
+        service = {
+            "config": {
+                "routing": {
+                    "destinations": [
+                        {
+                            "external_model_config": {
+                                "model_provider_service": "model-provider-services/main.team.provider",
+                                "target": {"model": "gpt-6-luna"},
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+
+        assert db_mod.model_service_primary_providers(service) == ["main.team.provider"]
+        assert db_mod.model_service_destination_models(service) == ["gpt-6-luna"]
+
+    @pytest.mark.parametrize(
+        "destination,expected",
+        [
+            ({"external_model_config": {"target": {"model": "gpt-6-luna"}}}, "gpt-6-luna"),
+            (
+                {"pay_per_token_config": {"model": "models/system.ai.gpt-6-luna"}},
+                "system.ai.gpt-6-luna",
+            ),
+        ],
+    )
+    def test_reads_model_identity_from_each_destination_type(self, destination, expected):
+        service = {"config": {"routing": {"destinations": [destination]}}}
+        assert db_mod.model_service_destination_models(service) == [expected]
+
+    def test_includes_error_and_budget_fallbacks_but_ignores_idle_and_deleted(self):
+        def external(model, **kwargs):
+            return {"external_model_config": {"target": {"model": model}}, **kwargs}
+
+        service = {
+            "config": {
+                "routing": {
+                    "destinations": [
+                        external("gpt-6-luna", traffic_percentage=100),
+                        external("gpt-4o", traffic_percentage=0),
+                        external("gpt-4o", traffic_percentage=100, is_deleted=True),
+                    ],
+                    "fallback": {
+                        "destinations": [
+                            external("gpt-6-astra"),
+                            external("gpt-4o", is_deleted=True),
+                        ]
+                    },
+                    "budget_fallbacks": [{"destination": external("gpt-6-sol")}],
+                }
+            }
+        }
+
+        assert db_mod.model_service_destination_models(service) == [
+            "gpt-6-luna",
+            "gpt-6-astra",
+            "gpt-6-sol",
+        ]
+
+    @pytest.mark.parametrize(
+        "service",
+        [
+            {},
+            {"config": None},
+            {"config": {"routing": {"destinations": []}}},
+            {"config": {"routing": {"destinations": [{"external_model_config": {"target": {}}}]}}},
+            {"config": {"routing": {"destinations": [{"pay_per_token_config": {"model": 123}}]}}},
+            {"config": {"routing": {"destinations": [{"traffic_percentage": "100"}]}}},
+            {
+                "config": {
+                    "routing": {
+                        "destinations": [
+                            {
+                                "provisioned_throughput_config": {
+                                    "model_serving_endpoint": "serving-endpoints/custom"
+                                }
+                            }
+                        ]
+                    }
+                }
+            },
+        ],
+    )
+    def test_incomplete_identity_is_not_inferred(self, service):
+        assert db_mod.model_service_destination_models(service) is None
 
 
 class TestModelServicesNeedSubscriptionRelay:
@@ -7114,7 +7700,677 @@ class TestModelServicesNeedSubscriptionRelay:
             "claude-sonnet-5-5",
             "main.default.oss",
         ]
-        assert db_mod.relay_candidate_model_services(models) == [
+        assert db_mod.custom_model_services(models) == [
             "main.default.sonnet[1m]",
             "main.default.oss",
         ]
+        assert db_mod.subscription_relay_candidates(models) == [
+            "main.default.sonnet[1m]",
+            "main.default.mps.claude-sonnet-5-5",
+            "main.default.oss",
+        ]
+
+    @pytest.mark.parametrize(
+        "relayed,provider_type,expected",
+        [
+            (True, "anthropic", db_mod.RelayLookup.RELAYED),
+            (False, "anthropic", db_mod.RelayLookup.NOT_RELAYED),
+            (True, "openai", db_mod.RelayLookup.NOT_RELAYED),
+        ],
+    )
+    def test_provider_qualified_target_uses_provider_auth(
+        self, monkeypatch, relayed, provider_type, expected
+    ):
+        calls = self._patch(
+            monkeypatch,
+            {},
+            {"main.default.mps"} if relayed else set(),
+            openai=frozenset({"main.default.mps"}) if provider_type == "openai" else frozenset(),
+        )
+        assert (
+            db_mod.model_service_relay_lookup(
+                "https://ws", "tok", "main.default.mps.claude-sonnet-4.6[1m]"
+            )
+            is expected
+        )
+        assert not calls, "Provider-qualified models must not be fetched as model services"
+
+    def test_provider_qualified_target_preserves_failed_lookup(self, monkeypatch):
+        monkeypatch.setattr(
+            db_mod, "get_model_provider_service", lambda *_a, timeout: (None, "timeout")
+        )
+        assert (
+            db_mod.model_service_relay_lookup(
+                "https://ws", "tok", "main.default.mps.claude-haiku-4-5"
+            )
+            is db_mod.RelayLookup.UNKNOWN
+        )
+
+    @pytest.mark.parametrize(
+        "relayed,provider_type,expected",
+        [
+            (True, "anthropic", db_mod.RelayLookup.RELAYED),
+            (False, "anthropic", db_mod.RelayLookup.NOT_RELAYED),
+            (True, "openai", db_mod.RelayLookup.NOT_RELAYED),
+        ],
+    )
+    def test_provider_targets_share_metadata_within_each_workspace(
+        self, monkeypatch, relayed, provider_type, expected
+    ):
+        provider = "main.default.mps"
+        get_provider = Mock(
+            return_value=(self._mps(provider, relayed=relayed, provider_type=provider_type), None)
+        )
+        monkeypatch.setattr(db_mod, "get_model_provider_service", get_provider)
+        for workspace in ("https://ws", "https://other-ws"):
+            for target in ("claude-haiku-5-5", "claude-sonnet-4.6[1m]"):
+                assert (
+                    db_mod.model_service_relay_lookup(workspace, "tok", f"{provider}.{target}")
+                    is expected
+                )
+        assert get_provider.call_count == 2
+        assert [call.args[:2] for call in get_provider.call_args_list] == [
+            (provider, "https://ws"),
+            (provider, "https://other-ws"),
+        ]
+
+    def test_provider_targets_share_failure_backoff_and_recovery(self, monkeypatch):
+        provider = "main.default.mps"
+        now = [1000.0]
+        monkeypatch.setattr(db_mod.time, "monotonic", lambda: now[0])
+        get_provider = Mock(
+            side_effect=[(None, "timeout"), (self._mps(provider, relayed=True), None)]
+        )
+        monkeypatch.setattr(db_mod, "get_model_provider_service", get_provider)
+        lookup = db_mod.model_service_relay_lookup
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-haiku-5-5")
+            is db_mod.RelayLookup.UNKNOWN
+        )
+        now[0] += db_mod._RELAY_LOOKUP_RETRY_AFTER_S - 1
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-sonnet-4.6[1m]")
+            is db_mod.RelayLookup.UNKNOWN
+        )
+        assert get_provider.call_count == 1
+        now[0] += 2
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-sonnet-4.6[1m]")
+            is db_mod.RelayLookup.RELAYED
+        )
+        assert (
+            lookup("https://ws", "tok", f"{provider}.claude-haiku-5-5")
+            is db_mod.RelayLookup.RELAYED
+        )
+        assert get_provider.call_count == 2
+
+    def test_provider_and_model_service_cache_entries_stay_distinct(self, monkeypatch):
+        name = "main.default.shared"
+        self._patch(
+            monkeypatch, {name: self._service(name, self._hosted("system.ai.kimi"))}, {name}
+        )
+        lookup = db_mod.model_service_relay_lookup
+        assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
+        assert lookup("https://ws", "tok", f"{name}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
+        assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
+
+
+def test_model_service_backing_model_reads_the_first_live_foundation_model():
+    from ucode.databricks import model_service_backing_model
+
+    service = {
+        "config": {
+            "routing": {
+                "destinations": [
+                    {
+                        "is_deleted": True,
+                        "traffic_percentage": 100,
+                        "pay_per_token_config": {"model": "models/system.ai.old"},
+                    },
+                    {
+                        "traffic_percentage": 0,
+                        "pay_per_token_config": {"model": "models/system.ai.idle"},
+                    },
+                    {
+                        "traffic_percentage": 100,
+                        "external_model_config": {"model_provider_service": "main.x.mps"},
+                    },
+                    {
+                        "traffic_percentage": 100,
+                        "pay_per_token_config": {
+                            "model": "models/system.ai.databricks-claude-sonnet-4-6"
+                        },
+                    },
+                ]
+            }
+        }
+    }
+
+    assert model_service_backing_model(service) == "system.ai.databricks-claude-sonnet-4-6"
+    assert model_service_backing_model({"config": {}}) is None
+
+
+def test_http_get_reuses_keep_alive_connection(fresh_pooled_client):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class CountingServer(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def __init__(self, address, handler):
+            self.connection_count = 0
+            self.connection_count_lock = threading.Lock()
+            super().__init__(address, handler)
+
+        def get_request(self):
+            request, address = super().get_request()
+            with self.connection_count_lock:
+                self.connection_count += 1
+            return request, address
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            body = b"{}"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = CountingServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/api"
+        for _ in range(2):
+            body, reason = db_mod._http_get_bytes(url, "token")
+            assert body == b"{}"
+            assert reason is None
+        assert server.connection_count == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_http_transport_preserves_status_errors(fresh_pooled_client):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            if self.path == "/bad":
+                status, body = 400, b"Invalid Token"
+            elif self.path == "/redirect":
+                status, body = 302, b"redirect"
+            else:
+                status, body = 503, b"unavailable"
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}"
+        _, reason = db_mod._http_get_bytes(f"{url}/bad", "token")
+        assert reason == "HTTP 400 Bad Request: Invalid Token"
+        _, reason = db_mod._http_get_bytes(f"{url}/redirect", "token")
+        assert reason == "HTTP 302 Found: redirect"
+        _, reason = db_mod._http_get_bytes(f"{url}/failure", "token")
+        assert reason == "HTTP 503 Service Unavailable: unavailable"
+        with pytest.raises(db_mod.urllib_error.HTTPError) as raised:
+            db_mod._http_open(db_mod.urllib_request.Request(f"{url}/failure"), timeout=5)
+        assert raised.value.code == 503
+        assert raised.value.read() == b"unavailable"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_http_transport_maps_refused_connections_to_network_errors(fresh_pooled_client):
+    import socket
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    _, reason = db_mod._http_get_bytes(f"http://127.0.0.1:{port}/api", "token")
+    assert reason is not None
+    assert reason.startswith("network error:")
+    # Windows words it "[WinError 10061] ... actively refused it".
+    assert "refused" in reason.lower()
+
+
+def test_http_transport_passes_headers_and_timeout(monkeypatch):
+    import httpx
+
+    captured = {}
+
+    class Client:
+        def send(self, request, *, follow_redirects):
+            captured.update(request=request, follow_redirects=follow_redirects)
+            return httpx.Response(200, content=b"{}", request=request)
+
+    monkeypatch.setattr(db_mod, "_get_http_client", lambda: Client())
+    _force_pooled(monkeypatch)
+    body, reason = db_mod._http_get_bytes(
+        "https://example.test/api", "token", timeout=1.75, headers={"X-Transport-Test": "yes"}
+    )
+    assert body == b"{}"
+    assert reason is None
+    request = captured["request"]
+    assert request.extensions["timeout"] == httpx.Timeout(1.75).as_dict()
+    assert request.method == "GET"
+    assert str(request.url) == "https://example.test/api"
+    assert captured["follow_redirects"] is True
+    headers = dict(request.headers)
+    assert headers["authorization"] == "Bearer token"
+    assert headers["x-transport-test"] == "yes"
+    assert headers["accept-encoding"] == "identity"
+    assert headers["connection"] == "keep-alive"
+    assert headers["user-agent"] == f"Python-urllib/{db_mod.urllib_request.__version__}"
+    assert "accept" not in headers
+
+
+def test_pooled_client_built_on_tls_trust_store(monkeypatch):
+    """tls.apply() runs before the client and its transport are built, so httpx's default SSL
+    context verifies against the trust store selected for the whole process; no per-client
+    ssl context or verify= is passed (AGENTS.md)."""
+    import httpx
+
+    order = []
+
+    def spy_apply(*args, **kwargs):
+        order.append("apply")
+        return "os"
+
+    built = {}
+    real_transport = httpx.HTTPTransport
+    transports = []
+
+    def spy_transport(**kwargs):
+        order.append("transport")
+        transports.append(real_transport(**kwargs))
+        return transports[-1]
+
+    real_client = httpx.Client
+
+    def spy_client(*args, **kwargs):
+        order.append("client")
+        built.update(kwargs)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(db_mod.tls, "apply", spy_apply)
+    monkeypatch.setattr(httpx, "HTTPTransport", spy_transport)
+    monkeypatch.setattr(httpx, "Client", spy_client)
+    monkeypatch.setattr(db_mod, "_HTTP_CLIENT", None)
+    monkeypatch.setattr(db_mod, "_HTTP_CLIENT_PID", None)
+
+    client = db_mod._get_http_client()
+    try:
+        assert order[0] == "apply"
+        assert "client" in order
+        assert "verify" not in built
+    finally:
+        client.close()
+
+
+def test_after_fork_hook_replaces_parent_http_client(monkeypatch):
+    monkeypatch.setattr(db_mod, "_HTTP_CLIENT", None)
+    monkeypatch.setattr(db_mod, "_HTTP_CLIENT_PID", None)
+    _stub_tls_apply(monkeypatch)
+    parent_client = db_mod._get_http_client()
+    parent_pid = os.getpid()
+    monkeypatch.setattr(db_mod, "_HTTP_CLIENT", parent_client)
+    monkeypatch.setattr(db_mod, "_HTTP_CLIENT_PID", parent_pid)
+    monkeypatch.setattr(db_mod, "_HTTP_CLIENT_LOCK", db_mod._HTTP_CLIENT_LOCK)
+    monkeypatch.setattr(db_mod.os, "getpid", lambda: parent_pid + 1)
+
+    db_mod._reset_http_client_after_fork()
+    child_client = db_mod._get_http_client()
+    try:
+        assert child_client is not parent_client
+        assert db_mod._HTTP_CLIENT_PID == parent_pid + 1
+    finally:
+        parent_client.close()
+        child_client.close()
+
+
+class TestPooledClientDispatch:
+    """The pooled client is only for the default setup: OS trust store, no http/https proxy
+    (env or the macOS/Windows system settings). Everything else keeps urllib's own path, byte
+    for byte with main."""
+
+    @staticmethod
+    def _urlopen_sentinel(monkeypatch):
+        """Point urllib's urlopen at a recorder and make any pooled-client build fail loud."""
+        opened = []
+
+        class _Response:
+            headers = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        def urlopen(request, timeout):
+            opened.append((request, timeout))
+            return _Response()
+
+        monkeypatch.setattr(db_mod.urllib_request, "urlopen", urlopen)
+        monkeypatch.setattr(
+            db_mod, "_get_http_client", lambda: pytest.fail("pooled client must not be built")
+        )
+        return opened
+
+    def test_no_pooled_http_env_switch_uses_urlopen(self, monkeypatch):
+        """UG_NO_POOLED_HTTP is the revert switch: every call goes back to main's urlopen."""
+        _clear_proxy_env(monkeypatch)
+        monkeypatch.setattr(db_mod.tls, "effective_trust_store", lambda: "os")
+        opened = self._urlopen_sentinel(monkeypatch)
+        request = db_mod.urllib_request.Request("https://x/y")
+
+        for value in ("1", "true"):
+            monkeypatch.setenv(db_mod.POOLED_HTTP_DISABLE_ENV_VAR, value)
+            assert db_mod._use_pooled_client() is False
+            db_mod._http_open(request, timeout=5)
+
+        monkeypatch.setattr(db_mod.urllib_request, "getproxies", lambda: {})
+        monkeypatch.delenv(db_mod.POOLED_HTTP_DISABLE_ENV_VAR)
+        assert db_mod._use_pooled_client() is True
+        assert opened == [(request, 5), (request, 5)]
+
+    def test_python_trust_store_uses_urlopen(self, monkeypatch):
+        monkeypatch.setattr(db_mod.tls, "effective_trust_store", lambda: "python")
+        opened = self._urlopen_sentinel(monkeypatch)
+
+        request = db_mod.urllib_request.Request("https://x/y")
+        db_mod._http_open(request, timeout=5)
+
+        assert opened == [(request, 5)]
+
+    def test_https_proxy_env_uses_urlopen(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+        monkeypatch.setattr(db_mod.tls, "effective_trust_store", lambda: "os")
+        monkeypatch.setenv("HTTPS_PROXY", "http://env-proxy:3128")
+        opened = self._urlopen_sentinel(monkeypatch)
+
+        request = db_mod.urllib_request.Request("https://x/y")
+        db_mod._http_open(request, timeout=5)
+
+        assert opened == [(request, 5)]
+
+    def test_system_proxy_uses_urlopen(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+        monkeypatch.setattr(db_mod.tls, "effective_trust_store", lambda: "os")
+        monkeypatch.setattr(
+            db_mod.urllib_request, "getproxies", lambda: {"https": "http://system-proxy:8080"}
+        )
+        opened = self._urlopen_sentinel(monkeypatch)
+
+        request = db_mod.urllib_request.Request("https://x/y")
+        db_mod._http_open(request, timeout=5)
+
+        assert opened == [(request, 5)]
+
+    def test_all_proxy_alone_still_pools_direct(self, monkeypatch):
+        # urllib ignores all_proxy (and no_proxy), so they don't disqualify the pooled client;
+        # the client must still be direct with trust_env off, so ALL_PROXY is never mounted.
+        # getproxies is stubbed because a macOS runner's system proxy would leak in otherwise.
+        _clear_proxy_env(monkeypatch)
+        monkeypatch.setattr(
+            db_mod.urllib_request,
+            "getproxies",
+            lambda: {"all": "socks5://socks-proxy:1080", "no": "bypassed.example"},
+        )
+
+        import httpx
+
+        assert db_mod._use_pooled_client() is True
+
+        built = {}
+        real_client = httpx.Client
+
+        def spy_client(*args, **kwargs):
+            built.update(kwargs)
+            return real_client(*args, **kwargs)
+
+        monkeypatch.setattr(httpx, "Client", spy_client)
+        _stub_tls_apply(monkeypatch)
+        _reset_pooled_client(monkeypatch)
+        client = db_mod._get_http_client()
+        try:
+            assert isinstance(client._transport, httpx.HTTPTransport)
+            assert built["trust_env"] is False
+        finally:
+            client.close()
+
+    def test_default_setup_pools(self, monkeypatch):
+        _clear_proxy_env(monkeypatch)
+        # Stub getproxies too: a macOS runner's system proxy would leak in otherwise.
+        monkeypatch.setattr(db_mod.urllib_request, "getproxies", lambda: {})
+        monkeypatch.setattr(db_mod.tls, "effective_trust_store", lambda: "os")
+
+        import httpx
+
+        assert db_mod._use_pooled_client() is True
+
+        client = httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, content=b"{}"))
+        )
+        monkeypatch.setattr(db_mod, "_get_http_client", lambda: client)
+
+        response = db_mod._http_open(db_mod.urllib_request.Request("https://x/y"), timeout=5)
+
+        assert isinstance(response, db_mod._PooledResponse)
+        assert response.read() == b"{}"
+
+
+class TestPooledRedirectErrors:
+    """httpx errors urllib's opener would have surfaced as HTTP errors keep their shape, so
+    callers see a status-shaped reason instead of a network failure."""
+
+    def test_too_many_redirects_maps_to_http_error_with_the_last_real_status(self, monkeypatch):
+        """Exceeding the redirect budget raises the LAST 3xx, like urllib's redirect handler
+        does — not a made-up status. The response hook on the pooled client tracks it."""
+        from urllib.error import HTTPError
+
+        import httpx
+
+        sent = []
+
+        def always_redirect(request):
+            sent.append(request)
+            return httpx.Response(302, headers={"Location": "https://x/next"}, content=b"moved")
+
+        client = httpx.Client(
+            transport=httpx.MockTransport(always_redirect),
+            event_hooks={"response": [db_mod._remember_redirect]},
+            max_redirects=db_mod.urllib_request.HTTPRedirectHandler.max_redirections,
+        )
+        monkeypatch.setattr(db_mod, "_get_http_client", lambda: client)
+        _force_pooled(monkeypatch)
+
+        with pytest.raises(HTTPError) as raised:
+            db_mod._http_open(db_mod.urllib_request.Request("https://x/y"), timeout=5)
+
+        assert raised.value.code == 302
+        assert raised.value.reason == "Found"
+        assert raised.value.read() == b"moved"
+        # urllib's budget of 10 redirects: the first request plus 10 follow-ups.
+        assert len(sent) == 11
+
+
+def test_latin1_header_values_are_sent_like_urllib(monkeypatch):
+    """http.client sends header values as latin-1; the pooled path does the same instead of
+    failing on a non-ascii value (e.g. one from UG_HEADERS)."""
+    import httpx
+
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.raw)
+        return httpx.Response(200, content=b"{}")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(db_mod, "_get_http_client", lambda: client)
+    _force_pooled(monkeypatch)
+
+    request = db_mod.urllib_request.Request("https://x/y", headers={"X-Team": "Équipe"})
+    with db_mod._http_open(request, timeout=5) as response:
+        assert response.read() == b"{}"
+    assert (b"x-team", "Équipe".encode("latin-1")) in [(n.lower(), v) for n, v in seen[0]]
+
+
+class TestPooledRedirectPolicies:
+    """Redirects are followed exactly where urllib's redirect_request follows them: GET/HEAD
+    re-request the target, a POST answered 301/302/303 is re-issued as a bodiless GET, and
+    every other method or 307/308 raises the 3xx as an HTTPError instead of having its body
+    replayed."""
+
+    @staticmethod
+    def _mock_client(monkeypatch, handler):
+        import httpx
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        _force_pooled(monkeypatch)
+        monkeypatch.setattr(db_mod, "_get_http_client", lambda: client)
+        return client
+
+    def test_post_redirect_is_raised_not_followed(self, monkeypatch):
+        import httpx
+
+        sent = []
+
+        def handler(request):
+            sent.append(request)
+            return httpx.Response(307, headers={"Location": "https://example.test/moved"})
+
+        self._mock_client(monkeypatch, handler)
+
+        with pytest.raises(db_mod.urllib_error.HTTPError) as raised:
+            db_mod._http_open(
+                db_mod.urllib_request.Request(
+                    "https://example.test/api", data=b"{}", method="POST"
+                ),
+                timeout=5,
+            )
+
+        assert raised.value.code == 307
+        assert raised.value.headers.get("Location") == "https://example.test/moved"
+        assert len(sent) == 1
+
+    def test_post_302_is_followed_as_a_bodiless_get(self, monkeypatch):
+        import httpx
+
+        sent = []
+
+        def handler(request):
+            sent.append((request.method, request.content))
+            if len(sent) == 1:
+                return httpx.Response(302, headers={"Location": "https://example.test/final"})
+            return httpx.Response(200, content=b"{}")
+
+        self._mock_client(monkeypatch, handler)
+
+        with db_mod._http_open(
+            db_mod.urllib_request.Request("https://example.test/api", data=b"{}", method="POST"),
+            timeout=5,
+        ) as response:
+            assert response.read() == b"{}"
+
+        assert sent == [("POST", b"{}"), ("GET", b"")]
+
+    def test_patch_redirect_is_raised_not_followed(self, monkeypatch):
+        import httpx
+
+        sent = []
+
+        def handler(request):
+            sent.append(request)
+            return httpx.Response(302, headers={"Location": "https://example.test/moved"})
+
+        self._mock_client(monkeypatch, handler)
+
+        with pytest.raises(db_mod.urllib_error.HTTPError) as raised:
+            db_mod._http_open(
+                db_mod.urllib_request.Request(
+                    "https://example.test/api", data=b"{}", method="PATCH"
+                ),
+                timeout=5,
+            )
+
+        assert raised.value.code == 302
+        assert len(sent) == 1
+
+    def test_get_redirect_is_followed(self, monkeypatch):
+        import httpx
+
+        sent = []
+
+        def handler(request):
+            sent.append(str(request.url))
+            if len(sent) == 1:
+                return httpx.Response(302, headers={"Location": "https://example.test/final"})
+            return httpx.Response(200, content=b"{}")
+
+        self._mock_client(monkeypatch, handler)
+
+        with db_mod._http_open(
+            db_mod.urllib_request.Request("https://example.test/start"), timeout=5
+        ) as response:
+            assert response.read() == b"{}"
+
+        assert sent == ["https://example.test/start", "https://example.test/final"]
+
+
+class TestWindowsUgExe:
+    def test_prefers_an_exe_then_the_exe_launcher_and_refuses_shims(self):
+        assert db_mod.windows_ug_exe(r"C:\uv\bin\ug.exe", None) == r"C:\uv\bin\ug.exe"
+        assert db_mod.windows_ug_exe(r"C:\tools\ug.cmd", r"C:\uv\bin\UG.EXE") == r"C:\uv\bin\UG.EXE"
+        assert db_mod.windows_ug_exe("ug", r"C:\tools\ug.cmd") is None
+        assert db_mod.windows_ug_exe("ug", None) is None
+
+
+def test_gateway_catalog_refresh_is_bounded_when_request_stalls(monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(db_mod, "_http_get_json", lambda *args, **kwargs: (release.wait(10), None))
+    started = time.monotonic()
+    try:
+        models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+        assert models is None
+        assert reason
+        assert time.monotonic() - started < 3
+    finally:
+        release.set()
+
+
+def test_gateway_catalog_refresh_has_its_own_duration_metric(monkeypatch, metrics_recorder):
+    monkeypatch.setattr(
+        db_mod, "_http_get_json", lambda *args, **kwargs: ({"data": [{"id": "a"}]}, None)
+    )
+    db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+    assert metric_observations(metrics_recorder, "claude_gateway_catalog_refresh_duration_ms")
+    assert not metric_observations(metrics_recorder, metrics.MODEL_SERVICE_DISCOVERY_DURATION_MS)
+
+
+def test_gateway_catalog_invalid_utf8_returns_failure(monkeypatch):
+    monkeypatch.setattr(db_mod, "_http_get_bytes", lambda *args, **kwargs: (b"\xff", None))
+    models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+    assert models is None
+    assert reason and "UTF-8" in reason

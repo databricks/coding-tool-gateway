@@ -35,7 +35,9 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import sys
+import time
 from collections.abc import AsyncIterator, Callable
 from threading import Lock
 from types import ModuleType, TracebackType
@@ -99,15 +101,83 @@ def _httpx() -> ModuleType:
     ``Auth`` from the *same* module the SDK uses, or the transport rejects it.
     Prefer ``httpx2`` (mcp 2.x) and fall back to ``httpx`` (mcp 1.x)."""
     # Imported dynamically: httpx2 ships only with mcp 2.x, so a static `import
-    # httpx2` is unresolvable under the mcp 1.x that's pinned for type-checking
-    # and CI. importlib keeps the type checker out of it while the runtime picks
-    # the right flavor.
+    # httpx2` is unresolvable wherever mcp 1.x is installed. importlib keeps the
+    # type checker out of it while the runtime picks the right flavor.
     from importlib import import_module
 
     try:
         return import_module("httpx2")
     except ImportError:
         return import_module("httpx")
+
+
+def _json_object(content: bytes) -> dict | None:
+    try:
+        value = json.loads(content)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _json_rpc_error(content: bytes) -> dict | None:
+    """The ``error`` member of a JSON-RPC error body, or ``None`` for any other body."""
+    payload = _json_object(content)
+    error = payload.get("error") if payload is not None else None
+    if (
+        not isinstance(error, dict)
+        or type(error.get("code")) is not int
+        or not isinstance(error.get("message"), str)
+    ):
+        return None
+    return error
+
+
+def _gateway_error_client(httpx: ModuleType) -> type:
+    """Return an ``AsyncClient`` class that delivers JSON-RPC errors sent at an HTTP error status.
+
+    The gateway pairs some JSON-RPC errors with an HTTP error status: the connection
+    sign-in challenge is a 401 carrying a -32006 error whose message names the sign-in
+    URL, rate limits are 429, and notification denials are 403. mcp 2.x reads such a
+    body, but mcp 1.x raises on the status inside its transport task group, which ends
+    the session before the agent sees the error. Answering with the error as an ordinary
+    JSON-RPC reply gives both SDK majors 2.x's behavior. ``send`` wraps the auth flow, so
+    its tools/call 401 connection-login retry still sees the original status."""
+
+    class _GatewayErrorClient(httpx.AsyncClient):
+        async def send(self, request, *args, **kwargs):
+            response = await super().send(request, *args, **kwargs)
+            if (
+                response.status_code < 400
+                or request.method != "POST"
+                or not response.headers.get("content-type", "")
+                .lower()
+                .startswith("application/json")
+            ):
+                return response
+            try:
+                content = await response.aread()
+            except BaseException:
+                await response.aclose()
+                raise
+            error = _json_rpc_error(content)
+            message = _json_object(await request.aread())
+            if error is None or message is None:
+                return response
+            if message.get("id") is None:
+                # A notification has no reply to carry the error; mcp 2.x drops it the same way.
+                return httpx.Response(202, request=request)
+            # The gateway may send `id: null` when it rejects a request early; use the request's id.
+            headers = {"Content-Type": "application/json"}
+            if session_id := response.headers.get("mcp-session-id"):
+                headers["Mcp-Session-Id"] = session_id
+            return httpx.Response(
+                200,
+                headers=headers,
+                json={"jsonrpc": "2.0", "id": message["id"], "error": error},
+                request=request,
+            )
+
+    return _GatewayErrorClient
 
 
 class ProxyAuthError(RuntimeError):
@@ -691,6 +761,7 @@ async def _run(
     stdout: anyio.AsyncFile[str] | None = None,
     token_provider: Callable[[], str] | None = None,
     login_output: TextIO | None = None,
+    diagnostic: Callable[[str, dict], None] | None = None,
 ) -> None:
     httpx = _httpx()
     connection_login = _ConnectionLogin(
@@ -714,9 +785,66 @@ async def _run(
     # yields a (read, write) pair in both.
     extra_headers = ug_headers()
     explicit_user_agent = any(key.casefold() == "user-agent" for key in extra_headers)
-    async with httpx.AsyncClient(
+
+    async def record_request(request):
+        assert diagnostic is not None
+        previous_trace = request.extensions.get("trace")
+        if getattr(previous_trace, "_ucode_mcp_diagnostic", None) is diagnostic:
+            return
+        request_id = secrets.token_hex(8)
+        started = time.monotonic()
+        method = request.method if request.method in {"GET", "POST", "DELETE"} else "OTHER"
+        diagnostic("request_start", {"request_id": request_id, "method": method})
+
+        async def trace(phase, info):
+            if previous_trace is not None:
+                await previous_trace(phase, info)
+            if not phase.endswith(
+                (
+                    "connect_tcp.started",
+                    "connect_tcp.complete",
+                    "connect_tcp.failed",
+                    "start_tls.started",
+                    "start_tls.complete",
+                    "start_tls.failed",
+                    "send_request_headers.started",
+                    "send_request_headers.complete",
+                    "send_request_headers.failed",
+                    "send_request_body.started",
+                    "send_request_body.complete",
+                    "send_request_body.failed",
+                    "receive_response_headers.started",
+                    "receive_response_headers.complete",
+                    "receive_response_headers.failed",
+                    "receive_response_body.started",
+                    "receive_response_body.complete",
+                    "receive_response_body.failed",
+                    "response_closed.started",
+                    "response_closed.complete",
+                    "response_closed.failed",
+                )
+            ):
+                return
+            fields = {
+                "request_id": request_id,
+                "phase": phase,
+                "elapsed_ms": round((time.monotonic() - started) * 1000),
+            }
+            if phase.endswith(".failed") and isinstance(info.get("exception"), BaseException):
+                fields["error_type"] = type(info["exception"]).__name__
+            if phase.endswith("receive_response_headers.complete"):
+                response = info.get("return_value")
+                if isinstance(response, tuple) and len(response) > 1 and type(response[1]) is int:
+                    fields["status"] = response[1]
+            diagnostic("transport", fields)
+
+        trace.__dict__["_ucode_mcp_diagnostic"] = diagnostic
+        request.extensions["trace"] = trace
+
+    async with _gateway_error_client(httpx)(
         auth=auth,
         headers={**extra_headers, **workspace_headers(url)},
+        **({"event_hooks": {"request": [record_request]}} if diagnostic is not None else {}),
         timeout=httpx.Timeout(
             connect=30.0,
             read=300.0,
@@ -763,6 +891,11 @@ def _unwrap_proxy_error(exc: BaseException) -> ProxyAuthError | ProxyTransportEr
     inside the transport arrive nested rather than as themselves."""
     if isinstance(exc, (ProxyAuthError, ProxyTransportError)):
         return exc
+    if isinstance(exc, _httpx().HTTPStatusError):
+        # mcp 1.x raises this for an error status without a JSON-RPC body. Report only the
+        # status: the exception text carries the full request URL.
+        status = f"{exc.response.status_code} {exc.response.reason_phrase}".strip()
+        return ProxyTransportError(f"the MCP server returned HTTP {status}")
     for nested in getattr(exc, "exceptions", ()) or ():
         found = _unwrap_proxy_error(nested)
         if found is not None:

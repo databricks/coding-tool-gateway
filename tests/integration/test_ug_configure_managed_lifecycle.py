@@ -27,8 +27,8 @@ CLAUDE_A = [
     "system.ai.claude-haiku-4-5",
 ]
 CLAUDE_B = ["system.ai.claude-sonnet-4-6", "system.ai.claude-haiku-4-5"]
-# Codex ids must survive the bundled-catalog build; both of these are used elsewhere in the suite.
-CODEX_A = ["system.ai.gpt-5-6-sol", "system.ai.gpt-6-luna"]
+# Codex ids must survive the bundled-catalog build; these are used elsewhere in the suite.
+CODEX_A = ["system.ai.gpt-5-6-terra", "system.ai.gpt-6-luna", "system.ai.gpt-6-1-sol"]
 CODEX_B = ["system.ai.gpt-6-luna"]
 
 
@@ -100,8 +100,8 @@ def test_managed_fixture_codex_model_lifecycle(live_session, workspace):
     """Scenario: configure Codex across no config -> static A -> static B -> MPS -> no config,
     injecting each config (and an explicit null for the no-config states) via the stub.
 
-    Expected: the generated catalog reconciles to each static config (A's extra model is pruned when
-    B omits it); switching to a Model Provider Service clears the catalog (the header routes,
+    Expected: the generated catalog reconciles to each static config (A's extra models are pruned when
+    B omits them); switching to a Model Provider Service clears the catalog (the header routes,
     models discovered at launch); and a workspace with no managed config also clears it. (The
     launch-time default pin is out of scope here; configure writes the catalog, not the config
     `model`.)
@@ -119,7 +119,6 @@ def test_managed_fixture_codex_model_lifecycle(live_session, workspace):
     use_managed_config_fixture(session, "codex_lifecycle_b")
     _configure_managed(session, workspace)
     assert _codex_listed(session) == CODEX_B, _codex_listed(session)
-    assert "system.ai.gpt-5-6-sol" not in _codex_listed(session)
 
     # Model discovery via MPS: the header routes, so the static catalog is cleared.
     use_managed_config_fixture(session, "codex_mps")

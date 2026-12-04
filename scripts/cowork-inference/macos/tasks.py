@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -13,11 +15,20 @@ from controls import matches_labels
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
-inspect_sessions = runpy.run_path(str(Path(__file__).parents[1] / "session-evidence.py"))[
-    "inspect_sessions"
-]
+session_evidence = runpy.run_path(str(Path(__file__).parents[1] / "session-evidence.py"))
+inspect_sessions = session_evidence["inspect_sessions"]
+connector_readiness = runpy.run_path(str(Path(__file__).parents[1] / "connector-readiness.py"))
+wait_for_connector = connector_readiness["wait_for_connector"]
+log_checkpoint = connector_readiness["log_checkpoint"]
 FIXTURE = json.loads((Path(__file__).parents[1] / "task-fixture.json").read_text())
 PLUGIN_ID = FIXTURE["pluginId"]
+# Desktop may ask before a connector tool's first use; the prompt label is not pinned.
+TOOL_PERMISSION_LABELS = (
+    "Allow once",
+    "Allow for this task",
+    "Allow for this chat",
+    "Always allow",
+)
 
 
 def session_root():
@@ -45,7 +56,11 @@ def prepare_task(capability, desktop):
         "startedAfter": datetime.now(UTC).isoformat(),
         "expected": f"{capability}-proof-{uuid.uuid4().hex[:12]}",
     }
-    if capability == "file":
+    if expected_model := os.environ.get("UG_COWORK_VERIFY_MODEL"):
+        task["expectedModel"] = expected_model
+    if capability.startswith("routing-"):
+        task["expected"] = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
+    if capability in {"file", "routing-on", "routing-off"}:
         folder = Path.home() / "Documents/CoworkProbe"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / "input.txt"
@@ -55,7 +70,40 @@ def prepare_task(capability, desktop):
             expectedFile=str(path),
             prompt=FIXTURE["prompts"]["file"],
         )
+        if capability.startswith("routing-"):
+            enabled = capability == "routing-on"
+            result = process.run(
+                [
+                    str(Path(sys.executable).parent / "ug"),
+                    "cowork-smart-routing",
+                    "on" if enabled else "off",
+                ],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=180,
+            )
+            desktop.save("routing-configure.txt", result.stdout + result.stderr)
+            if result.returncode:
+                raise RuntimeError("Could not configure Cowork Smart Routing")
+            profile = json.loads((Path.home() / desktop.DESKTOP_PROFILE).read_text())
+            task.update(
+                capability="routing",
+                parentModel=desktop.MODEL,
+                routingEnabled=enabled,
+                routerLogDirectory=str(Path.home() / ".ucode/smart-router/sessions"),
+                candidates=[entry["name"] for entry in profile["inferenceModels"]],
+                prompt=(
+                    "Use the Agent or Task tool to delegate to a general-purpose subagent: "
+                    "use the Read tool to read input.txt at the top level of the selected local folder and return only its value. "
+                    "Do not ask clarifying questions. "
+                    "Do not delegate further. Wait for the child and copy its final text verbatim as your answer. "
+                    "You must actually launch a subagent. Do not read the file in the parent."
+                ),
+            )
         return task
+    if capability == "mcp":
+        return prepare_mcp_task(task, desktop)
 
     marketplace = desktop.TEMP / FIXTURE["marketplace"]["name"]
     skill = marketplace / FIXTURE["skillDirectory"]
@@ -135,10 +183,16 @@ def keyboard(desktop, action, text=""):
     script = """on run argv
     tell application "System Events"
         set frontmost of (first process whose unix id is (item 1 of argv as integer)) to true
+        if item 2 of argv is "text" or item 2 of argv is "paste" then
+            keystroke "a" using {command down}
+            key code 51
+        end if
         if item 2 of argv is "go-to-folder" then
             keystroke "g" using {command down, shift down}
-        else if item 2 of argv is "path" then
+        else if item 2 of argv is "path" or item 2 of argv is "text" then
             keystroke (item 3 of argv)
+        else if item 2 of argv is "paste" then
+            keystroke "v" using {command down}
         else if item 2 of argv is "return" then
             key code 36
         end if
@@ -155,16 +209,61 @@ end run"""
         raise RuntimeError(f"Native keyboard input failed: {result.stderr.strip()}")
 
 
+def type_followup(desktop, text):
+    pointer_click(desktop, "AXTextArea", "Write your prompt to Claude")
+    if text.startswith("/"):
+        keyboard(desktop, "text", text)
+        return
+    result = process.run(
+        ["/usr/bin/pbcopy"], input=text, capture_output=True, text=True, timeout=30
+    )
+    if result.returncode:
+        raise RuntimeError("Could not copy the follow-up prompt: " + result.stderr.strip())
+    keyboard(desktop, "paste")
+
+
+def pointer_click(desktop, role, label):
+    if role == "AXTextArea" and label == "Write your prompt to Claude":
+        desktop.wait_for_followup_prompt()
+    else:
+        desktop.wait_for(label, enabled=True)
+    result = process.run(
+        [
+            str(desktop.TEMP / "desktop-pointer"),
+            "click",
+            desktop.ui("pid").strip(),
+            role,
+            label,
+            "15",
+        ],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+    )
+    if result.returncode:
+        raise RuntimeError("Native mouse click failed: " + result.stderr.strip())
+
+
 def select_folder(desktop, task):
     click_first(desktop, ("Project or folder", "Work in a folder", "Choose a folder", "Add folder"))
-    picker = desktop.wait_for("Add folders to this session")
-    desktop.save("folder-picker.json", picker)
-    keyboard(desktop, "go-to-folder")
-    desktop.wait_for(("Go to the folder:", "Go to Folder", "Go to folder:"))
-    keyboard(desktop, "path", task["folder"])
-    desktop.wait_for((task["folder"], "Go to:"), require_all=True)
-    keyboard(desktop, "return")
-    click_first(desktop, ("Select Folder", "Choose", "Open"))
+    picker = desktop.wait_for(("Add folders to this session", "Add folder"))
+    selected_recent_folder = False
+    if not matches_labels(picker, "Add folders to this session"):
+        desktop.save("folder-menu.json", picker)
+        selected_recent_folder = matches_labels(picker, task["folder"], enabled=True)
+        pointer_click(
+            desktop, "AXStaticText", task["folder"] if selected_recent_folder else "Add folder"
+        )
+    if not selected_recent_folder:
+        picker = desktop.wait_for("Add folders to this session")
+        desktop.save("folder-picker.json", picker)
+        keyboard(desktop, "go-to-folder")
+        desktop.wait_for(("Go to the folder:", "Go to Folder", "Go to folder:"))
+        keyboard(desktop, "path", task["folder"])
+        desktop.wait_for((task["folder"], "Go to:"), require_all=True)
+        keyboard(desktop, "return")
+        click_first(desktop, ("Select Folder", "Choose", "Open"))
     desktop.save("folder-permission.json", desktop.ui("snapshot"))
     desktop.wait_for(
         (
@@ -188,6 +287,72 @@ def matches_installed_skill(copy, source):
         return False
 
 
+def prepare_mcp_task(task, desktop):
+    profile_path = (
+        Path.home() / "Library/Application Support/Claude-3p/configLibrary/"
+        "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+    )
+    profile = json.loads(profile_path.read_text())
+    servers = [
+        server
+        for server in profile.get("managedMcpServers", [])
+        if server.get("name") == FIXTURE["mcpServer"]
+    ]
+    if len(servers) != 1:
+        raise RuntimeError(f"Desktop profile is missing the {FIXTURE['mcpServer']} connector")
+    arguments = servers[0].get("args", [])
+    expected_url = (
+        os.environ["UCODE_TEST_WORKSPACE"].rstrip("/")
+        + "/ai-gateway/mcp-services/"
+        + FIXTURE["mcpService"]
+    )
+    if (
+        servers[0].get("transport") != "stdio"
+        or "--url" not in arguments
+        or arguments[arguments.index("--url") + 1] != expected_url
+    ):
+        raise RuntimeError(
+            f"The {FIXTURE['mcpServer']} connector does not proxy {FIXTURE['mcpService']}"
+        )
+    # Diagnostic only: shows whether the connector starts outside Desktop and with Desktop's reduced env.
+    check = process.run(
+        [
+            sys.executable,
+            str(Path(__file__).parents[1] / "mcp-connect-check.py"),
+            "--profile",
+            str(profile_path),
+            "--server",
+            FIXTURE["mcpServer"],
+        ],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=120,
+    )
+    desktop.save("mcp-connect.json", check.stdout + check.stderr)
+    task.update(
+        mcpServer=FIXTURE["mcpServer"],
+        mcpTool=FIXTURE["mcpTool"],
+        prompt=FIXTURE["prompts"]["mcp"],
+    )
+    return task
+
+
+def approve_tool_permission(desktop, report):
+    try:
+        snapshot = desktop.ui("snapshot")
+    except (RuntimeError, subprocess.TimeoutExpired):
+        return  # Accessibility snapshots can time out; the next poll retries.
+    for label in TOOL_PERMISSION_LABELS:
+        if matches_labels(snapshot, label, enabled=True):
+            try:
+                desktop.ui("click", label, wait_until_enabled=False)
+            except (RuntimeError, subprocess.TimeoutExpired):
+                return  # The prompt can close before the click; the next poll retries.
+            report["toolPermission"] = label
+            return
+
+
 def runtime_task(task, root):
     """Return the task bound to Desktop's runtime skill copy, or None until it exists."""
     if task["capability"] != "skill":
@@ -200,33 +365,177 @@ def runtime_task(task, root):
     return {**task, "expectedFile": str(copies[0])} if copies else None
 
 
-def run_task(desktop, task, report):
-    if task["capability"] == "file":
+def run_task(desktop, task, report, deadline=None):
+    if task["capability"] in {"file", "routing"} and not task.get("followup"):
         select_folder(desktop, task)
         report["folderSelected"] = True
-    desktop.ui("type", "Write your prompt to Claude", task["prompt"])
-    desktop.ui("click", "Start task")
+    if task.get("followup"):
+        type_followup(desktop, task["prompt"])
+    else:
+        desktop.ui("type", "Write your prompt to Claude", task["prompt"])
+    if deadline is not None and time.monotonic() >= deadline:
+        raise RuntimeError("Cowork task deadline expired before submission")
+    if task.get("followup"):
+        desktop.save("prompt-before-send-ui.json", desktop.ui("snapshot"))
+        pointer_click(desktop, "AXButton", "Send message")
+    else:
+        desktop.ui("click", "Start task")
     report["submitted"] = True
-    deadline = time.monotonic() + 300
+    started = time.monotonic()
+    if deadline is None:
+        deadline = started + 300
+    next_log = started + 30
+    condition = {
+        "capability": task["capability"],
+        "followup": task.get("followup", False),
+        "routingEnabled": task.get("routingEnabled"),
+        "waitingFor": "completed native task with successful tool evidence",
+    }
+    result = {"status": "pending"}
+    captured_decisions = set()
     while time.monotonic() < deadline:
+        if task["capability"] == "mcp":
+            approve_tool_permission(desktop, report)
         runtime = runtime_task(task, Path(tempfile.gettempdir()) / "claude-hostloop-plugins")
         if task["capability"] == "skill":
             report["runtimeSkillCopyFound"] = runtime is not None
         result = inspect_sessions(session_root(), runtime) if runtime else {"status": "pending"}
+        report["session"] = result
+        if time.monotonic() >= next_log:
+            desktop.record_wait(condition, started, result)
+            next_log = time.monotonic() + 30
+        if task["capability"] == "routing" and task["routingEnabled"]:
+            for path in Path(task["routerLogDirectory"]).glob("cowork-*.jsonl"):
+                if path.name not in captured_decisions:
+                    captured_decisions.add(path.name)
+                    desktop.save(
+                        f"routing-live-{len(captured_decisions)}-ui.json", desktop.ui("snapshot")
+                    )
         if result["status"] == "pending":
             time.sleep(3)
             continue
-        report["session"] = result
-        if result["status"] != "passed":
-            raise RuntimeError(result["error"])
-        report.update(passed=True, responseAsserted=True)
         desktop.save(
             "session.jsonl",
             Path(result["transcript"]).read_text(encoding="utf-8", errors="replace"),
         )
+        if result["status"] != "passed":
+            if task["capability"] == "routing" and task["routingEnabled"]:
+                try:
+                    capture_routing_activity(desktop, result)
+                except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+                    desktop.save("agent-activity-error.txt", str(exc))
+            raise RuntimeError(result["error"])
         desktop.save("response-ui.json", desktop.ui("snapshot"))
+        if task["capability"] == "routing" and task["routingEnabled"]:
+            capture_routing_activity(desktop, result)
+            assert_routing_display(desktop, result)
+            report["routingDisplayVerified"] = True
+        report.update(passed=True, responseAsserted=True)
         return
-    raise RuntimeError("No completed native task with successful tool evidence within 300 seconds")
+    desktop.record_wait(condition, started, result)
+    raise RuntimeError(
+        f"No completed native task with successful tool evidence after "
+        f"{time.monotonic() - started:.1f} seconds; see wait-state.json"
+    )
+
+
+def run_session_command(desktop, transcript, action, expected, name="command"):
+    before = session_evidence["read_records"](transcript)
+    type_followup(desktop, f"/smart-router {action}")
+    desktop.save(f"{name}-before-ui.json", desktop.ui("snapshot"))
+    pointer_click(desktop, "AXButton", "Send message")
+    deadline = time.monotonic() + 60
+    command = None
+    while time.monotonic() < deadline:
+        rows = session_evidence["read_records"](transcript)[len(before) :]
+        command = next(
+            (row for row in rows if session_evidence["command_output"](row, action) is not None),
+            None,
+        )
+        if command is not None:
+            break
+        time.sleep(1)
+    snapshot = desktop.ui("snapshot")
+    desktop.save(f"{name}-ui.json", snapshot)
+    output = session_evidence["command_output"](command, action) if command else ""
+    if command is None or any(value not in output for value in expected):
+        raise RuntimeError(f"Native /smart-router {action} did not complete locally")
+    visibility_deadline = time.monotonic() + 15
+    while True:
+        visible = "\n".join(
+            field
+            for row in json.loads(snapshot)
+            if row[0] in {"AXStaticText", "AXHeading"}
+            for field in row[1:5]
+        )
+        if all(value in visible for value in expected):
+            break
+        if time.monotonic() >= visibility_deadline:
+            raise RuntimeError(f"Desktop did not display /smart-router {action} output")
+        time.sleep(1)
+        snapshot = desktop.ui("snapshot")
+        desktop.save(f"{name}-ui.json", snapshot)
+    if any(row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows):
+        raise RuntimeError("Smart Router command unexpectedly invoked inference")
+
+
+def run_session_toggles(desktop, task, report):
+    session = report["session"]
+    transcript = Path(session["transcript"])
+    history = Path(task["routerLogDirectory"]) / f"cowork-{transcript.stem}.jsonl"
+    phases = []
+    report["togglePhases"] = phases
+    original_evidence = desktop.EVIDENCE
+    for action in ("off", "on"):
+        phase_dir = original_evidence / f"session-{action}"
+        phase_dir.mkdir()
+        desktop.EVIDENCE = phase_dir
+        phase_report = {"action": action, "nativeCommandVerified": False, "passed": False}
+        phases.append(phase_report)
+        try:
+            run_session_command(desktop, transcript, action, [f"Smart Router is {action}"])
+            phase_report["nativeCommandVerified"] = True
+            checkpoint = session_evidence["transcript_checkpoint"](transcript)
+            expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
+            Path(task["expectedFile"]).write_text(expected)
+            phase = {
+                **task,
+                "followup": True,
+                "routingEnabled": action == "on",
+                "expected": expected,
+                "prompt": f"Next task {uuid.uuid4().hex[:8]}. {task['prompt']}",
+                "sessionId": transcript.stem,
+                "afterParentUuid": checkpoint,
+                "routingHistoryOffset": len(session_evidence["read_records"](history))
+                if history.exists()
+                else 0,
+            }
+            desktop.save("task.json", json.dumps(phase, indent=2))
+            run_task(desktop, phase, phase_report)
+            capture_sessions(desktop, phase)
+            decision = session["routingDecisions"][0]
+            prefix = decision["decision_id"][:8]
+            run_session_command(
+                desktop, transcript, "logs", ["routed subagents this session", prefix], "logs"
+            )
+            run_session_command(
+                desktop,
+                transcript,
+                f"logs --id {prefix}",
+                [
+                    f"Routing decision {prefix}",
+                    decision["selected_model"].removeprefix("system.ai."),
+                ],
+                "logs-detail",
+            )
+            phase_report["logsDisplayVerified"] = True
+            desktop.save("result.json", json.dumps(phase_report, indent=2))
+        except Exception as exc:
+            phase_report.update(passed=False, error=str(exc))
+            desktop.save("result.json", json.dumps(phase_report, indent=2))
+            raise
+        finally:
+            desktop.EVIDENCE = original_evidence
 
 
 def capture_sessions(desktop, task):
@@ -240,3 +549,173 @@ def capture_sessions(desktop, task):
             continue
         if task["prompt"] in text:
             desktop.save(f"native-session-{index}.jsonl", text)
+            if task["capability"] == "routing":
+                for child in (path.parent / path.stem).glob("subagents/*.jsonl"):
+                    desktop.save(
+                        f"{path.stem}-{child.name}",
+                        child.read_text(encoding="utf-8", errors="replace"),
+                    )
+                history = Path(task["routerLogDirectory"]) / f"cowork-{path.stem}.jsonl"
+                if history.exists():
+                    desktop.save(history.name, history.read_text(encoding="utf-8"))
+    capture_desktop_logs(desktop, started)
+    if task["capability"] == "routing":
+        roots = [
+            session_root(),
+            Path(tempfile.gettempdir()) / "claude-hostloop-plugins",
+            Path.home() / ".ucode/claude-cowork-marketplace",
+        ]
+        for index, root in enumerate(roots):
+            for number, path in enumerate(root.glob("**/cowork-display.*")):
+                if path.is_file():
+                    desktop.save(
+                        f"display-extension-{index}-{number}-{path.name}", path.read_text()
+                    )
+
+
+DESKTOP_LOG_TAIL_BYTES = 200_000
+
+
+def capture_desktop_logs(desktop, started):
+    """Save Desktop and MCP proxy logs that explain a closed connector."""
+    paths = sorted((Path.home() / "Library/Logs").glob("Claude*/**/*.log"))
+    proxy = Path.home() / ".ucode/mcp-proxy"
+    paths += sorted(
+        [
+            *proxy.glob("*/backend.log"),
+            *proxy.glob("*/transport.log"),
+            *proxy.glob("*/transport.log.1"),
+        ]
+    )
+    for path in paths:
+        # Optional logs may vanish or be unreadable; evidence write failures must still surface.
+        try:
+            if path.stat().st_mtime < started:
+                continue
+            data = path.read_bytes()[-DESKTOP_LOG_TAIL_BYTES:]
+        except OSError:
+            continue
+        name = "-".join(path.relative_to(Path.home()).parts)
+        desktop.save(f"desktop-log-{name}", data.decode("utf-8", errors="replace"))
+
+
+def capture_routing_activity(desktop, result):
+    snapshot = desktop.ui("snapshot")
+    groups = [
+        row[1]
+        for row in json.loads(snapshot)
+        if row[0] == "AXButton" and row[1].startswith("Ran ") and "agent" in row[1]
+    ]
+    if groups:
+        desktop.ui("click", groups[0])
+        snapshot = desktop.ui("snapshot")
+    desktop.save("agent-activity-ui.json", snapshot)
+    labels = []
+    for row in session_evidence["read_records"](Path(result["transcript"])):
+        for block in (row.get("message") or {}).get("content") or []:
+            if isinstance(block, dict) and block.get("name") in ("Agent", "Task"):
+                label = (block.get("input") or {}).get("description")
+                if isinstance(label, str):
+                    labels.append(label)
+    labels = list(dict.fromkeys(labels))
+    if not labels:
+        raise RuntimeError("No native agent activity labels in completed transcript")
+    for index, label in enumerate(labels):
+        try:
+            snapshot = desktop.ui("snapshot")
+            label = next(
+                (
+                    field
+                    for row in json.loads(snapshot)
+                    if row[0] == "AXButton"
+                    for field in row[1:5]
+                    if field.rstrip(" .!?") == label.rstrip(" .!?")
+                ),
+                label,
+            )
+            desktop.ui("click", label, wait_until_enabled=False)
+            desktop.save(f"agent-detail-{index}-ui.json", desktop.ui("snapshot"))
+            desktop.ui("click-last", label, wait_until_enabled=False)
+            desktop.save(f"agent-inner-detail-{index}-ui.json", desktop.ui("snapshot"))
+            process.run(["/usr/bin/caffeinate", "-u", "-t", "2"], timeout=5)
+            process.run(
+                [
+                    "/usr/sbin/screencapture",
+                    "-x",
+                    str(desktop.EVIDENCE / f"agent-detail-{index}.png"),
+                ],
+                timeout=15,
+            )
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            desktop.save(f"agent-detail-{index}-error.txt", str(exc))
+
+
+def assert_routing_display(desktop, result, *, timeout=30):
+    descriptions = {
+        block["id"]: (block.get("input") or {}).get("description")
+        for row in session_evidence["read_records"](Path(result["transcript"]))
+        for block in (row.get("message") or {}).get("content") or []
+        if isinstance(block, dict) and block.get("name") in {"Agent", "Task"}
+    }
+    required = {}
+    labels = {}
+    for decision in result["routingDecisions"]:
+        description = descriptions.get(decision["tool_use_id"])
+        model = (decision.get("display_model") or decision["selected_model"]).removeprefix(
+            "system.ai."
+        )
+        if (
+            not isinstance(description, str)
+            or " · " not in description
+            or not re.search(
+                rf"(?<![\w.-])(?:system\.ai\.)?{re.escape(model)}(?![\w.-])", description
+            )
+        ):
+            raise RuntimeError(
+                f"Native activity did not display selected model for {decision['tool_use_id']}"
+            )
+        label = description.rstrip(" .!?")
+        labels[decision["tool_use_id"]] = label
+        required[label] = required.get(label, 0) + 1
+    snapshots = [
+        desktop.EVIDENCE / "response-ui.json",
+        desktop.EVIDENCE / "agent-activity-ui.json",
+        *desktop.EVIDENCE.glob("agent*-ui.json"),
+    ]
+    visible = {}
+
+    def observe(snapshot):
+        counts = {}
+        for row in json.loads(snapshot):
+            if row[0] != "AXButton":
+                continue
+            label = next(
+                (field.rstrip(" .!?") for field in row[1:5] if field.rstrip(" .!?") in required),
+                None,
+            )
+            if label is not None:
+                counts[label] = counts.get(label, 0) + 1
+        for label, count in counts.items():
+            visible[label] = max(visible.get(label, 0), count)
+
+    for path in snapshots:
+        if path.exists():
+            observe(path.read_text())
+    deadline = time.monotonic() + timeout
+    while True:
+        missing = next(
+            (tool for tool, label in labels.items() if visible.get(label, 0) < required[label]),
+            None,
+        )
+        if missing is None:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"Native activity did not display selected model for {missing}")
+        try:
+            snapshot = desktop.ui("snapshot", timeout=min(10, remaining))
+            desktop.save("agent-display-ui.json", snapshot)
+            observe(snapshot)
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            desktop.save("agent-display-error.txt", str(exc))
+        time.sleep(min(1, max(0, deadline - time.monotonic())))

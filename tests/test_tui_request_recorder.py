@@ -1,7 +1,10 @@
 import gzip
+import hashlib
 import json
+import socket
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +21,7 @@ from tests.e2e_cuj.helpers.tui_request_recorder import (
 )
 from tests.integration.utils import request_recorder
 from tests.integration.utils.harness import UserSession
+from ucode.smart_routing import route_validation
 
 _MESSAGES_PATH = "/ai-gateway/anthropic/v1/messages"
 _PRIVATE = "PRIVATE-prompt-tool-name-argument-model-header-error"
@@ -35,6 +39,8 @@ def recorder():
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("x-request-id", "test-request-id")
+            self.send_header("request-id", "secondary-request-id")
             self.end_headers()
             self.wfile.write(body)
 
@@ -57,6 +63,22 @@ def assert_response(response: RecordedResponse):
     assert response.payload["result"] == "ok"
 
 
+def test_route_diagnostics_include_every_recorded_prompt_without_disclosing_it(recorder):
+    path = "/ai-gateway/routing/v1/routes:select"
+    prompts = ["first private prompt", "second private prompt"]
+    for prompt in prompts:
+        httpx.post(f"{recorder.url}{path}", json={"task": {"prompt": prompt}})
+    evidence = recorder.route_select_diagnostics()
+    assert len(evidence) == 2
+    for item, prompt in zip(evidence, prompts, strict=True):
+        assert item["prompt_sha256"] == hashlib.sha256(prompt.encode()).hexdigest()
+        assert item["prompt_length"] == len(prompt)
+        assert item["status"] == 200
+        assert item["response_request_id"] == "test-request-id"
+        assert item["timestamp"]
+        assert prompt not in json.dumps(item)
+
+
 def test_records_request_and_response(recorder):
     path = "/test/requests"
     checkpoint = recorder.checkpoint()
@@ -66,6 +88,123 @@ def test_records_request_and_response(recorder):
     assert recorder.requests_after(checkpoint) == (request,)
     assert_request(request)
     assert_response(recorder.response_for(request))
+
+
+def test_records_stream_timing_in_protocol_evidence(protocol_session):
+    first_received = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", "18")
+            self.end_headers()
+            time.sleep(0.08)
+            self.wfile.write(b"data: a\n\n")
+            self.wfile.flush()
+            first_received.wait(5)
+            time.sleep(0.08)
+            self.wfile.write(b"data: b\n\n")
+            self.wfile.flush()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        upstream = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with request_recorder.record_claude_response_protocol(
+                protocol_session, upstream
+            ) as proxy:
+                with httpx.stream("POST", proxy.url + _MESSAGES_PATH, json={}) as response:
+                    chunks = response.iter_raw()
+                    first = next(chunks)
+                    first_received.set()
+                    assert first + b"".join(chunks) == b"data: a\n\ndata: b\n\n"
+        finally:
+            server.shutdown()
+            thread.join()
+
+    evidence = json.loads((protocol_session.artifacts / "stream-timings.json").read_text())
+    assert evidence[0]["time_to_first_byte_ms"] >= 60
+    assert evidence[0]["max_inter_chunk_gap_ms"] >= 60
+    assert evidence[0]["chunk_count"] >= 2
+    assert evidence[0]["complete"] is True
+    assert evidence[0]["is_sse"] is True
+
+
+def test_validation_forwarding_records_safe_upstream_timings(recorder):
+    path = request_recorder.ROUTE_VALIDATION_PATH
+    started = time.monotonic()
+    response = httpx.post(
+        f"{recorder.url}{path}",
+        headers={"Authorization": "Bearer synthetic-secret"},
+        json={"prompt": "private-prompt"},
+    )
+    elapsed_ms = (time.monotonic() - started) * 1000
+    assert response.status_code == 200
+    [row] = recorder.validation_timings()
+    assert row["status_code"] == 200
+    assert row["request_id"] == "test-request-id"
+    timings = route_validation._NetworkTimings()
+    timings.trace("response.headers", {"headers": response.headers.raw})
+    assert f"request_id={row['request_id']}" in timings.summary()
+    names = {event["name"] for event in row["events"]}
+    assert {
+        "connection.connect_tcp.started",
+        "connection.connect_tcp.complete",
+        "http11.receive_response_headers.complete",
+    } <= names
+    assert all(
+        isinstance(event["elapsed_ms"], int) and 0 <= event["elapsed_ms"] <= elapsed_ms
+        for event in row["events"]
+    )
+    assert "private-prompt" not in json.dumps(row)
+    assert "synthetic-secret" not in json.dumps(row)
+
+
+def test_validation_forwarding_preserves_safe_refused_upstream_evidence():
+    with socket.socket() as unavailable:
+        unavailable.bind(("127.0.0.1", 0))
+        upstream = f"http://127.0.0.1:{unavailable.getsockname()[1]}"
+        with TuiRequestRecorder(upstream) as recorder:
+            response = httpx.post(
+                f"{recorder.url}{request_recorder.ROUTE_VALIDATION_PATH}",
+                headers={"Authorization": "Bearer synthetic-secret"},
+                json={"prompt": "private-prompt"},
+            )
+            assert response.status_code == 502
+            request = recorder.expect_request(
+                method="POST", path=request_recorder.ROUTE_VALIDATION_PATH
+            )
+            assert recorder.response_for(request).status_code == 502
+            [timing] = recorder.validation_timings()
+            assert timing["sequence"] == request.sequence
+            assert timing["transport_error"] == "ConnectError"
+            assert any(
+                event["name"] == "connection.connect_tcp.failed" for event in timing["events"]
+            )
+            assert all(isinstance(event["elapsed_ms"], int) for event in timing["events"])
+            assert "private-prompt" not in json.dumps(timing)
+            assert "synthetic-secret" not in json.dumps(timing)
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ([(b"request-id", b"secondary"), (b"x-request-id", b"primary")], "primary"),
+        ([(b"x-request-id", b"\xffsecret"), (b"request-id", b"safe")], "safe"),
+        ([(b"x-request-id", b"Bearer secret")], None),
+        ([(b"x-request-id", b"a"), (b"x-request-id", b"b")], "a"),
+        ([(b"x-databricks-request-id", b"databricks-id")], "databricks-id"),
+    ],
+)
+def test_request_id_selectors_agree_across_process_boundary(headers, expected):
+    assert route_validation.safe_request_id(headers) == expected
+    assert request_recorder.safe_request_id(headers) == expected
 
 
 def test_rejected_inference_reports_tool_setup_without_conversation():
@@ -83,7 +222,9 @@ def test_rejected_inference_reports_tool_setup_without_conversation():
 
     class Rejected:
         def response_for(self, request, timeout):
-            return RecordedResponse(400, {}, b'{"error_code": "BAD_REQUEST"}')
+            return RecordedResponse(
+                400, {}, b'{"error_code": "BAD_REQUEST", "message": "Bearer private-token"}'
+            )
 
     with pytest.raises(AssertionError) as rejected:
         request_recorder.assert_served(Rejected(), request, "glm")
@@ -95,6 +236,67 @@ def test_rejected_inference_reports_tool_setup_without_conversation():
         {"name": "SubagentHandback", "defer_loading": True},
     ]
     assert "secret" not in str(details)
+    assert "private-token" not in str(details)
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_overloaded_inference_reports_rate_headers_without_secret_headers(status):
+    request = RecordedRequest(1, "POST", "/messages", {}, b'{"model":"glm"}')
+
+    class Rejected:
+        def response_for(self, request, timeout):
+            return RecordedResponse(
+                status,
+                {"retry-after": "30", "x-ratelimit-remaining": "0", "authorization": "secret"},
+                b'{"error_code":"OVERLOADED"}',
+            )
+
+    with pytest.raises(AssertionError) as error:
+        request_recorder.assert_served(Rejected(), request, "glm")
+    details = error.value.args[0]
+    assert details["response_headers"] == {"retry-after": "30", "x-ratelimit-remaining": "0"}
+    assert "OVERLOADED" in details["response_body"]
+    assert "secret" not in str(details)
+
+
+def test_overloaded_response_evidence_includes_allowlisted_headers_and_body():
+    response = RecordedResponse(
+        429,
+        {"retry-after": "7", "x-request-id": "req", "authorization": "secret"},
+        b'{"error_code":"RATE_LIMITED"}',
+    )
+    evidence = request_recorder._overload_details(response)
+    assert evidence["headers"] == {"retry-after": "7", "x-request-id": "req"}
+    assert "RATE_LIMITED" in evidence["body"]
+    assert "secret" not in str(evidence)
+    private = RecordedResponse(429, {}, json.dumps(_message()).encode())
+    assert _PRIVATE not in str(request_recorder._overload_details(private))
+
+
+def test_overload_diagnostics_never_archive_free_text_credentials():
+    response = RecordedResponse(
+        429,
+        {},
+        json.dumps(
+            {
+                "error": {
+                    "message": "Bearer private-token and private-prompt",
+                    "code": "REQUEST_LIMIT_EXCEEDED",
+                    "type": "rate_limit_error",
+                    "param": "model",
+                }
+            }
+        ).encode(),
+    )
+    evidence = request_recorder._overload_details(response)
+    assert "private" not in str(evidence)
+    assert "REQUEST_LIMIT_EXCEEDED" in evidence["body"]
+    assert "rate_limit_error" in evidence["body"]
+
+
+def test_overload_diagnostics_do_not_fail_on_malformed_compression():
+    response = RecordedResponse(429, {"content-encoding": "gzip"}, b"not-gzip")
+    assert request_recorder._overload_details(response)["body"] == "<invalid response omitted>"
 
 
 def _configured_session(recorder, tmp_path, commands):
@@ -296,7 +498,8 @@ def _sse(block_type="tool_use", stop_reason="tool_use"):
             ["end_turn"],
         ),
         (
-            gzip.compress(json.dumps(_message()).encode()),
+            # mtime=0 keeps the bytes, and so the test id, identical across xdist workers.
+            gzip.compress(json.dumps(_message()).encode(), mtime=0),
             "application/json",
             "gzip",
             200,
@@ -323,7 +526,7 @@ def _sse(block_type="tool_use", stop_reason="tool_use"):
             ["end_turn"],
         ),
         (
-            gzip.compress(_sse()),
+            gzip.compress(_sse(), mtime=0),
             "text/event-stream",
             "gzip",
             200,
@@ -635,6 +838,7 @@ def test_claude_protocol_context_preserves_failure_when_record_write_fails(proto
             raise failure
     assert caught.value is failure
     assert failure.__notes__ == ["Claude response protocol evidence could not be recorded."]
+    assert json.loads((protocol_session.artifacts / "stream-timings.json").read_text()) == []
     assert caught.tb.tb_next is None
     assert (
         caught.tb.tb_frame.f_code.co_name

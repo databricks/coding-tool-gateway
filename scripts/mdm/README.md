@@ -1,31 +1,117 @@
-# MDM / JAMF deployment for Unity Gateway
+# Deploy Unity Gateway with MDM
 
-MDM deployment runs `ug configure` as root on each machine.
+Use mobile device management (MDM) to install Unity Gateway on a pilot device, apply the
+workspace's coding-agent configuration, and let developers sign in with their own accounts.
 
-| Platform | Provision | Uninstall | Setup guide |
+## 1. Publish the workspace configuration
+
+Enable Claude Code and Codex in your workspace's coding-agent configuration and select models
+that the provisioning service principal can access. Grant it the required access to configured
+MCP servers and skills as well. Use a dedicated OAuth secret with the `ai-gateway:read` and
+`unity-catalog:read` scopes for provisioning, not a developer's credentials.
+
+## 2. Choose your platform
+
+| Platform | Provisioning script | Uninstall script | Deployment instructions |
 | --- | --- | --- | --- |
-| macOS | `macos-provision.sh` | `macos-uninstall.sh` | [macos-setup.md](macos-setup.md) |
-| Windows | — | `windows-uninstall.ps1` | — |
+| macOS | [macos-provision.sh](macos-provision.sh) | [macos-uninstall.sh](macos-uninstall.sh) | [Jamf Pro setup](macos-setup.md) |
+| Linux | [linux-provision.sh](linux-provision.sh) | — | [Linux](#linux) below |
+| Windows | [windows-provision.ps1](windows-provision.ps1) | [windows-uninstall.ps1](windows-uninstall.ps1) | [Intune Win32 setup](windows-setup.md) |
 
-A Linux MDM script and a Windows provisioning script will follow.
+For Windows, follow the numbered Intune guide in order: prepare the package, create a one-device
+group, configure the app, assign it, and verify installation. Package preparation can use a
+separate Windows VM from the enrolled deployment device. Do not run the installer manually
+before checking Intune delivery.
 
-On macOS, `macos-provision.sh` is an MDM policy script (written for JAMF), run as root on each
-machine. It installs `ug` (with its own Python), the Databricks CLI, Claude Code and Codex under
-`/usr/local`, where every user can run them, then runs `ug configure` as root, which installs the
-workspace policy at `/etc/unitygateway/managed-settings.json`. It also adds `claude` and `codex`
-aliases (for `UG_SKIP_OS_SETTINGS=1 ug claude` / `ug codex`) to `/etc/zshrc` and `/etc/bashrc`, so
-developers launch with `claude` or `codex` in a new terminal: no sudo, and inference uses their own
-OAuth.
+## 3. Prepare the provisioning inputs
 
-When the workspace publishes an agent configuration, the script's `ug configure --global` run is a
-managed run: it rebuilds each supported agent's machine-wide files from the configuration,
-including the admin's native settings. Developers then launch their agents through `ug` with no
-extra variable. See
-[Admin-managed agent settings reference](../../docs/admin-managed-settings-reference.md).
+| Input | macOS | Windows |
+| --- | --- | --- |
+| Workspace URL | Policy parameter 4 | `-Workspace` |
+| Service principal client ID | Policy parameter 5 | `-ClientId` |
+| Service principal secret | Policy parameter 6 | `-ClientSecret` or process environment |
+| Installation context | root | SYSTEM, 64-bit Windows PowerShell |
 
-The script authenticates `ug configure` with a short-lived token for a service principal whose
-client id and secret come in as policy parameters; neither the credentials nor the token are
+On macOS, the script authenticates `ug configure` with a short-lived token for a service principal
+whose client id and secret come in as policy parameters; neither the credentials nor the token are
 written to disk. See [macos-setup.md](macos-setup.md) for the full setup.
+
+Intune install arguments can expose the secret through management or process logs; they are not
+secure secret injection. Review the [Windows credential requirements](windows-setup.md#before-you-start)
+before deployment. Do not embed credentials in the source script or package, and redact logs
+before sharing them.
+
+If your network requires PyPI or npm mirrors, configure approved registry endpoints in the
+installer's process environment before packaging it. A working interactive-user network
+connection does not establish that SYSTEM can download dependencies. The Windows guide has an
+[optional proxy example](windows-setup.md#1-prepare-the-package).
+
+## 4. Deploy to one device
+
+Use the platform guide to assign the policy or app only to a pilot device. The script installs
+shared dependencies, then runs `ug configure --global --mdm` to install the workspace policy and
+supported agents' machine-wide settings. The shared runtime must be readable/runnable by
+standard users, not installed under root's or SYSTEM's private profile.
+
+On Windows, monitor the app's **Device install status**, not just the device Sync pane. The initial
+pilot detects `C:\Program Files\UnityGateway\provisioned.json`, written after provisioning finishes.
+If the marker already exists, Intune may report Installed without running the new package.
+
+## 5. Verify as a developer
+
+After Windows installation, restart or sign out and back in so terminals inherit the machine PATH.
+On macOS, open a new terminal. Use a normal, non-administrator session:
+
+```text
+claude
+```
+
+Sign in to Databricks if prompted, complete a prompt, exit, and test Codex separately:
+
+```text
+codex
+```
+
+Confirm that requests use the expected workspace/models and that configured MCP servers and skills
+work. Native agent launches do not establish the MDM wrapper behavior; follow the platform guide's
+command-resolution checks too.
+
+## 6. Expand and maintain the deployment
+
+Expand the assignment only after the pilot succeeds. To rotate the provisioning secret, update the
+deployment settings and verify a pilot provisioning run with the new secret before deleting the old
+one. See the [Windows guide](windows-setup.md#8-restart-and-verify-as-a-developer) for Intune;
+developers continue to authenticate with their own OAuth.
+
+Review the platform guide before software updates or removal. Windows marker-existence detection
+does not schedule recurring configuration refreshes. `ug revert` alone does not uninstall shared
+tools or restore execution policy; the Windows script's `-Uninstall` handles its deployment files
+and profile blocks, while leaving shared Git and execution policy unchanged.
+
+For which settings a managed configure run owns, see the
+[admin-managed agent settings reference](../../docs/admin-managed-settings-reference.md).
+
+## Linux
+
+`linux-provision.sh` does the same as the macOS script for an MDM or configuration management tool
+that runs it as root. It takes the same arguments (`$4` workspace URL, `$5` client id, `$6` client
+secret; `$1`-`$3` are ignored), installs `ug` and the Databricks CLI under `/usr/local`, and
+installs Node.js 22 (checksum-pinned, under `/usr/local/unity-gateway/node`) if `node` or `npm` is
+missing. `ug configure --global --mdm` then installs any missing Claude Code or Codex with
+`npm install -g` into `/usr/local`, and writes the machine-wide files under `/etc/unitygateway/`,
+`/etc/claude-code/` and `/etc/codex/`. Agents already on the `PATH` are reused, not migrated to
+npm; remove an earlier native install before rerunning if npm should own it. It adds the same
+`claude` and `codex` aliases to whichever of `/etc/bash.bashrc`, `/etc/bashrc`, `/etc/zsh/zshrc`
+and `/etc/zshrc` exist. It installs any missing `curl`, `git`,
+`python3`, `tar` or `unzip` with `apt-get` or `dnf`. For example:
+
+```bash
+sudo bash linux-provision.sh _ _ _ https://myws.cloud.databricks.com "$CLIENT_ID" "$CLIENT_SECRET"
+```
+
+The client secret is visible to other local users in the process list while the script runs, as
+with any tool that passes it as an argument. The service principal setup in
+[macos-setup.md](macos-setup.md) applies unchanged.
 
 ## Uninstall
 
@@ -46,25 +132,30 @@ sudo ./macos-uninstall.sh --all-users
 
 By default the scripts run `ug revert`, sweep ug-owned files and the Codex telemetry service, remove
 `ug` and legacy `ucode`, and leave companion tools installed. macOS reverts each selected user and
-also runs a separate root revert. Windows reverts the elevated account and the machine; other selected
-profiles are swept directly. Direct cleanup cannot surgically remove ug entries in shared user
-settings: check those settings when revert was skipped or failed, or when cleaning other Windows
-profiles. User-installed tools or extensions for other Windows profiles may also need separate cleanup.
+also runs a separate root revert. Windows reverts the elevated account and the machine; other
+selected profiles are not impersonated, so their `.ucode` backups and shared agent settings are left
+in place (with a warning) unless `-PurgeAgentSettings` is passed.
 
-If `ug` is missing or revert fails, the scripts fall back to direct cleanup. **Fallback deletes the
-whole shared managed Claude and Codex settings files**, which may include non-ug settings; back them
-up before uninstalling if needed. `--skip-revert` / `-SkipRevert` likewise bypasses restoration and
-deletes those managed files. `ug revert` can preserve and restore settings from its backups, but the
-subsequent sweep removes the remaining ug-specific files and state, including backups.
+If `ug` is missing, revert fails, or `--skip-revert` / `-SkipRevert` is passed, the scripts fall
+back to ownership-aware direct cleanup:
+- Unrelated shared managed policy files (`managed-settings.json`, foreign Desktop policy,
+  `/etc/codex/*.toml` / `ProgramData\OpenAI\Codex\*.toml`) are **preserved** (with a warning) rather
+  than deleted.
+- Owned Claude Desktop MDM policy (macOS plist matching ug's helper; Windows
+  `HKLM\SOFTWARE\Policies\Claude` values recorded in `ownership.json`) is removed before deleting
+  the helper files.
+- Recovery state (`.ucode`, `/var/root/.ucode`, `agents-state.json`) is **retained** when revert did
+  not succeed so `ug revert` can be retried, unless `--purge-agent-settings` / `-PurgeAgentSettings`
+  is explicitly passed.
 
 | macOS option | Windows parameter | Effect |
 | --- | --- | --- |
-| `--dry-run` | `-DryRun` | Preview without executing changes. A failed revert may add fallback deletions. |
+| `--dry-run` | `-DryRun` | Preview without executing changes. |
 | `--user NAME` (repeatable) | `-User NAME[,NAME...]` | Select user profiles. |
 | `--all-users` | `-AllUsers` | Select all real local user profiles. |
-| `--purge-agent-settings` | `-PurgeAgentSettings` | Delete the listed agent settings, including personal settings, skills and MCP configs, for selected users and all listed machine-managed settings. |
+| `--purge-agent-settings` | `-PurgeAgentSettings` | Delete all listed agent settings on the device: user-authored Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, `.ucode` backups, VS Code extension, and machine-managed Claude/Codex policy files. |
 | `--skip-revert` | `-SkipRevert` | Do not run `ug revert`. |
-| `--remove-mdm-tools` | `-RemoveMdmTools` | Also remove MDM companion tools; on macOS, shared binaries are removed only when linked into the MDM prefix. |
+| `--remove-mdm-tools` | `-RemoveMdmTools` | Also remove MDM companion tools (on macOS, only symlinks into the prefix; on Windows, requires a ug deployment marker inside `-Prefix`). |
 | `--help`, `-h` | — | Show macOS usage. |
 | — | `-Prefix PATH` | Override the Windows installation prefix (default `%ProgramW6432%\UnityGateway`). |
 
@@ -74,8 +165,7 @@ scripts warn and clean only machine-wide files. `--user` and `--all-users` (or t
 counterparts) are mutually exclusive. Jamf passes its three standard arguments before any macOS script
 options; unlike provisioning, the uninstall script needs no credentials or workspace parameters.
 
-Purge removes Claude Code settings and skills, Claude-3p data, Codex configs, Copilot MCP configs,
-Gemini/Antigravity configs, Cursor MCP config, shared agent skills, and the Unity Gateway VS Code
-extension for selected users. It does not remove other agent applications. `--remove-mdm-tools` on
-macOS leaves standalone binaries whose provenance cannot be established; remove those manually only
-after confirming ownership. Windows leaves shared Git and execution policy unchanged.
+`--purge-agent-settings` / `-PurgeAgentSettings` does not remove other agent applications or foreign
+Claude Desktop MDM policies owned by another deployment. `--remove-mdm-tools` on macOS leaves
+standalone binaries whose provenance cannot be established; Windows leaves shared Git and execution
+policy unchanged.

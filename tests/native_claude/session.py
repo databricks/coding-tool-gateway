@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from ucode.agents.claude import _enable_header_mod, _header_mod_files
+from ucode.agents.claude import _enable_header_mod, managed_mod_files
 from ucode.constants import AGENT_CLAUDE
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.v2 import (
@@ -21,7 +21,7 @@ from ucode.smart_routing.v2 import (
 
 
 def install_header_mod(root: Path) -> Path:
-    for path, text in _header_mod_files(root).items():
+    for path, text in managed_mod_files(root).items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     return root
@@ -35,38 +35,87 @@ class Session:
         env,
         api="http://127.0.0.1:1",
         route_command=(),
+        options=None,
         resume=None,
+        hooks=None,
+        auto_picker=None,
         user_settings=None,
+        launch_settings=None,
+        model="claude-sonnet-4-6",
+        managed_settings=None,
+        extra_body='{"caller_field":"keep"}',
+        plugin_root=None,
     ):
+        assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
+            "Use env and auto_picker to configure the native session fixture"
+        )
         self.root = root
-        root.mkdir()
+        root.mkdir(exist_ok=True)
         resume_args = []
         if resume is not None:
             target = root / "resume" / resume.name
             target.parent.mkdir()
             shutil.copyfile(resume, target)
             resume_args = ["--resume", str(target)]
-        self.plugin = root / "plugin"
-        _write_routed_claude_plugin(self.plugin, [])
-        shutil.copyfile(Path(__file__).with_name("observe.ts"), self.plugin / "hooks/observe.ts")
-        (self.plugin / "hooks/hooks.json").write_text('{"modules":["./observe.ts"]}')
-        skill = root / "config/skills/smart-router"
-        skill.mkdir(parents=True)
-        shutil.copyfile(
-            Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
-        )
+        self.plugin = plugin_root or root / "plugin"
+        if plugin_root is None:
+            _write_routed_claude_plugin(self.plugin, [])
+            shutil.copyfile(
+                Path(__file__).with_name("observe.ts"), self.plugin / "hooks/observe.ts"
+            )
+            (self.plugin / "hooks/hooks.json").write_text('{"modules":["./observe.ts"]}')
+        if plugin_root is None:
+            skill = root / "config/skills/smart-router"
+            skill.mkdir(parents=True)
+            shutil.copyfile(
+                Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
+            )
         if user_settings is not None:
+            (root / "config").mkdir(exist_ok=True)
             (root / "config/settings.json").write_text(json.dumps(user_settings))
-        options = {**_claude_mod_launch_options(env), "routeCommand": list(route_command)}
+        options = {
+            **_claude_mod_launch_options(env),
+            **(options or {}),
+            "routeCommand": list(route_command),
+        }
+        if auto_picker is not None:
+            options["autoPicker"] = json.dumps(auto_picker)
+        session_env = resolve_environment(env, agent=AGENT_CLAUDE)
+        if extra_body is None:
+            session_env.pop("CLAUDE_CODE_EXTRA_BODY", None)
+        else:
+            session_env.setdefault("CLAUDE_CODE_EXTRA_BODY", extra_body)
         settings = {
-            "env": {
-                **resolve_environment(env, agent=AGENT_CLAUDE),
-                "CLAUDE_CODE_EXTRA_BODY": '{"caller_field":"keep"}',
-            },
+            **(launch_settings or {}),
+            "env": session_env,
             "pluginConfigs": {CLAUDE_ROUTING_PLUGIN_NAME: {"options": options}},
         }
+        if hooks is not None:
+            settings["hooks"] = hooks
         header_root = install_header_mod(root / "managed-mod")
         _enable_header_mod(settings, header_root)
+        command_prefix = []
+        if managed_settings is not None:
+            settings.pop("prependPlugins", None)
+            # Give only this process a managed policy; never write the host's /etc settings.
+            policy = root / "managed-settings"
+            policy.mkdir()
+            (policy / "managed-settings.json").write_text(json.dumps(managed_settings))
+            command_prefix = [
+                "bwrap",
+                "--die-with-parent",
+                "--unshare-user",
+                "--unshare-pid",
+                "--bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--ro-bind",
+                str(policy),
+                "/etc/claude-code",
+                "--",
+            ]
         process_env = {
             **{
                 key: os.environ[key]
@@ -77,13 +126,18 @@ class Session:
             "CLAUDE_CONFIG_DIR": str(root / "config"),
             "ANTHROPIC_BASE_URL": api,
             "ANTHROPIC_API_KEY": "fixture-dummy-key",
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "CLAUDE_CODE_MAX_RETRIES": "0",
             "CLAUDE_CODE_ELEGANT_MEADOW": "1",
             "DISABLE_AUTOUPDATER": "1",
         }
+        nonessential = env.get(
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1" if managed_settings is None else ""
+        )
+        if nonessential:
+            process_env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = nonessential
         self.proc = subprocess.Popen(
             [
+                *command_prefix,
                 binary,
                 "-p",
                 "--input-format",
@@ -97,10 +151,12 @@ class Session:
                 "user",
                 "--settings",
                 json.dumps(settings),
-                "--model",
-                "claude-sonnet-4-6",
+                *(["--model", model] if model else []),
                 "--tools",
                 "Agent",
+                # The fixture allows Agent explicitly; auto mode adds classifier requests.
+                "--permission-mode",
+                "default",
                 "--allowedTools",
                 "Agent",
                 "--plugin-dir",

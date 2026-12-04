@@ -5,7 +5,7 @@ import os
 
 import pytest
 from test_ug_smart_routing_hooks import _select_smart_router_version, _toggle_with_skill
-from utils.agents.codex import assert_agent_interaction_completed, completed_command_outputs
+from utils.agents.codex import assert_agent_interaction_completed, completed_smart_router_results
 from utils.evidence import (
     agent_sessions,
     assistant_answers,
@@ -88,16 +88,13 @@ def _wait_for(tui, predicate, description, *, timeout):
 
 
 def _assert_toggle_executed_once(session, enabled):
-    flag = "--enable-smart-routing" if enabled else "--disable-smart-routing"
     outputs = [
         output
         for records in _root_sessions(session)
-        for output in completed_command_outputs(
-            records, command_contains=f"-m ucode.cli codex {flag}"
-        )
+        for output in completed_smart_router_results(records, "on" if enabled else "off")
     ]
     assert len(outputs) == 1, outputs
-    assert f"Smart Router is {'on' if enabled else 'off'} for this session" in outputs[0]
+    assert f"Smart Router is {'on' if enabled else 'off'} for this session" in outputs[0]["message"]
 
 
 @pytest.mark.live
@@ -119,7 +116,7 @@ def test_codex_routing_toggle_preserves_busy_child_and_nested_registry(
     usage-table validation is separate.
     """
     session = live_session
-    _select_smart_router_version(session, "codex", workspace, tmp_path, False, "subagent_only_v0")
+    _select_smart_router_version(session, "codex", workspace, tmp_path, "subagent_only_v0")
     session.run(
         "configure", "--workspace", workspace, "--skip-upgrade", "--disable-databricks-ai-tools"
     )
@@ -279,7 +276,7 @@ def test_codex_routing_toggle_without_children_and_repeated_state(
     The native history contains only the three submitted user prompts.
     """
     session = live_session
-    _select_smart_router_version(session, "codex", workspace, tmp_path, False, "subagent_only_v0")
+    _select_smart_router_version(session, "codex", workspace, tmp_path, "subagent_only_v0")
     session.run(
         "configure", "--workspace", workspace, "--skip-upgrade", "--disable-databricks-ai-tools"
     )
@@ -298,12 +295,12 @@ def test_codex_routing_toggle_without_children_and_repeated_state(
         assert controls.stat().st_mtime_ns == before
         tui.submit(f"Reply with only {marker}. Use no tools.")
         tui.wait_for(lambda _: marker in _root_answers(session), "a final main answer", timeout=120)
+        assert json.loads(controls.read_text()) == {}
         tui.exit_normally()
     assert not _native_agents(session)
     assert len(_root_user_prompts(session)) == 3
     _assert_toggle_executed_once(session, False)
     _assert_toggle_executed_once(session, True)
-    assert json.loads(controls.read_text()) == {}
     records = [row for root in _root_sessions(session) for row in root]
     assert not any(
         row.get("type") == "event_msg" and row["payload"].get("type") == "turn_aborted"

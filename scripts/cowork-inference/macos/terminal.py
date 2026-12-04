@@ -26,7 +26,9 @@ REQUIRED_PROBE_ENVIRONMENT = (
 OPTIONAL_PROBE_ENVIRONMENT = (
     "UG_COWORK_PROVIDER",
     "UG_COWORK_MODEL",
+    "UG_COWORK_VERIFY_MODEL",
     "UG_COWORK_RELAY",
+    "UG_COWORK_MCP",
     "CLAUDE_CODE_OAUTH_TOKEN",
 )
 TERMINAL_TIMEOUT_SECONDS = PROBE_TIMEOUT_SECONDS + PROBE_CLEANUP_SECONDS + 30
@@ -54,6 +56,31 @@ def stop_process_group(private):
             os.killpg(group, sig)
         except ProcessLookupError:
             return
+        except PermissionError as exc:
+            try:
+                snapshot = process.run(
+                    ["/bin/ps", "-axo", "pgid=,stat="],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=10,
+                )
+                if not snapshot.stdout.strip():
+                    raise ValueError("ps returned no processes")
+                live = any(
+                    int(pgid) == group and not state.startswith("Z")
+                    for pgid, state in (line.split() for line in snapshot.stdout.splitlines())
+                )
+            except (OSError, ValueError, subprocess.SubprocessError) as inspection:
+                raise RuntimeError(
+                    f"Cannot inspect probe process group {group} after {sig.name} denied: {inspection}"
+                ) from exc
+            if live:
+                raise RuntimeError(
+                    f"{sig.name} denied for live probe process group {group}: {exc}"
+                ) from exc
+            # Zombies cannot execute or spawn; no live members remain in this group.
+            return
         if sig == signal.SIGTERM:
             time.sleep(2)
 
@@ -63,7 +90,7 @@ def cleanup(private, failure, capability="inference"):
     try:
         stop_process_group(private)
     except (OSError, ValueError, RuntimeError) as exc:
-        errors.append(str(exc))
+        errors.append(f"Stop probe process group: {exc}")
     evidence = Path(os.environ["RUNNER_TEMP"]) / "macos-cowork-evidence"
     if capability != "inference":
         evidence /= capability
@@ -96,7 +123,11 @@ def main():
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
     parser = argparse.ArgumentParser()
     parser.add_argument("--child", type=Path)
-    parser.add_argument("--capability", choices=("inference", "file", "skill"), default="inference")
+    parser.add_argument(
+        "--capability",
+        choices=("inference", "file", "skill", "mcp", "routing-on", "routing-off"),
+        default="inference",
+    )
     args = parser.parse_args()
     if args.child:
         environment = args.child
@@ -171,7 +202,9 @@ def run_terminal(capability="inference"):
         while time.monotonic() < deadline:
             if output.exists():
                 for line in output.read_text(errors="replace").splitlines():
-                    if line in stages and line not in reported:
+                    if (
+                        line in stages or line.startswith(("Cowork wait: ", "Cowork probe error: "))
+                    ) and line not in reported:
                         print(line, flush=True)
                         reported.add(line)
             if status.exists():

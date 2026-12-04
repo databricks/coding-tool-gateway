@@ -1,8 +1,14 @@
 # Cowork desktop tests
 
-The `cowork-inference-windows` and `cowork-inference-macos` jobs in `.github/workflows/integration.yml` exercise real
+`UG_COWORK_MODEL` accepts the canonical model or its Desktop wire ID. Both native runners
+resolve the canonical name to the expected profile entry using the independent discovery
+evidence helper. `UG_COWORK_VERIFY_MODEL` remains the canonical response-model identity;
+it is checked against real assistant responses, excluding synthetic recovery records.
+
+The `cowork-inference-windows`, `cowork-inference-staging`, and `cowork-inference-macos` jobs in `.github/workflows/integration.yml` exercise real
 Claude Desktop inference, local file reads, and native skill execution through Unity Gateway
-on disposable Windows and macOS runners. All three tasks run sequentially in each blocking job.
+on disposable Windows and macOS runners. All three tasks run sequentially in each blocking job;
+the staging lane splits them across parallel matrix legs on one runner each.
 It runs after lint for same-repository PRs, main pushes, scheduled CI, and manual
 CI dispatches. It skips merge-group runs and fork PRs, which lack the required
 credentials. Authorized fork-integration runs test the pinned commit.
@@ -13,6 +19,22 @@ Every integration job must succeed; failure, cancellation, or a skip blocks the 
 A [20-run fresh-Windows soak](https://github.com/databricks/unity-gateway/actions/runs/42240639887)
 passed without retries before enabling the inference gate. File/skill tasks have separate
 live validation; that soak does not establish their flake rate. Whole-test retries are not used.
+
+Set `UG_COWORK_VERIFY_MODEL` to a canonical service ID for explicit-model file/skill checks.
+The native transcript must report that model (qualified or unqualified) on every assistant
+message, in addition to completing the task and its correlated tool calls. Missing model
+evidence or a silent Claude fallback fails the check. This does not verify child models;
+those require child transcripts correlated to the parent's Agent/Task calls.
+All three CI jobs set this value from their selected source. Dated Claude response IDs
+match the same undated version; dotted provider versions normalize without accepting a
+different version or variant. Synthetic recovery records are excluded.
+The known hosted GLM 5.3 Flash response spelling `glm-5-3-flash-on-sp-v1` also
+maps to that service; unknown deployment spellings remain mismatches.
+
+Two additional macOS file-task legs select `system.ai.gpt-6-luna` and
+`system.ai.glm-5-3-flash` through their numeric Desktop IDs. Each runs baseline inference
+and reads a hidden file through the native UI, requiring every real assistant response
+to identify the requested model. They use the existing Databricks Hosted time budget.
 
 The test installs a signed, SHA256-pinned Claude MSIX and drives the real app
 through Windows UI Automation. `--force-renderer-accessibility` exposes the app's
@@ -33,15 +55,25 @@ Every step below runs once per Claude model source on each OS:
 | Source | `ug configure` | Target model | Windows lane | macOS lane |
 |--------|----------------|--------------|--------------|------------|
 | Databricks Hosted | no `--provider` | `system.ai.claude-haiku-4-5` | `cowork-inference-windows` | `cowork-inference-macos` |
-| Anthropic MPS | `--provider main.ucode.dont_delete_ci_company_anthropic_mps` (staging) | `claude-haiku-4-5-20251001` | `anthropic-mps`, Windows Claude row | — |
+| Anthropic MPS | `--provider main.ucode.dont_delete_ci_company_anthropic_mps` (staging) | `claude-haiku-4-5-20251001` | `cowork-inference-staging` | — |
 | Anthropic MPS (legacy) | `--provider main.ucode.ci_e2e_anthropic_nonrelay_mps` | `claude-haiku-4-5-20251001` | — | `cowork-inference-macos` |
 | Anthropic relay MPS | `--provider main.ucode.ci_e2e_anthropic_relay_mps` | `claude-haiku-4-5-20251001` | `cowork-inference-windows` | `cowork-inference-macos` |
 
 The non-relay service lives in the staging workspace that the CLI `anthropic-mps` tests use.
-Staging rejects GitHub-hosted runners, so the Windows Desktop tasks run as extra steps of that
-lane's Windows Claude row on `databricks-protected-runner-group`. These steps are in the
-shared live steps but run only where the job sets `UG_COWORK_DESKTOP`, and they skip
-merge-group runs like the other Desktop lanes. That runner reaches packages only through the
+Staging rejects GitHub-hosted runners, so the Windows Desktop tasks run in their own
+`cowork-inference-staging` job on `databricks-protected-runner-group`, beside that lane's CLI
+shards instead of after them. The job splits the four checks into three parallel legs —
+inference with the skill task, the file read, and the MCP web search — because the provider
+service serves the lane's concurrent Claude shards already, reports no configured rate
+limits, and each check issues only a handful of tiny requests. Each leg completes Desktop's
+first-launch gateway onboarding. The skill leg also runs the full inference check, because
+its plugin commands reuse the inference task's Cowork account directory on the same runner.
+The file and MCP legs each assert their own completed task without repeating that baseline
+inference assertion. The Databricks CLI is installed and exposed on PATH before the checks, as in the
+CLI lanes: Desktop's credential helper and the connector proxy resolve the `desktop-ci` PAT
+profile through `databricks auth profiles`, and this lane carries no `DATABRICKS_BEARER` to
+short-circuit that resolution. It skips merge-group
+runs like the other Desktop lanes. The protected runner reaches packages only through the
 internal PyPI and npm proxies; the Claude installer still downloads directly. Desktop's
 credential helper authenticates with the lane's `ug-ci-sp` service principal through
 `DATABRICKS_BEARER_COMMAND`, which reruns `bearer-token.py` to mint a fresh M2M token on each
@@ -69,20 +101,49 @@ The prompt spells the number in words so echoing the input cannot pass.
 On Windows, an assistant API error fails immediately and records the redacted provider error
 in the job log and `native-launch.json`, instead of reporting a generic response timeout.
 
-After inference, two fresh Cowork tasks run through the same native UI:
+After inference, three fresh Cowork tasks run through the same native UI:
 
 1. Create `Documents/CoworkProbe/input.txt` with a random value absent from the prompt.
-   Select that folder through the native picker and choose **Allow** for this task.
+   Select that folder through the native picker and choose **Allow** for this task. On Windows,
+   wait for native folder field 1152, verify its Win32 `Edit` class, set and read its path once,
+   then select the folder. Redacted UI snapshots capture the field class, value and focus.
    Require a successful native `Read` call on that exact file, its contents in the
    matching tool result, and an identical completed assistant answer.
 2. Install a local test skill through native `claude plugin ... --cowork` commands,
    using the account directory created by the inference task. Its instructions refer
    to a file containing another random value. Require successful `Skill` and `Read`
    calls, the reference file's value in the tool result, and an identical completed answer.
+3. The hosted Desktop jobs set `UG_COWORK_MCP`, so the initial `ug configure` also passes
+   `--mcp system.ai.web_search` (the service in `task-fixture.json`). The task requires the
+   Desktop profile's `web_search` connector to be UG's stdio proxy for that
+   service. Ask Cowork to search for Databricks' official website with that connector's
+   `mcp__web_search__web_search` tool. For this task only, Desktop's managed
+   `disabledBuiltinTools` setting removes the competing native `WebSearch`; the original profile
+   is restored after the app stops. Require a
+   successful `mcp__web_search__web_search` call with a nonempty query whose result contains a
+   `databricks.com` or `www.databricks.com` URL, and a completed answer repeating one of those
+   URLs, including its path, ignoring Markdown, trailing slashes, and the `utm_source` attribution
+   parameter. Other query parameters and fragments must still match. Search ranking and wording are
+   not asserted; Desktop's native web search cannot satisfy it. Desktop asks before the connector's
+   first use; the task approves it (**Allow for this task** on Windows 2.42304.2, **Allow once** on macOS
+   4.23118.0) and records the label. This runs in every Desktop job, including the staging
+   `cowork-inference-staging` lane.
+   UG writes the connector's absolute command from the `ug` on `PATH`, so both install scripts
+   add the test runtime to `PATH`, as an installed `ug` would be.
+   Desktop starts connectors with a near-empty environment, so the job's `DATABRICKS_BEARER`
+   never reaches UG's connector proxy. These jobs therefore configure a PAT profile:
+   `desktop-pat.py` mints a two-hour workspace PAT with the job's `DATABRICKS_BEARER`, or in the
+   staging lane its `DATABRICKS_BEARER_COMMAND` (comment
+   `ug-ci-cowork-desktop`), writes it to the `desktop-ci` profile in `~/.databrickscfg`, and
+   `ug configure` runs with `--use-pat`. An always-run step revokes the PAT. Only its token id
+   is kept outside the profile, the job masks it in logs, and evidence redaction covers its value
+   and any `dapi…` token.
 
 `session-evidence.py` reads the native Desktop transcript belonging to the submitted
 prompt and requires an assistant `end_turn`. Failed tools, mismatched result IDs,
 wrong files, unrelated sessions, and echoed prompts cannot satisfy these assertions.
+Follow-up checkpoints use the latest nonempty string `uuid`, ignoring trailing native
+metadata such as `last-prompt` and `atis-latch`; a transcript without a valid UUID fails.
 `tests/test_cowork_session_evidence.py` exercises these rejection cases offline.
 Each task selects and checks the target model the same way, has a five-minute response limit, and
 stops Desktop before the next task. The skill is an ordinary user-authored plugin;
@@ -92,6 +153,48 @@ identifies the copy by matching both the skill instructions and random reference
 against the installed fixture, then requires a Read of that exact runtime path. Evidence
 stays pending until that copy exists; ambiguous copies fail. Both platforms build prompts and
 the skill fixture from `task-fixture.json`. File-path comparisons remain case-sensitive on macOS.
+
+## Smart Routing
+
+Each platform runs one Smart Routing journey: enable routing, complete a delegated
+file read, disable routing, and complete another delegated file read. Windows uses
+`test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; the macOS file
+leg uses `macos/terminal.py --capability routing-on`, followed by `routing-off`. Both select
+Sonnet 4.6 as the parent through the native model picker and toggle routing through
+installed `ug cowork-smart-routing` commands. Each phase restarts Desktop and retains
+its own evidence directory; this journey does not test toggling within a running session.
+
+Each task delegates a hidden-file read. Enabled evidence checks every classifier
+decision's assignment digest, tool-use ID and offered model. Decisions for explicitly
+failed or incomplete attempts remain diagnostic evidence; completed decisions must
+match a native receipt and the selected child model. A missing native outcome still fails.
+The parent model stays unchanged. A parent or completed-child transcript turn that Claude Code
+records as an API error (`isApiErrorMessage`, `apiErrorStatus`, or a synthetic "API Error"
+reply) fails the task. Errors in failed or incomplete attempts are ignored, since native
+recovery can replace them, but a routed child must still complete. The parent and each completed child need a
+finished, non-empty reply from a real model; the reply text and which agent read `input.txt`
+are model behavior and are not checked. With routing on, at least one routed child must complete.
+Disabled evidence requires the same completed file task with no routing decisions or
+UG routing roles in either the call or native receipt. Native recovery can create additional children; no exact call count
+is assumed. Artifacts retain parent/child transcripts and routing history.
+Pending results retain child transcript paths and routing history so timeouts still
+capture useful evidence. macOS activity capture tolerates partial transcript lines
+and preserves the original task error if diagnostic collection fails. Windows checks
+model-label ambiguity using the same matching rule as the picker.
+
+The macOS driver chooses an exact matching recent-folder path through the visible
+UI when available; otherwise it uses the native picker. Both paths retain the
+normal folder permission grant. It reuses the existing macOS pointer helper for
+menu rows exposed as static text.
+
+Focused real-app on/off verification passed on
+[Windows](https://github.com/databricks/unity-gateway/actions/runs/46519795106) and
+[Intel macOS](https://github.com/databricks/unity-gateway/actions/runs/46544975523).
+The macOS verification restored trusted exact-lock dependency and CLI caches and
+installed a wheel built through the internal package proxy. The isolated diagnostic
+workflow is excluded from the implementation PR. Apple Silicon, organization-plugin
+routing, GPT/OSS model compatibility, and the full integration matrix remain outside
+these focused results.
 
 ## Dependencies
 
@@ -104,11 +207,15 @@ Direct official Anthropic installer/runtime downloads were approved for these
 disposable CI tests.
 
 Python dependencies come from PyPI and Claude Code CLI 2.1.290 from public npm,
-matching the existing GitHub-hosted Windows CLI integration tests. These public
+matching the existing GitHub-hosted Windows CLI integration tests. The macOS lane
+installs Python dependencies at the versions and hashes in `uv.lock`. These public
 package sources are approved for this CI job. Python 3.12 is selected explicitly;
 Claude Code's native binary selection requires its npm postinstall script.
 Package installation needs no JFrog credentials or GitHub OIDC permission. The staging lane installs the same
-versions through the internal PyPI and npm proxies its CLI tests already use.
+versions through the internal PyPI and npm proxies its CLI tests already use. It restores a pinned CLI and
+a dependency-only Python runtime cache exported from `uv.lock`, saved only on main pushes before the
+checkout is installed. Each run installs its own checkout (`--no-deps`, so the cached dependencies stay
+lock-pinned), concurrently with the verified Desktop installation; explicit-ref runs bypass the caches.
 
 Desktop and CLI versions are upgraded deliberately. For Desktop, update the official
 URL and SHA256 together, keep signature/version checks, and run the native job on each
@@ -126,7 +233,8 @@ after three days.
 The named `desktop-ci` Databricks profile contains host/auth metadata, not a
 token. No Claude.ai login is used. The test verifies the configured provider/model
 and desktop response; it does not independently trace gateway HTTP requests.
-Code-tab, external MCP execution, file writes, and Cowork VM readiness are outside these tests.
+Code-tab, MCP services other than `system.ai.web_search`, file writes, and Cowork VM readiness are
+outside these tests.
 
 ## macOS
 
@@ -140,6 +248,9 @@ The macOS installer is Claude Desktop 4.23118.0, downloaded from Anthropic's off
 universal ZIP. `macos/install-desktop.sh` pins its URL and SHA256, verifies its
 code signature and Anthropic team ID, runs Gatekeeper assessment, and checks the
 installed version. Dependencies use the same approved public npm/PyPI path as Windows.
+The macOS CLI and Python dependency caches are saved only by main, before installing the
+checkout or exposing credentials; explicit-ref fork runs do not use them. The cached runtime
+holds exactly the `uv.lock` dependency set. Every run installs its own checkout into the runtime.
 
 `macos/ui.swift` drives the installed app through native macOS Accessibility APIs.
 The Python harness runs through Terminal to inherit the hosted image's existing

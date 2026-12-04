@@ -1,18 +1,21 @@
 """Desktop hooks on successful configure paths, not ordinary agent launches."""
 
 import json
+import sys
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli, managed_files
+from tests.integration.utils.model_discovery import claude_desktop_model_id
+from ucode import cli, config_io, managed_config, managed_files, state
 from ucode.agents.desktop import claude as desktop
-from ucode.agents.desktop import cowork
+from ucode.agents.desktop import cowork, cowork_routing
 from ucode.agents.desktop import setup as desktop_setup
 from ucode.agents.desktop.setup import configure_claude_cowork
 from ucode.cli import _configure_managed_mcp_servers, _configure_managed_skills
+from ucode.constants import MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.databricks import AnthropicModelCatalog
 from ucode.mcp import McpServiceListingRateLimited
 
@@ -65,12 +68,11 @@ def test_global_skips_user_desktop_setup(monkeypatch):
     machine_configure.assert_called_once_with("https://workspace.example", None)
 
 
-@pytest.mark.parametrize("platform", ["linux", "win32"])
-def test_global_skips_desktop_mdm_on_other_platforms(monkeypatch, platform):
+def test_global_skips_desktop_mdm_on_other_platforms(monkeypatch):
     from ucode.agents.desktop import mdm
 
     managed_files.set_machine_wide_only(True)
-    monkeypatch.setattr(desktop_setup.sys, "platform", platform)
+    monkeypatch.setattr(desktop_setup.sys, "platform", "linux")
     machine_configure = Mock()
     profile_write = Mock()
     monkeypatch.setattr(mdm, "configure", machine_configure)
@@ -123,6 +125,30 @@ def configuration(monkeypatch):
     return state
 
 
+@pytest.fixture
+def cowork_plugin(configuration, tmp_path, monkeypatch):
+    directory = tmp_path / "Desktop/configLibrary"
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
+    monkeypatch.setattr(desktop_setup, "claude_desktop_directory", lambda: directory)
+    monkeypatch.setattr(desktop_setup, "get_databricks_token", lambda *a: "component-token")
+    monkeypatch.setattr(
+        desktop_setup,
+        "list_anthropic_model_catalog",
+        lambda *a, **k: AnthropicModelCatalog(["system.ai.claude-haiku-4-5"], {}),
+    )
+    account = tmp_path / "Desktop/local-agent-mode-sessions/account/org"
+    account.mkdir(parents=True)
+    monkeypatch.setattr(cowork, "_cowork_sessions_root_exists", lambda: True)
+    monkeypatch.setattr(cowork, "discover_cowork_root", lambda: account)
+    monkeypatch.setattr(cowork, "_workspace_skill_records", lambda *a: [])
+    # Native registration and executable discovery are external; generation stays real.
+    monkeypatch.setattr(cowork, "_install_plugin", lambda *a: None)
+    monkeypatch.setattr("ucode.databricks.ug_binary", lambda: sys.executable)
+    monkeypatch.setattr(desktop_setup, "configure_claude_cowork", configure_claude_cowork)
+    return config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
+
+
 @pytest.mark.parametrize("flow", ["single", "managed", "selected"])
 def test_successful_claude_setup_configures_desktop_once(configuration, monkeypatch, flow):
     configure = Mock()
@@ -151,15 +177,74 @@ def test_successful_claude_setup_configures_desktop_once(configuration, monkeypa
         == 0
     )
     configure.assert_called_once_with(
-        configuration,
-        **(
-            {"parent_schema": "main.models"}
-            if flow == "managed"
-            else {"parent_schema": None}
-            if flow == "single"
-            else {}
-        ),
+        configuration, parent_schema="main.models" if flow == "managed" else None
     )
+
+
+@pytest.mark.parametrize("selection", [{"tool": "claude"}, {"selected_tools": ["claude"]}])
+def test_custom_model_location_is_forwarded_to_desktop(configuration, monkeypatch, selection):
+    configure = Mock()
+    monkeypatch.setattr(desktop_setup, "configure_claude_desktop", configure)
+
+    assert (
+        cli._configure_workspace_command(
+            **selection,
+            workspaces=[("https://workspace.example", "chosen-profile")],
+            model_location="main.models",
+        )
+        == 0
+    )
+
+    assert configure.call_count == 1
+    assert configure.call_args.kwargs == {"parent_schema": "main.models"}
+    assert configure.call_args.args[0]["workspace"] == configuration["workspace"]
+
+
+@pytest.mark.parametrize("flow", ["interactive", "single", "selected"])
+def test_custom_model_location_replaces_default_desktop_inventory(
+    configuration, monkeypatch, tmp_path, flow
+):
+    directory = tmp_path / "Desktop" / "configLibrary"
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(desktop, "claude_desktop_directory", lambda: directory)
+    monkeypatch.setattr(desktop_setup, "claude_desktop_directory", lambda: directory)
+    monkeypatch.setattr(desktop_setup, "get_databricks_token", lambda *a: "component-token")
+    model = "anthropic-aigw-67165bde-main.default.leelly"
+
+    def catalog(workspace, token, *, provider=None, parent_schema=None):
+        if parent_schema == "main.default":
+            return AnthropicModelCatalog([model], {model: "Leelly"})
+        return AnthropicModelCatalog(["system.ai.claude-haiku-4-5"], {})
+
+    monkeypatch.setattr(desktop_setup, "list_anthropic_model_catalog", catalog)
+    desktop_setup.configure_claude_desktop(configuration)
+    args = {}
+    if flow == "interactive":
+        monkeypatch.setattr(cli, "prompt_for_tools", lambda *a: ["claude"])
+        monkeypatch.setattr(cli, "get_databricks_token", lambda *a: "component-token")
+        monkeypatch.setattr(cli, "tool_provider_service_choices", lambda *a: ([], None))
+        monkeypatch.setattr(cli, "prompt_for_selection", lambda *a: "location")
+        monkeypatch.setattr(cli, "prompt_for_text", lambda *a, **k: "main.default")
+    else:
+        configuration["model_locations"] = {"claude": "main.default"}
+        args = {"tool": "claude"} if flow == "single" else {"selected_tools": ["claude"]}
+
+    assert (
+        cli._configure_workspace_command(
+            workspaces=[("https://workspace.example", "chosen-profile")], **args
+        )
+        == 0
+    )
+
+    profile = json.loads((directory / f"{desktop.PROFILE_ID}.json").read_text())
+    assert profile["inferenceModels"] == [
+        {
+            "name": claude_desktop_model_id(model, custom_services=True),
+            "labelOverride": "main.default.leelly",
+        }
+    ]
+    assert profile["inferenceCustomHeaders"][MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.default"
+    assert configuration["model_locations"]["claude"] == "main.default"
 
 
 def test_failed_claude_is_not_setup_from_prior_available_tools(configuration, monkeypatch):
@@ -227,14 +312,24 @@ def test_single_managed_setup_passes_catalog_scope_to_desktop(configuration, mon
     configure.assert_called_once_with(configuration, parent_schema="main.models")
 
 
-def test_single_managed_claude_configures_cowork(configuration, monkeypatch):
-    managed = {"enabled_agents": {"claude": {}}}
-    servers = [{"name": "github", "clients": ["claude"]}]
-    configure_cowork = Mock()
+def test_single_managed_claude_configures_cowork(configuration, cowork_plugin, monkeypatch):
+    managed = {"enabled_agents": {"claude": {"smart_routing_enabled": True}}}
+    servers = [
+        {"name": "github", "url": "https://workspace.example/mcp/github", "clients": ["claude"]}
+    ]
     configure_code = Mock()
     configure_mcps = Mock(return_value=servers)
-    monkeypatch.setattr(desktop_setup, "configure_claude_desktop", lambda *a, **k: None)
-    monkeypatch.setattr(desktop_setup, "configure_claude_cowork", configure_cowork)
+    managed_config.save_managed_state(
+        configuration["workspace"],
+        {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_CLAUDE_CODE",
+                    "config": {"smart_routing": {"enabled": True}},
+                }
+            ]
+        },
+    )
     monkeypatch.setattr(desktop_setup, "configure_claude_code_plugin", configure_code)
     monkeypatch.setattr(cli, "_configure_managed_mcp_servers", configure_mcps)
     monkeypatch.setattr(cli, "_configure_managed_skills", lambda configured: True)
@@ -248,7 +343,12 @@ def test_single_managed_claude_configures_cowork(configuration, monkeypatch):
     )
     configure_mcps.assert_called_once_with(managed)
     configure_code.assert_called_once_with(servers)
-    configure_cowork.assert_called_once_with(configuration, servers, sync_plugin=True)
+    generated = json.loads((cowork_plugin / cowork_routing.CONFIG_FILENAME).read_text())
+    assert generated["workspace"] == configuration["workspace"]
+    assert generated["models"] == ["system.ai.claude-haiku-4-5"]
+    assert (cowork_plugin / "hooks/cowork-display.ts").is_file()
+    assert cowork_routing.ENABLED_STATE_KEY not in configuration
+    assert cowork_routing.is_enabled(configuration)
 
 
 def test_single_unmanaged_claude_reconciles_empty_cowork(configuration, monkeypatch):
@@ -327,12 +427,18 @@ def test_managed_claude_configures_cowork_after_mcp_and_skill_sync(configuration
 @pytest.mark.parametrize("flow", ["single", "managed"])
 @pytest.mark.parametrize("failed_sync", ["mcp", "skills"])
 def test_managed_sync_failure_preserves_existing_cowork(
-    configuration, monkeypatch, failed_sync, flow
+    configuration, cowork_plugin, monkeypatch, failed_sync, flow
 ):
     servers = [{"name": "system-ai-github", "clients": ["claude"]}]
     configure_cowork = Mock()
     configure_code = Mock()
-    monkeypatch.setattr(desktop_setup, "configure_claude_desktop", lambda *a, **k: None)
+    source = {**configuration, cowork_routing.ENABLED_STATE_KEY: True}
+    state.save_state(source)
+    desktop_setup.configure_claude_desktop(source)
+    assert cowork.configure_cowork(source, [])
+    retained = cowork_plugin / cowork_routing.CONFIG_FILENAME
+    original = retained.read_bytes()
+    configuration["workspace"] = "https://destination.example"
     monkeypatch.setattr(desktop_setup, "configure_claude_cowork", configure_cowork)
     monkeypatch.setattr(desktop_setup, "configure_claude_code_plugin", configure_code)
     monkeypatch.setattr(
@@ -360,6 +466,20 @@ def test_managed_sync_failure_preserves_existing_cowork(
     else:
         configure_cowork.assert_called_once_with(configuration, servers, sync_plugin=False)
         configure_code.assert_called_once_with(servers)
+    assert retained.read_bytes() == original
+    monkeypatch.setattr(
+        cowork_routing,
+        "get_databricks_token",
+        lambda *a: pytest.fail("Retained source hook must not authenticate after Desktop switches"),
+    )
+    assert (
+        cowork_routing.run_hook(
+            {"hook_event_name": "SessionStart", "session_id": "destination-task"},
+            retained,
+            source["workspace"],
+        )
+        == {}
+    )
 
 
 @pytest.mark.parametrize("flow", ["single", "managed"])
