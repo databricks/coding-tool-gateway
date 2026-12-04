@@ -52,6 +52,7 @@ function engine(on: On, model = 'sonnet') {
   const captures: any[] = [];
   const results: any[] = [];
   const resultEnvironments: unknown[] = [];
+  const deleted: string[] = [];
   const forbidden: string[] = [];
   const finished = [signal(), signal(), signal()];
   let captureGate: Promise<void> | undefined;
@@ -64,6 +65,8 @@ function engine(on: On, model = 'sonnet') {
   let pendingCheckpointRejected = false;
   let rejectCapture: 'exit' | 'receipt' | 'unsupported' | undefined;
   let rejectDelete = false;
+  let sessionId = 'session-1';
+  let routing = '1';
   let context = 'task.jsonl:7: The user required tests; the child did not run them. Routing succeeded.';
   const captureStarted = signal();
   const targetStarted = signal();
@@ -72,10 +75,10 @@ function engine(on: On, model = 'sonnet') {
   const failedSave = signal();
   const failedCapture = signal();
   const failedPendingSave = signal();
-  on('session.id', () => ({ value: 'session-1' }));
-  on('session.end', () => ({ sessionId: 'session-1' }));
+  on('session.id', () => ({ value: sessionId }));
+  on('session.end', () => ({ sessionId }));
   on('session.model', () => ({ value: model }));
-  on('env.get', ($, e) => ({ value: e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+  on('env.get', ($, e) => ({ value: e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? routing : undefined }));
   on('env.set', ($, e) => { forbidden.push(e.name); return { value: undefined }; });
   on('prompt.submit', () => { forbidden.push('prompt.submit'); return { text: '' }; });
   on('command.run', ($, e) => { forbidden.push(e.command); return {}; });
@@ -91,6 +94,7 @@ function engine(on: On, model = 'sonnet') {
     return { value: undefined };
   });
   on('store.delete', ($, e) => {
+    deleted.push(e.key);
     if (rejectDelete) throw new Error('write denied');
     delete saved[e.key]; return { value: undefined };
   });
@@ -130,7 +134,9 @@ function engine(on: On, model = 'sonnet') {
     } else throw new Error('Unexpected process');
     return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '' } };
   });
-  return { saved, captures, results, resultEnvironments, forbidden, finished, captureStarted, targetStarted, selectionStopped, checkpointStarted, failedSave, failedCapture, failedPendingSave,
+  return { saved, captures, results, resultEnvironments, deleted, forbidden, finished, captureStarted, targetStarted, selectionStopped, checkpointStarted, failedSave, failedCapture, failedPendingSave,
+    changeSession: (value: string) => { sessionId = value; },
+    changeRouting: (value: string) => { routing = value; },
     blockCapture: (gate: Promise<void>) => { captureGate = gate; },
     blockTarget: (gate: Promise<void>) => { targetGate = gate; },
     blockCheckpoint: (gate: Promise<void>) => { checkpointGate = gate; },
@@ -156,6 +162,7 @@ test('debug in Auto returns while capture runs, reuses evidence and never change
   await host.captureStarted.ready;
   expect(requests).toEqual([]);
   expect(host.captures[0].argv).toContain('original-task');
+  host.changeRouting('0');
   release.resolve();
   await host.finished[0].ready;
 
@@ -212,7 +219,7 @@ test(`capture ${failure} failure runs no inference until a same-ID retry succeed
 });
 }
 
-test('closing during task selection retains the unsent question', { options: OPTIONS }, async ($, on) => {
+test('closing retains the unsent question only within the same session', { options: OPTIONS }, async ($, on) => {
   const host = engine(on);
   const release = signal();
   host.blockTarget(release.ready);
@@ -231,6 +238,14 @@ test('closing during task selection retains the unsent question', { options: OPT
   expect(host.captures).toEqual([]);
   expect(calls).toBe(0);
   await reopened.unmount();
+  await $.session.end({ reason: 'resume' });
+  host.changeSession('session-2');
+  await $.command.run({ command: 'smart-router', args: 'debug' });
+  const otherSession = await $.ui.mount(PANE);
+  expect(JSON.stringify(await otherSession.drawn())).not.toContain('Why was this slow?');
+  expect(host.captures).toEqual([]);
+  expect(calls).toBe(0);
+  await otherSession.unmount();
 });
 
 for (const invalid of [{ revision: 0 }, { schema_version: 99 }, { status: 'unknown' }]) {
@@ -257,13 +272,17 @@ test(`invalid saved result ${JSON.stringify(invalid)} can be replaced by an expl
 });
 }
 
-for (const invalid of [{ PATH: '/unexpected' }, { SMART_ROUTER_NAME: 42 }, { CODEX_THREAD_ID: 'another-session' }]) {
-test(`invalid saved environment ${JSON.stringify(invalid)} cannot launch a child`, { options: OPTIONS }, async ($, on) => {
+for (const invalid of [
+  { environment: { PATH: '/unexpected' } }, { environment: { SMART_ROUTER_NAME: 42 } },
+  { environment: { CODEX_THREAD_ID: 'another-session' } }, { executing: 'yes' }, { executingQuestion: 42 },
+]) {
+test(`invalid saved state ${JSON.stringify(invalid)} cannot launch a child`, { options: OPTIONS }, async ($, on) => {
   const host = engine(on);
   host.saved['smart-router-debug:session-1'] = {
     id: '10000000-0000-4000-8000-000000000001', sessionId: 'session-1', turnId: 'original-task',
     model: 'sonnet', question: 'Original question', history: '', revision: 0, executing: false,
-    environment: { ...await freezeFeedbackEnvironment('session-1', {}, async () => ''), ...invalid },
+    ...invalid,
+    environment: { ...await freezeFeedbackEnvironment('session-1', {}, async () => ''), ...invalid.environment },
   };
   let calls = 0;
   on('model.complete', () => { calls++; return { value: { isAnswered: true, text: 'Unexpected', usage: USAGE } }; });
@@ -292,6 +311,11 @@ test('a failed new-investigation reset leaves the existing conversation usable',
   await host.finished[1].ready;
   expect(host.results[1].id).toBe(host.results[0].id);
   expect(host.captures.length).toBe(1);
+  host.rejectDelete(false);
+  const deletions = host.deleted.length;
+  await form.redraw();
+  await Promise.all([form.press({ key: 'new' }), form.press({ key: 'new' })]);
+  expect(host.deleted.length).toBe(deletions + 1);
   await form.unmount();
 });
 
@@ -399,7 +423,7 @@ test(`retrying after a failed ${failure} preserves its ID, revision and answer w
   host.rejectResult(false);
   host.rejectAcknowledgment(false);
   const form = await $.ui.mount(PANE);
-  await form.press({ key: 'retry-result' });
+  await Promise.all([form.press({ key: 'retry-result' }), form.press({ key: 'retry-result' })]);
   await host.finished[0].ready;
   expect(host.results.length).toBe(2);
   expect(host.results[0]).toEqual(host.results[1]);

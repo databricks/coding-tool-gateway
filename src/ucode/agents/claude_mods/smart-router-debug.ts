@@ -3,6 +3,7 @@ import { autoTarget, type AutoPicker } from './auto-model.ts';
 import { freezeFeedbackEnvironment, restoreFeedbackEnvironment } from './isaac-feedback.ts';
 
 const PANE = 'smart-router-debug';
+const INITIAL_NOTE = 'Ask about the latest task or one of its subagents.';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const ISAAC_DEBUG_UNSUPPORTED = 'This Isaac build does not support Smart Router debug. Use /isaac-feedback until the debug-enabled Isaac release is available.';
 type Result = {
@@ -46,6 +47,8 @@ function restore(value: unknown, sessionId: string): Investigation | undefined {
   const environment = restoreFeedbackEnvironment(s?.environment, sessionId);
   if (!s || !UUID.test(s.id) || s.sessionId !== sessionId || typeof s.turnId !== 'string'
       || typeof s.model !== 'string' || typeof s.question !== 'string' || typeof s.history !== 'string'
+      || typeof s.executing !== 'boolean'
+      || s.executingQuestion !== undefined && typeof s.executingQuestion !== 'string'
       || !environment
       || !Number.isSafeInteger(s.revision) || s.revision < 0
       || s.context !== undefined && (typeof s.context !== 'string' || s.context.length > 65536)
@@ -249,7 +252,7 @@ export function registerSmartRouterDebug(
   if (options.debugChatEnabled !== '1') return;
   const executable = options.isaacExecutable as string;
   const state: DebugSession = {
-    input: '', note: 'Ask about the latest task or one of its subagents.', opening: false, generation: 0, showDetails: false,
+    input: '', note: INITIAL_NOTE, opening: false, generation: 0, showDetails: false,
     target, auto, executable, instructions: options.debugInstructions as string, active: new Map(),
   };
 
@@ -296,6 +299,9 @@ export function registerSmartRouterDebug(
   on('session.end', { reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other'] }, ($, e, next) => {
     cancel();
     state.current = undefined;
+    state.input = '';
+    state.note = INITIAL_NOTE;
+    state.showDetails = false;
     return next(e);
   });
   on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => {
@@ -317,6 +323,7 @@ export function registerSmartRouterDebug(
       children.push(Button({ key: 'stop', label: 'Stop investigation', onPress: cancel }));
     } else if (s?.pending) {
       children.push(Button({ key: 'retry-result', label: 'Retry saving result', onPress: async () => {
+        if (s.busy || state.current !== s) return;
         s.busy = true;
         state.active.set(s.sessionId, s);
         try { await deliverResult($, executable, s); } catch { s.note = 'Result delivery is still unconfirmed. The saved result can be retried.'; }
@@ -340,6 +347,7 @@ export function registerSmartRouterDebug(
       } }));
     }
     if (s && !s.busy && !s.pending) actions.push(Button({ key: 'new', label: 'New investigation', onPress: async () => {
+      if (s.busy || state.current !== s) return;
       s.busy = true;
       state.active.set(s.sessionId, s);
       try {
@@ -359,7 +367,7 @@ export function registerSmartRouterDebug(
       const timing = s.captureMs === undefined ? ''
         : `\nCapture ${(s.captureMs / 1000).toFixed(1)}s${s.answerMs === undefined ? '' : `; answer ${(s.answerMs / 1000).toFixed(1)}s`}.`;
       children.push(Box({ marginTop: 1, children: [Text({ dimColor: true, children: [
-        `Feedback ID: ${s.id}\nTask: ${s.turnId}\nDiagnostic model: ${s.model}\nOutput tokens: ${s.outputTokens ?? 0} (included in session usage)${timing}`,
+        `Feedback ID: ${s.id}\nTask: ${s.turnId}\nDiagnostic model: ${s.model}\nOutput tokens: ${s.outputTokens ?? 0}${timing}`,
       ] })] }));
     }
     return Box({ flexDirection: 'column', paddingLeft: 1, paddingRight: 1, children });

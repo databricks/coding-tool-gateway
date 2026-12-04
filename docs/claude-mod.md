@@ -305,7 +305,7 @@ a bounded local capture; a question supplied in the command starts this immediat
 answers, failures and cancellations are saved under the same feedback ID and uploaded
 in the background. Follow-ups and session resume reuse the original capture. Reports
 show the latest exchange and retain the complete conversation separately from independent
-analysis. Reporters need no access to feedback-workspace or Secfood data.
+analysis. Reporters need no direct access to stored feedback or internal telemetry.
 
 Diagnostics use the session's model, resolving Auto to its real model. They have no tools,
 do not inherit the full conversation, and stop after 45 seconds. Instructions ask for
@@ -314,8 +314,8 @@ The main session's model, effort, routing controls and children remain unchanged
 **Details** shows the selected task, feedback ID, model, timing and token usage.
 
 Closing or stopping cancels the diagnosis while preserving captured feedback. A question
-cancelled before task selection stays in the input. Failed capture or delivery can be
-retried explicitly; a pending result must be saved before another follow-up. **New
+cancelled before task selection stays in the input until the session ends. Failed capture
+or delivery can be retried explicitly; a pending result must be saved before another follow-up. **New
 investigation** starts a separate feedback ID. Model calls are not retried automatically.
 The first preview supports Claude terminal; Codex and selecting older tasks remain follow-ups.
 
