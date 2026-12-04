@@ -209,7 +209,10 @@ end run"""
         raise RuntimeError(f"Native keyboard input failed: {result.stderr.strip()}")
 
 
-def type_followup(desktop, text):
+def type_followup(desktop, text, *, task_page):
+    if not matches_labels(desktop.ui("snapshot"), task_page, role="AXWebArea"):
+        pointer_click(desktop, "AXButton", task_page.removesuffix(" - Claude"))
+    desktop.wait_for(task_page, role="AXWebArea")
     pointer_click(desktop, "AXTextArea", "Write your prompt to Claude")
     if text.startswith("/"):
         keyboard(desktop, "text", text)
@@ -370,7 +373,7 @@ def run_task(desktop, task, report, deadline=None):
         select_folder(desktop, task)
         report["folderSelected"] = True
     if task.get("followup"):
-        type_followup(desktop, task["prompt"])
+        type_followup(desktop, task["prompt"], task_page=task["taskPage"])
     else:
         desktop.ui("type", "Write your prompt to Claude", task["prompt"])
     if deadline is not None and time.monotonic() >= deadline:
@@ -439,9 +442,9 @@ def run_task(desktop, task, report, deadline=None):
     )
 
 
-def run_session_command(desktop, transcript, action, expected, name="command"):
+def run_session_command(desktop, transcript, action, expected, name="command", *, task_page):
     before = session_evidence["read_records"](transcript)
-    type_followup(desktop, f"/smart-router {action}")
+    type_followup(desktop, f"/smart-router {action}", task_page=task_page)
     desktop.save(f"{name}-before-ui.json", desktop.ui("snapshot"))
     pointer_click(desktop, "AXButton", "Send message")
     deadline = time.monotonic() + 60
@@ -486,6 +489,16 @@ def run_session_toggles(desktop, task, report):
     phases = []
     report["togglePhases"] = phases
     original_evidence = desktop.EVIDENCE
+    task_page = next(
+        (
+            row[1]
+            for row in json.loads((original_evidence / "response-ui.json").read_text())
+            if row[0] == "AXWebArea" and row[1].endswith(" - Claude")
+        ),
+        None,
+    )
+    if task_page in (None, "New task - Claude"):
+        raise RuntimeError("Could not identify the completed Cowork task's page")
     for action in ("off", "on"):
         phase_dir = original_evidence / f"session-{action}"
         phase_dir.mkdir()
@@ -493,7 +506,9 @@ def run_session_toggles(desktop, task, report):
         phase_report = {"action": action, "nativeCommandVerified": False, "passed": False}
         phases.append(phase_report)
         try:
-            run_session_command(desktop, transcript, action, [f"Smart Router is {action}"])
+            run_session_command(
+                desktop, transcript, action, [f"Smart Router is {action}"], task_page=task_page
+            )
             phase_report["nativeCommandVerified"] = True
             checkpoint = session_evidence["transcript_checkpoint"](transcript)
             expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
@@ -501,6 +516,7 @@ def run_session_toggles(desktop, task, report):
             phase = {
                 **task,
                 "followup": True,
+                "taskPage": task_page,
                 "routingEnabled": action == "on",
                 "expected": expected,
                 "prompt": f"Next task {uuid.uuid4().hex[:8]}. {task['prompt']}",
@@ -516,7 +532,12 @@ def run_session_toggles(desktop, task, report):
             decision = session["routingDecisions"][0]
             prefix = decision["decision_id"][:8]
             run_session_command(
-                desktop, transcript, "logs", ["routed subagents this session", prefix], "logs"
+                desktop,
+                transcript,
+                "logs",
+                ["routed subagents this session", prefix],
+                "logs",
+                task_page=task_page,
             )
             run_session_command(
                 desktop,
@@ -527,6 +548,7 @@ def run_session_toggles(desktop, task, report):
                     decision["selected_model"].removeprefix("system.ai."),
                 ],
                 "logs-detail",
+                task_page=task_page,
             )
             phase_report["logsDisplayVerified"] = True
             desktop.save("result.json", json.dumps(phase_report, indent=2))

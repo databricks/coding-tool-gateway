@@ -49,6 +49,11 @@ protocol checks, not live workspace or Desktop UI proof. The macOS routing-on jo
 exercises local off/on commands in the same Desktop task, with separate hidden-file tasks
 and checkpointed transcript/decision assertions; live results must be checked per run.
 
+The macOS Cowork harness binds follow-up prompts and commands to the completed task's
+page before typing. Component checks cover returning from the new-task page through
+Recents and failure before input if the original task is unavailable. This does not
+establish fresh macOS UI coverage or explain a Desktop restart.
+
 Cowork native stream display has component coverage for independent child labels,
 parent-context fallback after a confirmed child launch, local display traces,
 permission-review guards, denied calls, failed selections and unchanged assignments.

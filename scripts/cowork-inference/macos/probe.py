@@ -93,7 +93,7 @@ def record_wait(condition, started, observation):
     print("Cowork wait: " + json.dumps(state)[:1000], flush=True)
 
 
-def wait_for(label, timeout=60, require_all=False, enabled=False):
+def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
     started = time.monotonic()
     deadline = started + timeout
     next_log = started + 30
@@ -102,11 +102,13 @@ def wait_for(label, timeout=60, require_all=False, enabled=False):
         "requireAll": require_all,
         "enabled": enabled,
     }
+    if role is not None:
+        condition["role"] = role
     last = ""
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             last = ui("snapshot", timeout=min(45, remaining))
-            if matches_labels(last, label, require_all=require_all, enabled=enabled):
+            if matches_labels(last, label, require_all=require_all, enabled=enabled, role=role):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)

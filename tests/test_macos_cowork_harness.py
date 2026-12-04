@@ -1092,11 +1092,12 @@ def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
 
 
 def test_toggle_command_failure_keeps_phase_evidence(harness, tasks, monkeypatch):
-    def unavailable(*args):
+    def unavailable(*args, **kwargs):
         raise RuntimeError("Claude process is unavailable test-bearer")
 
     monkeypatch.setattr(tasks, "run_session_command", unavailable)
     original = harness.probe.EVIDENCE
+    (original / "response-ui.json").write_text(json.dumps([["AXWebArea", "Invoice - Claude"]]))
     report = {"session": {"transcript": str(harness.root / "parent.jsonl")}}
     with pytest.raises(RuntimeError, match="Claude process is unavailable"):
         tasks.run_session_toggles(harness.probe, {"routerLogDirectory": str(harness.root)}, report)
@@ -1137,6 +1138,9 @@ def test_wait_diagnostics_redact_ui_and_console(harness, capsys):
 
 
 def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks, monkeypatch):
+    (harness.probe.EVIDENCE / "response-ui.json").write_text(
+        json.dumps([["AXWebArea", "Invoice - Claude"]])
+    )
     logs = harness.root / "Library/Logs/Claude-3p"
     logs.mkdir(parents=True)
     unreadable = logs / "a.log"
@@ -2450,8 +2454,75 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
     monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
     desktop = SimpleNamespace(
         TEMP=Path("/runtime"),
-        ui=lambda *args: "123" if args == ("pid",) else "",
+        ui=lambda *args: (
+            "123"
+            if args == ("pid",)
+            else json.dumps([["AXWebArea", "Invoice - Claude", "", "", "", "1", "0"]])
+        ),
+        wait_for=lambda *args, **kwargs: None,
         wait_for_followup_prompt=lambda: None,
     )
-    tasks.type_followup(desktop, prompt)
+    tasks.type_followup(desktop, prompt, task_page="Invoice - Claude")
     assert pasted == [prompt]
+
+
+@pytest.mark.parametrize(
+    "current_page", ["File reading subagent task - Claude", "New task - Claude"]
+)
+@pytest.mark.parametrize("recent_available", [True, False])
+def test_followup_keeps_the_completed_task_after_desktop_returns_home(
+    tasks, monkeypatch, current_page, recent_available
+):
+    task_page = "File reading subagent task - Claude"
+    selected = current_page
+    navigation = []
+    delivered = []
+
+    def ui(*args):
+        if args == ("snapshot",):
+            # These controls coexist in the failed job's logs-before-ui.json: the
+            # new-task composer has the same label as the original task's editor.
+            return json.dumps(
+                [
+                    ["AXWindow", task_page, "", "", "", "1", "0"],
+                    ["AXWebArea", selected, "", "", "", "1", "0"],
+                    ["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"],
+                    *(
+                        [["AXButton", "File reading subagent task", "", "", "", "1", "0"]]
+                        if recent_available
+                        else []
+                    ),
+                ]
+            )
+        if args == ("pid",):
+            return "123"
+        raise AssertionError(args)
+
+    def native_input(args, **kwargs):
+        nonlocal selected
+        if Path(args[0]).name == "desktop-pointer" and args[3] == "AXButton":
+            assert args[4] == "File reading subagent task" and recent_available
+            navigation.append(args[4])
+            selected = task_page
+        elif args[0] == "/usr/bin/osascript":
+            delivered.append((selected, args[-1]))
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    def wait_for(label, **kwargs):
+        if label == "File reading subagent task" and not recent_available:
+            raise RuntimeError("Original task is unavailable")
+        assert matches_labels(ui("snapshot"), label, **kwargs)
+
+    # Only macOS Accessibility/keyboard boundaries are external; task selection and input stay real.
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
+    desktop = SimpleNamespace(
+        TEMP=Path("/runtime"), ui=ui, wait_for=wait_for, wait_for_followup_prompt=lambda: None
+    )
+    if current_page != task_page and not recent_available:
+        with pytest.raises(RuntimeError, match="Original task is unavailable"):
+            tasks.type_followup(desktop, "/smart-router logs", task_page=task_page)
+        assert not delivered
+    else:
+        tasks.type_followup(desktop, "/smart-router logs", task_page=task_page)
+        assert delivered == [(task_page, "/smart-router logs")]
+        assert navigation == ([] if current_page == task_page else ["File reading subagent task"])
