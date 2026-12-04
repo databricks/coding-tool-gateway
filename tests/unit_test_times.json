@@ -206,8 +206,8 @@
     9
    ],
    "tests/test_cuj_evidence.py": [
-    0.0,
-    105
+    2.27,
+    110
    ],
    "tests/test_cuj_session.py": [
     0.04,
@@ -498,8 +498,8 @@
     21
    ],
    "tests/test_smart_routing_config.py": [
-    0.0,
-    266
+    3.22,
+    501
    ],
    "tests/test_startup_imports.py": [
     0.64,
