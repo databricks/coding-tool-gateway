@@ -246,9 +246,9 @@ Other CLI agents are skipped with a note, so a run that names only them does not
 relay, and `UG_SKIP_OS_SETTINGS`. It also fails when `ug` or its Python is in a user's home folder
 (checked through symlinks), since every user's agents run them: install ug in a shared location
 first, as `scripts/mdm/macos-provision.sh` does with `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`, and
-`UV_PYTHON_INSTALL_DIR`. Workspace MCP servers that only user settings can hold, the
-`web_search` MCP server, and a static Codex model list without a managed catalog are skipped. ug
-still saves its own state in `~/.ucode` and your Databricks login. Only that run is limited: each
+`UV_PYTHON_INSTALL_DIR`. Workspace MCP servers that only user settings can hold and a static Codex
+model list without a managed catalog are skipped with a warning (the `web_search` MCP server is
+skipped with a note). ug still saves its own state in `~/.ucode` and your Databricks login. Only that run is limited: each
 user's first launch writes their per-user settings as usual.
 `--user` skips OS-managed files, like `UG_SKIP_OS_SETTINGS`, and needs no sudo or administrator
 rights; use it when you launch through `ug`. Unless an installed published-config marker is already
