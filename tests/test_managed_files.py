@@ -1489,6 +1489,20 @@ class TestWindowsManagedWrites:
 
         assert not any(elsewhere.iterdir())
 
+    def test_codex_system_config_uses_same_programdata_folder_security(
+        self, windows, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(managed_files.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
+        calls = self._record_icacls(monkeypatch)
+        path = managed_files.windows_codex_system_config_path()
+
+        assert path == tmp_path / "ProgramData" / "OpenAI" / "Codex" / "config.toml"
+        assert managed_files.codex_system_config_path() == path
+        assert self._reconcile_codex(path, 'model = "system.ai.gpt-5-2"\n') == "created"
+        assert path.read_text(encoding="utf-8") == 'model = "system.ai.gpt-5-2"\n'
+        assert [call[1] for call in calls] == [str(path.parent.parent)] * 2 + [str(path.parent)] * 2
+
 
 class TestManagedWriteSkippedWarning:
     @pytest.fixture

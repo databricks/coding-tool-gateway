@@ -4709,6 +4709,50 @@ class TestReconcileManagedMcpServers:
             {"name": "system-ai-github", "url": url, "clients": ["claude"]}
         ]
 
+    def test_codex_system_config_suppresses_duplicate_user_registration_on_published_configure(
+        self, monkeypatch, tmp_path
+    ):
+        gh_url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        ws_url = f"{WS}/api/2.0/mcp/functions/system/ai"
+        sys_cfg = tmp_path / "config.toml"
+        sys_cfg.write_text(
+            f'[mcp_servers."system-ai-github"]\nurl = "{gh_url}"\n'
+            '[mcp_servers."system-ai-web_search"]\ncommand = "/opt/ug"\n'
+            f'args = ["mcp-proxy", "--url", "{ws_url}", "--host", "{WS}"]\n',
+            encoding="utf-8",
+        )
+        state = {"workspace": WS, "profile": None, "use_pat": True, "managed_mcp_servers": []}
+        applied: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["codex"],
+            resolved=[
+                {"name": "system-ai-github", "url": gh_url},
+                {"name": "system-ai-web_search", "url": ws_url},
+            ],
+            applied=applied,
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(
+            mcp.codex,
+            "published_agent_config_marker",
+            lambda: {
+                "agents": {"codex": {"mcp_servers": ["system-ai-github", "system-ai-web_search"]}}
+            },
+        )
+        monkeypatch.setattr(mcp.codex, "codex_system_config_path", lambda: sys_cfg)
+        monkeypatch.setattr(mcp.codex, "codex_managed_config_path", lambda: None)
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github", "system.ai.web_search"]}},
+            {"codex"},
+        )
+
+        assert applied["working"] == []
+
     def test_codex_machine_entry_for_another_workspace_blocks_user_fallback(self, monkeypatch):
         url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
         previous = {"name": "system-ai-github", "url": url, "clients": ["codex"]}

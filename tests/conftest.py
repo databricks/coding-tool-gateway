@@ -427,6 +427,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     )
 
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
+    monkeypatch.setattr(codex_mod, "codex_system_config_path", lambda: None)
     monkeypatch.setattr(codex_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_warned_published_agent_config_headers", False)
     monkeypatch.setattr(claude_mod, "_managed_settings_path", lambda: None)
