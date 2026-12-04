@@ -6653,7 +6653,7 @@ def _configure_global_from_agent_config(
                 ) from exc
             try:
                 token = published_agent_config.sign_in(host, profile)
-            except published_agent_config.SignInUnavailable:
+            except published_agent_config.SignInUnavailable as sign_in_error:
                 if published_agent_config_used():
                     raise
                 # Sign in as the merge would, so the published configuration decides the run.
@@ -6666,6 +6666,11 @@ def _configure_global_from_agent_config(
                         published_agent_config.EXIT_FETCH, f"Could not sign in to {host}: {exc}"
                     ) from exc
                 token = published_agent_config.sign_in(host, profile)
+                metrics.failure(
+                    metrics.DATABRICKS_TOKEN_FETCH_OPERATION,
+                    sign_in_error,
+                    continued_with_fallback=True,
+                )
             try:
                 raw = published_agent_config.fetch_published(host, token)
             except published_agent_config.ManagedRunError as exc:
@@ -6754,6 +6759,7 @@ def _configure_global_from_agent_config(
                     "longer enables Claude."
                 )
     except published_agent_config.ManagedRunError as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
         raise typer.Exit(exc.code) from None
     except KeyboardInterrupt:

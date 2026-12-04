@@ -1142,7 +1142,12 @@ class TestGlobalCli:
         assert "Claude Code 1.0.0 is too old." in result.output
         assert claude.managed_settings_path() in written
 
-    def test_no_cached_sign_in_signs_in_before_deciding(self, monkeypatch, writes, global_cli):
+    def test_no_cached_sign_in_signs_in_before_deciding(
+        self, monkeypatch, writes, global_cli, metrics_recorder
+    ):
+        from tests.conftest import metric_observations
+        from ucode import metrics
+
         written, _ = writes
         raw = _raw_config(claude_config={})
         signed_in: list = []
@@ -1161,6 +1166,49 @@ class TestGlobalCli:
         assert result.exit_code == 0, result.output
         assert signed_in == [WS]
         assert claude.managed_settings_path() in written
+        errors = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+        assert len(errors) == 1
+        assert errors[0][1]["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
+        assert errors[0][1]["continued_with_fallback"] is True
+
+    @pytest.mark.parametrize("failure", ["marker", "auth", "retry"])
+    def test_failed_sign_in_does_not_report_recovery(
+        self, monkeypatch, writes, global_cli, metrics_recorder, failure
+    ):
+        from tests.conftest import metric_observations
+        from ucode import metrics
+
+        attempts: list[str] = []
+
+        def token(host, profile):
+            attempts.append("token")
+            raise RuntimeError("no cached credential")
+
+        def authenticate(host, profile, **kwargs):
+            attempts.append("auth")
+            if failure == "auth":
+                raise RuntimeError("authentication failed")
+
+        monkeypatch.setattr(machine, "get_databricks_token", token)
+        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", authenticate)
+        monkeypatch.setattr(cli_mod, "published_agent_config_used", lambda: failure == "marker")
+        result = _configure("--agents", "claude")
+        assert result.exit_code == machine.EXIT_FETCH, result.output
+        assert (
+            attempts
+            == {
+                "marker": ["token"],
+                "auth": ["token", "auth"],
+                "retry": ["token", "auth", "token"],
+            }[failure]
+        )
+        errors = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+        assert len(errors) == 1
+        assert errors[0][1]["operation"] == "configure"
+        assert errors[0][1]["error_code"] == "authentication_failed"
+        assert errors[0][1]["continued_with_fallback"] is False
+        metrics.failure(metrics.COMMAND_OPERATION, result.exception)
+        assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == errors
 
     def test_the_fetch_selects_the_workspace_saved_state_has_no_id_for(
         self, monkeypatch, writes, global_cli
