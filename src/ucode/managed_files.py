@@ -266,13 +266,18 @@ def managed_files_supported() -> bool:
     return current_os() in MANAGED_FILES_SUPPORTED_OSES
 
 
+def claude_header_mod_install_root() -> Path | None:
+    """OS-specific path of ug's Claude managed mods, regardless of write opt-outs."""
+    if current_os() is OS.WINDOWS:
+        return _windows_claude_header_mod_root()
+    return CLAUDE_HEADER_MOD_ROOTS.get(current_os())
+
+
 def claude_header_mod_root() -> Path | None:
     """Where ug installs its Claude header mod, or ``None`` where it installs none."""
     if managed_settings_skipped():
         return None
-    if current_os() is OS.WINDOWS:
-        return _windows_claude_header_mod_root()
-    return CLAUDE_HEADER_MOD_ROOTS.get(current_os())
+    return claude_header_mod_install_root()
 
 
 def _windows_claude_header_mod_root() -> Path:
