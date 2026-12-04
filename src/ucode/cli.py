@@ -3698,7 +3698,8 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | N
     # Refresh through the same client the launch used, including CLI-backed custom OAuth.
     state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
     try:
-        return custom_oauth.launch_token(state, host, force_refresh=True)
+        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
+            return custom_oauth.launch_token(state, host, force_refresh=True)
     except RuntimeError:
         return None
 
@@ -4538,7 +4539,8 @@ def _configure_managed_skills(managed: dict | None) -> bool:
             )
         return False
     try:
-        written, removed = reconcile_managed_skills(managed or {})
+        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError, OSError):
+            written, removed = reconcile_managed_skills(managed or {})
     except (RuntimeError, OSError) as exc:
         print_warning(f"Could not sync your workspace's skills: {exc}")
         return False

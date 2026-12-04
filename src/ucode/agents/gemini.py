@@ -247,7 +247,8 @@ def _refresh_token_once(state: dict, *, force_refresh: bool = False) -> str:
 def _refresh_forever(state: dict, stop_event: threading.Event) -> None:
     while not stop_event.wait(TOKEN_REFRESH_INTERVAL_SECONDS):
         try:
-            _refresh_token_once(state, force_refresh=True)
+            with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
+                _refresh_token_once(state, force_refresh=True)
         except RuntimeError:
             continue
 

@@ -449,7 +449,8 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
             return {}
         if active_gateway_profile(workspace, config.get("workspace_id")) is None:
             return {}
-        return hook_output(payload, config)
+        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, Exception):
+            return hook_output(payload, config)
     except Exception as exc:  # noqa: BLE001 -- Routing hooks preserve normal delegation on failure.
         logging.getLogger(__name__).warning(
             "Cowork Smart Routing hook failed (%s). Continuing with normal delegation.",

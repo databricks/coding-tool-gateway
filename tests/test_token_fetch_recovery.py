@@ -108,3 +108,55 @@ def test_uncaught_token_oserror_remains_terminal(metrics_recorder, missing_token
     assert error["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
     assert error["error_code"] == "network_error"
     assert error["continued_with_fallback"] is False
+
+
+@pytest.mark.parametrize(
+    "caller", ["router_hook", "managed_skills", "cowork_hook", "gemini_refresh"]
+)
+def test_indirect_token_failures_recover(
+    metrics_recorder, missing_token, tmp_path, monkeypatch, caller
+):
+    from ucode import state
+    from ucode.agents import gemini
+    from ucode.agents.desktop import cowork_routing
+
+    state.save_state(missing_token)
+    monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+    monkeypatch.setattr(databricks, "databricks_cli_path", lambda: "/unavailable/databricks")
+
+    def expired_credentials(args, **kwargs):
+        import subprocess
+
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="invalid_grant")
+
+    monkeypatch.setattr(databricks, "run", expired_credentials)
+    if caller == "router_hook":
+        assert cli._router_hook_token(HOST, PROFILE, False) is None
+    elif caller == "managed_skills":
+        assert (
+            cli._configure_managed_skills({"skills": {"names": ["main.default.triage"]}}) is False
+        )
+    elif caller == "cowork_hook":
+        import json
+
+        config = tmp_path / "cowork.json"
+        config.write_text(
+            json.dumps({"version": 1, "workspace": HOST, "profile": PROFILE, "use_pat": False})
+        )
+        monkeypatch.setattr(cowork_routing, "active_gateway_profile", lambda *args: {})
+        monkeypatch.setattr(cowork_routing, "_enabled", lambda *args: True)
+        assert cowork_routing.run_hook({"hook_event_name": "SessionStart"}, config, HOST) == {}
+    else:
+        from unittest.mock import Mock
+
+        stop = Mock()
+        stop.wait.side_effect = [False, True]
+        gemini._refresh_forever({**missing_token, "gemini_models": ["gemini-test"]}, stop)
+
+    [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+    assert error["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
+    assert error["error_code"] == "authentication_failed"
+    assert error["continued_with_fallback"] is True
+    assert (
+        len(metric_observations(metrics_recorder, metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS)) == 1
+    )

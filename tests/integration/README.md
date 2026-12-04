@@ -2968,6 +2968,7 @@ These checks do not establish live staging recovery or native MCP proxy retry co
 ## Recovered token-fetch telemetry
 
 `test_token_fetch_recovery.py` covers budget and skill-refresh recovery through the real
-memoized token lookup, preserving terminal token errors, wrapped-error deduplication,
+memoized token lookup, plus indirect router-hook, managed-skill, Cowork-hook and Gemini-refresh
+recovery. It preserves terminal token errors, wrapped-error deduplication,
 exception-type matching, and operation/context isolation. These component checks capture
 metric observations with export disabled; live telemetry export is not covered.
