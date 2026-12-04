@@ -677,11 +677,14 @@ def test_served_inference_request_keeps_successful_first_attempt(thinking_displa
         "changed_display",
         "binding_retained",
         "wrong_binding",
+        "wrong_context",
+        "interleaved_system",
+        "interleaved_metadata",
         "claude",
     ],
 )
 def test_copilot_block_binding_recovery(thinking_display_exchange, failure):
-    recorder, requests, responses, _, _ = thinking_display_exchange
+    recorder, requests, responses, task, model = thinking_display_exchange
     rejected, retry = requests
     rejected.payload["thinking"] = {
         "type": "adaptive",
@@ -722,13 +725,28 @@ def test_copilot_block_binding_recovery(thinking_display_exchange, failure):
         retry.payload["thinking"]["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
     elif failure == "wrong_binding":
         rejected.payload["thinking"]["block_binding"] = {"prefix_mismatch_behavior": "other"}
+    elif failure == "wrong_context":
+        retry.payload["metadata"] = {"session_id": "other-session"}
+    elif failure in {"interleaved_system", "interleaved_metadata"}:
+        unrelated = SimpleNamespace(
+            sequence=2,
+            method=rejected.method,
+            path=rejected.path,
+            payload={**retry.payload, failure.removeprefix("interleaved_"): "other context"},
+        )
+        requests.insert(1, unrelated)
+        responses.insert(1, SimpleNamespace(status_code=200, headers={}, body=b"other stream"))
     elif failure == "claude":
         agent = CLAUDE
-    if failure is None:
+    if failure in {None, "interleaved_system", "interleaved_metadata"}:
         assert served_inference_request(recorder, requests, rejected, agent) is retry
+        cuj9._assert_copilot_inference(recorder, 0, task, model, {model: "databricks"})
     else:
         with pytest.raises(AssertionError):
             served_inference_request(recorder, requests, rejected, agent)
+        if agent == COPILOT:
+            with pytest.raises(AssertionError):
+                cuj9._assert_copilot_inference(recorder, 0, task, model, {model: "databricks"})
 
 
 @pytest.mark.parametrize("context", ["system", "metadata"])
