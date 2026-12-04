@@ -1104,7 +1104,10 @@ def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
 
 
 @pytest.mark.parametrize("snapshot", ["not-json", '[[] , ["AXWebArea"]]'])
-def test_task_page_capture_ignores_invalid_snapshot(harness, tasks, monkeypatch, snapshot):
+@pytest.mark.parametrize("retained", [False, True])
+def test_task_page_capture_ignores_invalid_snapshot(
+    harness, tasks, monkeypatch, snapshot, retained
+):
     # Malformed native Accessibility output must not erase a previously observed task.
     monkeypatch.setattr(
         harness.probe,
@@ -1113,9 +1116,9 @@ def test_task_page_capture_ignores_invalid_snapshot(harness, tasks, monkeypatch,
             run=lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=snapshot)
         ),
     )
-    report = {}
-    tasks.capture_task_page(harness.probe, report)
-    assert "taskPage" not in report
+    report = {"taskPage": "Invoice - Claude"} if retained else {}
+    tasks.capture_task_page(harness.probe, report, snapshot=snapshot if retained else None)
+    assert report.get("taskPage") == ("Invoice - Claude" if retained else None)
     if snapshot == "not-json":
         assert report["taskPageCaptureError"]
 
@@ -2671,7 +2674,10 @@ def test_followup_keeps_the_completed_task_after_desktop_returns_home(
         harness.probe, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=advance)
     )
     if invalid:
-        with pytest.raises(RuntimeError, match="original Cowork task|Timed out waiting"):
+        with pytest.raises(
+            RuntimeError,
+            match="original Cowork task" if recent_count > 1 else "Timed out waiting",
+        ):
             tasks.type_followup(harness.probe, "/smart-router logs", task_page=task_page)
         assert not delivered
     else:

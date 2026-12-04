@@ -53,7 +53,7 @@ The macOS Cowork harness binds follow-up prompts and commands to the completed t
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
 same-task recovery refuses duplicate Recents titles. Component checks cover returning through
 Recents and failure before input if the original task is unavailable or ambiguous. This does not
-establish fresh macOS UI coverage or explain a Desktop restart.
+establish fresh macOS UI coverage.
 
 Cowork native stream display has component coverage for independent child labels,
 parent-context fallback after a confirmed child launch, local display traces,
