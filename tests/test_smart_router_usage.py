@@ -206,6 +206,23 @@ def test_legacy_snapshots_do_not_invent_request_history(recorded):
     assert "Estimated savings:" in output
 
 
+def test_zero_token_row_keeps_recorded_baseline(recorded):
+    usage, cache = recorded
+    document = json.loads(usage.read_text())
+    entry = {
+        "agent": "main",
+        "served": "cheap",
+        "baseline": "expensive",
+        "usage": {"input_tokens": 0},
+    }
+    document.update(request_history_complete=True, requests=[{"entry": entry}])
+    usage.write_text(json.dumps(document))
+    output = render_usage("claude", "session-one", usage_path=usage, price_cache=cache)
+    rows = [line for line in output.splitlines() if "$0.00" in line]
+    assert len(rows) == 1
+    assert "cheap" in rows[0] and "expensive" in rows[0]
+
+
 def test_unchanged_models_still_report_actual_cost_and_zero_savings(recorded):
     usage, cache = recorded
     document = json.loads(usage.read_text())

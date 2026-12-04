@@ -768,7 +768,7 @@ export function register(on: On, options: PluginOptions): void {
                 if (split && typeof split === 'object') {
                   // Keep only the TTL keys accumulate records, so rows and totals price alike.
                   const sums: NonNullable<Totals['cache_creation']> = {};
-                  for (const k of CACHE_SPLIT_KEYS) if (k in split) sums[k] = num(split[k]);
+                  addCacheSplit(sums, split);
                   counts.cache_creation = sums;
                 }
                 if (usage.cache_creation_input_tokens === undefined) counts.cache_creation_input_tokens =
@@ -1590,9 +1590,14 @@ function accumulate(
   }
   if (split && typeof split === 'object') {
     const sums = entry.usage.cache_creation ?? {};
-    for (const k of CACHE_SPLIT_KEYS) if (k in split) sums[k] = (sums[k] ?? 0) + num(split[k]);
+    addCacheSplit(sums, split);
     entry.usage.cache_creation = sums;
   }
+}
+
+function addCacheSplit(target: NonNullable<Totals['cache_creation']>, split: any): void {
+  if (!split || typeof split !== 'object') return;
+  for (const k of CACHE_SPLIT_KEYS) if (k in split) target[k] = (target[k] ?? 0) + num(split[k]);
 }
 
 function validTokenUsage(usage: any): boolean {
@@ -1650,12 +1655,12 @@ async function loadUsage($: any, state: SessionUsage): Promise<void> {
     if (state !== sessionUsage || !validSavedUsage(saved)) return;
     if (typeof saved.session_id === 'string' && saved.session_id !== state.sessionId) return;
     state.canPersist = true;
-    state.requestHistoryComplete = saved.request_history_complete === true || saved.entries.length === 0;
+    state.requestHistoryComplete &&= saved.request_history_complete === true || saved.entries.length === 0;
     if (Array.isArray(saved.requests)) {
       const kept = saved.requests.filter((item: any) => validEntry(item?.entry)
         && (item.at === undefined || (typeof item.at === 'number' && Number.isFinite(item.at))));
       if (kept.length !== saved.requests.length) state.requestHistoryComplete = false;
-      state.requests = kept;
+      state.requests = [...kept, ...state.requests];
     }
     if (state.requests.length > REQUEST_HISTORY_LIMIT) {
       state.requests = state.requests.slice(-REQUEST_HISTORY_LIMIT);

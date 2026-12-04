@@ -221,7 +221,14 @@ def price_usage_entry(document: dict, entry: object, cached: dict) -> EntryPrice
         usage, uncovered_writes_1h=not uses_base_cache_writes(served)
     )
     if not any(tokens):
-        return EntryPrice(Decimal(0), Decimal(0), served, float("inf"), False)
+        # Zero-token entries skip validation; keep the recorded baseline for display.
+        routed = entry.get("routed")
+        baseline = entry.get("baseline")
+        if agent != "main" and routed is False:
+            baseline = served
+        if not isinstance(baseline, str) or not baseline:
+            baseline = served
+        return EntryPrice(Decimal(0), Decimal(0), baseline, float("inf"), False)
     routed = entry.get("routed")
     if agent != "main" and not isinstance(routed, bool):
         return None

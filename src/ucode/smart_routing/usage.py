@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import time
@@ -21,12 +20,6 @@ def _money(amount: Decimal) -> str:
     return f"{'-' if amount < 0 else ''}${abs(amount):,.{places}f}"
 
 
-def _codex_usage_path(config: dict, session: str) -> Path:
-    return Path(config["usage_directory"]) / (
-        hashlib.sha256(session.encode()).hexdigest() + ".json"
-    )
-
-
 def _request_table(document: dict, price_cache: Path | None) -> list[str]:
     requests = document.get("requests")
     if not document:
@@ -40,7 +33,15 @@ def _request_table(document: dict, price_cache: Path | None) -> list[str]:
     prices = pricing.read_price_cache_with_expiry(price_cache) if price_cache is not None else None
     rows = []
     now = time.time()
-    for request in requests:
+    ordered = sorted(
+        requests,
+        key=lambda r: (
+            r.get("at")
+            if isinstance(r, dict) and type(r.get("at")) in (int, float)
+            else float("inf")
+        ),
+    )
+    for request in ordered:
         if not isinstance(request, dict) or not isinstance(request.get("entry"), dict):
             continue
         entry = request["entry"]
@@ -79,7 +80,10 @@ def _codex_scope(session: str, usage_path: Path) -> bool | None:
     try:
         controls = session_env_path()
         config = json.loads(codex_savings.config_path(controls).read_text())
-        if _codex_usage_path(config, session).resolve() != usage_path.resolve():
+        if (
+            codex_savings.usage_file_path(Path(config["usage_directory"]), session).resolve()
+            != usage_path.resolve()
+        ):
             return None
         status = json.loads(codex_savings.footer_path(controls).read_text())
         if not isinstance(status, dict):
@@ -113,7 +117,7 @@ def render_usage(
     if harness == AGENT_CODEX and usage_path is None:
         try:
             config = json.loads(codex_savings.config_path(session_env_path()).read_text())
-            usage_path = _codex_usage_path(config, session)
+            usage_path = codex_savings.usage_file_path(Path(config["usage_directory"]), session)
             price_cache = Path(config["price_cache"])
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
             reason = "Savings collection is not configured for this launch."
@@ -130,6 +134,7 @@ def render_usage(
                 reason = "Usage is incomplete; missing usage or attribution prevents an estimate."
             elif pending is None:
                 reason = "Pending usage metadata is invalid."
+                document = {}
             elif pending != 0 and harness != AGENT_CODEX:
                 reason = "Usage is pending; wait for the current work to finish."
             elif not entries:

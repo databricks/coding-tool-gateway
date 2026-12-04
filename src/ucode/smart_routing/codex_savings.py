@@ -135,6 +135,17 @@ def _object(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _cache_split_5m(usage: dict) -> dict:
+    """The pricer's explicit 5m cache-write split, when base-write models report writes."""
+    if not usage.get("cache_creation_input_tokens"):
+        return {}
+    return {"cache_creation": {"ephemeral_5m_input_tokens": usage["cache_creation_input_tokens"]}}
+
+
+def usage_file_path(directory: Path, session: str) -> Path:
+    return Path(directory) / (hashlib.sha256(session.encode()).hexdigest() + ".json")
+
+
 @dataclass
 class _Turn:
     model: str | None
@@ -162,7 +173,7 @@ class Accounting:
         self.unsaved: set[str] = set()
 
     def _path(self, root: str) -> Path:
-        return self.directory / f"{hashlib.sha256(root.encode()).hexdigest()}.json"
+        return usage_file_path(self.directory, root)
 
     def _open(self, root: str, model: str | None, *, resumed: bool) -> None:
         self.selected = root
@@ -470,14 +481,8 @@ class Accounting:
             if entry["usage"].get("cache_creation_input_tokens"):
                 # Only known base-write Responses models reach here with writes.
                 # Keep that split explicit for the shared Claude/Codex pricer.
-                entry["usage"]["cache_creation"] = {
-                    "ephemeral_5m_input_tokens": entry["usage"]["cache_creation_input_tokens"]
-                }
-            request_usage = dict(usage)
-            if usage.get("cache_creation_input_tokens"):
-                request_usage["cache_creation"] = {
-                    "ephemeral_5m_input_tokens": usage["cache_creation_input_tokens"]
-                }
+                entry["usage"].update(_cache_split_5m(entry["usage"]))
+            request_usage = {**usage, **_cache_split_5m(usage)}
             document.setdefault("requests", []).append(
                 {
                     "request_id": response,
