@@ -95,7 +95,8 @@ def prepare_task(capability, desktop):
                 candidates=[entry["name"] for entry in profile["inferenceModels"]],
                 prompt=(
                     "Use the Agent or Task tool to delegate to a general-purpose subagent: "
-                    "use the Read tool to read input.txt in the selected local folder and return only its value. "
+                    "use the Read tool to read input.txt at the top level of the selected local folder and return only its value. "
+                    "Do not ask clarifying questions. "
                     "Do not delegate further. Wait for the child and copy its final text verbatim as your answer. "
                     "You must actually launch a subagent. Do not read the file in the parent."
                 ),
