@@ -439,6 +439,7 @@ def _claude_mod_launch_options(
         "unset": [key for key in SMART_ROUTING_ENV_KEYS if key not in source],
         "routeCommand": [],
         "logsCommand": [],
+        "usageCommand": [],
         "orchestratorInstructions": (
             orchestrator.CLAUDE_AGENT_DESCRIPTION
             if orchestrator.enabled(source, agent=AGENT_CLAUDE)
@@ -699,6 +700,13 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": [],
                     "title": "Smart Router logs reader",
                     "description": "CLI argument list for reading session routing logs",
+                },
+                "usageCommand": {
+                    "type": "string",
+                    "multiple": True,
+                    "default": [],
+                    "title": "Smart Router usage reader",
+                    "description": "CLI argument list for reading session usage",
                 },
                 **{
                     key: {"type": "string", "title": key, "description": "Original routing flag"}
@@ -1292,6 +1300,26 @@ def launch_claude(
                 **_claude_mod_launch_options(launch_source, config_version=selected_version()),
                 "routeCommand": route_command,
                 "logsCommand": [route_command[0], "smart-router-logs"],
+                "usageCommand": [
+                    route_command[0],
+                    "smart-router-usage",
+                    "--harness",
+                    "claude",
+                    *(
+                        [
+                            "--usage-dir",
+                            str(
+                                savings.usage_directory(
+                                    APP_DIR, state_workspace_key(state) or workspace
+                                )
+                            ),
+                            "--price-cache",
+                            str(price_cache),
+                        ]
+                        if savings_enabled()
+                        else []
+                    ),
+                ],
                 **_claude_savings_launch_options(
                     savings.usage_directory(APP_DIR, state_workspace_key(state) or workspace),
                     price_cache=price_cache,

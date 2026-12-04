@@ -1308,7 +1308,7 @@ class TestV2Launch:
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(v2, "CLAUDE_PTY_LOG", tmp_path / "v2.log")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
-        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
+        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/path with spaces/ug")
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
@@ -1430,15 +1430,17 @@ class TestV2Launch:
         first_prompt_command = captured["settings"]["hooks"]["UserPromptSubmit"][0]["hooks"][0][
             "command"
         ]
-        assert first_prompt_command == "/bin/ug claude-router-hook route-first-prompt"
+        assert (
+            first_prompt_command == "'/path with spaces/ug' claude-router-hook route-first-prompt"
+        )
         command = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
             "routeCommand"
         ]
         assert captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
             "logsCommand"
-        ] == ["/bin/ug", "smart-router-logs"]
+        ] == ["/path with spaces/ug", "smart-router-logs"]
         assert command == [
-            "/bin/ug",
+            "/path with spaces/ug",
             "claude-router-hook",
             "route-subagent-mod",
             "--host",
@@ -1454,6 +1456,26 @@ class TestV2Launch:
             "savings_pricer"
         ]
         assert ("--baseline-session-start" in pricer) is savings_enabled
+        usage_command = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME][
+            "options"
+        ]["usageCommand"]
+        assert usage_command[:4] == [
+            "/path with spaces/ug",
+            "smart-router-usage",
+            "--harness",
+            "claude",
+        ]
+        if savings_enabled:
+            assert usage_command[4:] == [
+                "--usage-dir",
+                captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
+                    "savings_usage_dir"
+                ],
+                "--price-cache",
+                pricer[pricer.index("--price-cache") + 1],
+            ]
+        else:
+            assert len(usage_command) == 4
         assert "modelPicker" not in captured["settings"]
         assert captured["restored_during_run"] == {
             "model": "haiku",
@@ -1669,6 +1691,7 @@ class TestV2Launch:
                 **v2._claude_mod_launch_options({**os.environ, **settings["env"]}),
                 **v2.CLAUDE_SAVINGS_OPTION_DEFAULTS,
                 "logsCommand": ["/bin/ug", "smart-router-logs"],
+                "usageCommand": ["/bin/ug", "smart-router-usage", "--harness", "claude"],
                 "routeCommand": route_argv,
                 **validate_command,
             }

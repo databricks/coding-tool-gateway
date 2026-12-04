@@ -154,17 +154,19 @@ def _smart_router_usage_shown(screen, *, models, command=None):
         if not found:
             return False
     text = "".join(screen.split())
-    money = r"<?\$(-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2,6})"
+    money = r"(-?<?\$(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2,6})"
     summary = re.search(rf"Estimated(savings|costincrease):{money}\(\d+%\)", text)
     actual = re.search(rf"Actualestimatedcost:{money}", text)
     baseline = re.search(rf"Baselineestimatedcost:{money}", text)
     if "Savingsunavailable:" in text or not summary or not actual or not baseline:
         return False
-    saved = Decimal(summary[2].replace(",", ""))
+    saved = Decimal(summary[2].replace(",", "").replace("$", "").replace("<", ""))
     if summary[1] == "costincrease":
         saved = -saved
     if abs(
-        Decimal(baseline[1].replace(",", "")) - Decimal(actual[1].replace(",", "")) - saved
+        Decimal(baseline[1].replace(",", "").replace("$", "").replace("<", ""))
+        - Decimal(actual[1].replace(",", "").replace("$", "").replace("<", ""))
+        - saved
     ) > Decimal("0.02"):
         return False
     _, header, table = text.partition("WHENMODELBASELINEWOULDCOSTACTUALSAVED")
@@ -180,7 +182,10 @@ def _smart_router_usage_shown(screen, *, models, command=None):
         if match is None:
             return False
         row_models, would, actual, saved = match.groups()
-        would, actual, saved = (Decimal(value.replace(",", "")) for value in (would, actual, saved))
+        would, actual, saved = (
+            Decimal(value.replace(",", "").replace("$", "").replace("<", ""))
+            for value in (would, actual, saved)
+        )
         if would < 0 or actual < 0 or abs(would - actual - saved) > Decimal("0.02"):
             return False
         matched_model |= any(

@@ -3,7 +3,7 @@ import {
   AUTO_RETRY_HINT, ROUTE_VALIDATION_FAILED_REASON, ROUTE_VALIDATION_FAILED_ROW, ROUTE_VALIDATION_ON_ROW, ROUTE_VALIDATION_ROW, modelReason, routeValidationReason,
 } from '../hooks/routing-logs.ts';
 
-const options = { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1', logsCommand: ['/bin/ug', 'smart-router-logs'] };
+const options = { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1', logsCommand: ['/bin/ug', 'smart-router-logs'], usageCommand: ['/bin/ug', 'smart-router-usage', '--harness', 'claude'] };
 const pane = {
   plugin: 'ug-smart-router', component: 'Pane', requestId: 'smart-router-logs', surface: 'terminal',
   props: { title: 'Smart Router logs', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
@@ -771,6 +771,7 @@ test('turn completion and status cleanup do not wait for the open-pane reader', 
 
 test('unrouted launch declines logs and usage includes logs', { options: { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($) => {
   expect((await $.command.run(command)).text).toContain('was not enabled');
+  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('was not enabled');
   expect((await $.command.run({ command: 'smart-router', args: 'wrong' })).text).toContain('on|off|logs|usage');
 });
 
@@ -805,11 +806,11 @@ for (const [routingDisabled, row] of [[true, ROUTE_VALIDATION_ROW], [false, ROUT
 }
 
 test('usage reads the current savings snapshot without toggling routing', {
-  options: { ...options, savings_usage_dir: '/usage data', savings_pricer: ['/python', '-m', 'ucode.smart_routing.savings', '--price-cache', '/rates data.json'] },
+  options: { ...options, usageCommand: ['/path with spaces/ug', 'smart-router-usage', '--harness', 'claude', '--usage-dir', '/usage data', '--price-cache', '/rates data.json'] },
 }, async ($, on) => {
   on('session.id', () => ({ value: 'session-one' }));
   on('process.run', ($, e) => {
-    expect(e.argv).toEqual(['/bin/ug', 'smart-router-usage', '--harness', 'claude', '--session', 'session-one', '--usage', '/usage data/session-one.json', '--price-cache', '/rates data.json']);
+    expect(e.argv).toEqual(['/path with spaces/ug', 'smart-router-usage', '--harness', 'claude', '--usage-dir', '/usage data', '--price-cache', '/rates data.json', '--session', 'session-one']);
     return { value: { exitCode: 0, stdout: 'Estimated savings: $4.00 (80%)', stderr: '' } };
   });
   expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('$4.00');
@@ -829,7 +830,7 @@ const usageAutoPicker = {
   ],
 };
 test('usage remains available in Auto with no configured savings', {
-  options: { ...options, ENABLE_SMART_ROUTER_AUTO_MODE: '1', autoPicker: JSON.stringify(usageAutoPicker) },
+  options: { ...options, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', ENABLE_SMART_ROUTER_AUTO_MODE: '1', autoPicker: JSON.stringify(usageAutoPicker) },
 }, async ($, on) => {
   on('session.id', () => ({ value: 'auto-session' }));
   on('process.run', ($, e) => {

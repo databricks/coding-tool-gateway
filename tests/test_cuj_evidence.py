@@ -854,7 +854,7 @@ def test_cuj4_usage_requires_current_numeric_summary_and_correlated_request_rows
         ),
         _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "— — —"),
         _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "$5.00 $1.00 $9.00"),
-        _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "$5.00 $-1.00 $6.00"),
+        _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "$5.00 -$1.00 $6.00"),
         _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "$5.00 $1.00 $NaN"),
         _USAGE_COMMAND_OUTPUT.replace("$5.00 $1.00 $4.00", "$5.00 $1.00 $1,,4.00"),
         _USAGE_COMMAND_OUTPUT.replace("claude-sonnet-5", "unobserved-model"),
@@ -881,7 +881,10 @@ def test_cuj4_usage_accepts_zero_and_negative_savings_without_fixed_request_coun
     ):
         output = _USAGE_COMMAND_OUTPUT.replace("Estimated savings: $4.00 (80%)", summary)
         output = output.replace("Actual estimated cost: $1.00", f"Actual estimated cost: ${actual}")
-        output = output.replace("$5.00 $1.00 $4.00", f"$5.00 ${actual} ${saved}")
+        output = output.replace(
+            "$5.00 $1.00 $4.00",
+            f"$5.00 ${actual} " + (f"-${saved[1:]}" if saved.startswith("-") else f"${saved}"),
+        )
         assert _smart_router_usage_shown(output, models={"system.ai.claude-sonnet-5"})
 
 
@@ -892,3 +895,106 @@ def test_cuj4_usage_correlates_native_aliases_and_dotted_codex_models():
     ):
         output = _USAGE_COMMAND_OUTPUT.replace("claude-sonnet-5", native)
         assert _smart_router_usage_shown(output, models={routed})
+
+
+@pytest.mark.parametrize("command", ["$smart-router logs", "$smart-router usage"])
+def test_cuj_codex_selected_skill_context_preserves_its_completed_turn(command):
+    report = (
+        _USAGE_COMMAND_OUTPUT
+        if command.endswith("usage")
+        else "1 routed subagents this session (showing last 1)\n"
+        "│ ID WHEN TASK MODEL ROUTING │\n"
+        "│ 6e8bb059 just now Read-only assignment claude-sonnet-5 1838 ms │"
+    )
+    task = SimpleNamespace(prompt=command, value=report)
+    rows = records(CODEX, task, "gpt-6.1-sol")
+    task.value = None
+    rows[3]["metadata"] = {"client_authored": True}
+    rows[3]["payload"]["internal_chat_message_metadata_passthrough"] = {
+        "turn_id": "turn",
+        "content_item_kinds": ["text"],
+    }
+    context = {
+        "type": "response_item",
+        "metadata": {"history_sequence": 26, "client_authored": False},
+        "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [
+                {
+                    "type": "input_text",
+                    "text": "<skill>\n<name>smart-router</name>\n<path>/isolated/.codex/skills/smart-router/SKILL.md</path>\nReport local usage.\n</skill>",
+                }
+            ],
+            "internal_chat_message_metadata_passthrough": {
+                "turn_id": "turn",
+                "content_item_kinds": ["skills.selected_skill_instructions"],
+                "content_item_metadata": [{"provenance": {"type": "skills"}}],
+            },
+        },
+    }
+    rows.insert(4, context)
+    turn = completed_turn(CODEX, rows, task)
+    assert turn is not None
+    assert (turn.session_id, turn.turn_id, turn.answer) == ("session", "turn", report)
+    if command.endswith("usage"):
+        assert _smart_router_usage_shown(turn.answer, models={"system.ai.claude-sonnet-5"})
+    else:
+        assert _smart_router_logs_shown(
+            turn.answer, agent=CODEX, models={"system.ai.claude-sonnet-5"}
+        )
+    # A real subsequent user prompt still separates the completion from this command.
+    rows.insert(
+        -1,
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "a different user request"}],
+            },
+        },
+    )
+    assert completed_turn(CODEX, rows, task) is None
+
+
+@pytest.mark.parametrize(
+    "case", ["client_authored", "wrong_turn", "wrong_kind", "mixed_kind", "plain_text", "event"]
+)
+def test_cuj_codex_does_not_ignore_arbitrary_followups_as_skill_context(case):
+    task = SimpleNamespace(prompt="$smart-router logs", value="report")
+    rows = records(CODEX, task, "gpt-6-sol")
+    context = {
+        "type": "response_item",
+        "metadata": {"client_authored": False},
+        "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "<skill>instructions</skill>"}],
+            "internal_chat_message_metadata_passthrough": {
+                "turn_id": "turn",
+                "content_item_kinds": ["skills.selected_skill_instructions"],
+            },
+        },
+    }
+    if case == "client_authored":
+        context["metadata"]["client_authored"] = True
+    elif case == "wrong_turn":
+        context["payload"]["internal_chat_message_metadata_passthrough"]["turn_id"] = "later"
+    elif case == "wrong_kind":
+        context["payload"]["internal_chat_message_metadata_passthrough"]["content_item_kinds"] = [
+            "text"
+        ]
+    elif case == "mixed_kind":
+        context["payload"]["internal_chat_message_metadata_passthrough"][
+            "content_item_kinds"
+        ].append("text")
+    elif case == "plain_text":
+        context["payload"]["content"][0]["text"] = "ordinary followup"
+    elif case == "event":
+        context.update(
+            type="event_msg",
+            payload={"type": "user_message", "message": "<skill>instructions</skill>"},
+        )
+    rows.insert(4, context)
+    assert completed_turn(CODEX, rows, task) is None

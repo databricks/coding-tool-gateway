@@ -491,6 +491,9 @@ class Accounting:
                     },
                 }
             )
+            if len(document["requests"]) > 200:
+                del document["requests"][:-200]
+                document["request_history_complete"] = False
         del self.turns[key]
 
     def publish(self, *, save: bool = True) -> None:

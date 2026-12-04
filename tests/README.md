@@ -2837,3 +2837,17 @@ predicates against echoed input, stale/header-only output, malformed/unavailable
 costs, inconsistent arithmetic, zero/negative savings and wrapping. The real CUJ
 checks both native completed command turns (Codex) and current rendered reports;
 these offline controls do not establish a live workspace pass. See `e2e_cuj/README.md`.
+
+Codex completed-turn evidence recognizes native selected-skill context using its
+non-client-authored metadata, selected-skill kind, wrapper and matching turn ID.
+Offline logs/usage regressions retain genuine subsequent-prompt boundaries and
+reject pasted skill-like text, mismatched turns and mixed/incorrect context kinds.
+Replaying both recorded CUJ4 Codex logs attempts now identifies their real completed
+logs turns; the subsequent live Codex usage command still needs a new CI run.
+
+Savings history retention checks cover both agents trimming to the latest 200
+request records while retaining session totals and marking omitted history.
+Shared public pricing keeps request rows and summary validation consistent,
+including invalid routing attribution and negative savings. Native Claude usage
+coverage includes unrouted launches, Auto mode, dedicated reader arguments and
+usage/cache paths containing spaces.

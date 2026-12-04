@@ -166,7 +166,9 @@ def test_per_request_table_preserves_distinct_requests_and_shared_time_format(re
     output = render_usage("claude", "session-one", usage_path=usage, price_cache=cache)
     assert output.index("Estimated savings:") < output.index("WHEN")
     rows = [
-        line for line in output.splitlines() if line.startswith(session_log._age(at, time.time()))
+        line
+        for line in output.splitlines()
+        if line.startswith(session_log.format_age(at, time.time()))
     ]
     assert len(rows) == 2
     assert all("$1.00" in row and "cheap" in row for row in rows)
@@ -208,3 +210,43 @@ def test_invalid_or_mismatched_snapshot_never_shows_request_costs(recorded):
     assert "WOULD COST" not in output
     usage.write_text("[]")
     assert "invalid" in render_usage("claude", "session-one", usage_path=usage, price_cache=cache)
+
+
+def test_request_and_summary_reject_invalid_attribution(recorded):
+    usage, cache = recorded
+    document = json.loads(usage.read_text())
+    document["entries"][0]["routed"] = None
+    document["requests"] = [{"entry": document["entries"][0]}]
+    document["request_history_complete"] = True
+    usage.write_text(json.dumps(document))
+    output = render_usage("claude", "session-one", usage_path=usage, price_cache=cache)
+    assert "Savings unavailable:" in output
+    assert "$1.00" not in output and "$5.00" not in output
+
+
+def test_request_cost_increase_uses_leading_minus(recorded):
+    usage, cache = recorded
+    document = json.loads(usage.read_text())
+    document["entries"][0].update(served="expensive", baseline="cheap")
+    document["requests"] = [{"entry": document["entries"][0]}]
+    document["request_history_complete"] = True
+    usage.write_text(json.dumps(document))
+    output = render_usage("claude", "session-one", usage_path=usage, price_cache=cache)
+    assert "-$4.00" in output
+    assert "$-4.00" not in output
+
+
+def test_shared_pricer_returns_named_totals_and_footer_keeps_tuple(recorded):
+    from ucode.smart_routing import savings
+
+    usage, cache = recorded
+    document = json.loads(usage.read_text())
+    result = savings.price_usage_entries(document, document["entries"], price_cache=cache)
+    assert result is not None
+    assert result.saved == Decimal("4")
+    assert result.baseline == Decimal("5")
+    assert savings.usage_savings(usage, price_cache=cache, baseline_session_start=False) == (
+        result.saved,
+        result.baseline,
+        result.expires_at,
+    )

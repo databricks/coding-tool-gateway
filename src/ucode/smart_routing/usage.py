@@ -17,7 +17,7 @@ def _money(amount: Decimal) -> str:
     if 0 < abs(amount) < Decimal("0.000001"):
         return "<$0.000001" if amount > 0 else "-<$0.000001"
     places = 6 if 0 < abs(amount) < Decimal("0.01") else 2
-    return f"${amount:,.{places}f}"
+    return f"{'-' if amount < 0 else ''}${abs(amount):,.{places}f}"
 
 
 def _request_table(document: dict, price_cache: Path | None) -> list[str]:
@@ -26,7 +26,7 @@ def _request_table(document: dict, price_cache: Path | None) -> list[str]:
         return []
     if not isinstance(requests, list) or not requests:
         return ["Per-request history is unavailable for this snapshot; older totals are preserved."]
-    prices = pricing.read_price_cache(price_cache) if price_cache is not None else None
+    prices = pricing.read_price_cache_with_expiry(price_cache) if price_cache is not None else None
     rows = []
     now = time.time()
     for request in requests:
@@ -34,31 +34,21 @@ def _request_table(document: dict, price_cache: Path | None) -> list[str]:
             continue
         entry = request["entry"]
         served, baseline = entry.get("served"), entry.get("baseline")
-        if entry.get("agent") != "main" and entry.get("routed") is False:
-            baseline = served
-        costs = None
-        usage = entry.get("usage")
-        if (
-            prices
-            and document.get("incomplete_usage") is not True
-            and savings._valid_token_usage(usage)
-            and isinstance(served, str)
-            and isinstance(baseline, str)
-        ):
-            tokens = pricing.TokenUsage.from_message_usage(
-                usage, uncovered_writes_1h=not savings.uses_base_cache_writes(served)
-            )
-            costs = savings._response_costs(
-                prices, pricing.model_key(served), pricing.model_key(baseline), tokens
-            )
+        costs = (
+            savings.price_usage_entry(document, entry, prices)
+            if prices and document.get("incomplete_usage") is not True
+            else None
+        )
+        if costs:
+            baseline = costs.baseline_model
         rows.append(
             (
-                session_log._age(request.get("at"), now),
-                session_log._short_model(served),
-                session_log._short_model(baseline),
-                _money(costs[1]) if costs else "—",
-                _money(costs[0]) if costs else "—",
-                _money(costs[1] - costs[0]) if costs else "—",
+                session_log.format_age(request.get("at"), now),
+                session_log.format_model(served),
+                session_log.format_model(baseline),
+                _money(costs.baseline_cost) if costs else "—",
+                _money(costs.actual) if costs else "—",
+                _money(costs.baseline_cost - costs.actual) if costs else "—",
             )
         )
     headers = ("WHEN", "MODEL", "BASELINE", "WOULD COST", "ACTUAL", "SAVED")
@@ -71,7 +61,7 @@ def _request_table(document: dict, price_cache: Path | None) -> list[str]:
     lines.append("When = response completed, as in routing logs; — = unavailable.")
     if document.get("request_history_complete") is not True:
         lines.append(
-            "Older usage has no per-request history; the summary includes those retained totals."
+            "Some older requests are not shown; the summary includes their retained totals."
         )
     return lines
 
@@ -102,7 +92,7 @@ def render_usage(
     else:
         try:
             document = json.loads(usage_path.read_text(encoding="utf-8"))
-            entries, pending = savings._snapshot_fields(document)
+            entries, pending = savings.snapshot_fields(document)
             if document.get("session_id") != session:
                 reason = "Snapshot belongs to a different session."
                 document = {}
@@ -127,25 +117,24 @@ def render_usage(
                         "Scope: completed turns only; excludes the current usage request and "
                         "all other pending turns."
                     )
-                computed = savings._price_usage_entries(
+                computed = savings.price_usage_entries(
                     document, entries, price_cache=price_cache, require_change=False
                 )
                 if computed is None:
                     reason = "Usage, baseline attribution, or model rates are missing or invalid."
                 else:
-                    saved, baseline, expires = computed
-                    if expires <= time.time():
+                    if computed.expires_at <= time.time():
                         reason = "Price rates expired."
                     else:
-                        segment = savings.savings_segment(saved, baseline)
+                        segment = savings.savings_segment(computed.saved, computed.baseline)
                         label = (
                             "Estimated savings" if segment["saved"] else "Estimated cost increase"
                         )
                         summary.extend(
                             [
                                 f"{label}: {segment['amount']} ({segment['percent']})",
-                                f"Actual estimated cost: {_money(baseline - saved)}",
-                                f"Baseline estimated cost: {_money(baseline)}",
+                                f"Actual estimated cost: {_money(computed.baseline - computed.saved)}",
+                                f"Baseline estimated cost: {_money(computed.baseline)}",
                             ]
                         )
         except FileNotFoundError:

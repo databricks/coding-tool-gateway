@@ -290,8 +290,11 @@ counterfactual, actual and saved amounts, including zero or negative savings, wi
 an observed model in its request rows. Summary and row arithmetic allow currency
 rounding; no fixed decision/request count or elapsed time is assumed. The rendered
 output must follow the current command, and Codex's completed native turn must
-independently contain the report. Screens are retained as per-agent logs/usage UI
-artifacts. Offline controls reject echoed commands, stale reports, empty tables,
+independently contain the report. The native completion reader recognizes the
+selected skill's generated context only when it is marked non-client-authored,
+tagged `skills.selected_skill_instructions`, wrapped in `<skill>` and tied to the
+same turn. Ordinary later user messages still prevent matching an earlier command
+with a later completion. Screens are retained as per-agent logs/usage UI artifacts. Offline controls reject echoed commands, stale reports, empty tables,
 unavailable/malformed costs and inconsistent arithmetic, and accept terminal wrapping.
 These expanded live command checks have not been run locally: the CUJ service
 principal credentials (`UG_CUJ_SP_CLIENT_ID`, `UG_CUJ_SP_CLIENT_SECRET`) are required.

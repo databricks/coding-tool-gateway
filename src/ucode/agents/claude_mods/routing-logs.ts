@@ -374,7 +374,7 @@ function explanationSection(
   return children;
 }
 
-export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnabled: boolean, canRetryInAuto: boolean): void {
+export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnabled: boolean, auto: boolean, canRetryInAuto: boolean): void {
   // The open decision and its request token: a newer open or a logs rerun retires a load.
   let detail: Detail | null = null;
   let validationDetail: RouteValidation | null = null;
@@ -392,15 +392,12 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
 
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     if (e.args.trim() === 'usage') {
+      if (!launchedEnabled && !auto) return { text: 'Smart Router was not enabled for this session.' };
       try {
-        const command = logsReaderCommand(options);
+        const command = options.usageCommand;
+        if (!Array.isArray(command) || !command.length || !command.every(arg => typeof arg === 'string' && arg.length)) throw new Error('Invalid usage command');
         const session = await $.session.id();
-        const args = [...command.slice(0, -1), 'smart-router-usage', '--harness', 'claude', '--session', session];
-        const pricer = options.savings_pricer as string[] | undefined;
-        const cacheIndex = pricer?.indexOf('--price-cache') ?? -1;
-        if (typeof options.savings_usage_dir === 'string' && options.savings_usage_dir && cacheIndex >= 0 && pricer?.[cacheIndex + 1]) {
-          args.push('--usage', `${options.savings_usage_dir}/${encodeURIComponent(session)}.json`, '--price-cache', pricer[cacheIndex + 1]);
-        }
+        const args = [...command, '--session', session];
         const result = await $.process.run(args, { timeoutMs: LOGS_COMMAND_TIMEOUT_MS });
         if (result.exitCode !== 0 || result.isStdoutTruncated) return { text: 'Could not read Smart Router usage. Retry or restart through an updated Unity Gateway.' };
         return { text: result.stdout };

@@ -771,6 +771,10 @@ export function register(on: On, options: PluginOptions): void {
                   entry: { agent: agent ?? 'main', baseline: base, served, before_user_switch: beforeUserSwitch, routed, usage: counts },
                   at: requestCompleted === undefined ? undefined : requestCompleted / 1000,
                 });
+                if (state.requests.length > 200) {
+                  state.requests.splice(0, state.requests.length - 200);
+                  state.requestHistoryComplete = false;
+                }
                 state.dirty = true;
               }
             }
@@ -1349,7 +1353,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   // The installed smart-router skill already supplies the slash command.
-  registerRoutingLogs(on, options, launchedEnabled, Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
+  registerRoutingLogs(on, options, launchedEnabled, Boolean(auto), Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
   // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
@@ -1624,6 +1628,10 @@ async function loadUsage($: any, state: SessionUsage): Promise<void> {
     state.requestHistoryComplete = saved.request_history_complete === true || saved.entries.length === 0;
     if (Array.isArray(saved.requests)) state.requests = saved.requests.filter((item: any) =>
       item?.entry && validTokenUsage(item.entry.usage));
+    if (state.requests.length > 200) {
+      state.requests = state.requests.slice(-200);
+      state.requestHistoryComplete = false;
+    }
     for (const agent of saved.routed_agents ?? []) state.routedAgents.add(agent);
     // Older snapshots cannot establish which session owns their recorded usage.
     if (saved.session_id !== state.sessionId && saved.entries.length) state.incompleteUsage = true;

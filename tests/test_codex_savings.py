@@ -895,15 +895,35 @@ def test_usage_command_excludes_its_inflight_turn_without_changing_footer(events
 
 
 def test_native_request_history_is_distinct_from_aggregated_totals(events):
+    from ucode.smart_routing.usage import render_usage
+
     events.start()
     events.response(response="first")
     events.response(response="second")
     events.complete()
     events.display()
+    output = render_usage(
+        "codex", "root", usage_path=events.account._path("root"), price_cache=events.prices
+    )
+    assert "Actual estimated cost: $22.00" in output
+    rows = [line for line in output.splitlines() if MAIN in line and "$11.00" in line]
+    assert len(rows) == 2
+
+
+def test_native_request_history_is_bounded_without_losing_totals(events):
+    from ucode.smart_routing.usage import render_usage
+
+    events.start()
+    for i in range(201):
+        events.response(response=str(i))
+    events.complete()
+    events.display()
     document = json.loads(events.account._path("root").read_text())
-    assert len(document["entries"]) == 1
-    requests = document["requests"]
-    assert [request["request_id"] for request in requests] == ["first", "second"]
-    assert all(request["at"] > 0 for request in requests)
-    assert all(request["entry"]["usage"]["input_tokens"] == 800_000 for request in requests)
-    assert all(request["entry"]["served"] == MAIN for request in requests)
+    assert len(document["requests"]) == 200
+    assert document["requests"][0]["request_id"] == "1"
+    assert document["request_history_complete"] is False
+    output = render_usage(
+        "codex", "root", usage_path=events.account._path("root"), price_cache=events.prices
+    )
+    assert "Actual estimated cost: $2,211.00" in output
+    assert "Some older requests are not shown" in output
