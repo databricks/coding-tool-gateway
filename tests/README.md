@@ -449,8 +449,8 @@ separate evidence and retains its source's blocking time budget. Contract covera
 these local contracts do not establish a live macOS pass. Apple Silicon, Code-tab, MCP
 services other than `system.ai.web_search`, and file writes remain uncovered.
 `test_macos_cowork_harness.py` checks sanitized evidence, private raw logs, multiline prompt
-fields, exact enabled controls, bounded Accessibility retries, unambiguous model labels,
-provider-service and relay-helper profile checks, model-picker switching from Desktop's
+fields, exact enabled controls, bounded Accessibility retries and Cowork exit-busy prompt waits,
+unambiguous model labels, provider-service and relay-helper profile checks, model-picker switching from Desktop's
 default, relay-only token forwarding, explicit expected-model forwarding through Terminal,
 and rejection of wrong/partial/unfinished responses. Forwarding checks cover present and absent
 model expectations and exclude unrelated secrets. Navigation coverage includes the
