@@ -338,7 +338,9 @@ jobs:
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
+            & "$env:RUNNER_TEMP/desktop-ug-runtime/Scripts/python.exe" scripts/cowork-inference/retry.py `
+              --evidence "$env:RUNNER_TEMP/cowork-inference" --report native-launch.json -- `
+              "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
               -OutputDirectory "$env:RUNNER_TEMP/cowork-inference"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
@@ -356,7 +358,9 @@ jobs:
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            & "$env:RUNNER_TEMP/desktop-ug-runtime/Scripts/python.exe" scripts/cowork-inference/retry.py `
+              --evidence "$env:RUNNER_TEMP/cowork-inference/file" -- `
+              "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
               -Capability file -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/file"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
@@ -375,7 +379,9 @@ jobs:
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            & "$env:RUNNER_TEMP/desktop-ug-runtime/Scripts/python.exe" scripts/cowork-inference/retry.py `
+              --evidence "$env:RUNNER_TEMP/cowork-inference/skill" -- `
+              "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
               -Capability skill -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/skill"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
@@ -395,7 +401,9 @@ jobs:
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            & "$env:RUNNER_TEMP/desktop-ug-runtime/Scripts/python.exe" scripts/cowork-inference/retry.py `
+              --evidence "$env:RUNNER_TEMP/cowork-inference/mcp" -- `
+              "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
               -Capability mcp -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/mcp"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
@@ -414,11 +422,15 @@ jobs:
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            & "$env:RUNNER_TEMP/desktop-ug-runtime/Scripts/python.exe" scripts/cowork-inference/retry.py `
+              --evidence "$env:RUNNER_TEMP/cowork-inference/routing-on" -- `
+              "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
               -Capability routing -RoutingParentModel system.ai.claude-sonnet-4-6 `
               -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-on"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            & "$env:RUNNER_TEMP/desktop-ug-runtime/Scripts/python.exe" scripts/cowork-inference/retry.py `
+              --evidence "$env:RUNNER_TEMP/cowork-inference/routing-off" -- `
+              "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
               -Capability routing -RoutingDisabled -RoutingParentModel system.ai.claude-sonnet-4-6 `
               -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-off"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -448,6 +460,7 @@ jobs:
           retention-days: 3
           path: |
             ${{ runner.temp }}/cowork-inference/*.json
+            ${{ runner.temp }}/cowork-inference/attempt-1/
             ${{ runner.temp }}/cowork-inference/*.png
             ${{ runner.temp }}/cowork-inference/native-*.log
             ${{ runner.temp }}/cowork-inference/file/
@@ -952,7 +965,9 @@ jobs:
           try {
             $inferenceArgs = @()
             if ($env:UG_COWORK_TASK -ne 'skill') { $inferenceArgs += '-OnboardingOnly' }
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
+            & "$env:RUNNER_TEMP/desktop-ug-runtime/Scripts/python.exe" scripts/cowork-inference/retry.py `
+              --evidence "$env:RUNNER_TEMP/cowork-inference" --report native-launch.json -- `
+              "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
               -OutputDirectory "$env:RUNNER_TEMP/cowork-inference" @inferenceArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
@@ -968,7 +983,9 @@ jobs:
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            & "$env:RUNNER_TEMP/desktop-ug-runtime/Scripts/python.exe" scripts/cowork-inference/retry.py `
+              --evidence "$env:RUNNER_TEMP/cowork-inference/$env:UG_COWORK_TASK" -- `
+              "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
               -Capability "$env:UG_COWORK_TASK" -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/$env:UG_COWORK_TASK"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
@@ -1001,6 +1018,7 @@ jobs:
           retention-days: 3
           path: |
             ${{ runner.temp }}/cowork-inference/*.json
+            ${{ runner.temp }}/cowork-inference/attempt-1/
             ${{ runner.temp }}/cowork-inference/*.png
             ${{ runner.temp }}/cowork-inference/native-*.log
             ${{ runner.temp }}/cowork-inference/file/

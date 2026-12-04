@@ -343,6 +343,10 @@ completes first-launch onboarding on each runner and creates the account directo
 needed by the skill task. Each leg keeps signed Desktop verification, isolated evidence,
 PAT revocation, and the existing blocking source budget. Workflow contracts are local
 checks, not live macOS validation.
+Native Cowork journeys now get one retry after safe cleanup, retaining failed evidence
+in `attempt-1/` and requiring a fresh task with the same strict assertions. Component
+checks cover bounded attempts, evidence retention, unsafe cleanup, CLI propagation and
+inference resume; native retry execution remains unverified. Existing budgets still apply.
 The file/skill assertions require real native tool results and completed answers;
 UC skill downloads remain uncovered. All capability checks remain blocking. The job
 budget includes task timeouts and artifact collection; CLI stderr is logged separately

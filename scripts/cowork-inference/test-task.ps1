@@ -356,6 +356,10 @@ try {
     foreach ($process in $processes) {
         try { [void]$process.WaitForExit(10000) } catch { }
     }
+    if (Get-Process -Name Claude -ErrorAction SilentlyContinue) {
+        $report.cleanupError = 'Claude processes remain after cleanup'
+        $report.passed = $false
+    }
     if (Test-Path -LiteralPath $policyBackup) {
         & $python "$PSScriptRoot/desktop-policy.py" restore $profilePath $policyBackup
         if ($LASTEXITCODE -ne 0) {
