@@ -56,6 +56,31 @@ def stop_process_group(private):
             os.killpg(group, sig)
         except ProcessLookupError:
             return
+        except PermissionError as exc:
+            try:
+                snapshot = process.run(
+                    ["/bin/ps", "-axo", "pgid=,stat="],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=10,
+                )
+                if not snapshot.stdout.strip():
+                    raise ValueError("ps returned no processes")
+                live = any(
+                    int(pgid) == group and not state.startswith("Z")
+                    for pgid, state in (line.split() for line in snapshot.stdout.splitlines())
+                )
+            except (OSError, ValueError, subprocess.SubprocessError) as inspection:
+                raise RuntimeError(
+                    f"Cannot inspect probe process group {group} after {sig.name} denied: {inspection}"
+                ) from exc
+            if live:
+                raise RuntimeError(
+                    f"{sig.name} denied for live probe process group {group}: {exc}"
+                ) from exc
+            # Zombies cannot execute or spawn; no live members remain in this group.
+            return
         if sig == signal.SIGTERM:
             time.sleep(2)
 
@@ -65,7 +90,7 @@ def cleanup(private, failure, capability="inference"):
     try:
         stop_process_group(private)
     except (OSError, ValueError, RuntimeError) as exc:
-        errors.append(str(exc))
+        errors.append(f"Stop probe process group: {exc}")
     evidence = Path(os.environ["RUNNER_TEMP"]) / "macos-cowork-evidence"
     if capability != "inference":
         evidence /= capability
