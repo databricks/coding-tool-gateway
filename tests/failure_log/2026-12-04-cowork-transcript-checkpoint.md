@@ -1,7 +1,7 @@
 - date: 2026-12-04
 - test: `Integration / Cowork desktop tasks · macOS · Databricks Hosted · file`
 - kind: test bug
-- PR: pending
+- PR: #2080
 
 Run 47262687506, job 144806221809 completed the routed task and off phase,
 then `/smart-router on` succeeded. The harness indexed the last transcript row's
