@@ -2458,11 +2458,11 @@ def get_databricks_token(
 ) -> str:
     """Fetch the workspace's Databricks token, timing and reporting the fetch.
 
-    Best-effort callers that handle their own failures call
-    :func:`fetch_databricks_token_untimed` instead, so a recovered speculation is not
-    counted as a hard token-fetch failure and reports no duration observation of its
-    own; the timed caller that reuses its token reports the fetch's duration as the
-    launch's cache miss. Only the untimed path skips the non-interactive re-auth."""
+    Callers that catch failures and continue use :func:`metrics.recovering`.
+    Speculative fetches use :func:`fetch_databricks_token_untimed`, which skips
+    non-interactive re-auth and transfers its duration to the timed caller that
+    reuses the token.
+    """
     return _fetch_databricks_token(
         workspace,
         profile,
