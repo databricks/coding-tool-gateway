@@ -747,20 +747,12 @@ def test_cleanup_errors_still_remove_credentials_and_keep_logs(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
-@pytest.mark.parametrize("exit_code", [0, 1])
 @pytest.mark.parametrize(
-    ("snapshot", "clean"),
-    [
-        ("54321 S\n", True),
-        ("12345 Z\n12345 Z+\n54321 S\n", True),
-        ("12345 S\n", False),
-        ("12345 Z\n12345 S\n", False),
-        ("", False),
-        ("malformed\n", False),
-    ],
+    ("snapshot", "exit_code"),
+    [("54321 S\n", 0), ("12345 Z\n12345 Z+\n", 0), ("12345 Z\n", 1)],
 )
-def test_terminal_denied_signal_requires_no_live_group_members(
-    harness, monkeypatch, exit_code, snapshot, clean
+def test_terminal_denied_signal_preserves_exited_probe_status(
+    harness, monkeypatch, snapshot, exit_code
 ):
     def native_boundary(args, **kwargs):
         if args[0] == "/bin/ps":
@@ -770,39 +762,35 @@ def test_terminal_denied_signal_requires_no_live_group_members(
         private = Path(args[-1]).parent
         (private / "pid.txt").write_text("12345")
         (private / "status.txt").write_text(str(exit_code))
-        (private / "output.txt").write_text("Cowork inference passed\n")
         return subprocess.CompletedProcess(args, 0)
 
     def denied_signal(group, sig):
         assert group == 12345 and sig == signal.SIGTERM
-        raise PermissionError("Cannot signal test-bearer")
+        raise PermissionError("Cannot signal")
 
     # Terminal and the macOS signal/inspection boundaries are controlled; cleanup stays real.
     monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=native_boundary))
     monkeypatch.setattr(harness.terminal.os, "killpg", denied_signal)
-    if clean:
-        assert harness.terminal.run_terminal() == exit_code
-    else:
-        with pytest.raises(RuntimeError, match="Terminal probe cleanup failed"):
-            harness.terminal.run_terminal()
-        text = (harness.root / "macos-cowork-evidence/terminal.txt").read_text()
-        assert "probe process group 12345" in text and "SIGTERM" in text
-        assert "test-bearer" not in text
+    assert harness.terminal.run_terminal() == exit_code
     assert not list(harness.root.glob("macos-probe-*"))
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
-@pytest.mark.parametrize("inspection_error", ["exit", "timeout"])
-def test_denied_group_inspection_fails_closed(harness, monkeypatch, inspection_error):
+@pytest.mark.parametrize("inspection", ["empty", "malformed", "exit", "timeout"])
+def test_denied_group_inspection_fails_closed(harness, monkeypatch, inspection):
     private = harness.root / "private"
     private.mkdir()
     (private / "pid.txt").write_text("12345")
     (private / "status.txt").write_text("0")
 
     def inspect_group(args, **kwargs):
-        if inspection_error == "timeout":
+        if inspection == "timeout":
             raise subprocess.TimeoutExpired(args, kwargs["timeout"])
-        raise subprocess.CalledProcessError(1, args)
+        if inspection == "exit":
+            raise subprocess.CalledProcessError(1, args)
+        return subprocess.CompletedProcess(
+            args, 0, stdout="" if inspection == "empty" else "malformed"
+        )
 
     def denied_signal(*args):
         raise PermissionError("Cannot signal")

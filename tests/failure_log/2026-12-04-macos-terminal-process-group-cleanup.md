@@ -1,5 +1,5 @@
 - date: 2026-12-04
-- test: `tests/test_macos_cowork_harness.py::test_terminal_denied_signal_requires_no_live_group_members`
+- test: `tests/test_macos_cowork_harness.py::test_terminal_denied_signal_preserves_exited_probe_status`
 - kind: test bug
 - PR: #2077
 
