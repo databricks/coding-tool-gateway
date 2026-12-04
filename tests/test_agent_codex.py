@@ -3606,28 +3606,39 @@ class TestCodexReadManagedMcpUrls:
     def test_reads_system_config_toml_and_lets_managed_config_override(self, tmp_path, monkeypatch):
         sys_cfg = tmp_path / "config.toml"
         sys_cfg.write_text(
-            '[mcp_servers.gh]\nurl = "https://w/mcp-services/from-config"\n'
+            '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/from-config"\n'
             '[mcp_servers.ws]\ncommand = "/opt/ug"\n'
             'args = ["mcp-proxy", "--url", "https://w/api/2.0/mcp/functions/system/ai", '
             '"--host", "https://w"]\n'
         )
         managed_cfg = tmp_path / "managed_config.toml"
-        managed_cfg.write_text('[mcp_servers.gh]\nurl = "https://w/mcp-services/from-managed"\n')
+        managed_cfg.write_text(
+            '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/from-managed"\n'
+        )
         monkeypatch.setattr(codex, "codex_system_config_path", lambda: sys_cfg)
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: tmp_path / "requirements.toml"
         )
         assert codex.read_managed_mcp_urls() == {
-            "gh": "https://w/mcp-services/from-config",
+            "gh": "https://w/ai-gateway/mcp-services/from-config",
             "ws": "https://w/api/2.0/mcp/functions/system/ai",
         }
         assert codex.managed_mcp_entries_present() is True
 
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_cfg)
         assert codex.read_managed_mcp_urls() == {
-            "gh": "https://w/mcp-services/from-managed",
+            "gh": "https://w/ai-gateway/mcp-services/from-managed",
             "ws": "https://w/api/2.0/mcp/functions/system/ai",
         }
+
+    def test_unrelated_admin_mcp_in_system_config_does_not_block_conflict_clear(
+        self, tmp_path, monkeypatch
+    ):
+        sys_cfg = tmp_path / "config.toml"
+        sys_cfg.write_text('[mcp_servers.jira]\nurl = "https://jira.example.com/mcp"\n')
+        monkeypatch.setattr(codex, "codex_system_config_path", lambda: sys_cfg)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
+        assert codex.managed_mcp_entries_present() is False
 
     def test_malformed_system_config_toml_fails_strict_presence_check(self, tmp_path, monkeypatch):
         sys_cfg = tmp_path / "config.toml"

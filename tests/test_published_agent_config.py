@@ -2908,6 +2908,29 @@ class TestWindowsPublishedAgentConfig:
             "approval_policy": "never"
         }
 
+        # Upgraded users who previously had UG defaults written to ~/.codex/config.toml get
+        # untouched recorded entries pruned once the managed run owns ProgramData config.toml,
+        # while user-edited keys stay intact.
+        user_config.write_text(
+            'approval_policy = "never"\nmodel = "system.ai.gpt-5-2"\n[tui]\nanimations = false\n',
+            encoding="utf-8",
+        )
+        upgraded = {
+            "workspace": WS,
+            "codex_native_config_manifest": refreshed.manifest,
+            machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY: [
+                [["approval_policy"], "on-request"],
+                [["model"], "system.ai.gpt-5-2"],
+                [["tui", "animations"], False],
+            ],
+        }
+        codex.write_tool_config(upgraded)
+
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never"
+        }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY not in upgraded
+
     def test_windows_revert_respects_admin_elevation(self, monkeypatch, win_env):
         from ucode.os_compatibility import windows_machine_paths
 

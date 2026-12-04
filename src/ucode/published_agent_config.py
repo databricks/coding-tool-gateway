@@ -420,11 +420,8 @@ def _compose_codex_native(
 
 
 def codex_windows_requirements_passthrough(state: dict) -> managed_files.SettingsPassthrough:
-    """Native ``codex.requirements`` keys to layer into Windows's ``requirements.toml``.
-
-    On ordinary ``ug configure``, ``_reconcile_managed_config`` already owns ``model_provider`` and
-    ``model_providers.Databricks`` via ``MANAGED_KEYS``; this returns only the admin requirement
-    keys (and merged ``[mcp_servers]`` allowlist) so one elevated write handles the whole file.
+    """Admin ``codex.requirements`` keys (and merged ``[mcp_servers]`` allowlist) to layer into
+    Windows's ``requirements.toml`` alongside the provider keys ``_reconcile_managed_config`` owns.
     """
     requirements_doc, _ = _compose_codex_native(
         state, sections=("requirements",), include_provider=False
@@ -460,23 +457,30 @@ def _recorded_user_config_entries(raw: object) -> list[tuple[list[str], object]]
 
 def reconcile_codex_windows_user_config(state: dict) -> bool:
     """Apply ``codex.config`` defaults into ``~/.codex/config.toml`` on Windows during ordinary
-    ``ug configure`` (when no managed run owns ``%ProgramData%\\OpenAI\\Codex\\config.toml``).
+    ``ug configure``, or prune previously recorded entries once a managed run owns
+    ``%ProgramData%\\OpenAI\\Codex\\config.toml``.
     """
+    published = managed_files.published_agent_config_used()
     if (
         managed_files.current_os() is not managed_files.OS.WINDOWS
-        or managed_files.managed_settings_skipped()
+        or (not published and managed_files.managed_settings_skipped())
         or managed_files.machine_wide_only()
         or is_dry_run()
     ):
         return False
-    _, config_doc = _compose_codex_native(state, sections=("config",), include_provider=False)
-    for key in _strip_nulls(config_doc):
-        print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
-    _prune_empty_dicts(config_doc)
-    plan = managed_files.plan_settings_passthrough(config_doc, reserved_paths=[])
     previous_entries = _recorded_user_config_entries(
         state.get(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY)
     )
+    if published:
+        if not previous_entries:
+            return False
+        plan = managed_files.SettingsPassthrough(leaves=[], ignored=[])
+    else:
+        _, config_doc = _compose_codex_native(state, sections=("config",), include_provider=False)
+        for key in _strip_nulls(config_doc):
+            print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
+        _prune_empty_dicts(config_doc)
+        plan = managed_files.plan_settings_passthrough(config_doc, reserved_paths=[])
     if not plan.leaves and not previous_entries:
         return False
     try:

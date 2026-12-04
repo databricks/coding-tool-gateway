@@ -13,7 +13,10 @@ so it falls back to the user-scope registration, which the real /mcp view still 
 workspace to publish the `claude-code` OAuth client, which E2E_ADMIN_WORKSPACE does not.
 """
 
+import os
+import shutil
 import tomllib
+from pathlib import Path
 
 import pytest
 from utils.managed import use_managed_config_fixture
@@ -21,6 +24,7 @@ from utils.terminal import AgentTerminal, ConfigureTerminal
 
 # The fixtures list `system.ai.github`, a real MCP service on the managed workspace.
 CODEX_MANAGED_CONFIG_PATH = "/etc/codex/managed_config.toml"
+CODEX_SYSTEM_CONFIG_PATH = "/etc/codex/config.toml"
 
 
 @pytest.mark.managed_fixture
@@ -76,6 +80,53 @@ def test_managed_fixture_codex_mcp_written_to_managed_file(live_session, workspa
     personal = tomllib.loads(personal_path.read_text()) if personal_path.exists() else {}
     personal_servers = personal.get("mcp_servers") or {}
     assert not any("github" in name.lower() for name in personal_servers), personal_servers
+
+
+@pytest.mark.managed_fixture
+@pytest.mark.codex
+def test_managed_fixture_codex_global_mcp_in_system_config(live_session, workspace, shared_ug):
+    """Scenario: `ug configure --global` with a published Codex MCP config writes `/etc/codex/config.toml`.
+
+    Expected: the workspace MCP server is written to `/etc/codex/config.toml` (not user config),
+    and bare `codex mcp list` lists it as enabled without any per-user `ug configure`.
+    """
+    session = live_session
+    sudo = shutil.which("sudo")
+    assert sudo, "The --global managed MCP journey needs sudo."
+    use_managed_config_fixture(session, "codex_mcp")
+    session.binary = shared_ug
+    session.env["PATH"] = os.pathsep.join([str(shared_ug.parent), session.env["PATH"]])
+    try:
+        session.run(
+            "configure",
+            "--global",
+            "--agents",
+            "codex",
+            "--workspace",
+            workspace,
+            "--skip-upgrade",
+            timeout=300,
+        )
+
+        system_cfg = tomllib.loads(Path(CODEX_SYSTEM_CONFIG_PATH).read_text(encoding="utf-8"))
+        servers = system_cfg.get("mcp_servers") or {}
+        url = f"{workspace.rstrip('/')}/ai-gateway/mcp-services/system.ai.github"
+        assert servers.get("system-ai-github") == {
+            "url": url,
+            "oauth_resource": url,
+            "oauth": {"client_id": "https://chatgpt.com/oauth/codex/client.json"},
+        }, servers
+
+        personal_path = session.home / ".codex" / "config.toml"
+        personal = tomllib.loads(personal_path.read_text()) if personal_path.exists() else {}
+        personal_servers = personal.get("mcp_servers") or {}
+        assert not any("github" in name.lower() for name in personal_servers), personal_servers
+
+        listed = session.run("mcp", "list", binary=session.which("codex"), timeout=60).stdout
+        github_lines = [line for line in listed.splitlines() if "system-ai-github" in line]
+        assert github_lines and any("enabled" in line.lower() for line in github_lines), listed
+    finally:
+        session.run("-n", str(shared_ug), "revert", binary=Path(sudo), timeout=120, ok=False)
 
 
 @pytest.mark.managed_fixture

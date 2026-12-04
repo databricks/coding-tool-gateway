@@ -1501,7 +1501,7 @@ class TestWindowsManagedWrites:
         assert managed_files.codex_system_config_path() == path
         assert self._reconcile_codex(path, 'model = "system.ai.gpt-5-2"\n') == "created"
         assert path.read_text(encoding="utf-8") == 'model = "system.ai.gpt-5-2"\n'
-        assert len(calls) == 4
+        assert [call[1] for call in calls] == [str(path.parent.parent)] * 2 + [str(path.parent)] * 2
 
 
 class TestManagedWriteSkippedWarning:

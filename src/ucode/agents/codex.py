@@ -710,7 +710,7 @@ def write_tool_config(
             )
         elif not relayed and not managed_settings_skipped():
             _warn_stale_requirements_provider(overlay)
-    if _explicit_configure:
+    if _explicit_configure or published_agent_config_used():
         from ucode.published_agent_config import reconcile_codex_windows_user_config
 
         reconcile_codex_windows_user_config(state)
@@ -1672,8 +1672,20 @@ def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
     return urls
 
 
+def _is_ug_system_mcp_entry(entry: object) -> bool:
+    """Whether a ``[mcp_servers.<name>]`` table in system ``config.toml`` is a UG-managed server."""
+    if not isinstance(entry, dict):
+        return False
+    args = entry.get("args")
+    if isinstance(args, list) and "mcp-proxy" in args and "--url" in args:
+        return True
+    url = entry.get("url")
+    return isinstance(url, str) and ("/ai-gateway/mcp-services/" in url or "/api/2.0/mcp/" in url)
+
+
 def managed_mcp_entries_present() -> bool:
     """Check machine MCP entries strictly before clearing a known launch conflict."""
+    system_path = codex_system_config_path()
     present = False
     for path in _codex_mcp_machine_paths():
         text = read_managed_file(path)
@@ -1683,7 +1695,10 @@ def managed_mcp_entries_present() -> bool:
             continue
         if not isinstance(servers, dict):
             raise RuntimeError(f"Invalid Codex managed MCP settings at {path}")
-        if servers:
+        if path == system_path:
+            if any(_is_ug_system_mcp_entry(entry) for entry in servers.values()):
+                present = True
+        elif servers:
             present = True
     return present
 
