@@ -714,7 +714,9 @@ the command fails or times out.
 Kilo's rendered auth plugin must equal OpenCode's V1 plugin for the same state, and OpenCode's V2
 plugin must share the V1 prelude. The plugin must list the same provider ids as `PROVIDER_KEYS`,
 and Kilo must write the V1 plugin whatever Kilo version is installed. The token command in the
-plugin must carry the host, the profile, `--use-pat` and `--force-refresh`. These are component checks.
+plugin must carry the host, the profile, `--use-pat` and `--force-refresh`. The shared `render_overlay`
+and `model_overlay` are called directly: each provider bucket reads only its own limits lookup.
+These are component checks.
 Version, path and token lookups are patched on the wrapper modules, so they do not establish live
 OpenCode or Kilo behavior.
 
@@ -729,6 +731,12 @@ backup, the stale provider list (OpenCode also removes `databricks-openai`, Kilo
 the MCP writers' return values and untouched files. The version, token, state and path names are
 patched on each wrapper module, so these are component checks and do not establish live
 OpenCode or Kilo behavior.
+
+`test_opencode_family_overlay.py` covers the overlay both agents render into their config file: the
+whole output for all three providers, the User-Agent and request-tag headers on every model, the
+workspace selector taken from the first base URL, and token limits only on OSS models. The version
+and base URL inputs are patched or passed in, so these are component checks and do not establish
+live OpenCode or Kilo behavior.
 
 `ug configure --global` (machine-wide settings only) is covered by unit/component checks:
 `TestConfigureScopeFlags` in `test_cli.py` (the flag lasts one run, per-user-only agents are
