@@ -320,6 +320,10 @@ access token and requests a short `gpt-6-luna` reply, asserting the completed an
 HTTP 200 through the relay. Its dedicated protected Linux CI job maps `CODEX_OAUTH_TOKEN`
 to `CODEX_ACCESS_TOKEN`; `test_cuj_session.py` covers credential redaction from evidence.
 File tools, desktop configure/revert, desktop inference, and browser sign-in are not covered.
+Model-service relay has component coverage; no live model-service journey is configured in CI.
+
+First-run CLI component tests cover native login selection for an explicit Codex model service,
+Databricks auth for a stored-credential service, and preservation of existing machine policy.
 
 The shared integration redactor masks both original and stripped credentials, even after
 removal from the session environment. Component checks cover padded bearer and Codex tokens
@@ -2422,6 +2426,7 @@ verify that neither a sudo capability probe nor a prompting worker is started.
 | Workspace-switch MCP cleanup | The `workspace_switch` CUJ covers real registration, cleanup, repeat configure, and a completed Claude task. Unit/component tests cover duplicate attempts and injected removal failures; the CUJ does not force an agent timeout. It runs in the required managed CI lane for full/live runs. |
 | Relayed/subscription MPS discovery | Not covered by the scoped discovery journeys |
 | Relayed launch from a managed static model-service list | Unit/component checks in `test_databricks.py` (relay detection), `test_agent_claude.py` (state helper, signed-in gating, static picker kept when relayed without a provider) and `test_cli.py` (`relayed` reaches configure). No dedicated live journey; checked manually against a relayed workspace. |
+| Codex ChatGPT subscription through a model service | `test_cli.py` covers managed list selection and an explicit seat service outside the saved or selected discovery schema, and skipping the managed smart-routing upgrade prompt when that seat is selected. `test_agent_codex.py`, `test_databricks.py` and `test_gateway_proxy.py` cover browser and personal-access-token login detection, automatic browser login only for an explicitly selected seat service, a generic manual-login warning and workspace authentication for signed-out list/default launches and configure, interactive and exec launches retaining the full catalog and configured default, launch cancellation on explicit-login failure/timeout, signed-out explicit configure relaxing unchanged ug-owned provider-selection locks while preserving gateway authentication, native defaults, the catalog and MCP settings, later login/logout/relogin launches without reconfiguration or privileged authentication writes, revert preserving independent MCP additions and edits through migration and subsequent configure for new and pre-existing files, failed login or privilege acquisition preserving the previous authentication, preservation of original/modified/published policy and incomplete ownership records, rejection of concurrent policy changes, and independent managed authentication remaining authoritative, OpenAI seat discovery in primary and fallback destinations, 24-hour relay detection reuse and explicit configure refresh, retry after invalid cache data or unavailable credentials, reuse of the existing subscription relay, and switching between a saved provider, a relay-backed service, and a stored-auth service within one Codex session. Explicit and managed provider pins retain their targets. |
 | Saved Claude picker selection | Unit/component checks in `test_agent_claude.py` cover mapped family aliases, `[1m]`/`[200k]` variants, and unavailable-model fallback without changing saved settings. No dedicated live journey. |
 | Fresh provider/parent validation and mixed Bedrock filtering | Not covered after removing the duplicate model-discovery suites |
 | TUI initial prompt supplied on the launch command line | Not yet covered; headless prompt arguments are covered |
@@ -2824,6 +2829,12 @@ CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable t
 request before following a successful retry. Session-title traffic repeating the
 marker cannot satisfy model/provider checks. The shared matcher has component
 coverage in `test_cuj_evidence.py`; a live CUJ run is still required.
+Copilot's CUJ2 MPS, CUJ3 catalog and CUJ9 model-source file tasks accept the native `thinking.block_binding` rejection
+only when the retry removes that field alone and reaches a nonempty HTTP 200. Component
+checks reject missing/failed retries and changes to the model, task, tools, effort or budget;
+the file answer, native model and existing provider/model assertions remain required.
+The same component cases exercise CUJ9's task matcher and reject retries from another context;
+interleaved system/metadata contexts cannot replace the task's verified retry.
 
 `test_managed_resolve.py` and `test_published_agent_config.py` cover `ug configure` (without
 `--global`) with agent native settings pass-through (`agent_native_config`): new Claude values

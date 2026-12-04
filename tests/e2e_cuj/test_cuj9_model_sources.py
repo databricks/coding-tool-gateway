@@ -46,6 +46,7 @@ from .helpers.evidence import (
     assert_served,
     claude_file_task,
     message_text,
+    served_inference_request,
 )
 from .helpers.terminal import Terminal
 from .helpers.workspace import Workspace
@@ -209,7 +210,9 @@ def _assert_copilot_inference(recorder, checkpoint, task, model, models):
     ]
     assert requests, f"No Copilot inference at {path} contained the exact task prompt"
     for request in requests:
-        assert_served(recorder, request, model)
+        assert request.payload["model"] == model, request.payload
+        served = served_inference_request(recorder, requests, request, COPILOT)
+        assert_served(recorder, served, model)
 
 
 def _assert_copilot_selection(session, task, model, models):
