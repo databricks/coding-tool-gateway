@@ -3499,7 +3499,10 @@ class TestCodexManagedConfig:
         assert not path.exists()
         assert "model_catalog_json" not in read_toml_safe(app_path)
 
-    def test_schema_reconfigure_keeps_existing_managed_auth(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "failure", ["_launch_token", "_fetch_codex_model_catalog", "validate_codex_catalog"]
+    )
+    def test_schema_reconfigure_keeps_existing_managed_auth(self, tmp_path, monkeypatch, failure):
         managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
         monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.LINUX)
         monkeypatch.setattr(codex, "ug_binary", lambda: "/opt/ug")
@@ -3528,6 +3531,27 @@ class TestCodexManagedConfig:
         assert updated["http_headers"][codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.team"
         assert codex._desktop_relay_catalog_path().exists()
         assert codex._service_port("model-service-relay-port")
+
+        paths = (
+            managed,
+            codex.CODEX_CONFIG_PATH,
+            codex._legacy_config_path(),
+            codex._desktop_relay_catalog_path(),
+            codex._otel_service_path(),
+            managed_files.CODEX_SYSTEM_CONFIG_PATH,
+            managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH,
+        )
+        configured = {path: path.read_bytes() if path.exists() else None for path in paths}
+        with pytest.MonkeyPatch.context() as failed_discovery:
+            failed_discovery.setattr(
+                codex, failure, Mock(side_effect=RuntimeError("discovery unavailable"))
+            )
+            with pytest.raises(RuntimeError, match="preserved"):
+                codex.write_tool_config(dict(state), parent_schema="main.team")
+        assert {path: path.read_bytes() if path.exists() else None for path in paths} == configured
+
+        codex.write_tool_config(dict(state), parent_schema="main.team")
+        assert {path: path.read_bytes() if path.exists() else None for path in paths} == configured
 
     def test_invalid_desktop_schema_catalog_keeps_cli_workspace_auth(
         self, tmp_path, monkeypatch, capsys

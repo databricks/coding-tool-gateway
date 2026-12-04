@@ -672,6 +672,11 @@ def write_tool_config(
                 desktop_model_service_relay = True
                 desktop_catalog = schema_catalog
         except RuntimeError as exc:
+            if _service_port("model-service-relay-port") is not None:
+                raise RuntimeError(
+                    f"Could not refresh the Codex Desktop model location: {exc}. "
+                    "Existing settings were preserved; retry `ug configure`."
+                ) from exc
             print_warning_err(
                 f"Could not check the Codex Desktop model location for relay auth: {exc}"
             )
