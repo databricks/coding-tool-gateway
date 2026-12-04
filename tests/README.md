@@ -477,7 +477,8 @@ connectors. `test_desktop_setup.py` and `test_desktop_auth_cli.py` cover the PAT
 and reading a PAT profile's token.
 `test_cowork_session_evidence.py` rejects wrong-session/file/value evidence, tool errors,
 mismatched or malformed result IDs, malformed tool inputs and file paths, missing skill calls,
-incomplete answers, and case-mismatched macOS paths. It tolerates unrelated
+incomplete answers, and case-mismatched macOS paths. Follow-up checkpoint tests cover
+trailing native metadata and reject empty transcripts or invalid UUIDs. It tolerates unrelated
 non-message content and transcripts disappearing during polling without accepting invalid
 tool evidence. Connector readiness tests cover delayed connection and deadline failure; PowerShell checks verify redacted proxy log contents use upload-visible names. Native PowerShell checks and macOS harness component tests cover separate stderr
 diagnostics, failed plugin installation, and nested plugin listing formats. macOS component

@@ -472,7 +472,7 @@ def run_session_toggles(desktop, task, report):
         desktop.EVIDENCE = phase_dir
         try:
             run_session_command(desktop, transcript, action, [f"Smart Router is {action}"])
-            checkpoint = session_evidence["read_records"](transcript)[-1]["uuid"]
+            checkpoint = session_evidence["transcript_checkpoint"](transcript)
             expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
             Path(task["expectedFile"]).write_text(expected)
             phase = {
