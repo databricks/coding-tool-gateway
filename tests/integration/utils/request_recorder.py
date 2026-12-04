@@ -21,8 +21,11 @@ from urllib.parse import urlsplit
 
 import httpx
 
+_SHARED_TUI_SNAPSHOTS: Any = None
+
 
 def _load_mock_gateway():
+    global _SHARED_TUI_SNAPSHOTS
     repo_root = str(Path(__file__).resolve().parents[3])
     if repo_root not in sys.path:
         sys.path.insert(0, repo_root)
@@ -32,8 +35,21 @@ def _load_mock_gateway():
         normalize_path_for_report,
     )
     from scripts.mock_llm.redaction import redact_json
+    from scripts.mock_llm.snapshots import SNAPSHOT_WHITELIST_GROUPS, SnapshotStore
 
-    return MockGateway, classify_endpoint, normalize_path_for_report, redact_json
+    if _SHARED_TUI_SNAPSHOTS is None:
+        static_dir = Path(repo_root) / "scripts/mock_llm/snapshots"
+        _SHARED_TUI_SNAPSHOTS = SnapshotStore(
+            static_dir=static_dir if static_dir.is_dir() else None
+        )
+    return (
+        MockGateway,
+        classify_endpoint,
+        normalize_path_for_report,
+        redact_json,
+        _SHARED_TUI_SNAPSHOTS,
+        SNAPSHOT_WHITELIST_GROUPS,
+    )
 
 
 def _record_tui_network_call(entry: dict[str, Any]) -> None:
@@ -41,7 +57,7 @@ def _record_tui_network_call(entry: dict[str, Any]) -> None:
     if not state_dir_raw:
         return
     try:
-        _, _, _, redact_json = _load_mock_gateway()
+        _, _, _, redact_json, _, _ = _load_mock_gateway()
         state_dir = Path(state_dir_raw)
         state_dir.mkdir(parents=True, exist_ok=True)
         with (state_dir / "network-calls.jsonl").open("a", encoding="utf-8") as fh:
@@ -403,15 +419,28 @@ class TuiRequestRecorder:
             if name.lower() not in _STRIPPED_HEADERS
         }
         stream_started = time.monotonic()
-        if os.environ.get("UG_MOCK_LLM_MODE", "").strip().lower() == "mock":
-            gateway_cls, classify_fn, norm_path_fn, _ = _load_mock_gateway()
-            upstream_host = urlsplit(self.upstream).hostname or ""
-            group, mock_resp = gateway_cls().handle(
+        mock_mode = os.environ.get("UG_MOCK_LLM_MODE", "").strip().lower() == "mock"
+        tui_snapshots = None
+        tui_snapshot_groups: frozenset[str] = frozenset()
+        tui_group: str | None = None
+        tui_upstream_host = urlsplit(self.upstream).hostname or ""
+        raw_lower_headers = {k.lower(): v for k, v in handler.headers.items()}
+        if mock_mode:
+            (
+                gateway_cls,
+                classify_fn,
+                norm_path_fn,
+                _,
+                tui_snapshots,
+                tui_snapshot_groups,
+            ) = _load_mock_gateway()
+            gateway = gateway_cls(snapshots=tui_snapshots)
+            tui_group, mock_resp = gateway.handle(
                 handler.command,
                 handler.path,
-                headers,
+                raw_lower_headers,
                 body,
-                upstream_host=upstream_host,
+                upstream_host=tui_upstream_host,
             )
             if mock_resp is not None:
                 is_sse = any(
@@ -454,10 +483,10 @@ class TuiRequestRecorder:
                         "seq": request.sequence,
                         "ts": request.timestamp,
                         "source": "tui_recorder",
-                        "upstream_host": urlsplit(self.upstream).hostname or "",
+                        "upstream_host": tui_upstream_host,
                         "method": handler.command,
                         "path": norm_path_fn(handler.path),
-                        "endpoint_group": group,
+                        "endpoint_group": tui_group,
                         "handled_by": "mock",
                         "status": mock_resp.status_code,
                         "duration_ms": int(elapsed_ms),
@@ -470,13 +499,22 @@ class TuiRequestRecorder:
                     "seq": request.sequence,
                     "ts": request.timestamp,
                     "source": "tui_recorder",
-                    "upstream_host": urlsplit(self.upstream).hostname or "",
+                    "upstream_host": tui_upstream_host,
                     "method": handler.command,
                     "path": norm_path_fn(handler.path),
-                    "endpoint_group": group,
+                    "endpoint_group": tui_group,
                     "handled_by": "upstream",
                 }
             )
+            if (
+                handler.command.upper() == "GET"
+                and tui_group in tui_snapshot_groups
+                and tui_group in gateway.whitelist
+            ):
+                forwarded_headers = {
+                    k: v for k, v in forwarded_headers.items() if k.lower() != "accept-encoding"
+                }
+                forwarded_headers["Accept-Encoding"] = "identity"
         last_chunk = None
         try:
             with self._client.stream(
@@ -527,6 +565,25 @@ class TuiRequestRecorder:
                     # Measure gaps from the end of the forward so a slow client reader is not
                     # reported as an upstream stall.
                     last_chunk = time.monotonic()
+                if (
+                    mock_mode
+                    and tui_snapshots is not None
+                    and handler.command.upper() == "GET"
+                    and response.status_code == 200
+                    and tui_group in tui_snapshot_groups
+                    and response_body
+                ):
+                    tui_snapshots.put(
+                        upstream_host=tui_upstream_host,
+                        method=handler.command,
+                        path_and_query=handler.path,
+                        headers=raw_lower_headers,
+                        status_code=response.status_code,
+                        content_type=response.headers.get("content-type", "application/json")
+                        .split(";", 1)[0]
+                        .strip(),
+                        body=bytes(response_body),
+                    )
                 with self._condition:
                     timing["complete"] = True
                     self._responses[request.sequence] = RecordedResponse(

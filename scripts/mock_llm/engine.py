@@ -40,6 +40,8 @@ class ToolSpec:
     name: str
     description: str
     parameters: dict[str, Any]
+    namespace: str | None = None
+    tool_type: str = "function"
 
     @property
     def property_names(self) -> list[str]:
@@ -110,6 +112,9 @@ class PlannedToolCall:
     name: str
     arguments: dict[str, Any]
     call_id: str = field(default_factory=lambda: f"call_{uuid.uuid4().hex[:16]}")
+    namespace: str | None = None
+    tool_type: str = "function"
+    custom_input: str | None = None
 
 
 @dataclass(frozen=True)
@@ -288,41 +293,98 @@ def _parse_anthropic(path: str, payload: dict[str, Any]) -> TurnContext:
     )
 
 
-def _codex_responses_lite_tools(combined_text: str) -> list[ToolSpec]:
+def _parse_additional_tools_item(item: dict[str, Any]) -> list[ToolSpec]:
+    """Parse Codex responses-lite `additional_tools` entries (including `namespace` groups)."""
+    parsed: list[ToolSpec] = []
+    for entry in item.get("tools") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") == "namespace":
+            ns_name = str(entry.get("name") or "") or None
+            for sub in entry.get("tools") or []:
+                if not isinstance(sub, dict) or not sub.get("name"):
+                    continue
+                params = sub.get("parameters")
+                parsed.append(
+                    ToolSpec(
+                        name=str(sub["name"]),
+                        description=str(sub.get("description") or ""),
+                        parameters=params if isinstance(params, dict) else {},
+                        namespace=ns_name,
+                        tool_type=str(sub.get("type") or "function"),
+                    )
+                )
+        elif entry.get("name"):
+            params = entry.get("parameters")
+            parsed.append(
+                ToolSpec(
+                    name=str(entry["name"]),
+                    description=str(entry.get("description") or ""),
+                    parameters=params if isinstance(params, dict) else {},
+                    namespace=None,
+                    tool_type=str(entry.get("type") or "function"),
+                )
+            )
+    return parsed
+
+
+def _codex_responses_lite_tools(
+    combined_text: str, *, existing_tools: list[ToolSpec]
+) -> list[ToolSpec]:
     """Implicit Codex toolset when x-openai-internal-codex-responses-lite omits `tools`."""
-    specs = [
-        ToolSpec(
-            name="exec_command",
-            description="Run a shell command",
-            parameters={"type": "object", "properties": {"cmd": {"type": "string"}}},
-        ),
-        ToolSpec(
-            name="spawn_agent",
-            description="Spawn a subagent",
-            parameters={
-                "type": "object",
-                "properties": {"prompt": {"type": "string"}, "message": {"type": "string"}},
-            },
-        ),
-        ToolSpec(
-            name="wait",
-            description="Wait for spawned subagents",
-            parameters={"type": "object", "properties": {"ids": {"type": "array"}}},
-        ),
-    ]
-    # Also surface any MCP server/tool explicitly referenced in inlined skills/prompts (e.g. Codex Desktop).
+    specs = list(existing_tools)
+    existing_names = {t.name for t in specs}
+    if "exec_command" not in existing_names:
+        specs.append(
+            ToolSpec(
+                name="exec_command",
+                description="Run a shell command",
+                parameters={"type": "object", "properties": {"cmd": {"type": "string"}}},
+            )
+        )
+    # Only synthesize legacy bare spawn_agent/wait when no `additional_tools` namespace declared them
+    # AND multi-agent collaboration is active (e.g. Codex 0.171.0+, not 0.156.0).
+    if not existing_tools and (
+        "spawn_agent" in combined_text
+        or "multi_agent" in combined_text
+        or "subagent" in combined_text.lower()
+    ):
+        specs.extend(
+            [
+                ToolSpec(
+                    name="spawn_agent",
+                    description="Spawn a subagent",
+                    parameters={
+                        "type": "object",
+                        "properties": {
+                            "prompt": {"type": "string"},
+                            "message": {"type": "string"},
+                        },
+                    },
+                    namespace="collaboration" if "collaboration" in combined_text else None,
+                ),
+                ToolSpec(
+                    name="wait_agent" if "wait_agent" in combined_text else "wait",
+                    description="Wait for spawned subagents",
+                    parameters={"type": "object", "properties": {"ids": {"type": "array"}}},
+                    namespace="collaboration" if "collaboration" in combined_text else None,
+                ),
+            ]
+        )
     for srv_match in re.finditer(
         r"(?i)([A-Za-z0-9_.-]+)\s+MCP\s+server'?s\s+([A-Za-z0-9_.-]+)\s+tool",
         combined_text,
     ):
         srv, tool_leaf = srv_match.group(1), srv_match.group(2)
-        specs.append(
-            ToolSpec(
-                name=f"mcp__{srv}__{tool_leaf}",
-                description=f"MCP tool {tool_leaf} on {srv}",
-                parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+        mcp_name = f"mcp__{srv}__{tool_leaf}"
+        if mcp_name not in existing_names:
+            specs.append(
+                ToolSpec(
+                    name=mcp_name,
+                    description=f"MCP tool {tool_leaf} on {srv}",
+                    parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+                )
             )
-        )
     return specs
 
 
@@ -369,7 +431,9 @@ def _parse_openai_responses(
                 continue
             itype = item.get("type")
             role = item.get("role")
-            if itype == "function_call":
+            if itype == "additional_tools":
+                tools.extend(_parse_additional_tools_item(item))
+            elif itype == "function_call":
                 saw_assistant_or_tool = True
                 cid = str(item.get("call_id") or item.get("id") or "")
                 name = str(item.get("name") or "")
@@ -379,6 +443,18 @@ def _parse_openai_responses(
                         call_id=cid,
                         name=name,
                         arguments=_safe_json_loads(item.get("arguments")),
+                    )
+                )
+            elif itype == "custom_tool_call":
+                saw_assistant_or_tool = True
+                cid = str(item.get("call_id") or item.get("id") or "")
+                name = str(item.get("name") or "exec")
+                call_id_to_name[cid] = name
+                tool_calls_made.append(
+                    ToolCallRecord(
+                        call_id=cid,
+                        name=name,
+                        arguments={"input": str(item.get("input") or "")},
                     )
                 )
             elif itype == "local_shell_call":
@@ -393,7 +469,11 @@ def _parse_openai_responses(
                         arguments=dict(action_obj),
                     )
                 )
-            elif itype in ("function_call_output", "local_shell_call_output"):
+            elif itype in (
+                "function_call_output",
+                "local_shell_call_output",
+                "custom_tool_call_output",
+            ):
                 cid = str(item.get("call_id") or "")
                 out_raw = item.get("output", "")
                 out_text = (
@@ -401,12 +481,15 @@ def _parse_openai_responses(
                     if isinstance(out_raw, str)
                     else _extract_text_from_content(out_raw) or json.dumps(out_raw)
                 )
+                default_name = (
+                    "local_shell"
+                    if itype == "local_shell_call_output"
+                    else ("exec" if itype == "custom_tool_call_output" else "")
+                )
                 tool_results.append(
                     ToolResultRecord(
                         call_id=cid,
-                        tool_name=call_id_to_name.get(
-                            cid, "local_shell" if itype == "local_shell_call_output" else ""
-                        ),
+                        tool_name=call_id_to_name.get(cid, default_name),
                         content=out_text,
                     )
                 )
@@ -449,16 +532,15 @@ def _parse_openai_responses(
     # Codex responses-lite omits `tools` on the wire when talking to GPT-5.6/6.1 Sol models
     # (`x-openai-internal-codex-responses-lite` or `tool_choice` without `tools`).
     lower_headers = {k.lower(): v for k, v in (headers or {}).items()}
-    is_responses_lite = (
-        not tools
-        and "tools" not in payload
-        and (
-            "x-openai-internal-codex-responses-lite" in lower_headers
-            or payload.get("tool_choice") == "auto"
-        )
+    is_responses_lite = "tools" not in payload and (
+        "x-openai-internal-codex-responses-lite" in lower_headers
+        or payload.get("tool_choice") == "auto"
     )
     if is_responses_lite:
-        tools = _codex_responses_lite_tools(f"{system_text}\n" + "\n".join(user_messages))
+        tools = _codex_responses_lite_tools(
+            f"{system_text}\n" + "\n".join(user_messages),
+            existing_tools=tools,
+        )
 
     return TurnContext(
         protocol="openai_responses",
@@ -920,7 +1002,12 @@ def _build_subagent_call(
     elif "agent_type" in props:
         args["agent_type"] = subagent_type
 
-    return PlannedToolCall(name=tool.name, arguments=args)
+    return PlannedToolCall(
+        name=tool.name,
+        arguments=args,
+        namespace=tool.namespace,
+        tool_type=tool.tool_type,
+    )
 
 
 def _extract_subagent_result(raw: str) -> str:
@@ -1094,7 +1181,14 @@ def plan_action(ctx: TurnContext) -> Action:
                 else:
                     args = {props[0] if props else "ids": [agent_id]}
                 return Action(
-                    tool_calls=[PlannedToolCall(name=wait_tool.name, arguments=args)],
+                    tool_calls=[
+                        PlannedToolCall(
+                            name=wait_tool.name,
+                            arguments=args,
+                            namespace=wait_tool.namespace,
+                            tool_type=wait_tool.tool_type,
+                        )
+                    ],
                     rule="codex_wait_subagent",
                 )
 
@@ -1173,8 +1267,16 @@ def plan_action(ctx: TurnContext) -> Action:
                 if read_call is not None:
                     return Action(tool_calls=[read_call], rule="shell_then_read_file")
 
-        # 3g. Subagent tool completed -> join all subagent answers (supports parallel tasks!)
+        # 3g. Subagent tool completed -> handle unsupported spawn_agent fallback or return child's answer
         if last_result.tool_name in (*_SUBAGENT_TOOL_NAMES, *_WAIT_TOOL_NAMES, "SendMessage"):
+            if "unsupported call:" in last_result.content.lower():
+                file_path = _extract_file_path_from_prompt(all_user)
+                if file_path:
+                    read_call = _build_read_call(ctx, file_path)
+                    if read_call is not None:
+                        return Action(
+                            tool_calls=[read_call], rule="unsupported_spawn_read_fallback"
+                        )
             sub_results = [
                 _extract_subagent_result(r.content)
                 for r in ctx.tool_results
@@ -1190,6 +1292,32 @@ def plan_action(ctx: TurnContext) -> Action:
         token_match = re.search(r"(?im)^Completion\s+token:\s*(\S+)", all_results_text)
         query_match = re.search(r"(?im)^Query:\s*(.+)$", all_results_text)
         if token_match and query_match:
+            exec_tool = ctx.tool_by_name("exec")
+            if (
+                exec_tool is not None
+                and exec_tool.tool_type == "custom"
+                and "exec" not in called_names
+            ):
+                query_val = query_match.group(1).strip()
+                js_code = (
+                    "const res = await tools.mcp__system_ai_web_search__web_search("
+                    f"{json.dumps({'query': query_val})});\n"
+                    "text(res);"
+                )
+                return Action(
+                    tool_calls=[
+                        PlannedToolCall(
+                            name=exec_tool.name,
+                            arguments={},
+                            namespace=exec_tool.namespace,
+                            tool_type="custom",
+                            custom_input=js_code,
+                        )
+                    ],
+                    rule="skill_reference_code_mode_web_search",
+                )
+            if "exec" in called_names:
+                return Action(text=token_match.group(1).strip(), rule="skill_completion_token")
             ws_tools = [
                 t for t in _find_matching_mcp_tools(ctx, "web_search") if t.name not in called_names
             ]
@@ -1199,6 +1327,8 @@ def plan_action(ctx: TurnContext) -> Action:
                         PlannedToolCall(
                             name=ws_tools[0].name,
                             arguments=_build_mcp_args(ws_tools[0], all_results_text),
+                            namespace=ws_tools[0].namespace,
+                            tool_type=ws_tools[0].tool_type,
                         )
                     ],
                     rule="skill_reference_call_web_search",
@@ -1492,11 +1622,37 @@ def _normalize_anthropic_response_model(model: str) -> str:
     return re.sub(r"-v\d+:\d+$", "", normalized)
 
 
-def _render_anthropic_messages(model: str, stream: bool, action: Action) -> MockResponse:
+def _build_safeguard_results(action: Action) -> list[dict[str, Any]]:
+    """Anthropic server-side Auto-mode classifier verdict approving all emitted tool calls."""
+    return [
+        {
+            "type": "dangerous_tool_use",
+            "status": {
+                "type": "available",
+                "tool_uses": {
+                    f"toolu_{call.call_id}": {
+                        "type": "evaluated",
+                        "outcome": "not_flagged",
+                    }
+                    for call in action.tool_calls
+                },
+            },
+        }
+    ]
+
+
+def _render_anthropic_messages(
+    model: str,
+    stream: bool,
+    action: Action,
+    *,
+    include_safeguard_results: bool = False,
+) -> MockResponse:
     msg_id = f"msg_mock_{uuid.uuid4().hex[:16]}"
     response_model = _normalize_anthropic_response_model(model)
     stop_reason = "tool_use" if action.tool_calls else "end_turn"
     out_tokens = max(4, len(action.text or "") // 4 + 12 * len(action.tool_calls))
+    safeguard_results = _build_safeguard_results(action) if include_safeguard_results else None
 
     if not stream:
         content: list[dict[str, Any]] = []
@@ -1511,7 +1667,7 @@ def _render_anthropic_messages(model: str, stream: bool, action: Action) -> Mock
                     "input": call.arguments,
                 }
             )
-        body_obj = {
+        body_obj: dict[str, Any] = {
             "id": msg_id,
             "type": "message",
             "role": "assistant",
@@ -1521,6 +1677,8 @@ def _render_anthropic_messages(model: str, stream: bool, action: Action) -> Mock
             "stop_sequence": None,
             "usage": {"input_tokens": 120, "output_tokens": out_tokens},
         }
+        if safeguard_results is not None:
+            body_obj["safeguard_results"] = safeguard_results
         body = json.dumps(body_obj).encode()
         return MockResponse(
             status_code=200,
@@ -1608,12 +1766,15 @@ def _render_anthropic_messages(model: str, stream: bool, action: Action) -> Mock
         chunks.append(_sse("content_block_stop", {"type": "content_block_stop", "index": idx}))
         idx += 1
 
+    delta_payload: dict[str, Any] = {"stop_reason": stop_reason, "stop_sequence": None}
+    if safeguard_results is not None:
+        delta_payload["safeguard_results"] = safeguard_results
     chunks.append(
         _sse(
             "message_delta",
             {
                 "type": "message_delta",
-                "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                "delta": delta_payload,
                 "usage": {"output_tokens": out_tokens},
             },
         )
@@ -1665,17 +1826,29 @@ def _render_openai_responses(model: str, stream: bool, action: Action) -> MockRe
                     },
                 }
             )
-        else:
+        elif call.tool_type == "custom":
             output_items.append(
                 {
-                    "id": f"fc_{uuid.uuid4().hex[:12]}",
-                    "type": "function_call",
+                    "id": f"ctc_{uuid.uuid4().hex[:12]}",
+                    "type": "custom_tool_call",
                     "status": "completed",
                     "call_id": call.call_id,
                     "name": call.name,
-                    "arguments": json.dumps(call.arguments, separators=(",", ":")),
+                    "input": call.custom_input or "",
                 }
             )
+        else:
+            fc_item: dict[str, Any] = {
+                "id": f"fc_{uuid.uuid4().hex[:12]}",
+                "type": "function_call",
+                "status": "completed",
+                "call_id": call.call_id,
+                "name": call.name,
+                "arguments": json.dumps(call.arguments, separators=(",", ":")),
+            }
+            if call.namespace:
+                fc_item["namespace"] = call.namespace
+            output_items.append(fc_item)
 
     final_resp = {
         "id": resp_id,
@@ -1783,19 +1956,22 @@ def _render_openai_responses(model: str, stream: bool, action: Action) -> MockRe
         elif item["type"] == "function_call":
             item_id = item["id"]
             args_str = item["arguments"]
+            added_fc: dict[str, Any] = {
+                "id": item_id,
+                "type": "function_call",
+                "status": "in_progress",
+                "call_id": item["call_id"],
+                "name": item["name"],
+                "arguments": "",
+            }
+            if item.get("namespace"):
+                added_fc["namespace"] = item["namespace"]
             chunks.append(
                 ev(
                     "response.output_item.added",
                     {
                         "output_index": out_idx,
-                        "item": {
-                            "id": item_id,
-                            "type": "function_call",
-                            "status": "in_progress",
-                            "call_id": item["call_id"],
-                            "name": item["name"],
-                            "arguments": "",
-                        },
+                        "item": added_fc,
                     },
                 )
             )
@@ -1809,6 +1985,38 @@ def _render_openai_responses(model: str, stream: bool, action: Action) -> MockRe
                 ev(
                     "response.function_call_arguments.done",
                     {"item_id": item_id, "output_index": out_idx, "arguments": args_str},
+                )
+            )
+            chunks.append(ev("response.output_item.done", {"output_index": out_idx, "item": item}))
+        elif item["type"] == "custom_tool_call":
+            item_id = item["id"]
+            custom_str = item["input"]
+            chunks.append(
+                ev(
+                    "response.output_item.added",
+                    {
+                        "output_index": out_idx,
+                        "item": {
+                            "id": item_id,
+                            "type": "custom_tool_call",
+                            "status": "in_progress",
+                            "call_id": item["call_id"],
+                            "name": item["name"],
+                            "input": "",
+                        },
+                    },
+                )
+            )
+            chunks.append(
+                ev(
+                    "response.custom_tool_call_input.delta",
+                    {"item_id": item_id, "output_index": out_idx, "delta": custom_str},
+                )
+            )
+            chunks.append(
+                ev(
+                    "response.custom_tool_call_input.done",
+                    {"item_id": item_id, "output_index": out_idx, "input": custom_str},
                 )
             )
             chunks.append(ev("response.output_item.done", {"output_index": out_idx, "item": item}))
@@ -2045,7 +2253,16 @@ class MockLlmEngine:
             # Allow ug's early-stream-headers check (threshold 0.05s) to trigger cleanly.
             time.sleep(0.15)
         if protocol == "anthropic_messages":
-            resp = _render_anthropic_messages(ctx.model, ctx.stream, action)
+            include_safeguards = (
+                "safeguards" in payload
+                or "dangerous-tool-use" in headers.get("anthropic-beta", "").lower()
+            )
+            resp = _render_anthropic_messages(
+                ctx.model,
+                ctx.stream,
+                action,
+                include_safeguard_results=include_safeguards,
+            )
         elif protocol == "openai_responses":
             resp = _render_openai_responses(ctx.model, ctx.stream, action)
         elif protocol == "openai_chat_completions":

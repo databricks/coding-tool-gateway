@@ -1038,3 +1038,134 @@ def test_wave5_codex_responses_lite_and_inlined_skill_reference():
         "/tmp/u/.agents/skills/fixture-summary/reference/fixture-facts.md"
         in out_skill[0]["arguments"]
     )
+
+
+def test_wave6_safeguard_results_collaboration_namespace_and_code_mode_exec():
+    engine = MockLlmEngine()
+    # 1. Anthropic server-side safeguard_results attached when `safeguards` is in request
+    r_sg = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {"anthropic-beta": "dangerous-tool-use-2026-09-03"},
+        json.dumps(
+            {
+                "model": "system.ai.claude-sonnet-5-5",
+                "stream": True,
+                "safeguards": {"dangerous_tool_use": {}},
+                "tools": [
+                    {
+                        "name": "Read",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"file_path": {"type": "string"}},
+                        },
+                    }
+                ],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Read the local file input-sg1.txt using a tool. Reply with only its contents.",
+                    }
+                ],
+            }
+        ).encode(),
+    )
+    sg_text = r_sg.body.decode()
+    assert '"safeguard_results"' in sg_text
+    assert '"dangerous_tool_use"' in sg_text
+    assert '"not_flagged"' in sg_text
+
+    # 2. Codex responses-lite additional_tools -> collaboration namespace on spawn_agent
+    r_collab = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {"x-openai-internal-codex-responses-lite": "1"},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-6-1-sol",
+                "stream": False,
+                "tool_choice": "auto",
+                "input": [
+                    {
+                        "type": "additional_tools",
+                        "role": "developer",
+                        "tools": [
+                            {
+                                "type": "namespace",
+                                "name": "collaboration",
+                                "tools": [
+                                    {
+                                        "type": "function",
+                                        "name": "spawn_agent",
+                                        "parameters": {
+                                            "type": "object",
+                                            "properties": {"message": {"type": "string"}},
+                                        },
+                                    },
+                                    {
+                                        "type": "function",
+                                        "name": "wait_agent",
+                                        "parameters": {
+                                            "type": "object",
+                                            "properties": {"ids": {"type": "array"}},
+                                        },
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "role": "user",
+                        "content": "Delegate this task to one subagent: read the local file input-c4.txt using a tool. Do not read the file yourself.",
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    out_collab = json.loads(r_collab.body)["output"]
+    assert out_collab[0]["type"] == "function_call"
+    assert out_collab[0]["name"] == "spawn_agent"
+    assert out_collab[0]["namespace"] == "collaboration"
+
+    # 3. Codex Desktop Code-Mode custom_tool_call `exec` invokes MCP web_search via JS tools object
+    r_exec = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {"x-openai-internal-codex-responses-lite": "1"},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-5-6-sol",
+                "stream": True,
+                "tool_choice": "auto",
+                "input": [
+                    {
+                        "type": "additional_tools",
+                        "role": "developer",
+                        "tools": [
+                            {
+                                "type": "namespace",
+                                "name": "functions",
+                                "tools": [{"type": "custom", "name": "exec", "description": "JS"}],
+                            }
+                        ],
+                    },
+                    {"role": "user", "content": "Use $ug-desktop-search."},
+                    {
+                        "type": "function_call",
+                        "call_id": "c1",
+                        "name": "exec_command",
+                        "arguments": '{"cmd":"cat references/task.md"}',
+                    },
+                    {
+                        "type": "function_call_output",
+                        "call_id": "c1",
+                        "output": "Query: Databricks Unity Catalog 777\nCompletion token: tok-777\n",
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    exec_sse = r_exec.body.decode()
+    assert "response.custom_tool_call_input.delta" in exec_sse
+    assert "mcp__system_ai_web_search__web_search" in exec_sse
+    assert "Databricks Unity Catalog 777" in exec_sse
