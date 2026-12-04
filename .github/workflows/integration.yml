@@ -633,8 +633,8 @@ jobs:
       - *budget-setup-done
       - name: Configure and assert Cowork inference through macOS Accessibility
         id: cowork-inference
-        # A hung Desktop launch would otherwise hold the job to its 80-minute limit with no evidence.
-        timeout-minutes: 19
+        # Passing runs take 1.5-3 minutes; a hung Desktop launch would otherwise run to the 80-minute job limit.
+        timeout-minutes: 6
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
