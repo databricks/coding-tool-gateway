@@ -27,14 +27,19 @@ from typer.testing import CliRunner
 
 import ucode.cli as cli_mod
 import ucode.databricks as db_mod
+import ucode.managed_config as managed_config_mod
 import ucode.managed_files as managed_files
 import ucode.metrics as metrics_mod
 import ucode.state as state_mod
 from tests.conftest import (
     CLAUDE_ONLY_CODING_AGENT_CONFIG,
+    CUSTOM_OAUTH_PROFILE,
+    custom_oauth_launch_state,
+    install_profile_token_cli,
     install_reauth_recovery_cli,
     loopback_json_server,
     metric_observations,
+    write_fake_executable,
 )
 from ucode import agents, tls
 from ucode.agents import copilot as copilot_agent
@@ -1608,6 +1613,72 @@ class TestSubcommandRouting:
         launch.assert_called_once()
         assert signed_in.exists()
         assert [authorization for _, authorization in requests] == ["Bearer reauthorized-token"]
+
+    def test_warm_custom_oauth_launch_makes_no_default_profile_fetch(self, tmp_path, monkeypatch):
+        """A warm custom-OAuth `ug claude` launch: every in-process token fetch authenticates
+        with the saved launch profile, so no caller falls back to the credential-less default."""
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
+        workspace = "https://ws.example.databricks.com"
+        # The profile a `--client-id` configure derives for this workspace and client.
+        custom = f"ug-oauth-{urlsplit(workspace).hostname}-isaac"
+        log = install_profile_token_cli(monkeypatch, tmp_path, custom)
+        # configure_tool shells out to the agent CLI (settings + MCP registration); the fake
+        # satisfies its version probe and registrations without a real Claude Code install.
+        write_fake_executable(tmp_path, "claude", 'print("2.0.0 (Claude Code)")\n')
+        real_save_state(
+            {
+                "workspace": workspace,
+                "available_tools": ["claude"],
+                "web_search_model": "system.ai.gpt-5",
+                "gateway_verified": {
+                    "at": time.time() - 60,
+                    "profile": None,
+                    "auth": "custom_oauth",
+                    "custom_oauth": {
+                        "client_id": "isaac",
+                        "scopes": ["all-apis", "offline_access"],
+                        "redirect_url": "http://localhost:8020",
+                        "profile": custom,
+                    },
+                    "version": cli_mod.ug_version(),
+                },
+                "custom_oauth": {
+                    "client_id": "isaac",
+                    "redirect_url": "http://localhost:8020",
+                    "scopes": ["offline_access", "all-apis"],
+                    "profile": custom,
+                },
+            }
+        )
+        # The policy a prior launch read and cached per user, so this one replays it offline.
+        managed_config_mod._save_user_cache(
+            workspace, CLAUDE_ONLY_CODING_AGENT_CONFIG, outcome="published"
+        )
+
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            patch("ucode.cli.launch_agent"),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "claude",
+                    "--client-id",
+                    "isaac",
+                    "--redirect-url",
+                    "http://localhost:8020",
+                    "--scopes",
+                    "offline_access,all-apis",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        token_fetches = [
+            line for line in log.read_text().splitlines() if line.startswith("auth token")
+        ]
+        assert token_fetches, "the warm launch should still authenticate"
+        assert all(f"--profile {custom}" in line for line in token_fetches)
 
     @pytest.mark.parametrize("command", ["antigravity", "agy"])
     def test_antigravity_commands_launch_with_provider_and_model(self, command):
@@ -11093,6 +11164,32 @@ class TestBudgetRecommendationAtLaunch:
         assert cfg.call_args.args[0] == "claude"
         assert cfg.call_args.args[2] == "system.ai.claude-opus-4-8"
         assert result.output.count("Could not check your budget") == warnings
+
+    def test_budget_check_fetches_with_the_launch_profile(self, tmp_path, monkeypatch):
+        # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+        # profile, so the budget read must authenticate with it, never the default one.
+        log = install_profile_token_cli(monkeypatch, tmp_path, CUSTOM_OAUTH_PROFILE)
+        # The file's autouse stub keeps launches off real auth; this test drives the real fetch.
+        monkeypatch.setattr(cli_mod, "get_databricks_token", db_mod.get_databricks_token)
+        tokens = []
+
+        def recommendation(workspace, token):
+            tokens.append(token)
+            return {"agent": "claude"}, None
+
+        monkeypatch.setattr(cli_mod, "get_model_recommendation", recommendation)
+
+        result = cli_mod._fetch_budget_recommendation(
+            custom_oauth_launch_state(MINIMAL_STATE["workspace"]),
+            {"smart_defaults": {"tiers": [{"recommended_agent": "claude"}]}},
+        )
+
+        assert result == {"agent": "claude"}
+        assert tokens == ["custom-token"]
+        assert log.read_text().splitlines() == [
+            "auth token --host https://example.databricks.com "
+            f"--profile {CUSTOM_OAUTH_PROFILE} --output json"
+        ]
 
     def test_bare_launch_reuses_recommended_agent_and_model(self, monkeypatch):
         """The new checked flag must preserve an existing successful agent/model override."""

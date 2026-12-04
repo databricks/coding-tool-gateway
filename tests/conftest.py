@@ -611,6 +611,41 @@ def install_fake_databricks_cli(monkeypatch, tmp_path: Path, script: str) -> Pat
     return log
 
 
+# A launch state's custom-OAuth profile, as a `--client-id` configure derives and saves it.
+CUSTOM_OAUTH_PROFILE = "ug-oauth-ws.example.com-isaac"
+
+
+def custom_oauth_launch_state(workspace: str, **overrides) -> dict:
+    """A launch state as a `--client-id` configure leaves it: the machine's credentials live
+    only in the custom-OAuth CLI profile, while the workspace's own profile stays unset."""
+    state = {
+        "workspace": workspace,
+        "custom_oauth": {
+            "client_id": "isaac",
+            "redirect_url": "http://localhost:8020",
+            "scopes": ["offline_access", "all-apis"],
+            "profile": CUSTOM_OAUTH_PROFILE,
+        },
+    }
+    state.update(overrides)
+    return state
+
+
+def install_profile_token_cli(monkeypatch, tmp_path: Path, profile: str) -> Path:
+    """A PATH-isolated fake `databricks` CLI whose `auth token` serves only ``profile``; every
+    other profile fails like the machine's credential-less default one. Returns the argv log."""
+    script = (
+        "if sys.argv[1:3] == ['auth', 'token']:\n"
+        "    if '--profile' in sys.argv and sys.argv[sys.argv.index('--profile') + 1] =="
+        f" {profile!r}:\n"
+        '        print(json.dumps({"access_token": "custom-token"}))\n'
+        "        sys.exit(0)\n"
+        "    print('error: cache: no cached credentials', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+    )
+    return install_fake_databricks_cli(monkeypatch, tmp_path, script)
+
+
 def install_reauth_recovery_cli(monkeypatch, tmp_path: Path) -> tuple[Path, Path]:
     """A PATH-isolated fake `databricks` CLI whose `auth token` fails until
     `auth login --no-browser` signs in; returns (argv log, sign-in marker)."""

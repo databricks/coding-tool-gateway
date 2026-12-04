@@ -2349,7 +2349,15 @@ unauthenticated machine degrades to "no policy" reporting only a recovered `ug_c
 the read's fetch is timed once even when a later timed fetch reuses the token. `test_cli.py`
 runs a real bare `ug` launch against the loopback server and the recovery CLI, asserting the
 sign-in and the re-authenticated bearer on the wire, and `test_agents_commands.py` does the same
-for the agents commands. These are component checks of the subprocess and HTTP boundaries; they
+for the agents commands.
+Startup-path profile cases share `tests/conftest.py`'s profile-bound fake CLI (`auth token`
+serves only the custom-OAuth profile; every other one fails like the credential-less default):
+the relay lookup, the relayed proxy's token provider, the Claude launch's exported
+`OAUTH_TOKEN`, the budget recommendation, the skills refresh, and the provider-service
+resolutions each assert the `--profile` on the token fetch's argv, the Codex web-search overlay
+asserts it on the registered proxy argv, and a warm `ug claude` launch replays a cached policy
+with a verified gateway record so every in-process `auth token` invocation in its log carries the
+launch profile. These are component checks of the subprocess and HTTP boundaries; they
 do not establish live sign-in or gateway latency.
 Pending-change regressions cover one warning across rechecks, distinct-change warnings,
 retrieval/key-order stability, removal, and clearing after remote/MDM/configure reconciliation.

@@ -837,7 +837,8 @@ class TestManagedConfigAbsenceConfirmation:
         monkeypatch.setattr(mc_mod, "published_agent_config_used", lambda: False)
         monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
         monkeypatch.setattr(mc_mod, "_installed_config", lambda _ws: None)
-        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "token")
+        # The launch read fetches without re-auth, so serve the token at that boundary.
+        monkeypatch.setenv("DATABRICKS_BEARER", "token")
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, "HTTP 503"))
 
         assert refresh_managed_config(_state()) == (None, False)
