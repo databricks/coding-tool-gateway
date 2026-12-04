@@ -9731,6 +9731,8 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
         after = json.loads(state_mod.STATE_PATH.read_text())
         if switch:
+            # The switch itself seeds user_mcp_delivery before the probe runs.
+            after.pop("user_mcp_delivery", None)
             assert after == before
             return
         assert "gateway_verified" not in after["workspaces"][gateway.url]
