@@ -165,15 +165,21 @@ def _safe_json_loads(raw: Any) -> dict[str, Any]:
     return {}
 
 
+_PRESERVED_REMINDER_TAGS = (
+    "<agent-message",
+    "<task-notification>",
+    "<teammate-message",
+    "<cross-session-message",
+)
+
+
 def _strip_system_reminders(text: str) -> str:
-    if "<agent-message" in text or "<task-notification>" in text:
-        # Preserve background subagent reports delivered inside <system-reminder> wrappers.
+    if any(tag in text for tag in _PRESERVED_REMINDER_TAGS):
+        # Preserve background subagent reports and SendMessage deliveries inside <system-reminder>.
         return re.sub(
             r"<system-reminder>((?:(?!</system-reminder>).)*?)</system-reminder>",
             lambda m: (
-                m.group(1)
-                if ("<agent-message" in m.group(1) or "<task-notification>" in m.group(1))
-                else ""
+                m.group(1) if any(tag in m.group(1) for tag in _PRESERVED_REMINDER_TAGS) else ""
             ),
             text,
             flags=re.DOTALL,
@@ -295,8 +301,19 @@ def _parse_anthropic(path: str, payload: dict[str, Any]) -> TurnContext:
                 joined = "\n".join(text_parts)
                 cleaned = _strip_system_reminders(joined)
                 if had_tool_result:
-                    # Claude injects "Base directory for this skill: ..." alongside tool_result.
-                    if cleaned:
+                    # Resumed subagent receiving a follow-up SendMessage alongside SubagentHandback tool_result.
+                    if (
+                        cleaned
+                        and not _is_skill_continuation_text(joined)
+                        and tool_results
+                        and tool_results[-1].tool_name == "SubagentHandback"
+                    ):
+                        user_messages.append(cleaned)
+                        tool_calls_made = []
+                        tool_results = []
+                        skill_continuations = []
+                    elif cleaned:
+                        # Claude injects "Base directory for this skill: ..." alongside tool_result.
                         skill_continuations.append(cleaned)
                         if tool_results and tool_results[-1].tool_name.lower() == "skill":
                             last = tool_results[-1]
@@ -493,6 +510,23 @@ def _parse_openai_responses(
             role = item.get("role")
             if itype == "additional_tools":
                 tools.extend(_parse_additional_tools_item(item))
+            elif itype == "agent_message":
+                # Codex 0.171.0+ multi_agent_v2 inter-agent message item (parent->child or child->parent).
+                am_text = _extract_text_from_content(item.get("content", "")) or str(
+                    item.get("message") or item.get("text") or ""
+                )
+                author = str(item.get("author") or item.get("from") or "")
+                recipient = str(item.get("recipient") or item.get("to") or "")
+                if am_text.strip():
+                    if author and author != "/root" and recipient == "/root":
+                        user_messages.append(
+                            f'<agent_message from="{author}">{am_text.strip()}</agent_message>'
+                        )
+                    else:
+                        user_messages.append(am_text.strip())
+                    tool_calls_made = []
+                    tool_results = []
+                    saw_assistant_or_tool = False
             elif itype == "function_call":
                 saw_assistant_or_tool = True
                 cid = str(item.get("call_id") or item.get("id") or "")
@@ -844,8 +878,10 @@ def _clean_file_tool_output(raw: str) -> str:
     output_marker = re.search(r"(?m)^Output:\s*\n", text)
     if output_marker:
         text = text[output_marker.end() :].strip()
-    # Strip trailing system-reminder tags
-    text = re.sub(r"<system-reminder>.*?</system-reminder>", "", text, flags=re.DOTALL).strip()
+    # Strip trailing system-reminder tags (preserve trailing tab on empty cat -n line!)
+    text = re.sub(r"<system-reminder>.*?</system-reminder>", "", text, flags=re.DOTALL).strip(
+        "\r\n"
+    )
     # Strip line-number prefixes like "     1→foo" or "1\tfoo" or "1: foo" (and empty numbered lines like "     2→")
     lines = text.splitlines()
     cleaned_lines: list[str] = []
