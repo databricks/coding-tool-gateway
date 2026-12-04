@@ -465,6 +465,32 @@ def vscode_expected_sha256(
     return expected
 
 
+def download_archive(url: str, archive: Path, algorithm: str) -> str:
+    for attempt in range(3):
+        digest = hashlib.new(algorithm)
+        try:
+            with urllib.request.urlopen(url, timeout=300) as response, archive.open("wb") as file:  # noqa: S310
+                while chunk := response.read(1 << 20):
+                    digest.update(chunk)
+                    file.write(chunk)
+                length = getattr(response, "headers", {}).get("Content-Length")
+                if length is not None and file.tell() < int(length):
+                    # Streaming reads can return EOF silently for a truncated response.
+                    raise http.client.IncompleteRead(b"", int(length) - file.tell())
+            return digest.hexdigest()
+        except (OSError, http.client.IncompleteRead) as exc:
+            archive.unlink(missing_ok=True)
+            if isinstance(exc, urllib.error.HTTPError):
+                retry = exc.code in (408, 429, 500, 502, 503, 504)
+                exc.close()
+            else:
+                retry = _is_transient_transport(exc)
+            if not retry or attempt == 2:
+                raise
+            print(f"Archive download interrupted ({type(exc).__name__}); retrying.", flush=True)
+            time.sleep(2 * (attempt + 1))
+
+
 def install_vscode(version: str, destination: Path, *, sha256: str | None = None) -> dict:
     """Download a pinned VS Code archive and extract it whole into ``destination``.
 
@@ -479,17 +505,10 @@ def install_vscode(version: str, destination: Path, *, sha256: str | None = None
     destination.mkdir(parents=True, exist_ok=True)
     windows = vscode_archive_platform(system, machine).startswith("win32")
     archive = destination / ("vscode.zip" if windows else "vscode.tar.gz")
-    digest = hashlib.sha256()
-    with (
-        urllib.request.urlopen(url, timeout=300) as response,  # noqa: S310 (pinned https URL)
-        archive.open("wb") as file,
-    ):
-        while chunk := response.read(1 << 20):
-            digest.update(chunk)
-            file.write(chunk)
-    if digest.hexdigest() != expected:
+    digest = download_archive(url, archive, "sha256")
+    if digest != expected:
         archive.unlink()
-        raise RuntimeError(f"{url} has SHA-256 {digest.hexdigest()}, expected {expected}.")
+        raise RuntimeError(f"{url} has SHA-256 {digest}, expected {expected}.")
     if windows:
         # The Windows archive has no top-level folder.
         root = destination / "VSCode-win32-x64"
@@ -518,7 +537,7 @@ def install_vscode(version: str, destination: Path, *, sha256: str | None = None
         raise RuntimeError(f"{url} bundles no Copilot Chat extension.")
     return {
         "url": url,
-        "sha256": digest.hexdigest(),
+        "sha256": digest,
         "path": str(command),
         "copilot_chat": json.loads(copilot_chat.read_text(encoding="utf-8"))["version"],
     }
@@ -538,9 +557,7 @@ def install_native_agent(
     expected = antigravity_expected_sha512(build, system, machine, sha512)
     archive = destination / "agy.tar.gz"
     destination.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(url, timeout=300) as response:  # noqa: S310 (pinned https URL)
-        archive.write_bytes(response.read())
-    digest = hashlib.sha512(archive.read_bytes()).hexdigest()
+    digest = download_archive(url, archive, "sha512")
     if digest != expected:
         archive.unlink()
         raise RuntimeError(f"{url} has SHA-512 {digest}, expected {expected}.")
@@ -1042,8 +1059,9 @@ def main() -> int:
     base_env["HOME"] = str(build_home)
     base_env["USERPROFILE"] = str(build_home)
     base_env["npm_config_cache"] = str(output / "npm-cache")
-    base_env["npm_config_fetch_retries"] = "1"
+    base_env["npm_config_fetch_retries"] = "2"
     base_env["npm_config_fetch_timeout"] = "30000"
+    base_env["UV_HTTP_RETRIES"] = "2"
     base_env["UV_CACHE_DIR"] = str(output / "cache")
     base_env["UV_DEFAULT_INDEX"] = args.default_index
     bearer = os.environ.get("DATABRICKS_BEARER", "").strip()

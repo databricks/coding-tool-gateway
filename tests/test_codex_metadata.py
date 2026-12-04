@@ -357,6 +357,145 @@ def test_native_usage_opt_in_and_forwarding_survive_stalled_accounting(
     asyncio.run(run())
 
 
+def test_auto_savings_prices_real_models_before_presentation(
+    running_interposer, tmp_path, monkeypatch
+):
+    from decimal import Decimal
+
+    from ucode.smart_routing import codex_savings
+    from ucode.smart_routing.pricing import ModelPrice, write_price_cache
+    from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+    release = threading.Event()
+    original_engine = codex_savings.Accounting.engine
+
+    def delayed_engine(*args, **kwargs):
+        assert release.wait(5)
+        return original_engine(*args, **kwargs)
+
+    monkeypatch.setattr(codex_savings.Accounting, "engine", delayed_engine)
+
+    async def run():
+        async with running_interposer(auto_picker=True, savings=True) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            main, cheap = "gpt-6-astra", "gpt-6-luna"
+            write_price_cache(
+                tmp_path / "prices.json",
+                {
+                    main: ModelPrice(
+                        input=Decimal(10),
+                        output=Decimal(20),
+                        cache_read=Decimal(5),
+                        cache_write_5m=Decimal("12.5"),
+                    ),
+                    cheap: ModelPrice(
+                        input=Decimal(1),
+                        output=Decimal(2),
+                        cache_read=Decimal("0.5"),
+                        cache_write_5m=Decimal("1.25"),
+                    ),
+                },
+            )
+            await list_models(upstream, tui, "models")
+            root = await start_thread(upstream, tui, {"model": main})
+            # Native settings updates also show Auto, without changing the billed model.
+            upstream.incoming.put_nowait(
+                {
+                    "method": "thread/settings/updated",
+                    "params": {"threadId": root, "threadSettings": {"model": main}},
+                }
+            )
+            shown = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert shown["params"]["threadSettings"]["model"] == AUTO_MODEL
+            release.set()
+            (controls.parent / "savings-spawns").mkdir()
+            codex_savings.record_spawn(
+                {"agent_id": root, "tool_use_id": "spawn"},
+                {"hookSpecificOutput": {"updatedInput": {"model": cheap}}},
+                {SESSION_ENV_VAR: str(controls)},
+            )
+            messages = [
+                {
+                    "method": "thread/started",
+                    "params": {
+                        "thread": {"id": "priced-child", "parentThreadId": root, "model": cheap}
+                    },
+                },
+                {
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": root,
+                        "item": {
+                            "id": "spawn",
+                            "type": "subAgentActivity",
+                            "kind": "started",
+                            "agentThreadId": "priced-child",
+                            "model": cheap,
+                        },
+                    },
+                },
+            ]
+            for thread in (root, "priced-child"):
+                messages.extend(
+                    [
+                        {
+                            "method": "turn/started",
+                            "params": {"threadId": thread, "turn": {"id": "t"}},
+                        },
+                        {
+                            "method": "rawResponse/completed",
+                            "params": {
+                                "threadId": thread,
+                                "turnId": "t",
+                                "responseId": "response",
+                                "usage": {
+                                    "inputTokens": 1000,
+                                    "cachedInputTokens": 100,
+                                    "cacheWriteInputTokens": 400,
+                                    "outputTokens": 100,
+                                    "reasoningOutputTokens": 20,
+                                },
+                            },
+                        },
+                        {
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": thread,
+                                "turn": {"id": "t", "status": "completed"},
+                            },
+                        },
+                    ]
+                )
+            for message in messages:
+                upstream.incoming.put_nowait(message)
+            sentinel = {"method": "ping"}
+            upstream.incoming.put_nowait(sentinel)
+            while await asyncio.wait_for(tui.outgoing.get(), 2) != sentinel:
+                pass
+        # Closing the connection drains the collector before inspecting its output.
+        (ledger,) = (tmp_path / "usage").glob("*.json")
+        document = json.loads(ledger.read_text())
+        assert document["incomplete_usage"] is False
+        assert document["pending_steps"] == 0
+        assert {entry["baseline"] for entry in document["entries"]} == {main}
+        assert {entry["served"] for entry in document["entries"]} == {main, cheap}
+        assert all(
+            entry["usage"]["cache_creation_input_tokens"] == 400 for entry in document["entries"]
+        )
+        assert (
+            json.loads(codex_savings.footer_path(controls).read_text())["savings"]["saved"] is True
+        )
+
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+
+
 @pytest.mark.parametrize("params", [{}, {"params": None}, {"params": []}])
 def test_savings_preserves_invalid_start_requests_for_native_errors(running_interposer, params):
     async def run():

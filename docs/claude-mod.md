@@ -28,9 +28,10 @@ The native wait limit never falls below its ten-minute default. Clear, resume an
 exit restore the original setting unless another writer changed it. Keep the
 caller's normal cost and execution limits.
 
-Auto requires `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0` at launch. The older
+Auto uses `subagent_auto_savings_v0` by default when managed routing or
+`--enable-smart-routing` turns routing on. `subagent_auto_v0` enables Auto without savings. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.
-The launcher derives its internal Auto flag and supplies the picker only for that version.
+The launcher derives its internal Auto flag and supplies the picker only for these Auto versions.
 An inherited Auto flag, managed routing, or a saved Auto row cannot enable the feature.
 
 The existing `_write_routed_claude_plugin()` copies the packaged TypeScript entry point
@@ -390,11 +391,12 @@ audit; that event can omit its model. Existing records are not backfilled.
 Select `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model` for
 Claude savings with blinded subagent routing and orchestration. Select
 `subagent_auto_savings_v0_claude_only` for Auto with savings; Codex stays unrouted.
+`subagent_auto_savings_v0` enables Auto and savings for both Claude and Codex.
 Other presets leave savings off.
 Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing flags
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
-`--enable-smart-routing` and managed routing select a preset; choose
-one of these savings presets to include savings.
+`--enable-smart-routing` and managed routing default to `subagent_auto_savings_v0`
+unless another known version is selected.
 Session off/on hides/restores the row and excludes disabled turns from its totals.
 Re-enabling starts a new introduction and requires a new reader acknowledgement
 before the explanation can collapse again.
