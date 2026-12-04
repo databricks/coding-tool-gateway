@@ -83,6 +83,11 @@ runs the same on-then-off journey through `macos/terminal.py --capability routin
 followed by `routing-off`, selecting Sonnet 4.6 in the native picker. Both platforms restart
 Desktop between baseline workspace-control phases and retain separate evidence. The macOS
 routing-on leg additionally verifies off/on within the same task without a restart.
+Wait conditions, elapsed time and redacted observations appear in CI logs and
+`wait-state.json`; pending session details and failed toggle-phase results remain in evidence.
+Recent Desktop logs are captured for routing failures too; unreadable logs do not fail a task.
+Upload remains `if: always()`; these diagnostics do not retry tasks, extend deadlines or
+establish a new live pass.
 Folder selection handles the recent-folder menu with the existing macOS pointer driver,
 selecting an exact matching path or opening the native dialog for another folder.
 Native on/off verification passed

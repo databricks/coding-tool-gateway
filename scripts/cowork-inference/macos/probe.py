@@ -38,7 +38,14 @@ EVIDENCE = TEMP / "macos-cowork-evidence"
 
 
 def save(name, text):
-    (EVIDENCE / name).write_text(redact(text))
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        safe_text = redact(text)
+    else:
+        safe_value = redact_json_value(value)
+        safe_text = text if safe_value == value else json.dumps(safe_value)
+    (EVIDENCE / name).write_text(safe_text)
 
 
 def ui(*args, wait_until_enabled=True, timeout=45):
@@ -56,8 +63,45 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     return result.stdout
 
 
+def redact_json_value(value):
+    if isinstance(value, dict):
+        return {redact(key): redact_json_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_json_value(item) for item in value]
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except (ValueError, RecursionError):
+            return redact(value)
+        if not isinstance(decoded, (dict, list)):
+            return redact(value)
+        redacted = redact_json_value(decoded)
+        # Keep clean embedded JSON byte-for-byte; only re-encode when redaction changed it.
+        return value if redacted == decoded else json.dumps(redacted)
+    return value
+
+
+def record_wait(condition, started, observation):
+    state = redact_json_value(
+        {
+            "condition": condition,
+            "elapsedSeconds": round(time.monotonic() - started, 1),
+            "lastObservation": observation,
+        }
+    )
+    (EVIDENCE / "wait-state.json").write_text(json.dumps(state, indent=2))
+    print("Cowork wait: " + json.dumps(state)[:1000], flush=True)
+
+
 def wait_for(label, timeout=60, require_all=False, enabled=False):
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
+    next_log = started + 30
+    condition = {
+        "labels": sorted(label) if not isinstance(label, str) else label,
+        "requireAll": require_all,
+        "enabled": enabled,
+    }
     last = ""
     while (remaining := deadline - time.monotonic()) > 0:
         try:
@@ -66,7 +110,11 @@ def wait_for(label, timeout=60, require_all=False, enabled=False):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
+        if time.monotonic() >= next_log:
+            record_wait(condition, started, last)
+            next_log = time.monotonic() + 30
         time.sleep(min(2, max(0, deadline - time.monotonic())))
+    record_wait(condition, started, last)
     save("last-ui.json", last)
     raise RuntimeError(f"Timed out waiting for {label}")
 
@@ -419,6 +467,7 @@ def main(private, capability="inference"):
     except Exception as exc:
         report["error"] = str(exc)
         report["responseAsserted"] = False
+        print("Cowork probe error: " + redact(str(exc)), flush=True)
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
