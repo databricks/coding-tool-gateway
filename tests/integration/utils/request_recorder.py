@@ -659,7 +659,7 @@ def assert_served(recorder, request, model):
 
 
 def served_inference_request(recorder, requests, request, agent):
-    """Require HTTP 200 or verified native Claude compatibility retries."""
+    """Require HTTP 200 or verified native Claude/Copilot compatibility retries."""
     model = request.payload["model"]
     # Claude 2.1.290 may remove display, then safeguards after separate Bedrock
     # validation errors. Inspect recorded traffic only; never replay or edit it.
@@ -670,7 +670,7 @@ def served_inference_request(recorder, requests, request, agent):
         thinking_type = thinking.get("type")
         response = recorder.response_for(request, timeout=240)
         error_message = None
-        if agent == "claude" and response.status_code == 400:
+        if agent in {"claude", "copilot"} and response.status_code == 400:
             try:
                 error = httpx.Response(
                     response.status_code, headers=response.headers, content=response.body
@@ -683,7 +683,8 @@ def served_inference_request(recorder, requests, request, agent):
                 pass
         expected_retry = None
         if (
-            thinking_type in {"adaptive", "enabled"}
+            agent == "claude"
+            and thinking_type in {"adaptive", "enabled"}
             and thinking.get("display") == "updates"
             and error_message
             == f"thinking.{thinking_type}.display: Input should be 'summarized', 'omitted'"
@@ -693,10 +694,24 @@ def served_inference_request(recorder, requests, request, agent):
                 "thinking": {key: value for key, value in thinking.items() if key != "display"},
             }
         elif (
-            "safeguards" in payload
+            agent == "claude"
+            and "safeguards" in payload
             and error_message == "safeguards: Extra inputs are not permitted"
         ):
             expected_retry = {key: value for key, value in payload.items() if key != "safeguards"}
+        elif (
+            agent == "copilot"
+            and thinking_type == "adaptive"
+            and thinking.get("block_binding") == {"prefix_mismatch_behavior": "drop_block"}
+            and error_message == "thinking.adaptive.block_binding: Extra inputs are not permitted"
+        ):
+            # Copilot 1.0.91 removes this unsupported Bedrock field before retrying.
+            expected_retry = {
+                **payload,
+                "thinking": {
+                    key: value for key, value in thinking.items() if key != "block_binding"
+                },
+            }
         if expected_retry is None:
             assert_served(recorder, request, model)
             return request
@@ -713,11 +728,11 @@ def served_inference_request(recorder, requests, request, agent):
             ),
             None,
         )
-        assert retry is not None, "Claude compatibility rejection had no retry"
+        assert retry is not None, f"{agent} compatibility rejection had no retry"
         assert retry.payload == expected_retry, (
-            "Claude compatibility retry changed more than the rejected field",
+            f"{agent} compatibility retry changed more than the rejected field",
             error_message,
             retry.payload,
         )
         request = retry
-    raise AssertionError("Claude compatibility retries did not reach a successful response")
+    raise AssertionError(f"{agent} compatibility retries did not reach a successful response")

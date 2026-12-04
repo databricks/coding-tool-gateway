@@ -2966,6 +2966,11 @@ CUJ2 greeting and first-prompt routing checks correlate the exact tool-capable t
 request before following a successful retry. Session-title traffic repeating the
 marker cannot satisfy model/provider checks. The shared matcher has component
 coverage in `test_cuj_evidence.py`; a live CUJ run is still required.
+Copilot's MPS file task permits its native Bedrock `thinking.block_binding` compatibility
+retry only after the specific validation error, with an otherwise identical payload and a
+nonempty HTTP 200. Hidden-file completion, the native model, and every request's provider/model
+remain asserted. `test_e2e_cuj_helpers.py` covers rejection of unrelated errors, missing or
+failed retries, and changes to the model, prompt, tools, effort, output budget or display.
 
 `ug configure` with agent native settings pass-through (`agent_native_config`) currently has
 component coverage described in `../README.md`. The live check uses an installed CLI and a real

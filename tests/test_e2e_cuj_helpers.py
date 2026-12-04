@@ -661,6 +661,76 @@ def test_served_inference_request_keeps_successful_first_attempt(thinking_displa
     assert served_inference_request(recorder, requests, requests[0], agent) is requests[0]
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        None,
+        "unrelated_error",
+        "missing_retry",
+        "failed_retry",
+        "empty_retry",
+        "changed_model",
+        "changed_effort",
+        "changed_budget",
+        "changed_prompt",
+        "changed_tools",
+        "changed_display",
+        "binding_retained",
+        "wrong_binding",
+        "claude",
+    ],
+)
+def test_copilot_block_binding_recovery(thinking_display_exchange, failure):
+    recorder, requests, responses, _, _ = thinking_display_exchange
+    rejected, retry = requests
+    rejected.payload["thinking"] = {
+        "type": "adaptive",
+        "display": "summarized",
+        "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+    }
+    retry.payload["thinking"] = {"type": "adaptive", "display": "summarized"}
+    responses[0].body = json.dumps(
+        {
+            "error_code": "BAD_REQUEST",
+            "message": json.dumps(
+                {"message": "thinking.adaptive.block_binding: Extra inputs are not permitted"}
+            ),
+        }
+    ).encode()
+    agent = COPILOT
+    if failure == "unrelated_error":
+        responses[0].body = responses[0].body.replace(b"block_binding:", b"unrelated:")
+    elif failure == "missing_retry":
+        requests.pop()
+    elif failure == "failed_retry":
+        responses[1].status_code = 400
+    elif failure == "empty_retry":
+        responses[1].body = b""
+    elif failure == "changed_model":
+        retry.payload["model"] = "other-model"
+    elif failure == "changed_effort":
+        retry.payload["output_config"] = {}
+    elif failure == "changed_budget":
+        retry.payload["max_tokens"] = 1
+    elif failure == "changed_prompt":
+        retry.payload["messages"] = [{"role": "user", "content": "different task"}]
+    elif failure == "changed_tools":
+        retry.payload["tools"] = []
+    elif failure == "changed_display":
+        retry.payload["thinking"].pop("display")
+    elif failure == "binding_retained":
+        retry.payload["thinking"]["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
+    elif failure == "wrong_binding":
+        rejected.payload["thinking"]["block_binding"] = {"prefix_mismatch_behavior": "other"}
+    elif failure == "claude":
+        agent = CLAUDE
+    if failure is None:
+        assert served_inference_request(recorder, requests, rejected, agent) is retry
+    else:
+        with pytest.raises(AssertionError):
+            served_inference_request(recorder, requests, rejected, agent)
+
+
 @pytest.mark.parametrize("context", ["system", "metadata"])
 @pytest.mark.parametrize("changed_model", [False, True])
 def test_served_inference_matches_retry_despite_interleaved_traffic(
