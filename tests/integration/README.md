@@ -464,7 +464,9 @@ component checks; live skill-download latency is unmeasured.
 
 Claude answer delivery has offline transcript and subprocess coverage in
 `../test_claude_answer_delivery.py`, including stdout preservation for text, JSON and
-streaming JSON when UG redirects diagnostics to stderr. Live model/gateway selection
+streaming JSON when UG redirects diagnostics to stderr, and the startup metrics handoff
+at the Claude spawn. Ug's own delivery failures record `ug_cli_error` under the
+`claude_answer_delivery` operation; Claude's own nonzero exits record none. Live model/gateway selection
 and capability-hook activation are not covered here; interactive selection is unsupported.
 
 `../test_code_plugin.py` covers the Code-scoped UG connector plugin with real
@@ -1021,10 +1023,13 @@ attempt and fresh tokens on async proxy retries. This suite
 does not assert live token-fetch counts, stale-profile recovery, or launch-time
 savings; credential/profile routing is unchanged.
 
-Overlapping the model-service listing with the gateway probe is covered only by
-component tests in `../test_cli.py`: overlap, probe failure without waiting, listing
-errors, the `skip_model_discovery` and `skip_preflight` paths, and reuse of the process-local
-probe and listing caches. This suite does not assert live request overlap, probe/listing timing, or
+Overlapping the model-service listing with the gateway probe, and the cached gateway
+verification that lets warm launches skip that probe, are covered only by component tests
+in `../test_cli.py`. Loopback HTTP checks cover skip-discovery web-search overlap, ordinary
+discovery with process-cache reuse, and no listing for a skip-discovery Codex-only launch.
+Controlled failure checks cover abandoning the listing after a failed probe and propagating
+listing exceptions without saving state. The `skip_preflight` checks remain separate. This
+suite does not assert live request overlap, probe/listing timing, cached verification, or
 launch-time savings.
 
 `test_ug_configure_scope.py` runs, for Claude and Codex separately (Linux/macOS only), plain
@@ -1647,8 +1652,10 @@ Codex launch routing is covered by the initial phase of
 and preset cases as the former launch-only test. The separate off-before-first-child
 journey remains because it covers disabling before any child has been spawned.
 With orchestration enabled through legacy flags or a preset, both routed Codex children must show
-`[orchestrator on]` in their own subagent banner. Codex's managed default uses the shared
-`subagent_orch_v0` preset. Its version-aware journey covers old-version fallback and
+`[orchestrator on]` in their own subagent banner. The managed default is the shared
+`subagent_auto_v0` preset, which hides the child's model row, so its Claude and Codex journeys assert the
+row is absent and rely on the audited decision and recorded gateway traffic. Codex's version-aware
+journey covers old-version fallback and
 supported-version routing; a separate routing-lane journey requires the supported behavior. Claude shows the selected
 model and rationale from each child's audited decision.
 Their off-phase child is an explicit user-requested delegation;
@@ -1939,8 +1946,11 @@ See the named coverage and gaps matrix in
 
 The native v2 assignment journey requires Codex 0.171.0 or newer. It uses a bundled
 v2 catalog and a user-owned observer hook, without test-supplied native feature flags.
-It checks the exact multiline assignment at PreToolUse and the actual native recipient,
-and matches the router decision's SHA-256 digest and character count to that assignment.
+It selects the orchestration-enabled `subagent_orch_v0` preset. The requested multiline
+assignment must begin the PreToolUse message, optionally enclosed by BEGIN and END lines;
+an orchestration contract may follow. The test matches the full native message at the router
+and recipient, and matches the router decision's
+SHA-256 digest and character count to that message.
 The observer retains the caller's task name; the child path includes `__sr_on` for attribution.
 The launch/off/on journeys match audit digests against native assignment text;
 CUJ4 matches them against the recorded real router requests. The native journey also requires
@@ -2931,3 +2941,16 @@ custom service before and after a different schema first advertises support. Eve
 must use the same numeric ID without changing selected models or their order.
 Static-list component cases also cover schema-only alias support for a single Claude-named
 custom service in user profiles and both MDM outputs, without expanding the allowlist.
+
+## TLS connection recovery
+
+Offline transport checks cover provider-listing GET recovery through the shared retry helper
+and independent catalog GET recovery from SSL EOF, including response reads. HTTP rejections,
+invalid catalog responses, and other catalog transport errors still fail.
+`test_gateway_proxy.py` covers bounded connect retries, unchanged forwarded credentials,
+post-send failures, and Gemini keepalives through a failed connection attempt.
+`test_mcp_web_search.py` exercises real urllib request framing with controlled socket boundaries:
+TLS/refused-connect recovery sends one POST, while write/read EOF, resets, certificate failures,
+and HTTP errors never replay it. Proxy selection/bypass and restored response timeouts remain
+covered; `test_mcp_web_search_concurrency.py` retains dispatch/cancellation coverage.
+These checks do not establish live staging recovery or native MCP proxy retry coverage.

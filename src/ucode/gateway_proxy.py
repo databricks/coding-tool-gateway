@@ -37,7 +37,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
@@ -79,6 +79,10 @@ HOP_BY_HOP_HEADERS = frozenset(
 UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=600.0, write=600.0, pool=10.0)
 # Default SSE comment sent while a Gemini stream waits for upstream headers: SSE parsers ignore it.
 EARLY_STREAM_KEEPALIVE = b": keepalive\n\n"
+UPSTREAM_CONNECT_ATTEMPTS = 3
+UPSTREAM_CONNECT_RETRY_BACKOFF_S = 0.5
+
+
 # Refresh once the token has less than this many seconds of life left. Databricks
 # access tokens live ~1h; a 10-min buffer leaves ample headroom for a retry.
 _REFRESH_BUFFER_S = 600
@@ -421,17 +425,30 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         )
         return elapsed_ms
 
+    @contextlib.contextmanager
     def _open_upstream(
         self,
         url: str,
         headers: dict[str, str],
         body: bytes | None,
         extensions: dict[str, Any] | None,
-    ):
-        """Context manager yielding the upstream response once its headers arrive."""
-        return self.client.stream(
-            self.command, url, headers=headers, content=body, extensions=extensions
-        )
+        on_connect_retry: Callable[[int, httpx.ConnectError | httpx.ConnectTimeout], None],
+    ) -> Iterator[httpx.Response]:
+        for attempt in range(1, UPSTREAM_CONNECT_ATTEMPTS + 1):
+            entered = False
+            try:
+                with self.client.stream(
+                    self.command, url, headers=headers, content=body, extensions=extensions
+                ) as response:
+                    entered = True
+                    yield response
+                return
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                # Once the stream opens, replay could duplicate a request the gateway received.
+                if entered or attempt == UPSTREAM_CONNECT_ATTEMPTS:
+                    raise
+                on_connect_retry(attempt, exc)
+                time.sleep(UPSTREAM_CONNECT_RETRY_BACKOFF_S * attempt)
 
     def _write_stream_error(self, status: int, message: str) -> None:
         """Report a failure inside an SSE stream whose 200 headers already went out."""
@@ -488,6 +505,22 @@ class _ProxyHandler(BaseHTTPRequestHandler):
 
         extensions = {"trace": trace_transport} if _diagnostics_enabled() else None
 
+        def log_connect_retry(
+            retry_attempt: int, exc: httpx.ConnectError | httpx.ConnectTimeout
+        ) -> None:
+            log_proxy_diagnostic(
+                "upstream_connect_retry",
+                request_id=diagnostic_id,
+                attempt=retry_attempt,
+                error_type=type(exc).__name__,
+                elapsed_ms=round((time.monotonic() - started) * 1000),
+            )
+            sys.stderr.write(
+                f"[ucode-relay] Upstream connect failed ({type(exc).__name__}); retrying "
+                f"{retry_attempt + 1}/{UPSTREAM_CONNECT_ATTEMPTS}.\n"
+            )
+            sys.stderr.flush()
+
         try:
             # First attempt with the current token.
             token, generation = self.cache.token_snapshot()
@@ -499,7 +532,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 attempt=attempt,
                 elapsed_ms=round((time.monotonic() - started) * 1000),
             )
-            with self._open_upstream(url, headers, body, extensions) as resp:
+            with self._open_upstream(url, headers, body, extensions, log_connect_retry) as resp:
                 self._metric_headers(resp.status_code, 1, started)
                 log_proxy_diagnostic(
                     "upstream_headers",
@@ -551,7 +584,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 workspace=self.metrics_workspace,
                 **{k: v for k, v in self._metric_labels.items() if k != "http_status_code"},
             )
-            with self._open_upstream(url, headers, body, extensions) as resp:
+            with self._open_upstream(url, headers, body, extensions, log_connect_retry) as resp:
                 self._metric_headers(resp.status_code, 2, started)
                 log_proxy_diagnostic(
                     "upstream_headers",
@@ -767,6 +800,7 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
         headers: dict[str, str],
         body: bytes | None,
         extensions: dict[str, Any] | None,
+        on_connect_retry: Callable[[int, httpx.ConnectError | httpx.ConnectTimeout], None],
     ):
         """Open the upstream stream; if its headers lag, give the client a 200 and keepalives.
 
@@ -775,7 +809,7 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
         yet, so a later failure is reported as an in-stream error event.
         """
         if not self._early_headers_eligible():
-            with super()._open_upstream(url, headers, body, extensions) as resp:
+            with super()._open_upstream(url, headers, body, extensions, on_connect_retry) as resp:
                 yield resp
             return
         ready = threading.Event()
@@ -784,7 +818,7 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
 
         def open_stream() -> None:
             stream = super(_GatewayAuthProxyHandler, self)._open_upstream(
-                url, headers, body, extensions
+                url, headers, body, extensions, on_connect_retry
             )
             try:
                 state["resp"] = stream.__enter__()

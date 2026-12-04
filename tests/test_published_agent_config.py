@@ -20,6 +20,7 @@ import ucode.managed_files as managed_files_mod
 import ucode.published_agent_config as machine
 from ucode import ownership
 from ucode.agents import claude, codex
+from ucode.mcp import McpRevertResult
 
 WS = "https://example.cloud.databricks.com"
 UG = "/usr/local/bin/ug"
@@ -1495,6 +1496,18 @@ class TestGlobalCli:
         assert catalogs == [["main.team.opaque"]]
         assert writes[0] == {} and global_cli == []
 
+    def test_from_file_accepts_utf8_bom(self, tmp_path):
+        # Windows PowerShell 5.1's `Set-Content -Encoding UTF8` writes a leading UTF-8 BOM.
+        draft = tmp_path / "draft.json"
+        raw = _raw_config(
+            claude_config={"models": {"model_services": ["system.ai.claude-sonnet-5-5"]}}
+        )
+        draft.write_text(json.dumps({"workspace": WS, **raw}), encoding="utf-8-sig")
+
+        loaded = machine.load_draft(str(draft))
+
+        assert loaded == raw
+
     def test_from_file_requires_global_dry_run(self, tmp_path):
         result = CliRunner().invoke(
             cli_mod.app, ["configure", "--from-file", str(tmp_path / "x.json")]
@@ -1618,7 +1631,7 @@ class TestAfterPublishedAgentConfig:
         monkeypatch.setattr(codex, "revert_managed_config", restore("codex"))
         monkeypatch.setattr(cli_mod, "revert_machine_policy", restore("policy"))
         monkeypatch.setattr(desktop_setup, "revert_desktop", lambda: "unchanged")
-        monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: {})
+        monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: McpRevertResult({}, False))
         monkeypatch.setattr(cli_mod, "restore_file", lambda *args: False)
         monkeypatch.setattr(cli_mod, "revert_legacy_shared_config", lambda: False)
         monkeypatch.setattr(cli_mod.copilot_agent, "scrub_stored_credentials", lambda: None)

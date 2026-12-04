@@ -232,7 +232,7 @@ def build_claude(
         ug_values=ug_values,
         features=agent_features(manifest, "claude"),
     )
-    if not claude_agent.auto_configuration_enabled():
+    if not claude_agent.auto_configuration_enabled(manifest):
         from ucode.agents.claude_auto import remove_auto_configuration
 
         try:
@@ -919,7 +919,7 @@ def resolve_host(workspace: str) -> tuple[str, str]:
 def load_draft(path: str) -> dict:
     """A draft agent configuration for ``--from-file``, in the format ``ug export`` writes."""
     try:
-        raw = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+        raw = json.loads(Path(path).expanduser().read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ManagedRunError(EXIT_USAGE, f"Could not read --from-file {path}: {exc}") from exc
     if not isinstance(raw, dict):

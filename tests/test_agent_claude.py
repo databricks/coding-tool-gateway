@@ -1837,7 +1837,10 @@ class TestWriteToolConfigManagedSettings:
         state = {"workspace": WS, "claude_static_models": ["system.ai.claude-sonnet-4-6"]}
         ordinary_version = "subagent_orch_v0_claude_only"
         auto_version = "subagent_auto_v0_claude_only"
-        configure_auto = configure_version in (auto_version, "subagent_auto_v0")
+        # Managed routing with no known version configures DEFAULT_ENABLED_VERSION (Auto).
+        configure_auto = configure_version in (auto_version, "subagent_auto_v0") or (
+            managed_routing and configure_version in (None, "", "unknown_v99")
+        )
         monkeypatch.setenv("ENABLE_SMART_ROUTER_AUTO_MODE", "1")
         if configure_version is None:
             monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
@@ -1914,6 +1917,10 @@ class TestWriteToolConfigManagedSettings:
                 finally:
                     v2.restore_smart_routing_env(previous)
         settings = json.loads(path.read_text())
+        if disable == "without_version" and managed_routing:
+            # No known version: managed routing configures the default Auto version.
+            assert picker_is_configured(settings)
+            return
         assert not picker_is_configured(settings)
         assert settings["modelPicker"]["replaceBuiltInOptions"] is True
         assert not any(is_auto_model(row["model"]) for row in settings["modelPicker"]["options"])
@@ -5518,6 +5525,24 @@ class TestClaudeReadManagedMcpUrls:
         text = json.dumps({"managedMcpServers": {"gh": {"type": "http", "url": GH_URL}}, "env": {}})
         monkeypatch.setattr(claude, "read_managed_file", lambda path: text)
         assert claude.read_managed_mcp_urls() == {"gh": GH_URL}
+        assert claude.read_managed_mcp_urls("https://w?w=222") == {}
+
+    def test_native_http_entry_only_matches_its_selected_workspace(self, monkeypatch):
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: Path("/etc/x.json"))
+        text = json.dumps(
+            {
+                "managedMcpServers": {
+                    "gh": {
+                        "type": "http",
+                        "url": GH_URL,
+                        "headers": {"X-Databricks-Workspace-Id": "111"},
+                    }
+                }
+            }
+        )
+        monkeypatch.setattr(claude, "read_managed_file", lambda path: text)
+        assert claude.read_managed_mcp_urls("https://w?w=111") == {"gh": GH_URL}
+        assert claude.read_managed_mcp_urls("https://w?w=222") == {}
 
     def test_empty_when_key_absent(self, monkeypatch):
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: Path("/etc/x.json"))
@@ -5610,7 +5635,7 @@ class TestWriteUserMcpServers:
         assert path.read_text() == "{ this is not valid json"
         assert ("stdio1", {"type": "stdio", "command": "ug", "args": []}) in added
         assert ("http1", "u") in added
-        assert removed  # `old` removed via the CLI across cleanup scopes
+        assert removed == [("old", "user")]
 
     def test_always_load_entry_shape(self):
         entry = claude.user_stdio_mcp_entry(["ug", "mcp-proxy", "u"], always_load=True)
@@ -6209,6 +6234,40 @@ class TestAutoConfigurationCleanup:
         assert claude.auto_configuration_enabled() is (
             version in ("subagent_auto_v0_claude_only", "subagent_auto_v0")
         )
+
+    @pytest.mark.parametrize(
+        ("version", "managed", "expected"),
+        [
+            (None, True, True),
+            ("", True, True),
+            ("unknown", True, True),
+            ("subagent_orch_v0", True, False),
+            ("subagent_only_v0", True, False),
+            ("subagent_auto_v0_claude_only", True, True),
+            (None, False, False),
+            ("unknown", False, False),
+        ],
+    )
+    def test_managed_smart_routing_configures_the_default_version(
+        self, monkeypatch, version, managed, expected
+    ):
+        """Configure sees the version a managed-smart-routing launch applies, so the default
+        Auto version is configured unless the environment names another known version."""
+        if version is not None:
+            monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
+        manifest = {"enabled_agents": {"claude": {"smart_routing_enabled": managed}}}
+        assert claude.auto_configuration_enabled(manifest) is expected
+        assert os.environ.get("SMART_ROUTER_CONFIG_VERSION") == version
+
+    def test_configure_default_version_is_the_launch_default(self):
+        from ucode.smart_routing import config
+
+        assert config.with_default_version({})["SMART_ROUTER_CONFIG_VERSION"] == (
+            config.DEFAULT_ENABLED_VERSION
+        )
+        assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_AUTO_V0
+        explicit = {"SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_V0}
+        assert config.with_default_version(explicit) == explicit
 
     def test_resolved_routing_off_overrides_exact_version(self, monkeypatch):
         from ucode.smart_routing import config

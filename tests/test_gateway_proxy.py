@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import os
@@ -1070,7 +1071,9 @@ class TestProxyMetrics:
             attempts.append(request)
             if retry and len(attempts) == 1:
                 return httpx.Response(401, content=b"rejected")
-            raise httpx.ConnectError("upstream unavailable", request=request)
+            # A read failure happens after the request was sent, so it is never retried
+            # (connect failures get the bounded retry covered by TestUpstreamConnectRetry).
+            raise httpx.ReadError("upstream unavailable", request=request)
 
         output = _Collect()
         with httpx.Client(
@@ -1226,6 +1229,37 @@ class TestEarlyStreamHeaders:
         assert raw.endswith(b'data: {"ok": 1}\n\n')
         assert upstream.requests == 1
 
+    def test_connect_retry_preserves_early_keepalives_and_sends_one_post(self, monkeypatch):
+        upstream = _SlowUpstream(delay_s=0)
+        server, cache, client = _proxy_to(
+            upstream, early_headers_after_s=0.02, early_keepalive_s=0.02
+        )
+        open_stream = client.stream
+        connections = []
+
+        @contextlib.contextmanager
+        def flaky_stream(*args, **kwargs):
+            connections.append(1)
+            if len(connections) == 1:
+                raise httpx.ConnectError("TLS interrupted")
+            with open_stream(*args, **kwargs) as response:
+                yield response
+
+        monkeypatch.setattr(client, "stream", flaky_stream)
+        try:
+            _, raw = _post(server)
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            upstream.close()
+        assert raw.count(b"HTTP/1.0 200") == 1
+        assert b": keepalive" in raw
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert upstream.requests == 1
+        assert len(connections) == 2
+
     def test_early_path_is_visible_in_proxy_diagnostics(self, monkeypatch, capsys):
         monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
         monkeypatch.delenv("UCODE_RELAYED_PROXY_DIAGNOSTICS_FILE", raising=False)
@@ -1286,3 +1320,130 @@ class TestEarlyStreamHeaders:
             upstream.close()
         assert headers_after >= 0.7
         assert b": keepalive" not in raw
+
+
+class TestUpstreamConnectRetry:
+    class _ConnectErrorStream:
+        """Stream context manager whose __enter__ fails to establish the connection."""
+
+        def __init__(self, error):
+            self._error = error
+
+        def __enter__(self):
+            raise self._error
+
+        def __exit__(self, *_a):
+            return False
+
+    class _FlakyClient:
+        def __init__(self, errors, response):
+            self._errors = list(errors)
+            self._response = response
+            self.stream_calls = 0
+            self.sent_headers = []
+
+        def stream(self, _method, _url, headers, content, extensions=None):
+            self.stream_calls += 1
+            self.sent_headers.append(headers)
+            if self._errors:
+                return TestUpstreamConnectRetry._ConnectErrorStream(self._errors.pop(0))
+            return self._response
+
+    def _run(self, client, monkeypatch):
+        sleeps: list[float] = []
+        monkeypatch.setattr(gateway_proxy.time, "sleep", sleeps.append)
+        output = _Collect()
+        _handle_handler(client, _FakeCache(), output)._handle()
+        return output, sleeps
+
+    @pytest.mark.parametrize(
+        "error", [httpx.ConnectError("TLS failed"), httpx.ConnectTimeout("connect timeout")]
+    )
+    def test_connect_failure_is_retried_then_relayed(self, monkeypatch, error):
+        client = self._FlakyClient([error], _FakeResp(200, b"answer"))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 2
+        assert sleeps == [0.5]
+        assert b"200 OK" in output.data
+        assert output.data.endswith(b"answer")
+        assert client.sent_headers[0] == client.sent_headers[1]
+
+    def test_connect_failures_are_capped_at_three_attempts(self, monkeypatch):
+        error = httpx.ConnectError("SSL UNEXPECTED_EOF_WHILE_READING")
+        client = self._FlakyClient([error, error, error], _FakeResp(200, b"answer"))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 3
+        assert sleeps == [0.5, 1.0]
+        assert bytes(output.data).startswith(b"HTTP/1.0 502 ")
+        assert b"gateway proxy upstream error" in output.data
+
+    def test_post_send_failure_is_not_retried(self, monkeypatch):
+        class InterruptedResponse(_FakeResp):
+            def iter_raw(self, _n=None):
+                yield b"partial"
+                raise httpx.ReadError("stream interrupted")
+
+        client = self._FlakyClient([], InterruptedResponse(200))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 1
+        assert sleeps == []
+        assert output.data.endswith(b"partial")
+
+    @pytest.mark.parametrize(
+        "error", [httpx.WriteError("write interrupted"), httpx.ReadTimeout("headers timed out")]
+    )
+    def test_failure_after_connect_is_not_retried(self, monkeypatch, error):
+        client = self._FlakyClient([error], _FakeResp(200, b"answer"))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 1
+        assert sleeps == []
+        assert bytes(output.data).startswith(b"HTTP/1.0 502 ")
+
+    def test_connect_error_from_response_body_is_not_retried(self, monkeypatch):
+        class InterruptedResponse(_FakeResp):
+            def iter_raw(self, _n=None):
+                yield b"partial"
+                raise httpx.ConnectError("raised after headers")
+
+        client = self._FlakyClient([], InterruptedResponse(200))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 1
+        assert sleeps == []
+        assert output.data.endswith(b"partial")
+
+    def test_connect_retry_after_auth_refresh_keeps_the_refreshed_token(self, monkeypatch):
+        sleeps = []
+        monkeypatch.setattr(gateway_proxy.time, "sleep", sleeps.append)
+        client = _FakeClient(
+            [
+                _FakeResp(401, b"expired"),
+                self._ConnectErrorStream(httpx.ConnectError("TLS interrupted")),
+                _FakeResp(200, b"answer"),
+            ]
+        )
+        cache = _FakeCache()
+        output = _Collect()
+        _handle_handler(client, cache, output)._handle()
+        assert cache.refreshed == 1
+        assert client.sent_tokens == ["Bearer tok1", "Bearer tok2", "Bearer tok2"]
+        assert sleeps == [0.5]
+        assert output.data.endswith(b"answer")
+
+    def test_connect_retry_diagnostics_do_not_include_error_details(self, monkeypatch, capsys):
+        monkeypatch.setenv(gateway_proxy._DIAGNOSTICS_ENV, "1")
+        monkeypatch.delenv(gateway_proxy._DIAGNOSTICS_FILE_ENV, raising=False)
+        client = self._FlakyClient(
+            [httpx.ConnectError("private-detail")], _FakeResp(200, b"answer")
+        )
+        output, _ = self._run(client, monkeypatch)
+        logged = capsys.readouterr().err
+        retries = [
+            json.loads(line.removeprefix("[ucode-relay] "))
+            for line in logged.splitlines()
+            if line.startswith("[ucode-relay] {") and '"upstream_connect_retry"' in line
+        ]
+        assert len(retries) == 1
+        assert retries[0]["error_type"] == "ConnectError"
+        assert retries[0]["attempt"] == 1
+        assert "private-detail" not in logged and "tok1" not in logged
+        assert output.data.endswith(b"answer")

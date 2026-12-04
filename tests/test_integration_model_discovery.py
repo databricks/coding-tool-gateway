@@ -271,3 +271,38 @@ def test_picker_inventory_does_not_ignore_claude_default_control_row_for_codex()
     screen = f"{rows}\n  {len(models) + 1}. {CLAUDE_DEFAULT_CONTROL_ROW}"
     with pytest.raises(AssertionError):
         assert_picker_inventory(screen, "codex", labels)
+
+
+AUTO_ROW = "Auto  Delivers frontier-model quality at lower cost through Smart Routing."
+
+
+def _claude_screen(*extra: str) -> tuple[str, dict]:
+    models = sorted(PICKER_MODELS["claude"])
+    rows = [*models, *extra]
+    screen = "\n".join(f"  {position}. {row}" for position, row in enumerate(rows, start=1))
+    return screen, dict.fromkeys(models, None)
+
+
+def test_picker_inventory_accepts_exactly_one_expected_claude_auto_row():
+    screen, labels = _claude_screen(AUTO_ROW)
+    assert_picker_inventory(screen, "claude", labels, auto_row=True)
+
+
+def test_picker_inventory_rejects_an_unexpected_or_missing_claude_auto_row():
+    screen, labels = _claude_screen(AUTO_ROW)
+    with pytest.raises(AssertionError):
+        assert_picker_inventory(screen, "claude", labels)
+    screen, labels = _claude_screen()
+    with pytest.raises(AssertionError):
+        assert_picker_inventory(screen, "claude", labels, auto_row=True)
+    screen, labels = _claude_screen(AUTO_ROW, AUTO_ROW)
+    with pytest.raises(AssertionError):
+        assert_picker_inventory(screen, "claude", labels, auto_row=True)
+
+
+def test_picker_inventory_accepts_the_selected_claude_auto_row():
+    selected = "Auto ✔                 Delivers frontier-model quality at lower cost through Smart Routing."
+    screen, labels = _claude_screen(selected)
+    assert_picker_inventory(screen, "claude", labels, auto_row=True)
+    with pytest.raises(AssertionError):
+        assert_picker_inventory(screen, "claude", labels)

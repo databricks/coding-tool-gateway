@@ -172,6 +172,61 @@ def _reset_selected_workspace(monkeypatch):
     monkeypatch.setattr(workspace_mod, "_host_types", {})
 
 
+def _clear_proxy_env(monkeypatch):
+    for name in (
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _reset_pooled_client(monkeypatch):
+    """Drop the cached process-wide client so the next request builds a fresh one."""
+    import ucode.databricks as databricks_mod
+
+    monkeypatch.setattr(databricks_mod, "_HTTP_CLIENT", None)
+    monkeypatch.setattr(databricks_mod, "_HTTP_CLIENT_PID", os.getpid())
+
+
+def _force_pooled(monkeypatch):
+    """Pin the dispatch to the pooled client for tests that stub `_get_http_client`."""
+    import ucode.databricks as databricks_mod
+
+    monkeypatch.setattr(databricks_mod, "_use_pooled_client", lambda: True)
+
+
+def _stub_tls_apply(monkeypatch):
+    """Keep the real tls.apply out of tests that build a client: it would inject truststore
+    into `ssl` for the whole process (conftest extracts it afterwards, but loopback tests only
+    talk to plain-HTTP servers and never need the OS store)."""
+    import ucode.databricks as databricks_mod
+
+    monkeypatch.setattr(databricks_mod.tls, "apply", lambda *args, **kwargs: "os")
+
+
+@pytest.fixture
+def fresh_pooled_client(monkeypatch):
+    """A loopback test gets its own pooled client: clear the proxy env so the dispatch picks
+    the pooled path, pin it, build a fresh client, and close it afterwards so its connections
+    don't outlive the test (monkeypatch restores the previously cached one)."""
+    _clear_proxy_env(monkeypatch)
+    _force_pooled(monkeypatch)
+    _stub_tls_apply(monkeypatch)
+    _reset_pooled_client(monkeypatch)
+    yield
+    import ucode.databricks as databricks_mod
+
+    client = databricks_mod._HTTP_CLIENT
+    if client is not None:
+        client.close()
+
+
 def _extract_truststore() -> None:
     import ssl
 

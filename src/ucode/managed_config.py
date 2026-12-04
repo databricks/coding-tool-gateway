@@ -34,7 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import Literal, NamedTuple, cast
 
 import ucode.config_io as config_io
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
@@ -1068,6 +1068,15 @@ def _policy_read_token(host: str, state: dict, *, allow_reauth: bool) -> str:
     return fetch_databricks_token_without_reauth(host, profile)
 
 
+def _managed_policy_source(workspace: str) -> Literal["published", "user", "machine"]:
+    """Choose the same persisted policy source for launch and absence checks."""
+    if published_agent_config_used() and not machine_wide_only():
+        return "published"
+    if not _machine_policy_installable() and _installed_config(workspace) is None:
+        return "user"
+    return "machine"
+
+
 def refresh_managed_config(
     state: dict,
     *,
@@ -1097,7 +1106,8 @@ def refresh_managed_config(
     workspace = selected if force_refresh else managed_launch_workspace(selected)
     if not workspace:
         return ManagedConfigResult(None, False)
-    if published_agent_config_used() and not machine_wide_only():
+    source = _managed_policy_source(workspace)
+    if source == "published":
         # The managed run fetched the policy and saved a copy; per-user runs read that copy, so the
         # per-user settings follow the same policy as the machine-wide files, with no request.
         saved = load_managed_state(workspace)
@@ -1110,7 +1120,7 @@ def refresh_managed_config(
         return ManagedConfigResult(saved, False)
     host = split_workspace_key(workspace)[0]
     may_reauth = allow_reauth or force_refresh or fail_on_incompatible_spec
-    if not _machine_policy_installable() and _installed_config(workspace) is None:
+    if source == "user":
         return _refresh_user_cache(
             state,
             workspace,
@@ -1336,6 +1346,21 @@ def _saved_user_result(workspace: str) -> ManagedConfigResult | None:
     if outcome == _OUTCOME_PUBLISHED and config:
         return ManagedConfigResult(normalize_managed_config(config), False)
     return None
+
+
+def managed_config_absence_confirmed(workspace: str) -> bool:
+    """Whether a successful read found no config or the feature disabled in this workspace.
+
+    A failed first read also returns ``None`` to the launch, but must never remove MCP
+    registrations left by an earlier managed setup.
+    """
+    source = _managed_policy_source(workspace)
+    if source == "published":
+        # The marker is written only for a published policy. A missing saved copy means the file
+        # is gone or unreadable, not that the administrator removed the policy.
+        return False
+    result = _saved_user_result(workspace) if source == "user" else _saved_result(workspace)
+    return result is not None and result.manifest is None
 
 
 def _is_feature_disabled(reason: str) -> bool:

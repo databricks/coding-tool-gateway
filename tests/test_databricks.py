@@ -5,6 +5,7 @@ from __future__ import annotations
 import configparser
 import json
 import os
+import ssl
 import subprocess
 import sys
 import threading
@@ -18,7 +19,15 @@ import pytest
 
 import ucode.custom_oauth as custom_oauth_mod
 import ucode.databricks as db_mod
-from tests.conftest import metric_observations, write_fake_databricks_cli, write_fake_executable
+from tests.conftest import (
+    _clear_proxy_env,
+    _force_pooled,
+    _reset_pooled_client,
+    _stub_tls_apply,
+    metric_observations,
+    write_fake_databricks_cli,
+    write_fake_executable,
+)
 from ucode import metrics
 from ucode.databricks import (
     _format_subprocess_result,
@@ -888,7 +897,7 @@ class TestListModelProviderServices:
 
     def test_strips_prefix_and_tags_provider_type(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (self._PAYLOAD, None)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         services, reason = db_mod.list_model_provider_services(WS, "token")
         assert reason is None
@@ -908,7 +917,7 @@ class TestListModelProviderServices:
 
     def test_flags_relayed_anthropic(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (self._PAYLOAD, None)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         services, _ = db_mod.list_model_provider_services(WS, "token")
         by_name = {s["name"]: s for s in services}
@@ -945,7 +954,7 @@ class TestListModelProviderServices:
 
     def test_extracts_targets(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (self._PAYLOAD, None)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         services, _ = db_mod.list_model_provider_services(WS, "token")
         bedrock = next(s for s in services if s["name"] == "main.schema2.bedrock-svc")
@@ -970,9 +979,7 @@ class TestListModelProviderServices:
                 }
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
         services, _ = db_mod.list_model_provider_services(WS, "token")
 
@@ -983,7 +990,7 @@ class TestListModelProviderServices:
 
     def test_returns_reason_on_failure(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (None, "HTTP 500 Server Error")
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (None, "HTTP 500 Server Error")
         )
         services, reason = db_mod.list_model_provider_services(WS, "token")
         assert services == []
@@ -991,7 +998,7 @@ class TestListModelProviderServices:
 
     def test_claude_includes_anthropic_and_usable_bedrock(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (self._PAYLOAD, None)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         names, reason = db_mod.list_tool_provider_services("claude", WS, "token")
         assert reason is None
@@ -1006,7 +1013,7 @@ class TestListModelProviderServices:
 
     def test_codex_excludes_services_without_responses_targets(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (self._PAYLOAD, None)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
         names, _ = db_mod.list_tool_provider_services("codex", WS, "token")
         assert names == ["main.schema1.openai-svc"]
@@ -1200,6 +1207,26 @@ class TestProviderServicePagination:
         assert services == []
         assert reason == "HTTP 403 Forbidden"
 
+    def test_listing_recovers_from_a_transient_tls_failure(self, monkeypatch):
+        requests = []
+        sleeps = []
+
+        def open_request(request, *, timeout):
+            requests.append(request)
+            if len(requests) == 1:
+                raise db_mod.urllib_error.URLError(ssl.SSLEOFError("handshake interrupted"))
+            return _FakeResponse(self._page(["main.s.one"]))
+
+        monkeypatch.setattr(db_mod, "_http_open", open_request)
+        monkeypatch.setattr(db_mod.time, "sleep", sleeps.append)
+        services, reason = db_mod.list_model_provider_services("https://ws", "tok")
+        assert reason is None
+        assert [service["name"] for service in services] == ["main.s.one"]
+        assert len(requests) == 2
+        assert all(request.get_method() == "GET" for request in requests)
+        assert all(request.get_header("Authorization") == "Bearer tok" for request in requests)
+        assert len(sleeps) == 1
+
     def test_parent_scopes_the_listing(self, monkeypatch):
         seen: dict = {}
 
@@ -1298,7 +1325,7 @@ class TestResolveProviderService:
 
     def _patch(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (self._PAYLOAD, None)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (self._PAYLOAD, None)
         )
 
     def test_anthropic_ok(self, monkeypatch):
@@ -1360,9 +1387,7 @@ class TestResolveProviderService:
                 }
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
         service, error = db_mod.resolve_provider_service(
             "copilot", "main.schema1.relay-svc", WS, "token"
         )
@@ -1391,9 +1416,7 @@ class TestResolveProviderService:
                 }
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
         service, error = db_mod.resolve_provider_service(
             "claude", "main.schema2.bedrock-all-svc", WS, "token"
         )
@@ -1418,9 +1441,7 @@ class TestResolveProviderService:
                 }
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
         service, error = db_mod.resolve_provider_service(
             "claude", "main.schema2.mantle-svc", WS, "token"
         )
@@ -1451,9 +1472,7 @@ class TestResolveProviderService:
                 }
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
         service, error = db_mod.resolve_provider_service(
             "codex", "main.schema2.gpt-oss-svc", WS, "token"
         )
@@ -1525,7 +1544,7 @@ class TestResolveProviderService:
 
     def test_feature_unavailable(self, monkeypatch):
         reason = "HTTP 400 Bad Request: ModelProviderService feature is not available"
-        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, timeout=30: (None, reason))
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (None, reason))
         service, error = db_mod.resolve_provider_service("claude", "main.x.y", WS, "token")
         assert service is None
         assert "not available" in error
@@ -1542,9 +1561,7 @@ class TestResolveProviderService:
                 }
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
         service, error = db_mod.resolve_provider_service(
             "gemini", "main.schema1.gemini-svc", WS, "token"
         )
@@ -1933,9 +1950,7 @@ class TestListMcpServices:
                 },
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
         names, reason = db_mod.list_mcp_services(WS, "token")
 
@@ -1951,9 +1966,7 @@ class TestListMcpServices:
                 },
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
         names, reason = db_mod.list_mcp_services(WS, "token")
 
@@ -1975,9 +1988,7 @@ class TestListMcpServices:
                 },
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
         names, _reason = db_mod.list_mcp_services(WS, "token")
 
@@ -1991,9 +2002,7 @@ class TestListMcpServices:
                 {"name": "mcp-services/temp.erni.github_mcp"},
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
         names, _reason = db_mod.list_mcp_services(WS, "token")
 
@@ -2042,9 +2051,7 @@ class TestListMcpServices:
                 {"name": "mcp-services/system.ai.github"},
             ]
         }
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
         names, reason = db_mod.list_mcp_services(WS, "token", parent="main.schema3")
 
@@ -6163,7 +6170,7 @@ class TestModelProviderServicesCache:
 
     @staticmethod
     def _counting_listing(calls: dict):
-        def get_json(url, token, timeout=10):
+        def get_json(url, token, **kwargs):
             calls["n"] = calls.get("n", 0) + 1
             return {
                 "model_provider_services": [
@@ -6587,9 +6594,7 @@ class TestListWorkspaceBudgets:
     SHARED = "ALERT_CONFIGURATION_SCOPE_TYPE_SHARED"
 
     def _stub(self, monkeypatch, payload):
-        monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, None)
-        )
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
 
     BLOCK = "BLOCK_USAGE"
     EMAIL = "EMAIL_NOTIFICATION"
@@ -6721,7 +6726,7 @@ class TestListWorkspaceBudgets:
 class TestAllUsersCanUseSchema:
     def _stub(self, monkeypatch, payload, reason=None):
         monkeypatch.setattr(
-            db_mod, "_http_get_json", lambda url, token, timeout=30: (payload, reason)
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, reason)
         )
 
     def test_true_when_account_users_have_use_schema(self, monkeypatch):
@@ -7777,53 +7782,6 @@ def test_http_transport_passes_headers_and_timeout(monkeypatch):
     assert headers["connection"] == "keep-alive"
     assert headers["user-agent"] == f"Python-urllib/{db_mod.urllib_request.__version__}"
     assert "accept" not in headers
-
-
-def _clear_proxy_env(monkeypatch):
-    for name in (
-        "HTTP_PROXY",
-        "http_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "NO_PROXY",
-        "no_proxy",
-    ):
-        monkeypatch.delenv(name, raising=False)
-
-
-def _reset_pooled_client(monkeypatch):
-    """Drop the cached process-wide client so the next request builds a fresh one."""
-    monkeypatch.setattr(db_mod, "_HTTP_CLIENT", None)
-    monkeypatch.setattr(db_mod, "_HTTP_CLIENT_PID", os.getpid())
-
-
-def _force_pooled(monkeypatch):
-    """Pin the dispatch to the pooled client for tests that stub `_get_http_client`."""
-    monkeypatch.setattr(db_mod, "_use_pooled_client", lambda: True)
-
-
-def _stub_tls_apply(monkeypatch):
-    """Keep the real tls.apply out of tests that build a client: it would inject truststore
-    into `ssl` for the whole process (conftest extracts it afterwards, but these tests only
-    talk to plain-HTTP loopback servers and never need the OS store)."""
-    monkeypatch.setattr(db_mod.tls, "apply", lambda *args, **kwargs: "os")
-
-
-@pytest.fixture
-def fresh_pooled_client(monkeypatch):
-    """A loopback test gets its own pooled client: clear the proxy env so the dispatch picks
-    the pooled path, pin it, build a fresh client, and close it afterwards so its connections
-    don't outlive the test (monkeypatch restores the previously cached one)."""
-    _clear_proxy_env(monkeypatch)
-    _force_pooled(monkeypatch)
-    _stub_tls_apply(monkeypatch)
-    _reset_pooled_client(monkeypatch)
-    yield
-    client = db_mod._HTTP_CLIENT
-    if client is not None:
-        client.close()
 
 
 def test_pooled_client_built_on_tls_trust_store(monkeypatch):
