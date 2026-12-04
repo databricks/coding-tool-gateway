@@ -77,7 +77,8 @@ def empty_launch_shard(tmp_path):
     pytest.fail("The credential-free launch collection has no empty shard")
 
 
-def test_credential_free_launch_shards_cover_the_skipped_cases_once(tmp_path):
+def test_credential_free_launch_shards_cover_the_skipped_cases_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k no_such_case")
     owned = []
     empty = []
     collected = []
@@ -115,13 +116,16 @@ def test_credential_free_launch_shards_cover_the_skipped_cases_once(tmp_path):
     assert proof.returncode == 0, proof.stdout + proof.stderr
 
 
-def test_configured_workspace_does_not_accept_an_empty_launch_shard(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "workspace, files",
+    [("https://workspace.example", {"tests/test_e2e.py": 1}), ("", {})],
+    ids=["configured-workspace", "zero-original-collection"],
+)
+def test_unexpected_empty_launch_collection_still_fails(tmp_path, monkeypatch, workspace, files):
     report = tmp_path / "shard-report.json"
-    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", workspace)
     monkeypatch.setenv("UG_E2E_SHARD_REPORT", str(report))
-    monkeypatch.setattr(
-        conftest, "_launch_shard_report", {"files": {"tests/test_e2e.py": 1}, "owned": []}
-    )
+    monkeypatch.setattr(conftest, "_launch_shard_report", {"files": files, "owned": []})
     session = SimpleNamespace(
         exitstatus=pytest.ExitCode.NO_TESTS_COLLECTED,
         config=SimpleNamespace(option=SimpleNamespace(keyword="", markexpr="")),
@@ -129,13 +133,6 @@ def test_configured_workspace_does_not_accept_an_empty_launch_shard(tmp_path, mo
     conftest.pytest_sessionfinish(session, session.exitstatus)
     assert session.exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
     assert json.loads(report.read_text())["owned"] == []
-
-
-def test_launch_subprocess_ignores_inherited_pytest_options(tmp_path, monkeypatch):
-    monkeypatch.setenv("PYTEST_ADDOPTS", "-k no_such_case")
-    result = run_launch_shard(tmp_path / "collection", "", ("--collect-only",))
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert f"{TARGET}::" in result.stdout
 
 
 @pytest.mark.parametrize("extra", [("-k", "no_such_case"), ("-m", "no_such_marker")])

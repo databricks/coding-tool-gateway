@@ -2163,11 +2163,8 @@ rather than the live model catalog, so a planned shard can own zero collected ca
 The launch hook accepts pytest exit 5 only after writing a nonempty collection report
 with an empty owned slice, no workspace, and no keyword/marker filters. Unsharded,
 filtered, configured-workspace and reportless empty selections still fail.
-`test_launch_shard_collection.py` exercises all four real Windows slices in subprocesses,
-checks per-shard JUnit and aggregate coverage, and guards those rejection paths without
-workspace credentials; this is not live OpenCode inference coverage. Empty slices are
-derived from the recorded plan and child pytest options are isolated. The configured-
-workspace guard runs directly at the hook boundary, avoiding live catalog collection.
+`test_launch_shard_collection.py` checks that contract and exact-once coverage offline;
+it does not establish live OpenCode inference.
 Windows OpenCode and Full Claude weights use each case's maximum duration across
 runs 46576959447, 46581021523 and 46581303711 (12 and 36 cases respectively).
 The existing balancer caps recorded work at 188 s for OpenCode and 174 s for Claude;
