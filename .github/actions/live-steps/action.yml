@@ -36,8 +36,8 @@ runs:
       with:
         version: 0.13.5
         enable-cache: ${{ inputs.ref == '' }}
-    - name: Bound Windows Databricks CLI download retries
-      if: ${{ runner.os == 'Windows' }}
+    # Linux and macOS downloads also hit transient resets from release-assets.githubusercontent.com.
+    - name: Bound Databricks CLI download retries
       shell: pwsh
       run: |
         $curlHome = Join-Path $env:RUNNER_TEMP "databricks-cli-curl"
