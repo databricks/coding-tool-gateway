@@ -44,7 +44,8 @@ import {
 } from './routing-logs.ts';
 import { AUTO_CONFIRMATION, AUTO_MAIN_TITLE, autoTarget, formatAutoConfirmation, isStaticAuto, resolveAutoModel, sameAutoTarget, type AutoPicker } from './auto-model.ts';
 
-// Keep engine calls in this entry module: Claude 2.1.290 cannot validate $ across imports.
+// Shared helpers stay here: 2.1.290 cannot validate EngineInterface parameters
+// across imports. Engine calls inside inline event handlers are supported.
 const GRACE_MS = 60_000;
 const MAX_INSPECTION_STEPS = 2;
 const NATIVE_DEFAULT_CEILING_MS = 600_000;
@@ -82,8 +83,9 @@ async function startBackgroundWait($: EngineInterface, state: WaitState, interac
   if (!Number.isSafeInteger(timeout) || timeout < 1000) return;
   // An explicit native setting (including zero) is the caller's policy.
   if (await $.env.get('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS') !== undefined) return;
-  const [major = 0, minor = 0, patch = 0] = (await $.session.version()).version.split('.').map(part => parseInt(part, 10));
-  if (!(major > 2 || major === 2 && (minor > 1 || minor === 1 && patch >= 325))) return;
+  const [core, prerelease] = (await $.session.version()).version.split('+', 1)[0].split('-', 2);
+  const [major = 0, minor = 0, patch = 0] = core.split('.').map(part => parseInt(part, 10));
+  if (!(major > 2 || major === 2 && (minor > 1 || minor === 1 && (patch > 325 || patch === 325 && prerelease === undefined)))) return;
   if (epoch !== state.epoch) return;
   state.idleMs = timeout;
   state.active = true;
@@ -896,9 +898,16 @@ export function register(on: On, options: PluginOptions): void {
         void publishSavingsStatusline($);
       }
       let completed = false;
+      let forwarded = false;
+      async function* modelStep() {
+        forwarded = true;
+        return yield* forward(request);
+      }
       try {
-        const result = yield* trackBackgroundStep($, backgroundWait, request, forward(request));
+        const result = yield* trackBackgroundStep($, backgroundWait, request, modelStep());
         completed = true;
+        // A bounded inspection can end before any request reaches the provider.
+        if (!forwarded) return result;
         try {
           const usage = (result as any)?.usage;
           const served = str(request.model) ?? str(usage?.model);
@@ -919,7 +928,7 @@ export function register(on: On, options: PluginOptions): void {
         return result;
       } finally {
         // A thrown or cancelled request may have been billed without returning usage.
-        if (!completed && trackSavings) {
+        if (!completed && forwarded && trackSavings) {
           try {
             if (state && await readSavingsState($) !== false) markUsageIncomplete($, state);
           } catch {}

@@ -1,15 +1,7 @@
 # Integration tests
 
-Headless inactivity-policy coverage is in
-`../native_claude/mod_tests/background-wait.test.ts`. Those native component tests
-control the clock and model boundary, including continued child supervision after
-an automatic inspection cutoff, the two-step forwarding limit, abort failures,
-missing prompt provenance and the 2.1.325 version gate (including suffixed versions).
-They also retain a running ancestor's tool deadline beside a stalled descendant,
-check the Bash delivery boundary, and collide the step and clock cutoffs in both
-orders with delayed abort/completion. No additional model step or repeated abort is
-allowed, and healthy child progress must continue extending the finite ceiling.
-No live waiting-policy CI journey is claimed.
+Headless inactivity-policy and savings-accounting component coverage is described
+in [the test index](../README.md). No live waiting-policy CI journey is claimed.
 
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 

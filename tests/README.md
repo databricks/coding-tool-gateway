@@ -5,12 +5,14 @@ waiting: explicit native settings, interactive/off behavior, quiet tool deadline
 per-child progress, nested waiting, completion before a check, bounded inspection with native prompt provenance,
 healthy children after an automatic inspection cutoff and preserved caller cancellation,
 host failures and clear-time cleanup. Version cases preserve the native ceiling below
-2.1.325 and admit supported suffixed versions. Inspection cases count forwarded model
+2.1.325 (including its prereleases) and admit supported later versions and build metadata. Inspection cases count forwarded model
 steps, contain abort failures, and reject missing provenance even after a plugin append.
 Running ancestors retain their Bash deadlines while stalled descendants are inspected;
 waiting ancestors still follow their own active descendants. Quiet Bash coverage crosses
 the timeout and ten-second delivery boundary. Both cutoff orderings require one abort,
 suppress further model steps until delayed completion, and preserve healthy child progress.
+The savings tests verify that an inspection step stopped before inference preserves
+complete usage accounting without adding a response's tokens.
 These use native mod events with a controlled
 clock and provider boundary; they do not measure live model quality or latency.
 
