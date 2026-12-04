@@ -32,6 +32,27 @@ def test_successful_record_keeps_redaction_and_does_not_inspect_storage(session,
     }
 
 
+def test_failed_report_does_not_mask_original_error(session, monkeypatch, capsys):
+    path = session.artifacts / "evidence.json"
+    failure = PermissionError(errno.EACCES, "locked", str(path))
+    real_write = Path.write_text
+
+    def write(target, *args, **kwargs):
+        if target == path:
+            raise failure
+        return real_write(target, *args, **kwargs)
+
+    def broken_report(*args, **kwargs):
+        raise RuntimeError("report exploded")
+
+    monkeypatch.setattr(Path, "write_text", write)
+    monkeypatch.setattr(session, "_report_storage_error", broken_report)
+    with pytest.raises(PermissionError) as caught:
+        session.record("evidence.json", {"status": "failed"})
+    assert caught.value is failure
+    assert "Integration storage report failed" in capsys.readouterr().out
+
+
 def test_failed_write_keeps_real_local_disk_state(session, monkeypatch, capsys):
     path = session.artifacts / "evidence.json"
     failure = PermissionError(errno.EACCES, "locked", str(path))
@@ -83,6 +104,7 @@ def test_failed_write_logs_path_volume_and_windows_events_without_masking_error(
         calls.append((args, kwargs))
         assert Path(args[0]).is_absolute()
         assert kwargs["cwd"] == Path(session.env["SYSTEMROOT"])
+        assert kwargs["env"] == os.environ and kwargs["env"] is not session.env
         assert kwargs["timeout"] == 15
         assert kwargs["stdin"] == subprocess.DEVNULL
         for command in ("Get-Volume", "Get-Disk", "Get-WinEvent"):

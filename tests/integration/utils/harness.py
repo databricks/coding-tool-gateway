@@ -340,7 +340,11 @@ class UserSession:
         try:
             path.write_text(text)
         except OSError as error:
-            self._report_storage_error(path, error, text)
+            # The report is best-effort; losing the original I/O error would hide the real failure.
+            try:
+                self._report_storage_error(path, error, text)
+            except Exception as report_error:
+                print(f"Integration storage report failed: {report_error!r}", flush=True)
             raise
 
     def _report_storage_error(self, path: Path, error: OSError, text: str) -> None:
@@ -384,7 +388,9 @@ class UserSession:
                     "| Select-Object -First 20 TimeCreated,Id,ProviderName,LevelDisplayName,Message | Format-List",
                 ],
                 cwd=system,
-                env=self.env,
+                # The session env lacks Windows module paths and points profiles at the
+                # failing temp volume, so the inspection uses the runner's own environment.
+                env=os.environ.copy(),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 encoding="utf-8",
