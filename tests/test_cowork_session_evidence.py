@@ -18,6 +18,40 @@ inspect_sessions = session_evidence["inspect_sessions"]
 evaluate_routing = session_evidence["evaluate_routing"]
 
 
+def test_transcript_checkpoint_ignores_trailing_native_metadata(tmp_path):
+    transcript = tmp_path / "session.jsonl"
+    rows = [
+        {"type": "assistant", "uuid": "older-turn"},
+        {"type": "system", "subtype": "local_command", "uuid": "latest-command"},
+        {"type": "last-prompt", "leafUuid": "latest-command"},
+        {"type": "atis-latch", "atis": {}},
+        {"uuid": ""},
+        {"uuid": "   "},
+        {"uuid": 42},
+    ]
+    transcript.write_text("\n".join(map(json.dumps, rows)))
+    assert session_evidence["transcript_checkpoint"](transcript) == "latest-command"
+    assert session_evidence["read_records"](transcript) == rows
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        [{"type": "last-prompt", "leafUuid": "unbacked"}],
+        [{"uuid": None}],
+        [{"uuid": ""}],
+        [{"uuid": "  "}],
+        [{"uuid": 42}],
+    ],
+)
+def test_transcript_checkpoint_rejects_missing_or_invalid_uuids(tmp_path, rows):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text("\n".join(map(json.dumps, rows)))
+    with pytest.raises(RuntimeError, match="no valid UUID checkpoint"):
+        session_evidence["transcript_checkpoint"](transcript)
+
+
 @pytest.mark.parametrize("audit", [False, True])
 @pytest.mark.parametrize(
     "invalid", [None, "command", "action", "model", "unbacked", "stderr", "malformed"]
