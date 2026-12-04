@@ -19,7 +19,13 @@ import pytest
 
 import ucode.custom_oauth as custom_oauth_mod
 import ucode.databricks as db_mod
-from tests.conftest import metric_observations
+from tests.conftest import (
+    _clear_proxy_env,
+    _force_pooled,
+    _reset_pooled_client,
+    _stub_tls_apply,
+    metric_observations,
+)
 from ucode import metrics
 from ucode.databricks import (
     _format_subprocess_result,
@@ -2709,18 +2715,8 @@ class TestResolvePatToken:
         assert db_mod.resolve_pat_token(None) is None
 
 
+@pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestApplyPatEnvironment:
-    @pytest.fixture(autouse=True)
-    def _isolated_bearer(self):
-        # apply_pat_environment writes os.environ directly; restore it even
-        # though monkeypatch can't track writes made by code under test.
-        original = os.environ.pop("DATABRICKS_BEARER", None)
-        yield
-        if original is None:
-            os.environ.pop("DATABRICKS_BEARER", None)
-        else:
-            os.environ["DATABRICKS_BEARER"] = original
-
     def test_exports_bearer_for_use_pat_state(self, monkeypatch):
         monkeypatch.setattr(db_mod, "resolve_pat_token", lambda p: "dapi-pat")
 
@@ -2893,20 +2889,10 @@ class TestBuildOtelHeadersShellCommand:
             assert "'weird name; rm -rf /'" in cmd
 
 
+@pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestEnsurePatBearer:
     """ensure_pat_bearer is the empty-aware DATABRICKS_BEARER export used by the
     --use-pat path on configure, launch, and the auth-token helper."""
-
-    @pytest.fixture(autouse=True)
-    def _isolated_bearer(self):
-        # ensure_pat_bearer writes os.environ directly; restore it even though
-        # monkeypatch can't track writes made by code under test.
-        original = os.environ.pop("DATABRICKS_BEARER", None)
-        yield
-        if original is None:
-            os.environ.pop("DATABRICKS_BEARER", None)
-        else:
-            os.environ["DATABRICKS_BEARER"] = original
 
     def test_exports_pat_when_env_absent(self, monkeypatch):
         monkeypatch.setattr(db_mod, "resolve_pat_token", lambda p: "dapi-pat")
@@ -5709,6 +5695,11 @@ class TestEnsureDatabricksCliVersion:
 
 
 class TestInstallDatabricksCli:
+    @pytest.fixture(autouse=True)
+    def _restore_path(self, monkeypatch):
+        # Windows bootstrap refreshes PATH directly, outside monkeypatch's tracking.
+        monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
+
     @pytest.mark.parametrize(
         ("path_source", "cached_missing"),
         [("persisted_user_path", False), ("winget_alias", True), ("persisted_user_path", True)],
@@ -7801,53 +7792,6 @@ def test_http_transport_passes_headers_and_timeout(monkeypatch):
     assert headers["connection"] == "keep-alive"
     assert headers["user-agent"] == f"Python-urllib/{db_mod.urllib_request.__version__}"
     assert "accept" not in headers
-
-
-def _clear_proxy_env(monkeypatch):
-    for name in (
-        "HTTP_PROXY",
-        "http_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "NO_PROXY",
-        "no_proxy",
-    ):
-        monkeypatch.delenv(name, raising=False)
-
-
-def _reset_pooled_client(monkeypatch):
-    """Drop the cached process-wide client so the next request builds a fresh one."""
-    monkeypatch.setattr(db_mod, "_HTTP_CLIENT", None)
-    monkeypatch.setattr(db_mod, "_HTTP_CLIENT_PID", os.getpid())
-
-
-def _force_pooled(monkeypatch):
-    """Pin the dispatch to the pooled client for tests that stub `_get_http_client`."""
-    monkeypatch.setattr(db_mod, "_use_pooled_client", lambda: True)
-
-
-def _stub_tls_apply(monkeypatch):
-    """Keep the real tls.apply out of tests that build a client: it would inject truststore
-    into `ssl` for the whole process (conftest extracts it afterwards, but these tests only
-    talk to plain-HTTP loopback servers and never need the OS store)."""
-    monkeypatch.setattr(db_mod.tls, "apply", lambda *args, **kwargs: "os")
-
-
-@pytest.fixture
-def fresh_pooled_client(monkeypatch):
-    """A loopback test gets its own pooled client: clear the proxy env so the dispatch picks
-    the pooled path, pin it, build a fresh client, and close it afterwards so its connections
-    don't outlive the test (monkeypatch restores the previously cached one)."""
-    _clear_proxy_env(monkeypatch)
-    _force_pooled(monkeypatch)
-    _stub_tls_apply(monkeypatch)
-    _reset_pooled_client(monkeypatch)
-    yield
-    client = db_mod._HTTP_CLIENT
-    if client is not None:
-        client.close()
 
 
 def test_pooled_client_built_on_tls_trust_store(monkeypatch):

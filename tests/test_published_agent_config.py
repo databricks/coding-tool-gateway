@@ -1496,6 +1496,18 @@ class TestGlobalCli:
         assert catalogs == [["main.team.opaque"]]
         assert writes[0] == {} and global_cli == []
 
+    def test_from_file_accepts_utf8_bom(self, tmp_path):
+        # Windows PowerShell 5.1's `Set-Content -Encoding UTF8` writes a leading UTF-8 BOM.
+        draft = tmp_path / "draft.json"
+        raw = _raw_config(
+            claude_config={"models": {"model_services": ["system.ai.claude-sonnet-5-5"]}}
+        )
+        draft.write_text(json.dumps({"workspace": WS, **raw}), encoding="utf-8-sig")
+
+        loaded = machine.load_draft(str(draft))
+
+        assert loaded == raw
+
     def test_from_file_requires_global_dry_run(self, tmp_path):
         result = CliRunner().invoke(
             cli_mod.app, ["configure", "--from-file", str(tmp_path / "x.json")]

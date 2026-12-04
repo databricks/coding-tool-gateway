@@ -1,5 +1,7 @@
 # Integration tests
 
+Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
+
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;
 policy refresh and explicit workspace overrides are checked. Configure-switch regressions
@@ -1025,10 +1027,13 @@ attempt and fresh tokens on async proxy retries. This suite
 does not assert live token-fetch counts, stale-profile recovery, or launch-time
 savings; credential/profile routing is unchanged.
 
-Overlapping the model-service listing with the gateway probe is covered only by
-component tests in `../test_cli.py`: overlap, probe failure without waiting, listing
-errors, the `skip_model_discovery` and `skip_preflight` paths, and reuse of the process-local
-probe and listing caches. This suite does not assert live request overlap, probe/listing timing, or
+Overlapping the model-service listing with the gateway probe, and the cached gateway
+verification that lets warm launches skip that probe, are covered only by component tests
+in `../test_cli.py`. Loopback HTTP checks cover skip-discovery web-search overlap, ordinary
+discovery with process-cache reuse, and no listing for a skip-discovery Codex-only launch.
+Controlled failure checks cover abandoning the listing after a failed probe and propagating
+listing exceptions without saving state. The `skip_preflight` checks remain separate. This
+suite does not assert live request overlap, probe/listing timing, cached verification, or
 launch-time savings.
 
 `test_ug_configure_scope.py` runs, for Claude and Codex separately (Linux/macOS only), plain
@@ -1945,8 +1950,11 @@ See the named coverage and gaps matrix in
 
 The native v2 assignment journey requires Codex 0.171.0 or newer. It uses a bundled
 v2 catalog and a user-owned observer hook, without test-supplied native feature flags.
-It checks the exact multiline assignment at PreToolUse and the actual native recipient,
-and matches the router decision's SHA-256 digest and character count to that assignment.
+It selects the orchestration-enabled `subagent_orch_v0` preset. The requested multiline
+assignment must begin the PreToolUse message, optionally enclosed by BEGIN and END lines;
+an orchestration contract may follow. The test matches the full native message at the router
+and recipient, and matches the router decision's
+SHA-256 digest and character count to that message.
 The observer retains the caller's task name; the child path includes `__sr_on` for attribution.
 The launch/off/on journeys match audit digests against native assignment text;
 CUJ4 matches them against the recorded real router requests. The native journey also requires
