@@ -833,7 +833,11 @@ class TestDiscoverModelServices:
         def fake_get(url, token, timeout=10):
             urls.append(url)
             if "filter" in parse_qs(url.split("?", 1)[1]):
-                return None, 'HTTP 400 Bad Request: {"error_code":"INVALID_PARAMETER_VALUE"}'
+                return None, (
+                    'HTTP 400 Bad Request: {"error_code":"INVALID_PARAMETER_VALUE",'
+                    '"message":"Unsupported filter. Use can_perform with an operation supported '
+                    'by this List RPC."}'
+                )
             return {"model_services": [_model_service("system.ai.gpt-5")]}, None
 
         monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
@@ -863,6 +867,25 @@ class TestDiscoverModelServices:
 
         assert db_mod.list_model_services(WS, "token") == ([], "HTTP 503 Service Unavailable")
         assert all("filter" in parse_qs(u.split("?", 1)[1]) for u in urls)
+
+    def test_other_invalid_parameters_keep_the_filter(self, monkeypatch):
+        urls: list[str] = []
+        bad_parent = (
+            'HTTP 400 Bad Request: {"error_code":"INVALID_PARAMETER_VALUE",'
+            '"message":"Invalid parent: schemas/bad"}'
+        )
+
+        def fake_page(url, token):
+            urls.append(url)
+            return None, bad_parent
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        entries, reason = db_mod.list_model_service_entries(WS, "token", parent_schema="bad")
+
+        assert (entries, reason) == ([], bad_parent)
+        assert len(urls) == 1
+        assert "filter" in parse_qs(urls[0].split("?", 1)[1])
 
 
 class TestModelServiceExists:

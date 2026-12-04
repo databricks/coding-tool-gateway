@@ -2840,7 +2840,13 @@ _NOT_FOUND_REASON_MARKERS = ("http 404", "not_found")
 def _is_rejected_filter(reason: str | None) -> bool:
     """True when a model-services request failed because the server rejected its `filter`."""
     lowered = (reason or "").lower()
-    return lowered.startswith("http 400") and "invalid_parameter_value" in lowered
+    # Other bad parameters (e.g. a custom `parent_schema`) also fail with INVALID_PARAMETER_VALUE;
+    # only the filter rejection ("Unsupported filter. ...") justifies retrying unfiltered.
+    return (
+        lowered.startswith("http 400")
+        and "invalid_parameter_value" in lowered
+        and "unsupported filter" in lowered
+    )
 
 
 @metrics.http_result
