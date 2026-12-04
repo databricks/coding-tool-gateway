@@ -2005,8 +2005,13 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
         if state.get("use_pat"):
             apply_pat_environment(state)
         with spinner("Refreshing live workspace models..."):
-            with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
+            try:
                 token = get_databricks_token(workspace, profile)
+            except RuntimeError as exc:
+                metrics.failure(
+                    metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True
+                )
+                raise
             claude_models, codex_models, gemini_models, oss_models, shared_reason = (
                 discover_model_services(workspace, token)
             )
@@ -2065,8 +2070,13 @@ def _live_status_managed_state(state: dict, cached: dict | None) -> tuple[dict |
         if state.get("use_pat"):
             apply_pat_environment(state)
         with spinner("Refreshing live managed configuration..."):
-            with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
+            try:
                 token = get_databricks_token(workspace, profile)
+            except RuntimeError as exc:
+                metrics.failure(
+                    metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True
+                )
+                raise
             raw, reason = get_managed_config(workspace, token)
     except RuntimeError as exc:
         print_warning(f"Live managed configuration failed ({exc}); showing cached configuration.")
@@ -3698,9 +3708,9 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | N
     # Refresh through the same client the launch used, including CLI-backed custom OAuth.
     state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
     try:
-        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
-            return custom_oauth.launch_token(state, host, force_refresh=True)
-    except RuntimeError:
+        return custom_oauth.launch_token(state, host, force_refresh=True)
+    except RuntimeError as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
         return None
 
 
@@ -4444,10 +4454,13 @@ def _fetch_budget_recommendation(state: dict, managed: dict | None) -> dict | No
     recommendation = None
     with spinner("Checking your budget..."):
         try:
-            with metrics.recovering(
-                metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError, OSError
-            ):
+            try:
                 token = get_databricks_token(state["workspace"], state.get("profile"))
+            except (RuntimeError, OSError) as exc:
+                metrics.failure(
+                    metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True
+                )
+                raise
             recommendation, reason = get_model_recommendation(state["workspace"], token)
         except (RuntimeError, OSError) as exc:
             # A token that lapsed since the config refresh — or a Databricks CLI that isn't
@@ -4539,9 +4552,9 @@ def _configure_managed_skills(managed: dict | None) -> bool:
             )
         return False
     try:
-        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError, OSError):
-            written, removed = reconcile_managed_skills(managed or {})
+        written, removed = reconcile_managed_skills(managed or {})
     except (RuntimeError, OSError) as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
         print_warning(f"Could not sync your workspace's skills: {exc}")
         return False
     if written:

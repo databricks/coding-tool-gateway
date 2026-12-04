@@ -158,9 +158,9 @@ def _warm(
         return {}
     try:
         # One refresh here saves every proxy from racing to refresh the same token.
-        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
-            token = get_databricks_token(workspace, profile)
-    except RuntimeError:
+        token = get_databricks_token(workspace, profile)
+    except RuntimeError as exc:
+        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True)
         return {}
     return anyio.run(_probe_all, servers, token, timeout)
 

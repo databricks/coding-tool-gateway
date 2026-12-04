@@ -1121,9 +1121,9 @@ def refresh_managed_config(
                 _reject_incompatible_spec_on_cached_read(host, state.get("profile"))
             return cached
     try:
-        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
-            token = get_databricks_token(host, state.get("profile"))
+        token = get_databricks_token(host, state.get("profile"))
     except RuntimeError as exc:
+        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True)
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
     if reason is not None:
@@ -1232,9 +1232,9 @@ def _can_install_policy(explicit_configure: bool) -> bool:
 def _reject_incompatible_spec_on_cached_read(host: str, profile: str | None) -> None:
     """Check a cached explicit configure against the current spec without installing policy."""
     try:
-        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
-            token = get_databricks_token(host, profile)
-    except RuntimeError:
+        token = get_databricks_token(host, profile)
+    except RuntimeError as exc:
+        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True)
         return  # An unavailable read keeps the existing cached-policy fallback.
     _, reason = get_managed_config(host, token)
     if reason is not None and is_unsupported_spec_reason(reason):
@@ -1258,9 +1258,9 @@ def _refresh_user_cache(
                 _reject_incompatible_spec_on_cached_read(host, state.get("profile"))
             return cached
     try:
-        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
-            token = get_databricks_token(host, state.get("profile"))
+        token = get_databricks_token(host, state.get("profile"))
     except RuntimeError as exc:
+        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True)
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
     if reason is not None:

@@ -1,5 +1,3 @@
-from concurrent.futures import ThreadPoolExecutor
-
 import pytest
 
 from tests.conftest import metric_observations
@@ -28,6 +26,7 @@ def test_recovered_token_memo_remains_terminal_when_required(
     if caller == "budget":
         managed = {"smart_defaults": {"tiers": [{"model": "default"}]}}
         assert cli._fetch_budget_recommendation(missing_token, managed) is None
+        assert cli._fetch_budget_recommendation(missing_token, managed) is None
     else:
         skill_dir = tmp_path / "triage"
         skill_dir.mkdir()
@@ -54,43 +53,13 @@ def test_recovered_token_memo_remains_terminal_when_required(
 
     errors = [attrs for _, attrs in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)]
     assert [(e["operation"], e["continued_with_fallback"]) for e in errors] == [
-        (metrics.DATABRICKS_TOKEN_FETCH_OPERATION, True),
-        (metrics.DATABRICKS_TOKEN_FETCH_OPERATION, False),
+        *[(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, True)] * (2 if caller == "budget" else 1),
+        (str(metrics_recorder.common.get("command", metrics.COMMAND_OPERATION)), False),
     ]
     assert all(e["error_code"] == "authentication_failed" for e in errors)
-    assert (
-        len(metric_observations(metrics_recorder, metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS)) == 2
-    )
-
-
-def test_recovered_exception_can_later_fail_terminally(metrics_recorder):
-    error = RuntimeError("invalid token")
-    with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
-        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, error)
-        wrapped = RuntimeError("wrapped")
-        wrapped.__cause__ = error
-        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, wrapped)
-    metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, wrapped)
-    metrics.failure(metrics.COMMAND_OPERATION, wrapped)
-    errors = [attrs for _, attrs in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)]
-    assert [e["continued_with_fallback"] for e in errors] == [True, False]
-
-
-def test_recovery_scope_is_operation_and_context_local(metrics_recorder):
-    operation = metrics.DATABRICKS_TOKEN_FETCH_OPERATION
-    with metrics.recovering(operation, RuntimeError):
-        with metrics.recovering(metrics.MODELS_LIST_OPERATION, RuntimeError):
-            metrics.failure(operation, RuntimeError("invalid token"))
-        metrics.failure(metrics.MODELS_LIST_OPERATION, RuntimeError("HTTP 503"))
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            pool.submit(metrics.failure, operation, RuntimeError("invalid token")).result()
-        with pytest.raises(ValueError):
-            with metrics.recovering(metrics.MODELS_LIST_OPERATION, RuntimeError):
-                raise ValueError("scope exits")
-        metrics.failure(metrics.MODELS_LIST_OPERATION, RuntimeError("HTTP 503"))
-    metrics.failure(operation, RuntimeError("invalid token"))
-    errors = [attrs for _, attrs in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)]
-    assert [e["continued_with_fallback"] for e in errors] == [True, False, False, False, False]
+    assert len(
+        metric_observations(metrics_recorder, metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS)
+    ) == (3 if caller == "budget" else 2)
 
 
 @pytest.mark.parametrize("caller", ["budget", "live_models", "live_managed"])
@@ -118,7 +87,11 @@ def test_token_oserror_matches_caller_recovery(metrics_recorder, monkeypatch, ca
         assert raised.value is unavailable
         metrics.failure(metrics.COMMAND_OPERATION, raised.value)
     [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-    assert error["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
+    assert error["operation"] == (
+        metrics.DATABRICKS_TOKEN_FETCH_OPERATION
+        if caller == "budget"
+        else str(metrics_recorder.common.get("command", metrics.COMMAND_OPERATION))
+    )
     assert error["error_code"] == "network_error"
     assert error["continued_with_fallback"] is (caller == "budget")
 
@@ -167,9 +140,80 @@ def test_indirect_token_failures_recover(
         gemini._refresh_forever({**missing_token, "gemini_models": ["gemini-test"]}, stop)
 
     [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-    assert error["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
+    assert error["operation"] == str(
+        metrics_recorder.common.get("command", metrics.COMMAND_OPERATION)
+    )
     assert error["error_code"] == "authentication_failed"
     assert error["continued_with_fallback"] is True
     assert (
         len(metric_observations(metrics_recorder, metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS)) == 1
     )
+
+
+def test_recommendation_failure_is_not_reported_as_token_failure(metrics_recorder, monkeypatch):
+    monkeypatch.setattr(cli, "get_databricks_token", lambda *args: "token")
+
+    def unavailable(*args):
+        raise RuntimeError("recommendation unavailable")
+
+    monkeypatch.setattr(cli, "get_model_recommendation", unavailable)
+    managed = {"smart_defaults": {"tiers": [{"model": "default"}]}}
+    assert cli._fetch_budget_recommendation({"workspace": HOST}, managed) is None
+    assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
+
+
+def test_auth_token_command_reports_terminal_failure(metrics_recorder, missing_token, monkeypatch):
+    from typer.testing import CliRunner
+
+    monkeypatch.setattr(cli, "load_state", lambda: missing_token)
+    result = CliRunner().invoke(cli.app, ["auth-token"])
+    assert result.exit_code == 1
+    [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+    assert error["operation"] == "auth-token"
+    assert error["error_code"] == "authentication_failed"
+    assert error["continued_with_fallback"] is False
+
+
+def test_gemini_non_token_refresh_failure_is_a_command_fallback(metrics_recorder, monkeypatch):
+    from unittest.mock import Mock
+
+    from ucode.agents import gemini
+
+    stop = Mock()
+    stop.wait.side_effect = [False, True]
+    gemini._refresh_forever({"workspace": HOST}, stop)
+    [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+    assert error["operation"] == str(
+        metrics_recorder.common.get("command", metrics.COMMAND_OPERATION)
+    )
+    assert error["continued_with_fallback"] is True
+    assert error["error_code"] == "operation_failed"
+
+
+def test_cli_failure_recovers_then_auth_token_fails(metrics_recorder, monkeypatch):
+    import subprocess
+
+    from typer.testing import CliRunner
+
+    state = {"workspace": HOST, "profile": PROFILE}
+    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+    monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+    monkeypatch.setattr(databricks, "_log_auth_diagnostics", lambda: None)
+    monkeypatch.setattr(databricks, "databricks_cli_path", lambda: "/unavailable/databricks")
+    monkeypatch.setattr(databricks, "_auth_login_supports_no_browser", lambda cli: False)
+    monkeypatch.setattr(
+        databricks,
+        "run",
+        lambda args, **kwargs: subprocess.CompletedProcess(args, 1, "", "invalid_grant"),
+    )
+    monkeypatch.setattr(cli, "load_state", lambda: state)
+    managed = {"smart_defaults": {"tiers": [{"model": "default"}]}}
+    assert cli._fetch_budget_recommendation(state, managed) is None
+    result = CliRunner().invoke(cli.app, ["auth-token"])
+    assert result.exit_code == 1
+    errors = [attrs for _, attrs in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)]
+    assert [(e["operation"], e["continued_with_fallback"]) for e in errors] == [
+        (metrics.DATABRICKS_TOKEN_FETCH_OPERATION, True),
+        ("auth-token", False),
+    ]
+    assert all(e["error_code"] == "authentication_failed" for e in errors)

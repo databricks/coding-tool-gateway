@@ -368,9 +368,11 @@ def _native_oauth_http_entry(
         return oauth_client if login_required.get(url, False) else None
     if token is None:
         try:
-            with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
-                token = get_databricks_token(workspace, profile)
-        except RuntimeError:
+            token = get_databricks_token(workspace, profile)
+        except RuntimeError as exc:
+            metrics.failure(
+                metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True
+            )
             return None
     if not mcp_service_needs_connection_login(workspace, token, connection):
         return None
@@ -394,9 +396,9 @@ def _managed_connection_login_requirements(
     if not connections:
         return {}
     try:
-        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
-            token = get_databricks_token(workspace, profile)
-    except RuntimeError:
+        token = get_databricks_token(workspace, profile)
+    except RuntimeError as exc:
+        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc, continued_with_fallback=True)
         return {}
 
     def lookup(url: str) -> tuple[str, bool]:

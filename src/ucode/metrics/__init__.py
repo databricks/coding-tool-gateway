@@ -468,21 +468,6 @@ def error_code(error: BaseException | str) -> str:
     return "operation_failed"
 
 
-_recovering_operations: ContextVar[tuple[tuple[str, tuple[type[Exception], ...]], ...]] = (
-    ContextVar("ug_recovering_operations", default=())
-)
-
-
-@contextmanager
-def recovering(operation: str, *exceptions: type[Exception]) -> Iterator[None]:
-    """Classify failures of an operation whose caller continues with a fallback."""
-    token = _recovering_operations.set((*_recovering_operations.get(), (operation, exceptions)))
-    try:
-        yield
-    finally:
-        _recovering_operations.reset(token)
-
-
 def failure(
     operation: str,
     error: BaseException | str,
@@ -505,10 +490,6 @@ def failure(
                 return
         if operation == COMMAND_OPERATION:
             operation = str(runtime.common.get("command", COMMAND_OPERATION))
-        continued_with_fallback = continued_with_fallback or any(
-            operation == recovered_operation and isinstance(error, exceptions)
-            for recovered_operation, exceptions in _recovering_operations.get()
-        )
         current = _scope.get()
         if isinstance(error, str) and current is not None:
             code = error_code(error)
@@ -516,13 +497,10 @@ def failure(
                 return
             current["recorded_error"] = code
         if isinstance(error, BaseException):
-            if already_reported(error) or (
-                continued_with_fallback and _reported(error, "_ug_metric_recovered")
-            ):
+            if already_reported(error):
                 return
             # Tag the exception instead of retaining tracebacks (and their request bodies).
-            marker = "_ug_metric_recovered" if continued_with_fallback else "_ug_metric_reported"
-            vars(error)[marker] = True
+            vars(error)["_ug_metric_reported"] = True
             code = getattr(error, "returncode", None)
             if type(code) is int:
                 labels["process_exit_code"] = code
@@ -773,14 +751,10 @@ def _is_cancellation(error: BaseException | None) -> bool:
 
 
 def already_reported(error: BaseException | None) -> bool:
-    return _reported(error, "_ug_metric_reported")
-
-
-def _reported(error: BaseException | None, marker: str) -> bool:
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
-        if getattr(error, marker, False):
+        if getattr(error, "_ug_metric_reported", False):
             return True
         error = error.__cause__ or error.__context__
     return False

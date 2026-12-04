@@ -5,9 +5,8 @@
 
 Budget and skill-refresh callers continued after a memoized credential failure, but token
 instrumentation recorded a terminal authentication error. Both parameterized cases failed
-before the source fix. Recovery scopes now classify matching caught token exceptions as
-fallbacks while later required token acquisition still records a terminal failure.
+before the source fix. Existing handlers now record recovered failures while later required token acquisition
+records a terminal command failure.
 
 `test_indirect_token_failures_recover` also failed for router hooks, managed skill sync,
-Cowork routing hooks, and Gemini background refresh. Their indirect token acquisitions now
-inherit matching operation-scoped recovery classification from the existing catch boundary.
+Cowork routing hooks, and Gemini background refresh. Their existing catch boundaries now record fallback outcomes.

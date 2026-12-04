@@ -2967,9 +2967,7 @@ These checks do not establish live staging recovery or native MCP proxy retry co
 
 ## Recovered token-fetch telemetry
 
-`test_token_fetch_recovery.py` covers budget and skill-refresh recovery through the real
-memoized token lookup, plus indirect router-hook, managed-skill, Cowork-hook and Gemini-refresh
-recovery. It preserves terminal token errors, wrapped-error deduplication,
-exception-type matching, and operation/context isolation. Missing-CLI checks distinguish budget
-recovery from propagation by live model and managed-config status callers. These component checks capture
-metric observations with export disabled; live telemetry export is not covered.
+Component tests cover memoized token failures, recovered and terminal CLI errors, SDK custom OAuth
+browser-login recovery and terminal failure, and indirect hook and skill paths. Token and SDK login
+durations remain recorded. Authentication subprocesses and SDK boundaries are mocked; live auth
+and telemetry export are not covered. Terminal outcomes use the command boundary where available.
