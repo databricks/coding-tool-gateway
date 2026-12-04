@@ -1,6 +1,8 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('file', 'skill', 'mcp')][string]$Capability,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][ValidateSet('file', 'skill', 'mcp', 'routing')][string]$Capability,
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$RoutingDisabled,
+    [string]$RoutingParentModel
 )
 
 $ErrorActionPreference = 'Stop'
@@ -62,31 +64,45 @@ $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56
 $policyBackup = Join-Path $env:RUNNER_TEMP ("cowork-desktop-profile-" + [Guid]::NewGuid().ToString('N') + '.backup')
 $script:window = $null
 $started = Get-Date
+$timedOut = $false
+$timeoutAt = $null
+$taskDeadline = $null
 $vmLog = Join-Path $env:LOCALAPPDATA 'Claude-3p/logs/cowork_vm_node.log'
 
 function Get-SessionEvidence {
-    $raw = & $python "$PSScriptRoot/session-evidence.py" --task $taskPath `
-        --sessions-root (Join-Path $env:LOCALAPPDATA 'Claude-3p/local-agent-mode-sessions') | Out-String
-    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the native Desktop session' }
-    return $raw | ConvertFrom-Json
+    $stderrPath = Join-Path $env:RUNNER_TEMP ("session-evidence-" + [Guid]::NewGuid().ToString('N') + '.stderr')
+    try {
+        $raw = & $python "$PSScriptRoot/session-evidence.py" --task $taskPath `
+            --sessions-root (Join-Path $env:LOCALAPPDATA 'Claude-3p/local-agent-mode-sessions') 2> $stderrPath | Out-String
+        $exitCode = $LASTEXITCODE
+        if ($exitCode -ne 0) {
+            $tail = if (Test-Path -LiteralPath $stderrPath) {
+                Protect-DiagnosticText ((Get-Content -LiteralPath $stderrPath -Tail 40) -join "`n")
+            } else { '' }
+            $report.sessionInspector = @{ exitCode = $exitCode; stderrTail = $tail }
+            throw "Could not inspect the native Desktop session (exit $exitCode):`n$tail"
+        }
+        return $raw | ConvertFrom-Json
+    } finally { Remove-Item -LiteralPath $stderrPath -ErrorAction SilentlyContinue }
 }
 
 function Find-Control {
-    param([string[]]$Names, $Root = $script:window)
+    param([string[]]$Names, $Root = $script:window, [string]$ControlType = '')
     foreach ($name in $Names) {
         $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name)
         foreach ($control in $Root.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
-            if ($control.Current.IsEnabled -and -not $control.Current.IsOffscreen) { return $control }
+            if ($control.Current.IsEnabled -and -not $control.Current.IsOffscreen -and
+                (-not $ControlType -or $control.Current.ControlType.ProgrammaticName -eq $ControlType)) { return $control }
         }
     }
     return $null
 }
 
 function Wait-Control {
-    param([string[]]$Names, [int]$Seconds = 60, $Root = $script:window)
+    param([string[]]$Names, [int]$Seconds = 60, $Root = $script:window, [string]$ControlType = '')
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
-        $control = Find-Control -Names $Names -Root $Root
+        $control = Find-Control -Names $Names -Root $Root -ControlType $ControlType
         if ($control) { return $control }
         Start-Sleep -Milliseconds 500
     } until ([DateTime]::UtcNow -ge $deadline)
@@ -96,12 +112,22 @@ function Wait-Control {
 
 function Invoke-Control {
     param($Control)
+    if ($Control.Current.Name -eq 'Add folder' -and $Control.Current.ControlType.ProgrammaticName -eq 'ControlType.ListItem') {
+        $point = $Control.GetClickablePoint()
+        [Windows.Forms.Cursor]::Position = [Drawing.Point]::new([int]$point.X, [int]$point.Y)
+        [CapabilityWindow]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+        [CapabilityWindow]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+        return
+    }
     $pattern = $null
     if ($Control.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
         $pattern.Invoke()
     } elseif ($Control.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
         $pattern.Select()
-    } elseif ($Control.Current.Name -eq 'Select Folder' -and $Control.Current.ControlType.ProgrammaticName -eq 'ControlType.Pane') {
+    } elseif ($Control.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Expand()
+    } elseif (($Control.Current.Name -eq 'Select Folder' -and $Control.Current.ControlType.ProgrammaticName -eq 'ControlType.Pane') -or
+        ($Control.Current.Name -eq 'Project or folder' -and $Control.Current.ControlType.ProgrammaticName -eq 'ControlType.Button')) {
         $point = $Control.GetClickablePoint()
         [Windows.Forms.Cursor]::Position = [Drawing.Point]::new([int]$point.X, [int]$point.Y)
         [CapabilityWindow]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
@@ -130,7 +156,7 @@ function Save-UI {
 }
 
 function Select-Folder {
-    $folderButton = Wait-Control -Names @('Project or folder', 'Work in a folder', 'Choose a folder', 'Select a folder', 'Add folder')
+    $folderButton = Wait-Control -Names @('Project or folder', 'Work in a folder', 'Choose a folder', 'Select a folder', 'Add folder') -ControlType 'ControlType.Button'
     $folderButtonName = $folderButton.Current.Name
     Invoke-Control $folderButton
     Start-Sleep -Seconds 1
@@ -140,7 +166,7 @@ function Select-Folder {
         $_.Current.IsEnabled -and -not $_.Current.IsOffscreen -and
         $_.Current.Name -ne $folderButtonName -and
         $_.Current.Name -match '(?i)(choose|select|add|open|work in).{0,30}folder' -and
-        $_.Current.ControlType.ProgrammaticName -in @('ControlType.MenuItem', 'ControlType.Button')
+        $_.Current.ControlType.ProgrammaticName -in @('ControlType.MenuItem', 'ControlType.Button', 'ControlType.ListItem')
     } | Select-Object -First 1
     if ($folderChoice) { Invoke-Control $folderChoice }
     $desktop = [Windows.Automation.AutomationElement]::RootElement
@@ -212,11 +238,13 @@ function Select-Folder {
 
 try {
     $vmCheckpoint = Get-CoworkLogCheckpoint -LogPath $vmLog
+    $desktopLog = Join-Path $env:LOCALAPPDATA 'Claude-3p/logs/main.log'
+    $desktopCheckpoint = Get-CoworkLogCheckpoint -LogPath $desktopLog
     if ($Capability -eq 'mcp') {
         & $python "$PSScriptRoot/desktop-policy.py" apply $profilePath $policyBackup
         if ($LASTEXITCODE -ne 0) { throw 'Could not restrict native web search for the MCP task' }
     }
-    $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence
+    $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence -RoutingEnabled (-not $RoutingDisabled) -RoutingParentModel $RoutingParentModel
     $task.startedAfter = $started.ToUniversalTime().ToString('o')
     $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
     Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' | Out-Null
@@ -230,14 +258,35 @@ try {
     $script:window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
     Invoke-Control (Wait-Control -Names @('Cowork'))
     Save-UI 'cowork-open'
+    if ($Capability -eq 'mcp') {
+        $deadline = [DateTime]::UtcNow.AddSeconds(300)
+        $taskDeadline = $deadline
+        # PowerShell drops empty native arguments, so a missing-log checkpoint passes a sentinel.
+        $prefixHash = if ($desktopCheckpoint.prefixHash) { $desktopCheckpoint.prefixHash } else { '-' }
+        $connection = & $python "$PSScriptRoot/connector-readiness.py" $desktopLog $desktopCheckpoint.offset $prefixHash 300 2>&1
+        $connectionText = Protect-DiagnosticText ($connection -join "`n")
+        if ($LASTEXITCODE -ne 0) { throw $connectionText }
+        Write-Host $connectionText
+    }
     $newTask = Find-Control -Names @('New', 'New task', 'New Task')
     if ($newTask) { Invoke-Control $newTask }
     $configuration = Get-Content (Join-Path (Split-Path $evidence -Parent) 'configuration.json') -Raw | ConvertFrom-Json
-    $report.initialModel = Select-CoworkModel -Root $script:window -Label $configuration.targetModelLabel
-    $report.model = $configuration.targetModel
+    $targetModel = $configuration.targetModel
+    $targetModelLabel = $configuration.targetModelLabel
+    if ($Capability -eq 'routing' -and $RoutingParentModel) {
+        $desktopProfile = Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json
+        $models = @($desktopProfile.inferenceModels | Where-Object { $_.name -eq $RoutingParentModel })
+        if ($models.Count -ne 1) { throw "Expected routing parent $RoutingParentModel is missing from the configured profile" }
+        $targetModel = $RoutingParentModel
+        $targetModelLabel = $models[0].labelOverride
+        if (-not $targetModelLabel) { $targetModelLabel = $targetModel }
+        Assert-CoworkModelLabel -Models $desktopProfile.inferenceModels -Label $targetModelLabel
+    }
+    $report.initialModel = Select-CoworkModel -Root $script:window -Label $targetModelLabel
+    $report.model = $targetModel
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     Save-UI 'new-task'
-    if ($task.capability -eq 'file') { Select-Folder }
+    if ($task.capability -in @('file', 'routing')) { Select-Folder }
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     $valuePattern = $null
     if ($editor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
@@ -247,9 +296,14 @@ try {
         [Windows.Forms.Clipboard]::SetText($task.prompt)
         [Windows.Forms.SendKeys]::SendWait('^v')
     }
-    Invoke-Control (Wait-Control -Names @('Start task'))
+    $submit = Wait-Control -Names @('Start task')
+    if ($Capability -eq 'mcp' -and [DateTime]::UtcNow -ge $deadline) { throw 'Cowork task deadline expired before submission' }
+    Invoke-Control $submit
     $report.submitted = $true
-    $deadline = [DateTime]::UtcNow.AddSeconds(300)
+    if ($Capability -ne 'mcp') {
+        $deadline = [DateTime]::UtcNow.AddSeconds(300)
+        $taskDeadline = $deadline
+    }
     Wait-CoworkVmReady -Deadline $deadline -IsReady {
         Test-CoworkVmReady -LogPath $vmLog -Offset $vmCheckpoint.offset -PrefixHash $vmCheckpoint.prefixHash
     }
@@ -258,7 +312,7 @@ try {
     $toolPermissionLabels = @('Allow once', 'Allow for this task', 'Allow for this chat', 'Always allow')
     do {
         Start-Sleep -Seconds 3
-        if ($task.capability -eq 'mcp') {
+        if ($task.capability -in @('mcp', 'routing')) {
             $allow = Find-Control -Names $toolPermissionLabels
             if ($allow) {
                 $report.toolPermission = $allow.Current.Name
@@ -272,10 +326,18 @@ try {
         $report.passed = $true
         break
     } until ([DateTime]::UtcNow -ge $deadline)
+    if (-not $report.passed) {
+        $timedOut = $true
+        $timeoutAt = $deadline
+    }
     Save-UI 'result-ui'
     if (-not $report.passed) { throw 'No completed native task with successful tool evidence within 300 seconds' }
 } catch {
     $report.error = $_.Exception.Message
+    if (-not $report.passed -and $taskDeadline -and [DateTime]::UtcNow -ge $taskDeadline) {
+        $timedOut = $true
+        $timeoutAt = $taskDeadline
+    }
 } finally {
     try {
         Save-UI 'final-ui'
@@ -301,7 +363,7 @@ try {
             $report.passed = $false
         }
     }
-    if ($Capability -eq 'mcp' -and $report.submitted -and -not $report.session.transcript) {
+    if (($Capability -eq 'mcp' -or $timedOut) -and $report.submitted -and -not $report.session.transcript) {
         try {
             $report.session = Get-SessionEvidence
         } catch { $report.captureError = $_.Exception.Message }
@@ -312,7 +374,17 @@ try {
             Protect-DiagnosticText $text | Set-Content (Join-Path $evidence 'session.jsonl')
         } catch { $report.captureError = $_.Exception.Message }
     }
-    if ($Capability -eq 'mcp') {
+    if ($Capability -eq 'routing') {
+        $index = 0
+        foreach ($transcript in $report.session.childTranscripts) {
+            try {
+                $text = Get-Content -LiteralPath $transcript -Raw
+                Protect-DiagnosticText $text | Set-Content (Join-Path $evidence "child-$index.jsonl")
+                $index++
+            } catch { $report.captureError = $_.Exception.Message }
+        }
+    }
+    if ($Capability -eq 'mcp' -or $timedOut) {
         # Desktop's own logs show whether it started each connector; MSIX may virtualize AppData.
         try {
             $logRoots = @(
@@ -330,17 +402,29 @@ try {
             $report.mcpBackendLogs = @($backendLogs | Where-Object { $_.Name -eq 'backend.log' }).Count
             $report.mcpTransportLogs = @($backendLogs | Where-Object { $_.Name -in @('transport.log', 'transport.log.1') }).Count
             $logs += $backendLogs
-            $logDirectory = Join-Path $evidence 'desktop-logs'
-            New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
-            foreach ($log in $logs) {
-                $name = ($log.FullName.Substring($env:USERPROFILE.Length) -replace '[\\/:]', '-').Trim('-')
-                $text = (Get-Content -LiteralPath $log.FullName -Tail 2000 -ErrorAction Stop) -join "`n"
-                Protect-DiagnosticText $text | Set-Content -LiteralPath (Join-Path $logDirectory $name)
-            }
+            Save-CoworkDiagnosticLogs -Logs $logs -HomePath $env:USERPROFILE -OutputDirectory (Join-Path $evidence 'desktop-logs')
             $report.desktopLogs = $logs.Count
         } catch { $report.logCaptureError = $_.Exception.Message }
+    }
+    if ($timedOut -and $report.submitted) {
+        $progressStderr = Join-Path $env:RUNNER_TEMP ("session-progress-" + [Guid]::NewGuid().ToString('N') + '.stderr')
+        try {
+            $progressArgs = @('--task', $taskPath, '--sessions-root', (Join-Path $env:LOCALAPPDATA 'Claude-3p/local-agent-mode-sessions'),
+                '--progress', '--logs-dir', (Join-Path $evidence 'desktop-logs'), '--ended-at', $timeoutAt.ToString('o'))
+            if ($report.session.transcript) { $progressArgs += @('--transcript', $report.session.transcript) }
+            $progress = & $python "$PSScriptRoot/session-evidence.py" @progressArgs 2> $progressStderr | Out-String
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -ne 0) {
+                $tail = if (Test-Path -LiteralPath $progressStderr) {
+                    Protect-DiagnosticText ((Get-Content -LiteralPath $progressStderr -Tail 40) -join "`n")
+                } else { '' }
+                throw "Progress inspection failed (exit $exitCode):`n$tail"
+            }
+            $report.progress = ($progress | ConvertFrom-Json)
+        } catch { $report.progressCaptureError = Protect-DiagnosticText $_.Exception.Message }
+        finally { Remove-Item -LiteralPath $progressStderr -ErrorAction SilentlyContinue }
     }
     Remove-Item $taskPath -ErrorAction SilentlyContinue
     Protect-DiagnosticText ($report | ConvertTo-Json -Depth 8) | Set-Content (Join-Path $evidence 'result.json')
 }
-if (-not $report.passed) { throw "$Capability task failed; see result.json and UI snapshots" }
+if (-not $report.passed) { throw "$Capability task failed: $(Protect-DiagnosticText $report.error); see result.json and UI snapshots" }

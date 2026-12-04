@@ -227,7 +227,10 @@ class TestModelSources(BaseCujTest):
                     for model, label in CLAUDE_MODELS.items()
                 )
             )
-            assert_picker_inventory(screen, CLAUDE, dict[str, str | None](CLAUDE_MODELS))
+            # Managed Claude routing is on (see source_contract), so the picker adds one Auto row.
+            assert_picker_inventory(
+                screen, CLAUDE, dict[str, str | None](CLAUDE_MODELS), auto_row=True
+            )
             tui.submit(task.prompt)
             tui.task(evidence, task)
             tui.exit_normally()

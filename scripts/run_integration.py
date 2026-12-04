@@ -11,6 +11,7 @@ import base64
 import contextlib
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -26,6 +27,16 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+
+if __package__:
+    from scripts.ci_http_retry import is_transient_transport as _is_transient_transport
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from ci_http_retry import is_transient_transport as _is_transient_transport
+    finally:
+        sys.path.pop(0)
+
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_PACKAGES = {
@@ -236,6 +247,29 @@ def npm_executable(bin_dir: Path, name: str) -> Path:
     return bin_dir / (f"{name}.cmd" if os.name == "nt" else name)
 
 
+def _oauth_error_name(error: urllib.error.HTTPError) -> str:
+    # OAuth descriptions and unknown error strings can contain credentials.
+    try:
+        body = json.loads(error.read(4096))
+    except (ValueError, OSError, http.client.IncompleteRead):
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    name = body.get("error")
+    known_errors = {
+        "invalid_request",
+        "invalid_client",
+        "invalid_grant",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+        "access_denied",
+        "server_error",
+        "temporarily_unavailable",
+    }
+    return name if isinstance(name, str) and name in known_errors else ""
+
+
 def mint_m2m_token(workspace: str, client_id: str, client_secret: str) -> str:
     """Mint a short-lived workspace token for a service principal via OAuth client credentials.
 
@@ -254,17 +288,53 @@ def mint_m2m_token(workspace: str, client_id: str, client_secret: str) -> str:
             "Content-Type": "application/x-www-form-urlencoded",
         },
     )
+    endpoint = urllib.parse.urlsplit(request.full_url)
+    host = endpoint.hostname or "unknown"
+    if not re.fullmatch(r"[A-Za-z0-9.:-]+", host):
+        host = "unknown"
+    if ":" in host:
+        host = f"[{host}]"
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 (https workspace URL)
-            token = json.load(response).get("access_token", "")
-    except urllib.error.HTTPError as exc:
-        detail = redact_secrets(
-            exc.read().decode("utf-8", errors="replace"), (client_secret, basic)
-        )[:2000]
-        raise RuntimeError(
-            f"Service-principal OAuth token request to {request.full_url} failed "
-            f"(HTTP {exc.code}): {detail}"
-        ) from None
+        port = endpoint.port
+    except ValueError:
+        port = None
+    if port is not None:
+        host = f"{host}:{port}"
+    if endpoint.scheme in ("http", "https"):
+        host = f"{endpoint.scheme}://{host}"
+    if endpoint.path == "/oidc/v1/token":
+        host += endpoint.path
+    host = redact_secrets(host, (client_id, client_secret, basic))
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 (https workspace URL)
+                token = json.load(response).get("access_token", "")
+            break
+        except urllib.error.HTTPError as exc:
+            retry = exc.code in (502, 503, 504)
+            detail = f"HTTPError (HTTP {exc.code})"
+            if not retry or attempt == 3:
+                name = _oauth_error_name(exc)
+                if name:
+                    detail += f"; OAuth {name}"
+            exc.close()
+        except (
+            urllib.error.URLError,
+            OSError,
+            http.client.IncompleteRead,
+        ) as exc:
+            retry = _is_transient_transport(exc)
+            if isinstance(exc, urllib.error.URLError):
+                detail = f"URLError ({type(exc.reason).__name__})"
+            else:
+                detail = type(exc).__name__
+        if not retry or attempt == 3:
+            message = (
+                f"Service-principal OAuth token request to {host} failed "
+                f"after {attempt} attempt(s): {detail}"
+            )
+            raise RuntimeError(redact_secrets(message, (client_id, client_secret, basic))) from None
+        time.sleep(2 * attempt)
     if not token:
         raise RuntimeError("Service-principal client credentials returned no access token.")
     return token
@@ -496,6 +566,66 @@ def exact_npm_version(value: str) -> str:
             "Use an exact version, for example 2.1.268; not latest/^/~."
         )
     return value
+
+
+def select_marker(marker: str) -> str:
+    """Compose the -m marker a run passes to pytest.
+
+    Advisory-marked cases are excluded unless the expression selects them by
+    name, so required CI's lanes never run the quarantined cases while a lane
+    that names the marker (the scheduled advisory workflow, harness-latest)
+    selects them.
+    """
+    if re.search(r"\badvisory\b", marker):
+        return marker
+    # Group a top-level `or` so the exclusion covers the whole expression.
+    depth = 0
+    for index, char in enumerate(marker):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif depth == 0 and marker[index : index + 4] == " or ":
+            return f"({marker}) and not advisory"
+    return f"{marker} and not advisory"
+
+
+QUARANTINE_SKIP_PREFIX = "quarantined (flaky):"
+
+
+def quarantine_list_path() -> str | None:
+    """The CI quarantine list for the plugin in the isolated pytest, if this run has one."""
+    explicit = os.environ.get("UG_QUARANTINE_FILE")
+    if explicit:
+        return explicit
+    temp = os.environ.get("RUNNER_TEMP")
+    default = Path(temp) / "quarantine" / "quarantine.json" if temp else None
+    return str(default) if default and default.is_file() else None
+
+
+def quarantined_skips(junit: Path) -> int:
+    """Count JUnit skips whose message carries the quarantine prefix (anything else is a real skip)."""
+    return sum(
+        1
+        for case in ET.parse(junit).getroot().iter("testcase")
+        for skipped in case.findall("skipped")
+        if (skipped.get("message") or "").startswith(QUARANTINE_SKIP_PREFIX)
+    )
+
+
+def require_only_quarantine_skips(junit: Path, skipped_total: int) -> int:
+    """Return the quarantined skip count; any other skip means a requested test did not run."""
+    quarantined = quarantined_skips(junit)
+    if skipped_total != quarantined:
+        raise RuntimeError("Requested integration tests were skipped; see junit.xml.")
+    return quarantined
+
+
+def require_tests_executed(totals: dict, quarantined: int, exitcode: int) -> None:
+    """Fail unless at least one selected test ran: JUnit counts skips in `tests`, so a lane
+    whose every case is quarantined (or none was selected) would otherwise pass running nothing."""
+    if totals["tests"] == quarantined and not exitcode:
+        raise RuntimeError("No integration tests executed; see the selected pytest filters.")
 
 
 def arguments(
@@ -769,6 +899,7 @@ def arguments(
     marker = selected.m or "live"
     if args.installation_only:
         marker = f"installation and ({selected.m})" if selected.m else "installation"
+    marker = select_marker(marker)
     args.pytest_args = []
     for flag, value in (("-k", selected.k), ("-m", marker), ("--maxfail", selected.maxfail)):
         if value is not None:
@@ -1217,6 +1348,9 @@ def main() -> int:
                 else:
                     (tool_bin / name).symlink_to(source)
         runtime_env = dict(base_env)
+        quarantine_file = quarantine_list_path()
+        if quarantine_file:
+            runtime_env["UG_QUARANTINE_FILE"] = quarantine_file
         runtime_paths = [runtime_bin, agent_bin, native_bin, tool_bin]
         if "vscode" in agents:
             # ug finds VS Code through its `code` command on PATH, as for a user.
@@ -1290,6 +1424,7 @@ def main() -> int:
                 bearer = mint_m2m_token(args.workspace, client_id, client_secret)
 
         test_dependencies = ["pytest==9.0.3", "httpx==0.28.1", "pyte==0.8.2", "mcp==2.1.1"]
+        test_dependencies.append("pytest-rerunfailures==16.7")
         test_dependencies.append("pexpect==4.9.0" if os.name == "posix" else "pywinpty==3.0.5")
         if "vscode" in agents:
             # Drives VS Code over its DevTools port; needs no Playwright browser download.
@@ -1420,12 +1555,9 @@ def main() -> int:
                 for key in totals:
                     totals[key] += int(suite_result.get(key, "0"))
             report["results"] = totals
-            if totals["skipped"]:
-                raise RuntimeError("Requested integration tests were skipped; see junit.xml.")
-            if not totals["tests"] and not exitcode:
-                raise RuntimeError(
-                    "No integration tests executed; see the selected pytest filters."
-                )
+            quarantined = require_only_quarantine_skips(junit, totals["skipped"])
+            report["results"]["quarantined"] = quarantined
+            require_tests_executed(totals, quarantined, exitcode)
             if args.headless_only and totals["tests"] != len(agents):
                 raise RuntimeError(
                     f"Expected {len(agents)} headless integration tests, "

@@ -1,5 +1,10 @@
 # Cowork desktop tests
 
+`UG_COWORK_MODEL` accepts the canonical model or its Desktop wire ID. Both native runners
+resolve the canonical name to the expected profile entry using the independent discovery
+evidence helper. `UG_COWORK_VERIFY_MODEL` remains the canonical response-model identity;
+it is checked against real assistant responses, excluding synthetic recovery records.
+
 The `cowork-inference-windows`, `cowork-inference-staging`, and `cowork-inference-macos` jobs in `.github/workflows/integration.yml` exercise real
 Claude Desktop inference, local file reads, and native skill execution through Unity Gateway
 on disposable Windows and macOS runners. All three tasks run sequentially in each blocking job;
@@ -14,6 +19,22 @@ Every integration job must succeed; failure, cancellation, or a skip blocks the 
 A [20-run fresh-Windows soak](https://github.com/databricks/unity-gateway/actions/runs/42240639887)
 passed without retries before enabling the inference gate. File/skill tasks have separate
 live validation; that soak does not establish their flake rate. Whole-test retries are not used.
+
+Set `UG_COWORK_VERIFY_MODEL` to a canonical service ID for explicit-model file/skill checks.
+The native transcript must report that model (qualified or unqualified) on every assistant
+message, in addition to completing the task and its correlated tool calls. Missing model
+evidence or a silent Claude fallback fails the check. This does not verify child models;
+those require child transcripts correlated to the parent's Agent/Task calls.
+All three CI jobs set this value from their selected source. Dated Claude response IDs
+match the same undated version; dotted provider versions normalize without accepting a
+different version or variant. Synthetic recovery records are excluded.
+The known hosted GLM 5.3 Flash response spelling `glm-5-3-flash-on-sp-v1` also
+maps to that service; unknown deployment spellings remain mismatches.
+
+Two additional macOS file-task legs select `system.ai.gpt-6-luna` and
+`system.ai.glm-5-3-flash` through their numeric Desktop IDs. Each runs baseline inference
+and reads a hidden file through the native UI, requiring every real assistant response
+to identify the requested model. They use the existing Databricks Hosted time budget.
 
 The test installs a signed, SHA256-pinned Claude MSIX and drives the real app
 through Windows UI Automation. `--force-renderer-accessibility` exposes the app's
@@ -121,6 +142,8 @@ After inference, three fresh Cowork tasks run through the same native UI:
 `session-evidence.py` reads the native Desktop transcript belonging to the submitted
 prompt and requires an assistant `end_turn`. Failed tools, mismatched result IDs,
 wrong files, unrelated sessions, and echoed prompts cannot satisfy these assertions.
+Follow-up checkpoints use the latest nonempty string `uuid`, ignoring trailing native
+metadata such as `last-prompt` and `atis-latch`; a transcript without a valid UUID fails.
 `tests/test_cowork_session_evidence.py` exercises these rejection cases offline.
 Each task selects and checks the target model the same way, has a five-minute response limit, and
 stops Desktop before the next task. The skill is an ordinary user-authored plugin;
@@ -130,6 +153,48 @@ identifies the copy by matching both the skill instructions and random reference
 against the installed fixture, then requires a Read of that exact runtime path. Evidence
 stays pending until that copy exists; ambiguous copies fail. Both platforms build prompts and
 the skill fixture from `task-fixture.json`. File-path comparisons remain case-sensitive on macOS.
+
+## Smart Routing
+
+Each platform runs one Smart Routing journey: enable routing, complete a delegated
+file read, disable routing, and complete another delegated file read. Windows uses
+`test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; the macOS file
+leg uses `macos/terminal.py --capability routing-on`, followed by `routing-off`. Both select
+Sonnet 4.6 as the parent through the native model picker and toggle routing through
+installed `ug cowork-smart-routing` commands. Each phase restarts Desktop and retains
+its own evidence directory; this journey does not test toggling within a running session.
+
+Each task delegates a hidden-file read. Enabled evidence checks every classifier
+decision's assignment digest, tool-use ID and offered model. Decisions for explicitly
+failed or incomplete attempts remain diagnostic evidence; completed decisions must
+match a native receipt and the selected child model. A missing native outcome still fails.
+The parent model stays unchanged. A parent or completed-child transcript turn that Claude Code
+records as an API error (`isApiErrorMessage`, `apiErrorStatus`, or a synthetic "API Error"
+reply) fails the task. Errors in failed or incomplete attempts are ignored, since native
+recovery can replace them, but a routed child must still complete. The parent and each completed child need a
+finished, non-empty reply from a real model; the reply text and which agent read `input.txt`
+are model behavior and are not checked. With routing on, at least one routed child must complete.
+Disabled evidence requires the same completed file task with no routing decisions or
+UG routing roles in either the call or native receipt. Native recovery can create additional children; no exact call count
+is assumed. Artifacts retain parent/child transcripts and routing history.
+Pending results retain child transcript paths and routing history so timeouts still
+capture useful evidence. macOS activity capture tolerates partial transcript lines
+and preserves the original task error if diagnostic collection fails. Windows checks
+model-label ambiguity using the same matching rule as the picker.
+
+The macOS driver chooses an exact matching recent-folder path through the visible
+UI when available; otherwise it uses the native picker. Both paths retain the
+normal folder permission grant. It reuses the existing macOS pointer helper for
+menu rows exposed as static text.
+
+Focused real-app on/off verification passed on
+[Windows](https://github.com/databricks/unity-gateway/actions/runs/46519795106) and
+[Intel macOS](https://github.com/databricks/unity-gateway/actions/runs/46544975523).
+The macOS verification restored trusted exact-lock dependency and CLI caches and
+installed a wheel built through the internal package proxy. The isolated diagnostic
+workflow is excluded from the implementation PR. Apple Silicon, organization-plugin
+routing, GPT/OSS model compatibility, and the full integration matrix remain outside
+these focused results.
 
 ## Dependencies
 

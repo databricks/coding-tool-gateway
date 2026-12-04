@@ -9,7 +9,6 @@ const ROUTED = {
   ENABLE_SMART_ROUTING_V2: '0',
   ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
   ENABLE_SMART_ROUTER_ORCHESTRATOR: '1',
-  ENABLE_CODEX_ORCHESTRATOR_RUNTIME: '0',
   unset: [],
 };
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
@@ -26,7 +25,6 @@ function setup(on: On, { launched = true } = {}) {
     ENABLE_SMART_ROUTING_V2: launched ? ROUTED.ENABLE_SMART_ROUTING_V2 : '0',
     ENABLE_SMART_ROUTING_SUBAGENT_ONLY: launched ? ROUTED.ENABLE_SMART_ROUTING_SUBAGENT_ONLY : '0',
     ENABLE_SMART_ROUTER_ORCHESTRATOR: launched ? ROUTED.ENABLE_SMART_ROUTER_ORCHESTRATOR : '0',
-    ENABLE_CODEX_ORCHESTRATOR_RUNTIME: ROUTED.ENABLE_CODEX_ORCHESTRATOR_RUNTIME,
   };
   const writes: string[] = [];
   on('env.get', ($, e) => ({ value: env[e.name] }));
@@ -465,3 +463,23 @@ test('a failed off from the form logs no off reply', { options: WITH_ISAAC }, as
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   await form.unmount();
 });
+
+
+for (const skip of [undefined, '0', '1', 'true']) {
+  test(`off skips Isaac feedback only with an explicit 1 (got ${skip})`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, runs, panes } = feedbackSession(on);
+    env.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING = skip;
+    const reply = await $.command.run({ command: 'smart-router', args: 'off' });
+    if (skip === '1') {
+      expect(reply.text).toBe('Smart Router is off');
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+      expect(runs).toEqual([CLI_OFF]);
+      expect(panes).toEqual([]);
+    } else {
+      expect(reply.text).toBeUndefined();
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+      expect(panes).toEqual(['smart-router-feedback']);
+      expect(runs.some(argv => argv.includes('--disable-smart-routing'))).toBe(false);
+    }
+  });
+}

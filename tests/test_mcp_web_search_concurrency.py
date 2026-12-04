@@ -194,7 +194,7 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[RunningServer]:
     monkeypatch.delenv("DATABRICKS_CONFIG_PROFILE", raising=False)
     # Replace only external auth and HTTP; registration, dispatch and decoding remain real.
     monkeypatch.setattr(mcp_web_search, "get_databricks_token", lambda *_: "test-token")
-    monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", http.open)
+    monkeypatch.setattr(mcp_web_search.urllib_request, "build_opener", lambda *_handlers: http)
     running = RunningServer(http)
     running.thread.start()
     try:
@@ -411,7 +411,7 @@ def test_worker_output_failure_stops_dispatch_and_cancels_queued_searches(
     monkeypatch.delenv("DATABRICKS_CONFIG_PROFILE", raising=False)
     monkeypatch.setattr(mcp_web_search, "get_databricks_token", lambda *_: "test-token")
     http = ControlledHttp()
-    monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", http.open)
+    monkeypatch.setattr(mcp_web_search.urllib_request, "build_opener", lambda *_handlers: http)
     active = [http.add(f"active-{index}") for index in range(4)]
     queued = http.add("queued", blocked=False)
     rejected = http.add("rejected", blocked=False)
@@ -498,7 +498,7 @@ def test_input_failure_cancels_queued_searches(
     monkeypatch.setenv("UCODE_WEB_SEARCH_MODEL", "search-model")
     monkeypatch.delenv("DATABRICKS_CONFIG_PROFILE", raising=False)
     monkeypatch.setattr(mcp_web_search, "get_databricks_token", lambda *_: "test-token")
-    monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", http.open)
+    monkeypatch.setattr(mcp_web_search.urllib_request, "build_opener", lambda *_handlers: http)
     gates = [http.add(f"active-{index}") for index in range(4)]
     queued = http.add("queued", blocked=False)
     running = RunningServer(http)
@@ -567,7 +567,7 @@ def test_interruption_during_eof_drain_cancels_queued_searches(
     monkeypatch.setenv("UCODE_WEB_SEARCH_MODEL", "search-model")
     monkeypatch.delenv("DATABRICKS_CONFIG_PROFILE", raising=False)
     monkeypatch.setattr(mcp_web_search, "get_databricks_token", lambda *_: "test-token")
-    monkeypatch.setattr(mcp_web_search.urllib_request, "urlopen", http.open)
+    monkeypatch.setattr(mcp_web_search.urllib_request, "build_opener", lambda *_handlers: http)
     gates = [http.add(f"active-{index}") for index in range(4)]
     queued = http.add("queued", blocked=False)
     running = RunningServer(http)

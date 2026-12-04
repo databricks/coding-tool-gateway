@@ -26,6 +26,7 @@ import hashlib
 import hmac
 import json
 import re
+import socket
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -271,6 +272,7 @@ class _CopilotRelayHandler(_ProxyHandler):
                 "Unity Gateway's Copilot relay needs a Content-Length on request bodies.",
                 close=True,
             )
+            self._linger_close()
             return
         call = self._relay_path(raw_path)
         if call is None:
@@ -312,6 +314,24 @@ class _CopilotRelayHandler(_ProxyHandler):
         self._gateway_call = True
         self.path = gateway_path + suffix
         super()._handle()
+
+    def _linger_close(self) -> None:
+        # Send the rejection before discarding in-flight bytes; bound both the work and lifetime.
+        deadline = time.monotonic() + 1.0
+        remaining = 64 * 1024
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            while remaining:
+                wait = deadline - time.monotonic()
+                if wait <= 0:
+                    break
+                self.connection.settimeout(wait)
+                data = self.connection.recv(min(8192, remaining))
+                if not data:
+                    break
+                remaining -= len(data)
+        except OSError:
+            pass
 
     def _relay_path(self, path: str) -> str | None:
         """The Copilot API path below the session secret, or None when the secret is missing."""

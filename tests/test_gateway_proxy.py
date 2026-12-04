@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import os
@@ -10,15 +11,12 @@ import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from unittest.mock import Mock
-from urllib.parse import urlsplit
 
 import httpx
 import pytest
 
 from ucode import gateway_proxy
-from ucode.smart_routing.codex_runtime import CodexRuntime
 
 
 def _make_jwt(exp: float | None) -> str:
@@ -1073,7 +1071,9 @@ class TestProxyMetrics:
             attempts.append(request)
             if retry and len(attempts) == 1:
                 return httpx.Response(401, content=b"rejected")
-            raise httpx.ConnectError("upstream unavailable", request=request)
+            # A read failure happens after the request was sent, so it is never retried
+            # (connect failures get the bounded retry covered by TestUpstreamConnectRetry).
+            raise httpx.ReadError("upstream unavailable", request=request)
 
         output = _Collect()
         with httpx.Client(
@@ -1137,513 +1137,313 @@ class TestProxyMetrics:
         )
 
 
-CODEX_SKILL = """---
-name: smart-router-orchestrator
----
-# Orchestration
+class _SlowUpstream:
+    """A loopback gateway that waits `delay_s` before answering with `status`/`body`."""
 
-<!-- DELEGATED_OWNER_CONTRACT_BEGIN -->
-Return complete cited evidence for every requested item.
-<!-- DELEGATED_OWNER_CONTRACT_END -->
-"""
+    def __init__(self, delay_s: float, status: int = 200, body: bytes = b'data: {"ok": 1}\n\n'):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        outer = self
+        self.requests = 0
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                return
+
+            def do_POST(self):
+                outer.requests += 1
+                self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+                time.sleep(delay_s)
+                self.send_response(status)
+                self.send_header(
+                    "Content-Type", "text/event-stream" if status == 200 else "application/json"
+                )
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
 
 
-def activation_message():
-    return {
-        "type": "message",
-        "role": "developer",
-        "content": [
-            {
-                "type": "input_text",
-                "text": "Smart Router Orchestrator is on for this session. Apply the workflow below.\nSkill directory: "
-                + "/opt/ucode/skills/smart-router-orchestrator"
-                + "\n\n"
-                + CODEX_SKILL,
-            }
-        ],
-    }
-
-
-def json_response(payload):
-    return httpx.Response(
-        200,
-        stream=httpx.ByteStream(json.dumps(payload).encode()),
-        headers={"content-type": "application/json"},
+def _proxy_to(upstream: _SlowUpstream, **kwargs):
+    server, cache, client = gateway_proxy.start_gateway_auth_proxy(
+        upstream.url,
+        lambda _force: "tok",
+        session_secret="secret",
+        added_headers={},
+        sign_in_hint="sign in",
+        allowed_path_prefixes=("/ai-gateway/gemini/",),
+        **kwargs,
     )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, cache, client
 
 
-RELAY_SECRET = "relay-test-secret"
+_STREAM_PATH = "/ai-gateway/gemini/v1beta/models/m:streamGenerateContent?alt=sse"
 
 
-@contextmanager
-def relay(respond, *, enabled=lambda: True):
-    runtime = CodexRuntime(CODEX_SKILL, enabled=enabled)
-    # A child belongs to an already activated native parent in a real UG launch.
-    runtime.prepare_request(
-        json.dumps({"model": "test-model", "input": [activation_message()]}).encode(),
-        {"thread-id": "root"},
+def _post(server, path=_STREAM_PATH):
+    conn = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
+    body = b"{}"
+    conn.sendall(
+        f"POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret\r\n"
+        f"Content-Length: {len(body)}\r\n\r\n".encode()
+        + body
     )
-    server, cache, original_client = gateway_proxy.start_codex_proxy(
-        "https://workspace.example/ai-gateway/codex/v1",
-        lambda force: "test-token",
-        runtime,
-        workspace="https://workspace.example",
-        session_secret=RELAY_SECRET,
-    )
-    client = httpx.Client(
-        base_url="https://workspace.example/ai-gateway/codex/v1/",
-        transport=httpx.MockTransport(respond),
-    )
-    server.RequestHandlerClass.client = client
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_address[1]}"
-    finally:
-        cache.stop()
-        server.shutdown()
-        worker.join(timeout=5)
-        server.server_close()
-        client.close()
-        original_client.close()
+    started = time.monotonic()
+    first = conn.recv(65536)
+    headers_after = time.monotonic() - started
+    rest = bytearray(first)
+    while chunk := conn.recv(65536):
+        rest += chunk
+    conn.close()
+    return headers_after, bytes(rest)
 
 
-def child_request():
-    return {
-        "model": "test-model",
-        "input": [{"role": "user", "content": "inspect"}],
-        "stream": False,
-        "tools": [
-            {
-                "type": "namespace",
-                "name": "collaboration",
-                "tools": [
-                    {
-                        "type": "function",
-                        "name": "wait_agent",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {"timeout_ms": {"type": "integer", "maximum": 3600000}},
-                        },
-                    }
-                ],
-            }
-        ],
-    }
+class TestEarlyStreamHeaders:
+    def _run(self, upstream, **kwargs):
+        server, cache, client = _proxy_to(upstream, **kwargs)
+        try:
+            return _post(server)
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            upstream.close()
 
+    def test_slow_upstream_gets_early_200_and_keepalives_then_the_stream(self):
+        upstream = _SlowUpstream(delay_s=1.2)
+        headers_after, raw = self._run(upstream, early_headers_after_s=0.3, early_keepalive_s=0.2)
+        assert headers_after < 0.9
+        assert raw.startswith(b"HTTP/1.")
+        assert b" 200 " in raw.split(b"\r\n", 1)[0]
+        assert b"text/event-stream" in raw
+        assert b": keepalive" in raw
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert upstream.requests == 1
 
-def test_relay_injects_contract_and_preserves_routing_headers_and_usage():
-    received = []
-
-    def respond(request):
-        received.append(request)
-        return json_response(
-            {
-                "object": "response",
-                "output": [],
-                "usage": {"input_tokens": 9, "output_tokens": 3},
-            }
+    def test_connect_retry_preserves_early_keepalives_and_sends_one_post(self, monkeypatch):
+        upstream = _SlowUpstream(delay_s=0)
+        server, cache, client = _proxy_to(
+            upstream, early_headers_after_s=0.02, early_keepalive_s=0.02
         )
+        open_stream = client.stream
+        connections = []
 
-    with relay(respond) as url:
-        response = httpx.post(
-            url + "/responses",
-            json=child_request(),
-            headers={
-                "X-UG-Session-Secret": RELAY_SECRET,
-                "thread-id": "child",
-                "x-codex-parent-thread-id": "root",
-                "Databricks-Smart-Router-Recipe": "existing-recipe",
-                "Authorization": "Bearer stale",
-            },
-        )
+        @contextlib.contextmanager
+        def flaky_stream(*args, **kwargs):
+            connections.append(1)
+            if len(connections) == 1:
+                raise httpx.ConnectError("TLS interrupted")
+            with open_stream(*args, **kwargs) as response:
+                yield response
 
-    assert response.status_code == 200
-    assert response.json()["usage"] == {"input_tokens": 9, "output_tokens": 3}
-    (request,) = received
-    assert str(request.url) == "https://workspace.example/ai-gateway/codex/v1/responses"
-    assert request.headers["Authorization"] == "Bearer test-token"
-    assert request.headers["Databricks-Smart-Router-Recipe"] == "existing-recipe"
-    injected = json.loads(request.content)["input"][0]
-    assert injected["role"] == "developer"
-    assert "<delegated_owner_contract " in injected["content"][0]["text"]
+        monkeypatch.setattr(client, "stream", flaky_stream)
+        try:
+            _, raw = _post(server)
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            upstream.close()
+        assert raw.count(b"HTTP/1.0 200") == 1
+        assert b": keepalive" in raw
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert upstream.requests == 1
+        assert len(connections) == 2
 
-
-def test_disabled_runtime_is_byte_transparent():
-    source = b'{"model":"test-model", "input":[], "stream":false}'
-    received = []
-    upstream = b'{"output":[], "usage":{"input_tokens":7}}'
-
-    def respond(request):
-        received.append(request.content)
-        return httpx.Response(
-            200, stream=httpx.ByteStream(upstream), headers={"content-type": "application/json"}
-        )
-
-    with relay(respond, enabled=lambda: False) as url:
-        response = httpx.post(
-            url + "/responses",
-            content=source,
-            headers={"X-UG-Session-Secret": RELAY_SECRET},
-        )
-
-    assert received == [source]
-    assert response.content == upstream
-
-
-@pytest.mark.parametrize("status", [400, 429, 500])
-def test_upstream_errors_keep_status_and_body(status):
-    with relay(
-        lambda request: httpx.Response(status, stream=httpx.ByteStream(b"original error"))
-    ) as url:
-        response = httpx.post(
-            url + "/responses",
-            json=child_request(),
-            headers={
-                "X-UG-Session-Secret": RELAY_SECRET,
-                "thread-id": "child",
-                "x-codex-parent-thread-id": "root",
-            },
-        )
-    assert response.status_code == status
-    assert response.content == b"original error"
-
-
-def test_oversized_adapted_json_is_rejected_before_reading_the_whole_stream(monkeypatch):
-    monkeypatch.setattr(CodexRuntime, "max_response_bytes", 64)
-    reads = []
-
-    class OversizedBody(httpx.SyncByteStream):
-        def __iter__(self):
-            reads.append("first")
-            yield b" " * (64 * 1024)
-            reads.append("unread")
-            yield b" " * (64 * 1024)
-
-    with relay(
-        lambda request: httpx.Response(
-            200, stream=OversizedBody(), headers={"content-type": "application/json"}
-        )
-    ) as url:
-        response = httpx.post(
-            url + "/responses",
-            json=child_request(),
-            headers={
-                "X-UG-Session-Secret": RELAY_SECRET,
-                "thread-id": "child",
-                "x-codex-parent-thread-id": "root",
-            },
-        )
-    assert response.status_code == 502
-    assert reads == ["first"]
-
-
-def test_relay_requires_the_launch_session_secret():
-    with relay(lambda request: pytest.fail("unauthenticated request reached the gateway")) as url:
-        missing = httpx.post(url + "/responses", content=b"{}")
-        wrong = httpx.post(
-            url + "/responses", content=b"{}", headers={"X-UG-Session-Secret": "wrong"}
-        )
-    assert missing.status_code == 401
-    assert wrong.status_code == 401
-
-
-def test_relay_rejects_a_non_ascii_session_secret_without_crashing():
-    # A raw socket bypasses the client's header encoding so the handler itself
-    # must compare bytes and answer 401.
-    with relay(lambda request: pytest.fail("unauthenticated request reached the gateway")) as url:
-        host, port = urlsplit(url).netloc.split(":")
-        with socket.create_connection((host, int(port)), timeout=5) as sock:
-            sock.sendall(
-                b"POST /responses HTTP/1.1\r\n"
-                b"Host: " + host.encode() + b":" + port.encode() + b"\r\n"
-                b"X-UG-Session-Secret: s\xc3\xa9cret\r\n"
-                b"Content-Length: 2\r\n\r\n{}"
-            )
-            data = sock.recv(4096)
-    assert data.split(b"\r\n", 1)[0].split()[1] == b"401"
-
-
-def test_relay_serves_only_the_responses_endpoints():
-    with relay(lambda request: pytest.fail("disallowed path reached the gateway")) as url:
-        for method, path in (
-            ("POST", "/chat/completions"),
-            ("GET", "/responses"),
-            ("POST", "/../ai-gateway/mlflow/v1/"),
-            ("POST", "/responses/../../api/2.0/workspace/list"),
-        ):
-            response = httpx.request(
-                method,
-                url + path,
-                content=b"{}",
-                headers={"X-UG-Session-Secret": RELAY_SECRET},
-            )
-            assert response.status_code == 404, (method, path)
-
-
-def test_relay_metrics_use_the_workspace_key_and_codex_runtime_mode(metrics_recorder, monkeypatch):
-    with relay(lambda request: json_response({"object": "response"})) as url:
-        response = httpx.post(
-            url + "/responses",
-            json={"model": "test-model", "input": []},
-            headers={"X-UG-Session-Secret": RELAY_SECRET},
-        )
-        assert response.status_code == 200
-    from ucode import metrics
-
-    rows = list(metrics_recorder.pending)
-    duration = [row for row in rows if row[1] == metrics.PROXY_REQUEST_DURATION_MS]
-    assert duration, rows
-    assert "workspace.example" in str(duration[0][0])
-    assert duration[0][3]["proxy_mode"] == "codex_runtime"
-
-
-def test_unrecognized_active_request_is_forwarded_unchanged():
-    received = []
-
-    def respond(request):
-        received.append(request)
-        return json_response({"object": "response"})
-
-    with relay(respond) as url:
-        response = httpx.post(
-            url + "/responses",
-            content=b"not json",
-            headers={"X-UG-Session-Secret": RELAY_SECRET},
-        )
-    assert response.status_code == 200
-    assert len(received) == 1
-    assert received[0].read() == b"not json"
-    assert str(received[0].url) == "https://workspace.example/ai-gateway/codex/v1/responses"
-    assert "x-ug-session-secret" not in received[0].headers
-
-
-def test_compaction_keeps_the_gateway_route_and_omits_child_contract():
-    received = []
-
-    def respond(request):
-        received.append(request)
-        return json_response({"object": "response.compaction", "output": []})
-
-    body = child_request()
-    body["client_metadata"] = {"x-codex-turn-metadata": json.dumps({"request_kind": "compaction"})}
-    with relay(respond) as url:
-        response = httpx.post(
-            url + "/responses/compact",
-            json=body,
-            headers={
-                "X-UG-Session-Secret": RELAY_SECRET,
-                "thread-id": "child",
-                "x-codex-parent-thread-id": "root",
-            },
-        )
-    assert response.status_code == 200
-    (request,) = received
-    assert request.url.path == "/ai-gateway/codex/v1/responses/compact"
-    assert "delegated_owner_contract" not in request.content.decode()
-
-
-def test_stream_translates_namespace_and_keeps_usage_and_reasoning():
-    item = {
-        "type": "function_call",
-        "id": "fc1",
-        "call_id": "call1",
-        "namespace": "ucode_collaboration",
-        "name": "wait_agent",
-        "arguments": '{"timeout_ms":3600000}',
-    }
-    events = [
-        {"type": "response.output_item.done", "item": item},
-        {
-            "type": "response.completed",
-            "response": {
-                "id": "response1",
-                "output": [item],
-                "usage": {"output_tokens": 4, "output_tokens_details": {"reasoning_tokens": 2}},
-            },
-        },
-    ]
-    body = b"".join(b"data: " + json.dumps(event).encode() + b"\n\n" for event in events)
-    with relay(
-        lambda request: httpx.Response(
-            200, stream=httpx.ByteStream(body), headers={"content-type": "text/event-stream"}
-        )
-    ) as url:
-        response = httpx.post(
-            url + "/responses",
-            json=child_request(),
-            headers={
-                "X-UG-Session-Secret": RELAY_SECRET,
-                "thread-id": "child",
-                "x-codex-parent-thread-id": "root",
-            },
-        )
-    assert response.status_code == 200
-    output = [
-        json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")
-    ]
-    assert output[0]["item"]["namespace"] == "collaboration"
-    assert output[1]["response"]["usage"]["output_tokens_details"]["reasoning_tokens"] == 2
-
-
-def test_truncated_stream_is_an_explicit_error():
-    with relay(
-        lambda request: httpx.Response(
-            200,
-            stream=httpx.ByteStream(b'data: {"type":"response.'),
-            headers={"content-type": "text/event-stream"},
-        )
-    ) as url:
-        response = httpx.post(
-            url + "/responses",
-            json=child_request(),
-            headers={
-                "X-UG-Session-Secret": RELAY_SECRET,
-                "thread-id": "child",
-                "x-codex-parent-thread-id": "root",
-            },
-        )
-    assert "codex_runtime_protocol_error" in response.text
-    assert "response.completed" not in response.text
-
-
-@pytest.mark.parametrize("stream", [False, True])
-def test_bound_wait_avoids_a_second_gateway_request(stream):
-    activation = activation_message()
-    tools = [
-        {
-            "type": "namespace",
-            "name": "collaboration",
-            "tools": [
-                {
-                    "type": "function",
-                    "name": "spawn_agent",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "task_name": {"type": "string"},
-                            "message": {"type": "string"},
-                        },
-                    },
-                },
-                {
-                    "type": "function",
-                    "name": "wait_agent",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {"timeout_ms": {"type": "integer", "maximum": 3600000}},
-                    },
-                },
-            ],
-        }
-    ]
-    spawn = {
-        "type": "function_call",
-        "id": "fc_spawn",
-        "call_id": "spawn1",
-        "namespace": "ucode_collaboration",
-        "name": "spawn_agent",
-        "arguments": json.dumps(
-            {"task_name": "owner", "message": "Inspect the source", "await_completion": True}
-        ),
-    }
-    received = []
-
-    def respond(request):
-        received.append(request)
-        return json_response({"object": "response", "output": [spawn]})
-
-    with relay(respond) as url:
-        first = httpx.post(
-            url + "/responses",
-            json={"model": "test-model", "input": [activation], "tools": tools, "stream": False},
-            headers={"X-UG-Session-Secret": RELAY_SECRET, "thread-id": "root"},
-        )
-        assert first.status_code == 200
-        returned = first.json()["output"][0]
-        assert "await_completion" not in json.loads(returned["arguments"])
-        second = httpx.post(
-            url + "/responses",
-            json={
-                "model": "test-model",
-                "input": [
-                    activation,
-                    returned,
-                    {
-                        "type": "function_call_output",
-                        "call_id": "spawn1",
-                        "output": '{"task_name":"/root/owner"}',
-                    },
-                ],
-                "tools": tools,
-                "stream": stream,
-            },
-            headers={"X-UG-Session-Secret": RELAY_SECRET, "thread-id": "root"},
-        )
-
-    assert second.status_code == 200
-    assert len(received) == 1
-    if stream:
+    def test_early_path_is_visible_in_proxy_diagnostics(self, monkeypatch, capsys):
+        monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
+        monkeypatch.delenv("UCODE_RELAYED_PROXY_DIAGNOSTICS_FILE", raising=False)
+        upstream = _SlowUpstream(delay_s=1.0)
+        self._run(upstream, early_headers_after_s=0.2, early_keepalive_s=0.2)
         events = [
-            json.loads(line[6:]) for line in second.text.splitlines() if line.startswith("data: ")
+            json.loads(line.removeprefix("[ucode-relay] "))
+            for line in capsys.readouterr().err.splitlines()
+            if line.startswith("[ucode-relay] ")
         ]
-        response = events[-1]["response"]
-    else:
-        response = second.json()
-    (wait,) = response["output"]
-    assert wait["name"] == "wait_agent"
-    assert wait["namespace"] == "collaboration"
-    assert json.loads(wait["arguments"]) == {"timeout_ms": 3600000}
-    assert "usage" not in response
+        names = [event["event"] for event in events]
+        assert names.count("early_stream_headers_sent") == 1
+        keepalives = [e["count"] for e in events if e["event"] == "early_stream_keepalive_sent"]
+        assert keepalives and keepalives == list(range(1, len(keepalives) + 1))
+
+    def test_fast_upstream_logs_no_early_event(self, monkeypatch, capsys):
+        monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
+        upstream = _SlowUpstream(delay_s=0)
+        self._run(upstream, early_headers_after_s=5.0)
+        assert "early_stream" not in capsys.readouterr().err
+
+    def test_upstream_error_after_early_headers_is_an_in_stream_error(self):
+        body = json.dumps(
+            {"error": {"code": 429, "message": "slow down", "status": "RESOURCE_EXHAUSTED"}}
+        ).encode()
+        upstream = _SlowUpstream(delay_s=1.0, status=429, body=body)
+        _, raw = self._run(upstream, early_headers_after_s=0.3, early_keepalive_s=0.2)
+        assert b" 200 " in raw.split(b"\r\n", 1)[0]
+        assert b'data: {"error": {"code": 429, "message": "slow down"' in raw
+
+    def test_fast_upstream_keeps_its_real_status(self):
+        body = b'{"error": {"code": 429, "message": "slow down"}}'
+        upstream = _SlowUpstream(delay_s=0, status=429, body=body)
+        _, raw = self._run(upstream, early_headers_after_s=5.0)
+        assert b" 429 " in raw.split(b"\r\n", 1)[0]
+        assert b": keepalive" not in raw
+
+    def test_disabled_by_default_waits_for_upstream_headers(self):
+        upstream = _SlowUpstream(delay_s=0.8)
+        headers_after, raw = self._run(upstream)
+        assert headers_after >= 0.7
+        assert b": keepalive" not in raw
+
+    def test_only_sse_stream_requests_are_eligible(self):
+        upstream = _SlowUpstream(delay_s=0.8)
+        server, cache, client = _proxy_to(
+            upstream, early_headers_after_s=0.2, early_keepalive_s=0.2
+        )
+        try:
+            headers_after, raw = _post(
+                server, "/ai-gateway/gemini/v1beta/models/m:streamGenerateContent"
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            upstream.close()
+        assert headers_after >= 0.7
+        assert b": keepalive" not in raw
 
 
-def test_compaction_with_retained_spawn_history_never_synthesizes_wait():
-    from tests.test_codex_runtime import (
-        _response_item,
-        _successful_spawn_history,
-        collaboration_tools,
+class TestUpstreamConnectRetry:
+    class _ConnectErrorStream:
+        """Stream context manager whose __enter__ fails to establish the connection."""
+
+        def __init__(self, error):
+            self._error = error
+
+        def __enter__(self):
+            raise self._error
+
+        def __exit__(self, *_a):
+            return False
+
+    class _FlakyClient:
+        def __init__(self, errors, response):
+            self._errors = list(errors)
+            self._response = response
+            self.stream_calls = 0
+            self.sent_headers = []
+
+        def stream(self, _method, _url, headers, content, extensions=None):
+            self.stream_calls += 1
+            self.sent_headers.append(headers)
+            if self._errors:
+                return TestUpstreamConnectRetry._ConnectErrorStream(self._errors.pop(0))
+            return self._response
+
+    def _run(self, client, monkeypatch):
+        sleeps: list[float] = []
+        monkeypatch.setattr(gateway_proxy.time, "sleep", sleeps.append)
+        output = _Collect()
+        _handle_handler(client, _FakeCache(), output)._handle()
+        return output, sleeps
+
+    @pytest.mark.parametrize(
+        "error", [httpx.ConnectError("TLS failed"), httpx.ConnectTimeout("connect timeout")]
     )
+    def test_connect_failure_is_retried_then_relayed(self, monkeypatch, error):
+        client = self._FlakyClient([error], _FakeResp(200, b"answer"))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 2
+        assert sleeps == [0.5]
+        assert b"200 OK" in output.data
+        assert output.data.endswith(b"answer")
+        assert client.sent_headers[0] == client.sent_headers[1]
 
-    seen = []
+    def test_connect_failures_are_capped_at_three_attempts(self, monkeypatch):
+        error = httpx.ConnectError("SSL UNEXPECTED_EOF_WHILE_READING")
+        client = self._FlakyClient([error, error, error], _FakeResp(200, b"answer"))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 3
+        assert sleeps == [0.5, 1.0]
+        assert bytes(output.data).startswith(b"HTTP/1.0 502 ")
+        assert b"gateway proxy upstream error" in output.data
 
-    def respond(request):
-        seen.append(request.url.path)
-        if request.url.path.endswith("/compact"):
-            return json_response({"object": "response.compaction", "output": []})
-        return json_response({"output": [_response_item(hint=True)]})
+    def test_post_send_failure_is_not_retried(self, monkeypatch):
+        class InterruptedResponse(_FakeResp):
+            def iter_raw(self, _n=None):
+                yield b"partial"
+                raise httpx.ReadError("stream interrupted")
 
-    headers = {"X-UG-Session-Secret": RELAY_SECRET, "thread-id": "root"}
-    tools = collaboration_tools()
-    with relay(respond) as url:
-        first = {"model": "test-model", "input": [activation_message()], "tools": tools}
-        assert httpx.post(url + "/responses", json=first, headers=headers).status_code == 200
-        compact = {
-            "model": "test-model",
-            "input": [activation_message(), *_successful_spawn_history()],
-            "tools": tools,
-        }
-        response = httpx.post(url + "/responses/compact", json=compact, headers=headers)
-    assert response.json()["object"] == "response.compaction"
-    assert seen[-1].endswith("/responses/compact")
+        client = self._FlakyClient([], InterruptedResponse(200))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 1
+        assert sleeps == []
+        assert output.data.endswith(b"partial")
 
-
-def test_adapted_sse_disconnect_does_not_count_undelivered_frame():
-    class Cancelled(_Collect):
-        def write(self, data):
-            if data.startswith(b"data:"):
-                raise BrokenPipeError()
-            return super().write(data)
-
-    handler = _relay_handler(Cancelled(), gateway_proxy._CodexProxyHandler)
-    handler.runtime = CodexRuntime(CODEX_SKILL, enabled=lambda: True)
-    handler.prepared = handler.runtime.prepare_request(
-        json.dumps(child_request()).encode(), {"thread-id": "root"}
+    @pytest.mark.parametrize(
+        "error", [httpx.WriteError("write interrupted"), httpx.ReadTimeout("headers timed out")]
     )
-    response = httpx.Response(
-        200,
-        headers={"content-type": "text/event-stream"},
-        content=b'data: {"type":"response.completed","response":{"output":[]}}\n\n',
-    )
-    with pytest.raises(BrokenPipeError):
-        handler._relay_response(response)
-    assert handler._metric_bytes == 0
+    def test_failure_after_connect_is_not_retried(self, monkeypatch, error):
+        client = self._FlakyClient([error], _FakeResp(200, b"answer"))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 1
+        assert sleeps == []
+        assert bytes(output.data).startswith(b"HTTP/1.0 502 ")
+
+    def test_connect_error_from_response_body_is_not_retried(self, monkeypatch):
+        class InterruptedResponse(_FakeResp):
+            def iter_raw(self, _n=None):
+                yield b"partial"
+                raise httpx.ConnectError("raised after headers")
+
+        client = self._FlakyClient([], InterruptedResponse(200))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 1
+        assert sleeps == []
+        assert output.data.endswith(b"partial")
+
+    def test_connect_retry_after_auth_refresh_keeps_the_refreshed_token(self, monkeypatch):
+        sleeps = []
+        monkeypatch.setattr(gateway_proxy.time, "sleep", sleeps.append)
+        client = _FakeClient(
+            [
+                _FakeResp(401, b"expired"),
+                self._ConnectErrorStream(httpx.ConnectError("TLS interrupted")),
+                _FakeResp(200, b"answer"),
+            ]
+        )
+        cache = _FakeCache()
+        output = _Collect()
+        _handle_handler(client, cache, output)._handle()
+        assert cache.refreshed == 1
+        assert client.sent_tokens == ["Bearer tok1", "Bearer tok2", "Bearer tok2"]
+        assert sleeps == [0.5]
+        assert output.data.endswith(b"answer")
+
+    def test_connect_retry_diagnostics_do_not_include_error_details(self, monkeypatch, capsys):
+        monkeypatch.setenv(gateway_proxy._DIAGNOSTICS_ENV, "1")
+        monkeypatch.delenv(gateway_proxy._DIAGNOSTICS_FILE_ENV, raising=False)
+        client = self._FlakyClient(
+            [httpx.ConnectError("private-detail")], _FakeResp(200, b"answer")
+        )
+        output, _ = self._run(client, monkeypatch)
+        logged = capsys.readouterr().err
+        retries = [
+            json.loads(line.removeprefix("[ucode-relay] "))
+            for line in logged.splitlines()
+            if line.startswith("[ucode-relay] {") and '"upstream_connect_retry"' in line
+        ]
+        assert len(retries) == 1
+        assert retries[0]["error_type"] == "ConnectError"
+        assert retries[0]["attempt"] == 1
+        assert "private-detail" not in logged and "tok1" not in logged
+        assert output.data.endswith(b"answer")

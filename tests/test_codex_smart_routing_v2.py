@@ -2,22 +2,19 @@ from __future__ import annotations
 
 import json
 import os
-import signal as signal_module
-import socket
 import subprocess
 import sys
 import threading
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlsplit
 
 import pytest
 
-from ucode import agents, codex_config, custom_oauth, gateway_proxy, managed_files
+from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
-from ucode.smart_routing import codex_interposer, codex_routing, orchestrator, session_env, v2
+from ucode.smart_routing import codex_interposer, codex_routing, v2
 
 WS = "https://example.databricks.com"
 
@@ -807,7 +804,8 @@ class TestLaunchCodex:
                 )
                 catalogs[name] = path
         monkeypatch.setattr(v2, "custom_catalog_path", lambda: catalogs.get(catalog_source))
-        session_env_path = tmp_path / "session.env"
+        session_env_path = tmp_path / "launch" / "env.json"
+        session_env_path.parent.mkdir()
         monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: session_env_path)
         monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
 
@@ -828,8 +826,13 @@ class TestLaunchCodex:
 
             monkeypatch.setattr(v2, "write_json_file", fail_write)
 
+        launch_catalogs = {}
+
         def hand_off(argv):
             launches.append(argv)
+            config = tomllib.loads("\n".join(argv[1:-1][1::2]))
+            if catalog := config.get("model_catalog_json"):
+                launch_catalogs[catalog] = json.loads(Path(catalog).read_text())
             raise SystemExit(0)
 
         monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
@@ -865,6 +868,7 @@ class TestLaunchCodex:
             "config": config,
             "empty_discovery": empty_discovery,
             "output": session_env_path.with_suffix(".models.json"),
+            "launch_catalogs": launch_catalogs,
             "token_calls": token_calls,
             "warnings": warnings,
         }
@@ -899,7 +903,7 @@ class TestLaunchCodex:
 
         if expected_source:
             assert Path(result["config"]["model_catalog_json"]) == result["output"]
-            assert json.loads(result["output"].read_text(encoding="utf-8")) == {
+            assert result["launch_catalogs"][str(result["output"])] == {
                 "models": [
                     {
                         "slug": f"{expected_source}-model",
@@ -914,7 +918,7 @@ class TestLaunchCodex:
 
         if result["empty_discovery"]:
             assert Path(result["config"]["model_catalog_json"]) == result["output"]
-            assert json.loads(result["output"].read_text(encoding="utf-8")) == {
+            assert result["launch_catalogs"][str(result["output"])] == {
                 "models": [
                     {"slug": name, "multi_agent_tools_in_code_mode": True}
                     for name in ("gpt-start", "gpt-alternative")
@@ -924,6 +928,7 @@ class TestLaunchCodex:
             assert "model metadata is unavailable" in result["warnings"][0]
         else:
             assert result["warnings"] == []
+        assert not result["output"].parent.exists()
 
     def test_app_server_launch_builder_failure_keeps_launch_config(
         self, tmp_path, monkeypatch, native_catalog
@@ -1246,6 +1251,7 @@ class TestCustomCatalogModels:
         monkeypatch.setattr(codex, "agent_version", lambda _binary: "0.156.0")
         monkeypatch.setattr(codex, "ug_version", lambda: "test")
         launched = []
+        launch_catalogs = {}
         warnings = []
         monkeypatch.setattr(v2, "print_warning", warnings.append)
         if write_fails:
@@ -1258,6 +1264,10 @@ class TestCustomCatalogModels:
         class FakeProcess:
             def __init__(self, argv, **kwargs):
                 launched.append(argv)
+                for arg in argv:
+                    if arg.startswith("model_catalog_json="):
+                        path = json.loads(arg.split("=", 1)[1])
+                        launch_catalogs[path] = json.loads(Path(path).read_text())
 
             def wait(self, timeout=None):
                 return 0
@@ -1299,7 +1309,8 @@ class TestCustomCatalogModels:
             expected = json.loads(source_catalog.read_text())
             for model in expected["models"]:
                 model["multi_agent_tools_in_code_mode"] = True
-            assert json.loads(session_catalog.read_text()) == expected
+            assert launch_catalogs[str(session_catalog)] == expected
+            assert not session_catalog.parent.exists()
             assert warnings == []
         assert all(
             "multi_agent_tools_in_code_mode" not in row
@@ -1333,6 +1344,38 @@ class TestCustomCatalogModels:
             )
 
         assert calls[0]["start_model"] == "gpt-6-astra"
+
+
+def test_app_server_that_never_becomes_ready_is_terminated(monkeypatch):
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setattr(codex, "agent_version", lambda binary: "0.171.0")
+    monkeypatch.setattr(codex, "ug_version", lambda: "test")
+    monkeypatch.setattr(v2, "launch_token", lambda state, workspace, **kwargs: "token")
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: False)
+    processes = []
+
+    class Child:
+        def __init__(self, argv, **kwargs):
+            self.terminated = False
+            processes.append(self)
+
+        def wait(self, timeout=None):
+            return 0
+
+        def terminate(self):
+            self.terminated = True
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
+    with pytest.raises(RuntimeError, match="did not become ready"):
+        v2.launch_codex(
+            {"workspace": "https://workspace.example", "codex_models": ["test-model"]},
+            [],
+            binary="codex",
+            start_model="test-model",
+            render_overlay=codex.render_overlay,
+        )
+    assert len(processes) == 1
+    assert processes[0].terminated
 
 
 def test_interposer_startup_failure_is_propagated(monkeypatch):
@@ -1673,235 +1716,64 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
     ]
 
 
-def relay_address(argv):
-    import tomlkit
+@pytest.mark.parametrize(
+    ("tool_args", "picker"),
+    [([], True), (["resume"], False), (["--model", "gpt-pinned"], False)],
+    ids=["fresh", "resume", "pinned-model"],
+)
+@pytest.mark.parametrize("version", [None, "subagent_auto_v0", "subagent_auto_savings_v0"])
+def test_codex_session_routing_under_the_auto_version(
+    tmp_path, monkeypatch, tool_args, picker, version
+):
+    """Under an Auto version (the default or selected), a fresh Codex launch gets the Auto
+    picker; a resumed or model-pinned one skips it but keeps subagent routing on."""
+    from ucode.smart_routing import codex_interposer, config, session_env
 
-    provider = next(arg for arg in argv if arg.startswith("model_providers.Databricks="))
-    config = tomlkit.parse("provider=" + provider.split("=", 1)[1])["provider"]
-    url = urlsplit(config["base_url"])
-    return url.hostname, url.port
+    monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    if version:
+        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
+    monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")
+    monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
+    monkeypatch.setattr(v2, "launch_token", lambda *a, **k: "token")
+    monkeypatch.setattr(v2, "_codex_routing_catalog", lambda *a, **k: str(tmp_path / "c.json"))
+    session_updates = []
+    monkeypatch.setattr(session_env, "set_session_environment", session_updates.append)
+    interposers = []
 
+    def start_interposer(*_args, **kwargs):
+        interposers.append(kwargs)
+        return 1234, lambda: None
 
-def enable_runtime(monkeypatch):
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-    monkeypatch.setenv("ENABLE_CODEX_ORCHESTRATOR_RUNTIME", "1")
-    monkeypatch.setattr(codex, "agent_version", lambda binary: "0.160.0")
-    monkeypatch.setattr(codex, "ug_version", lambda: "test")
-    monkeypatch.setattr(codex, "_launch_token", lambda state, workspace, **kwargs: "token")
-    monkeypatch.setattr(v2, "launch_token", lambda state, workspace, **kwargs: "token")
-
-
-def test_runtime_launch_keeps_the_relay_alive_until_the_session_exits(monkeypatch):
-    enable_runtime(monkeypatch)
-    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
-    from ucode.smart_routing import codex_interposer
-
-    stopped = []
-    monkeypatch.setattr(
-        codex_interposer,
-        "start_interposer_thread",
-        lambda *args, **kwargs: (7031, lambda: stopped.append(True)),
-    )
-    address = []
+    monkeypatch.setattr(codex_interposer, "start_interposer_thread", start_interposer)
 
     class Child:
-        def __init__(self, argv, **kwargs):
-            self.terminated = False
-            self.app = argv[1] == "app-server"
-            if self.app:
-                address.append(relay_address(argv))
-            # Every owned process starts only while the relay still accepts connections.
-            with socket.create_connection(address[0], timeout=2):
-                pass
-
-        def wait(self, timeout=None):
-            return 7
+        def __init__(self, *_args, **_kwargs):
+            pass
 
         def terminate(self):
-            self.terminated = True
-
-    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
-    with pytest.raises(SystemExit) as result:
-        v2.launch_codex(
-            {"workspace": "https://workspace.example", "codex_models": ["test-model"]},
-            [],
-            binary="codex",
-            start_model="test-model",
-            render_overlay=codex.render_overlay,
-        )
-    assert result.value.code == 7
-    assert stopped == [True]
-    with socket.socket() as connection:
-        assert connection.connect_ex(address[0]) != 0
-
-
-def test_runtime_relay_derives_its_upstream_from_the_provider_base_url(monkeypatch):
-    enable_runtime(monkeypatch)
-    session_env.start_session()
-    overlay = codex.render_overlay("https://workspace.example", "test-model")
-    provider_base = overlay["model_providers"]["Databricks"]["base_url"]
-    captured = {}
-    real_start = gateway_proxy.start_codex_proxy
-
-    def spy(upstream_url, token_provider, runtime, **kwargs):
-        captured["upstream"] = upstream_url
-        return real_start(upstream_url, token_provider, runtime, **kwargs)
-
-    monkeypatch.setattr(gateway_proxy, "start_codex_proxy", spy)
-    with v2._codex_runtime_proxy(
-        {"workspace": "https://workspace.example"}, overlay
-    ) as runtime_active:
-        assert runtime_active is True
-        assert captured["upstream"] == provider_base
-        assert gateway_proxy.UG_SESSION_SECRET_ENV_VAR in os.environ
-    assert gateway_proxy.UG_SESSION_SECRET_ENV_VAR not in os.environ
-    assert overlay["model_providers"]["Databricks"]["base_url"] == provider_base
-
-
-def test_wait_codex_process_forwards_termination_signals(monkeypatch):
-    sent = []
-    installed = {}
-
-    class Child:
-        def send_signal(self, sig):
-            sent.append(sig)
-
-        def wait(self):
-            return 5
-
-    monkeypatch.setattr(v2.subprocess_cross_os, "popen", lambda argv: Child())
-    monkeypatch.setattr(
-        v2.signal,
-        "signal",
-        lambda sig, handler: installed.setdefault(sig, handler),
-    )
-    with pytest.raises(SystemExit) as result:
-        v2._wait_codex_process(["codex"])
-    assert result.value.code == 5
-    handler = installed[signal_module.SIGTERM]
-    assert handler is not None and handler != signal_module.SIG_DFL
-    handler(signal_module.SIGTERM, None)
-    assert sent == [signal_module.SIGTERM]
-
-
-def test_runtime_checks_current_session_controls(monkeypatch):
-    enable_runtime(monkeypatch)
-    session_env.start_session()
-    assert orchestrator.codex_runtime_enabled()
-    session_env.set_session_environment({"ENABLE_CODEX_ORCHESTRATOR_RUNTIME": "0"})
-    assert not orchestrator.codex_runtime_enabled()
-    session_env.set_session_environment({})
-    assert orchestrator.codex_runtime_enabled()
-    session_env.set_session_environment(
-        {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0", "ENABLE_SMART_ROUTING_V2": "0"}
-    )
-    assert not orchestrator.codex_runtime_enabled()
-
-
-@pytest.mark.parametrize("ready", [False, True])
-def test_first_prompt_path_cleans_up_relay_and_owned_processes(ready, monkeypatch):
-    enable_runtime(monkeypatch)
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
-    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: ready)
-    from ucode.smart_routing import codex_interposer
-
-    stopped = []
-    monkeypatch.setattr(
-        codex_interposer,
-        "start_interposer_thread",
-        lambda *args, **kwargs: (7031, lambda: stopped.append(True)),
-    )
-    processes = []
-    address = []
-
-    class Child:
-        def __init__(self, argv, **kwargs):
-            self.terminated = False
-            self.app = argv[1] == "app-server"
-            if self.app:
-                address.append(relay_address(argv))
-            processes.append(self)
-            with socket.create_connection(address[0], timeout=2):
-                pass
+            pass
 
         def wait(self, timeout=None):
             return 0
 
-        def terminate(self):
-            self.terminated = True
-
     monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
-    with pytest.raises(SystemExit if ready else RuntimeError):
-        v2.launch_codex(
-            {"workspace": "https://workspace.example", "codex_models": ["test-model"]},
-            [],
-            binary="codex",
-            start_model="test-model",
-            render_overlay=codex.render_overlay,
-        )
-    assert len(processes) == (2 if ready else 1)
-    assert processes[0].terminated
-    assert stopped == ([True] if ready else [])
-    with socket.socket() as connection:
-        assert connection.connect_ex(address[0]) != 0
-
-
-@pytest.mark.parametrize("custom_enabled", [False, True])
-def test_proxy_auth_uses_the_same_custom_oauth_gate_as_the_launch(custom_enabled, monkeypatch):
-    token_fn = codex._launch_token
-    launch_fn = v2.launch_token
-    enable_runtime(monkeypatch)
-    monkeypatch.setattr(codex, "_launch_token", token_fn)
-    monkeypatch.setattr(v2, "launch_token", launch_fn)
-    monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1" if custom_enabled else "0")
-    calls = []
-    monkeypatch.setattr(
-        custom_oauth,
-        "get_custom_client_token",
-        lambda *args, **kwargs: calls.append(("custom", kwargs["force_refresh"])) or "custom-token",
-    )
-    monkeypatch.setattr(
-        custom_oauth,
-        "get_databricks_token",
-        lambda *args, **kwargs: (
-            calls.append(("profile", kwargs["force_refresh"])) or "profile-token"
-        ),
-    )
-    session_env.start_session()
-    state = {
-        "workspace": "https://workspace.example",
-        "custom_oauth": {
-            "client_id": "client",
-            "redirect_url": "http://localhost",
-            "scopes": ["scope"],
-        },
-    }
-    overlay = codex.render_overlay(state["workspace"], "test-model")
-    with v2._codex_runtime_proxy(state, overlay):
-        assert calls == [("custom" if custom_enabled else "profile", True)]
-
-
-@pytest.mark.parametrize(
-    ("name", "content"),
-    [
-        ("managed.toml", '[model_providers.Databricks]\nbase_url = "https://managed.example"\n'),
-        ("requirements.toml", '[model_providers.Databricks]\nname = "managed"\n'),
-        ("managed.toml", 'model_provider = "other"\n'),
-    ],
-)
-def test_runtime_is_disabled_when_managed_provider_overrides_the_relay(
-    tmp_path, monkeypatch, capsys, name, content
-):
-    enable_runtime(monkeypatch)
-    session_env.start_session()
-    path = tmp_path / name
-    path.write_text(content)
-    monkeypatch.setattr(v2, "codex_managed_config_path", lambda: path)
-    overlay = codex.render_overlay("https://workspace.example", "test-model")
-    original = overlay["model_providers"]["Databricks"]["base_url"]
-    with v2._codex_runtime_proxy({"workspace": "https://workspace.example"}, overlay) as active:
-        assert active is False
-        assert overlay["model_providers"]["Databricks"]["base_url"] == original
-    assert "managed" in capsys.readouterr().err.lower()
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
+    with config.version_scope():
+        config.apply_enabled_version(agent="codex")
+        assert config.auto_mode_enabled()
+        try:
+            v2.launch_codex(
+                {"workspace": WS},
+                tool_args,
+                binary="codex",
+                start_model="gpt-start",
+                render_overlay=lambda *_a, **_k: {"model_provider": "Databricks"},
+                available_models=["gpt-start"],
+            )
+        except SystemExit:
+            pass
+    [launch] = interposers
+    assert launch.get("auto_picker", False) is picker
+    # Routing is never switched off for the session; subagent routing and orchestration stay on.
+    assert session_updates == []
+    assert os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY") != "0"

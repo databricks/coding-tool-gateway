@@ -344,7 +344,9 @@ test(`closing during ${boundary} still queues feedback and a cancelled result wi
   expect(host.results[0].status).toBe('cancelled');
   expect(host.forbidden).toEqual([]);
   if (boundary === 'session resume') {
-    await $.command.run({ command: 'smart-router', args: 'debug Continue after cancellation' });
+    await form.redraw();
+    expect(JSON.stringify(await form.drawn())).toContain('Continue the investigation');
+    await $.command.run({ command: 'smart-router', args: 'debug Continue the investigation' });
     await host.finished[1].ready;
     expect(host.captures.length).toBe(1);
     expect(host.results.map(r => r.revision)).toEqual([1, 2]);
@@ -355,16 +357,23 @@ test(`closing during ${boundary} still queues feedback and a cancelled result wi
 });
 }
 
-test('a failed diagnostic call is submitted without automatic model retries', { options: OPTIONS }, async ($, on) => {
+for (const outcome of ['API failure', 'blank answer']) {
+test(`a diagnostic ${outcome} is submitted as failed without automatic model retries`, { options: OPTIONS }, async ($, on) => {
   const host = engine(on);
   let calls = 0;
-  on('model.complete', () => { calls++; return { value: { isAnswered: false, reason: 'api-error', status: 429, error: 'rate_limit', usage: USAGE } }; });
+  on('model.complete', () => {
+    calls++;
+    return { value: outcome === 'blank answer'
+      ? { isAnswered: true, text: ' \n\u0007 ', usage: USAGE }
+      : { isAnswered: false, reason: 'api-error', status: 429, error: 'rate_limit', usage: USAGE } };
+  });
   await $.command.run({ command: 'smart-router', args: 'debug Did the route fail?' });
   await host.finished[0].ready;
   expect(calls).toBe(1);
   expect(host.results[0].status).toBe('failed');
   expect(host.forbidden).toEqual([]);
 });
+}
 
 test('debug is inert without preview opt-in', async ($, on) => {
   const calls: string[] = [];

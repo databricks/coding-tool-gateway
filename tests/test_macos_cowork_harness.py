@@ -5,6 +5,7 @@ import os
 import runpy
 import select
 import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -518,6 +519,49 @@ def test_target_model_label_is_unambiguous(harness, label):
     )
 
 
+@pytest.mark.parametrize(
+    ("model", "wire_id"),
+    [
+        ("system.ai.gpt-5", "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"),
+        ("main.models.custom", "main.models.custom"),
+        ("claude-haiku-4-5", "claude-haiku-4-5"),
+    ],
+)
+@pytest.mark.parametrize("provider", ["", "main.models.provider"])
+def test_canonical_model_selects_its_desktop_wire_id(
+    harness, monkeypatch, model, wire_id, provider
+):
+    monkeypatch.setattr(harness.probe, "MODEL", model)
+    monkeypatch.setattr(harness.probe, "PROVIDER", provider)
+    target_id = model if provider else wire_id
+    profile = {"inferenceModels": [{"name": target_id, "labelOverride": "Requested model"}]}
+
+    assert harness.probe.configured_model_label(profile) == "Requested model"
+
+
+@pytest.mark.parametrize(
+    ("model", "wire_id"),
+    [
+        ("system.ai.gpt-5", "anthropic-aigw-115121115116101109.097105.103112116045053[1m]"),
+        ("main.models.custom", "main.models.custom"),
+        ("claude-haiku-4-5", "claude-haiku-4-5"),
+    ],
+)
+def test_desktop_model_id_helper_entrypoint(model, wire_id):
+    converted = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS.parents[2] / "tests/integration/utils/model_discovery.py"),
+            model,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert converted.stdout.strip() == wire_id
+
+
 @pytest.mark.parametrize("other", [{"name": "Haiku"}, {"name": "other", "labelOverride": "Haiku"}])
 def test_target_model_rejects_duplicate_display_labels(harness, other):
     models = [{"name": harness.probe.MODEL, "labelOverride": "Haiku"}, other]
@@ -604,13 +648,18 @@ def test_probe_failures_preserve_evidence_and_restore_signals(harness, monkeypat
 
 
 @pytest.mark.parametrize("relay", [True, False])
-def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, relay):
+@pytest.mark.parametrize("expected_model", [None, "system.ai.gpt-6-luna"])
+def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, relay, expected_model):
     monkeypatch.setenv("UNRELATED_SECRET", "unrelated")
     source = {
         "UG_COWORK_PROVIDER": "main.relay" if relay else "main.mps",
         "UG_COWORK_MODEL": "claude-haiku-4-5-20251001",
         "UG_COWORK_RELAY": "true" if relay else "false",
     }
+    if expected_model is not None:
+        source["UG_COWORK_VERIFY_MODEL"] = expected_model
+    else:
+        monkeypatch.delenv("UG_COWORK_VERIFY_MODEL", raising=False)
     if relay:
         source["CLAUDE_CODE_OAUTH_TOKEN"] = "oauth-secret"
     else:
@@ -665,6 +714,8 @@ def test_cleanup_errors_still_remove_credentials_and_keep_logs(
     harness, monkeypatch, invalid_group, launch_error
 ):
     def open_terminal(args, **kwargs):
+        if args[0] == "/bin/ps":
+            return subprocess.CompletedProcess(args, 0, stdout="12345 S\n")
         private = Path(args[-1]).parent
         (private / "pid.txt").write_text("1" if invalid_group else "12345")
         (private / "status.txt").write_text("0")
@@ -693,6 +744,93 @@ def test_cleanup_errors_still_remove_credentials_and_keep_logs(
     if launch_error:
         assert "Original probe failure" in text
     assert (evidence / "native.log").read_text() == "Authorization: Bearer [REDACTED]"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
+@pytest.mark.parametrize(
+    ("snapshot", "exit_code"),
+    [("54321 S\n", 0), ("12345 Z\n12345 Z+\n", 0), ("12345 Z\n", 1)],
+)
+def test_terminal_denied_signal_preserves_exited_probe_status(
+    harness, monkeypatch, snapshot, exit_code
+):
+    def native_boundary(args, **kwargs):
+        if args[0] == "/bin/ps":
+            assert args == ["/bin/ps", "-axo", "pgid=,stat="]
+            assert kwargs["check"] and kwargs["timeout"] == 10
+            return subprocess.CompletedProcess(args, 0, stdout=snapshot)
+        private = Path(args[-1]).parent
+        (private / "pid.txt").write_text("12345")
+        (private / "status.txt").write_text(str(exit_code))
+        return subprocess.CompletedProcess(args, 0)
+
+    def denied_signal(group, sig):
+        assert group == 12345 and sig == signal.SIGTERM
+        raise PermissionError("Cannot signal")
+
+    # Terminal and the macOS signal/inspection boundaries are controlled; cleanup stays real.
+    monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=native_boundary))
+    monkeypatch.setattr(harness.terminal.os, "killpg", denied_signal)
+    assert harness.terminal.run_terminal() == exit_code
+    assert not list(harness.root.glob("macos-probe-*"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
+@pytest.mark.parametrize("inspection", ["empty", "malformed", "exit", "timeout"])
+def test_denied_group_inspection_fails_closed(harness, monkeypatch, inspection):
+    private = harness.root / "private"
+    private.mkdir()
+    (private / "pid.txt").write_text("12345")
+    (private / "status.txt").write_text("0")
+
+    def inspect_group(args, **kwargs):
+        if inspection == "timeout":
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        if inspection == "exit":
+            raise subprocess.CalledProcessError(1, args)
+        return subprocess.CompletedProcess(
+            args, 0, stdout="" if inspection == "empty" else "malformed"
+        )
+
+    def denied_signal(*args):
+        raise PermissionError("Cannot signal")
+
+    # Exercise the real cleanup while controlling the platform-only permission failure.
+    monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=inspect_group))
+    monkeypatch.setattr(harness.terminal.os, "killpg", denied_signal)
+    errors = harness.terminal.cleanup(private, "")
+    assert len(errors) == 1
+    assert "Cannot inspect probe process group 12345 after SIGTERM denied" in errors[0]
+    assert not private.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
+def test_denied_signal_checks_real_process_group_liveness(harness, monkeypatch):
+    private = harness.root / "private"
+    private.mkdir()
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    (private / "pid.txt").write_text(str(child.pid))
+    (private / "status.txt").write_text("0")
+
+    def denied_signal(*args):
+        raise PermissionError("Cannot signal")
+
+    # Only the permission denial is simulated; ps inspects a real isolated process group.
+    monkeypatch.setattr(harness.terminal.os, "killpg", denied_signal)
+    try:
+        with pytest.raises(RuntimeError, match="denied for live probe process group"):
+            harness.terminal.stop_process_group(private)
+        child.terminate()
+        child.wait(timeout=5)
+        harness.terminal.stop_process_group(private)
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
@@ -768,6 +906,204 @@ def tasks(monkeypatch, tmp_path):
     spec.loader.exec_module(module)
     monkeypatch.setattr(module.Path, "home", lambda: tmp_path)
     return module
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_routing_task_uses_cli_controls_and_a_hidden_file(
+    harness, tasks, monkeypatch, enabled, returncode
+):
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
+    profile.parent.mkdir(parents=True)
+    models = [harness.probe.MODEL, "system.ai.claude-sonnet-4-6"]
+    profile.write_text(json.dumps({"inferenceModels": [{"name": model} for model in models]}))
+    mode = "on" if enabled else "off"
+
+    # The native CLI installation is external; task preparation and its file stay real.
+    def configure(args, **kwargs):
+        assert args == [str(Path(sys.executable).parent / "ug"), "cowork-smart-routing", mode]
+        return subprocess.run(
+            [sys.executable, "-c", f"print('test-bearer', end=''); raise SystemExit({returncode})"],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=configure))
+    if returncode:
+        with pytest.raises(RuntimeError, match="Could not configure Cowork Smart Routing"):
+            tasks.prepare_task(f"routing-{mode}", harness.probe)
+        return
+    task = tasks.prepare_task(f"routing-{mode}", harness.probe)
+    assert task["capability"] == "routing"
+    assert task["routingEnabled"] is enabled
+    assert task["candidates"] == models
+    assert task["parentModel"] == harness.probe.MODEL
+    assert Path(task["expectedFile"]).read_text() == task["expected"]
+    assert task["expected"] not in task["prompt"]
+    assert (harness.probe.EVIDENCE / "routing-configure.txt").read_text() == "[REDACTED]"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_activity_capture_tolerates_incomplete_native_transcripts(
+    harness, tasks, monkeypatch, encoding
+):
+    label = "Read invoice · claude-haiku-5-5"
+    transcript = harness.root / "native.jsonl"
+    row = {"message": {"content": [{"name": "Agent", "input": {"description": label}}]}}
+    transcript.write_text("\n" + json.dumps(row) + '\n{"partial":\n', encoding=encoding)
+    snapshot = json.dumps([["AXButton", label, "", "", "", "1", "0"]])
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        save=harness.probe.save,
+        ui=lambda *args, **kwargs: snapshot,
+    )
+    # Accessibility and screenshots require macOS; transcript parsing and artifact writes run here.
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=lambda *args, **kwargs: None))
+    tasks.capture_routing_activity(desktop, {"transcript": str(transcript)})
+    captured = json.loads((desktop.EVIDENCE / "agent-detail-0-ui.json").read_text())
+    assert captured[0][1] == label
+
+
+def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
+    harness, tasks, monkeypatch
+):
+    prompt = "Delegate the file read"
+    transcript = tasks.session_root() / "org/account/projects/session/current.jsonl"
+    transcript.parent.mkdir(parents=True)
+    text = (
+        "\n".join(
+            json.dumps(row)
+            for row in [
+                {"message": {"role": "user", "content": prompt}},
+                {
+                    "message": {
+                        "role": "assistant",
+                        "model": "parent",
+                        "stop_reason": "end_turn",
+                        "content": "wrong",
+                    }
+                },
+            ]
+        )
+        + "\n"
+    )
+    transcript.write_text(text)
+    task = {
+        "capability": "routing",
+        "routingEnabled": True,
+        "folder": "selected-folder",
+        "prompt": prompt,
+        "expected": "hidden-value",
+        "parentModel": "parent",
+        "startedAfter": "2020-01-01T00:00:00+00:00",
+        "routerLogDirectory": str(harness.root / "routing-logs"),
+    }
+    desktop = SimpleNamespace(ui=lambda *args, **kwargs: "[]", save=harness.probe.save)
+    # Folder interaction is covered separately; run the real evidence and activity parsers.
+    monkeypatch.setattr(tasks, "select_folder", lambda *args: None)
+    with pytest.raises(RuntimeError, match="No completed native delegation receipt"):
+        tasks.run_task(desktop, task, {})
+    assert (harness.probe.EVIDENCE / "session.jsonl").read_text() == text
+    assert (
+        "No native agent activity labels"
+        in (harness.probe.EVIDENCE / "agent-activity-error.txt").read_text()
+    )
+
+
+def test_routing_capture_retains_matching_parent_child_and_decision(harness, tasks):
+    parent = tasks.session_root() / "org/account/projects/session/current.jsonl"
+    child = parent.parent / "current/subagents/agent-child.jsonl"
+    unrelated = parent.parent / "other/subagents/agent-other.jsonl"
+    history = harness.root / ".ucode/smart-router/sessions/cowork-current.jsonl"
+    for path, text in (
+        (parent, '"Delegate the file read"\n'),
+        (child, '{"agentId":"child"}\n'),
+        (history, '{"type":"decision"}\n'),
+        (unrelated, '"unrelated"\n'),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    task = {
+        "capability": "routing",
+        "prompt": "Delegate the file read",
+        "startedAfter": "2020-01-01T00:00:00+00:00",
+        "routerLogDirectory": str(history.parent),
+    }
+    tasks.capture_sessions(harness.probe, task)
+    files = list(harness.probe.EVIDENCE.iterdir())
+    assert {path.read_text() for path in files} == {
+        parent.read_text(),
+        child.read_text(),
+        history.read_text(),
+    }
+
+
+@pytest.mark.parametrize(
+    "recent, click_error",
+    [(None, False), ("other", False), ("matching", False), ("matching", True)],
+)
+def test_folder_selection_handles_recent_menu_before_native_picker(
+    harness, tasks, monkeypatch, recent, click_error
+):
+    labels = ["Project or folder"]
+    folder = str(harness.root / "Documents/CoworkProbe")
+
+    def snapshot():
+        return json.dumps([["AXStaticText", label, "", "", "", "1", "0"] for label in labels])
+
+    def wait_for(expected, **kwargs):
+        assert matches_labels(snapshot(), expected, **kwargs)
+        return snapshot()
+
+    def ui(operation, label=None):
+        if operation == "snapshot":
+            return snapshot()
+        if operation == "pid":
+            return "123"
+        assert operation == "click" and label in labels
+        menu = ["Add folder", folder if recent == "matching" else "/Users/runner/Other"]
+        labels[:] = {
+            "Project or folder": menu if recent else ["Add folders to this session"],
+            "Select Folder": ["Allow Claude to access “CoworkProbe”?", "Allow"],
+            "Allow": ["CoworkProbe selected"],
+        }[label]
+
+    # Native pointer/keyboard input is external; folder-selection control flow stays real.
+    def native_input(args, **kwargs):
+        if Path(args[0]).name == "desktop-pointer":
+            target = folder if recent == "matching" else "Add folder"
+            assert args[1:] == ["click", "123", "AXStaticText", target, "15"]
+            if click_error:
+                return subprocess.CompletedProcess(args, 1, stdout="", stderr="Click failed")
+            labels[:] = (
+                ["Allow Claude to access “CoworkProbe”?", "Allow"]
+                if recent == "matching"
+                else ["Add folders to this session"]
+            )
+        else:
+            assert args[0] == "/usr/bin/osascript"
+            action, value = args[-2:]
+            if action == "go-to-folder":
+                labels[:] = ["Go to the folder:"]
+            elif action == "path":
+                assert value == folder
+                labels[:] = [folder, "Go to:"]
+            elif action == "return":
+                labels[:] = ["Select Folder"]
+            else:
+                pytest.fail(f"Unexpected native keyboard action: {action}")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
+    desktop = SimpleNamespace(TEMP=harness.root, ui=ui, wait_for=wait_for, save=harness.probe.save)
+    if click_error:
+        with pytest.raises(RuntimeError, match="click failed"):
+            tasks.select_folder(desktop, {"folder": folder})
+        assert not (harness.probe.EVIDENCE / "folder-selected.json").exists()
+        return
+    tasks.select_folder(desktop, {"folder": folder})
+    assert matches_labels(
+        (harness.probe.EVIDENCE / "folder-selected.json").read_text(), "CoworkProbe selected"
+    )
 
 
 def test_mcp_task_restricts_native_search_only_while_desktop_runs(harness, tasks, monkeypatch):
@@ -1146,7 +1482,7 @@ def test_desktop_pat_profile_is_minted_on_disk_and_revoked(monkeypatch, tmp_path
     monkeypatch.setenv("DATABRICKS_BEARER", "issuer-bearer")
     calls = []
 
-    def workspace_api(path, payload):
+    def workspace_api(path, payload, **kwargs):
         calls.append((path, payload))
         if path.endswith("/create"):
             return {"token_value": "dapi-new", "token_info": {"token_id": "token-1"}}
@@ -1170,3 +1506,774 @@ def test_desktop_pat_profile_is_minted_on_disk_and_revoked(monkeypatch, tmp_path
         ("/api/2.0/token/delete", {"token_id": "token-1"}),
     ]
     assert not state.exists()
+
+
+def test_desktop_pat_revoke_retries_a_dropped_connection(monkeypatch, tmp_path):
+    pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    calls = []
+
+    def workspace_api(path, payload, **kwargs):
+        calls.append((path, payload))
+        if len(calls) == 1:
+            raise pat_script["urllib"].error.URLError(ssl.SSLEOFError("EOF"))
+        return {}
+
+    # The Tokens API needs a live workspace; retry and state handling stay real.
+    monkeypatch.setitem(pat_script["revoke"].__globals__, "call", workspace_api)
+    monkeypatch.setattr(pat_script["time"], "sleep", lambda seconds: None)
+    state = tmp_path / "pat-id"
+    state.write_text("token-1")
+    pat_script["revoke"](state)
+    assert calls == [("/api/2.0/token/delete", {"token_id": "token-1"})] * 2
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_desktop_pat_revoke_does_not_retry_an_api_rejection(monkeypatch, tmp_path, status):
+    pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    error = pat_script["urllib"].error
+    calls = []
+
+    def workspace_api(path, payload, **kwargs):
+        calls.append(path)
+        raise error.HTTPError(path, status, "secret", {}, None)
+
+    monkeypatch.setitem(pat_script["revoke"].__globals__, "call", workspace_api)
+    state = tmp_path / "pat-id"
+    state.write_text("token-1")
+    with pytest.raises(RuntimeError) as failure:
+        pat_script["revoke"](state)
+    assert calls == ["/api/2.0/token/delete"]
+    assert state.read_text() == "token-1"
+    assert f"HTTP {status}" in str(failure.value) and "1 attempt(s)" in str(failure.value)
+    assert "secret" not in str(failure.value)
+
+
+@pytest.mark.parametrize(
+    ("code", "body"),
+    [
+        (
+            code,
+            b'{"error_code":"RESOURCE_DOES_NOT_EXIST",'
+            b'"message":"No valid token with ID token-1 found."}',
+        )
+        for code in (400, 404)
+    ],
+)
+@pytest.mark.parametrize("truncated", [False, True])
+def test_desktop_pat_revoke_retry_accepts_a_token_already_deleted(
+    monkeypatch, tmp_path, code, body, truncated
+):
+    pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    error = pat_script["urllib"].error
+    calls = []
+    responses = []
+    state = tmp_path / "pat-id"
+
+    class TruncatedBody(io.BytesIO):
+        def read(self, size=-1):
+            raise pat_script["http"].client.IncompleteRead(b"partial-secret")
+
+    def workspace_api(path, payload, **kwargs):
+        calls.append(path)
+        assert state.exists()
+        if len(calls) == 1:
+            raise error.URLError(ssl.SSLEOFError("EOF"))
+        if truncated and len(calls) == 2:
+            response = TruncatedBody()
+        else:
+            if truncated:
+                assert responses[0].closed
+            response = io.BytesIO(body)
+        responses.append(response)
+        raise error.HTTPError(path, code, "Not found", {}, response)
+
+    monkeypatch.setitem(pat_script["revoke"].__globals__, "call", workspace_api)
+    monkeypatch.setattr(pat_script["time"], "sleep", lambda seconds: None)
+    state.write_text("token-1")
+    pat_script["revoke"](state)
+    assert calls == ["/api/2.0/token/delete"] * (3 if truncated else 2)
+    assert all(response.closed for response in responses)
+    assert not state.exists()
+
+
+def test_desktop_pat_first_revoke_reports_a_missing_token(monkeypatch, tmp_path):
+    pat_script = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    error = pat_script["urllib"].error
+
+    def workspace_api(path, payload, **kwargs):
+        raise error.HTTPError(path, 404, "Not found", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setitem(pat_script["revoke"].__globals__, "call", workspace_api)
+    state = tmp_path / "pat-id"
+    state.write_text("token-1")
+    with pytest.raises(RuntimeError, match=r"HTTPError \(HTTP 404\)"):
+        pat_script["revoke"](state)
+    assert state.exists()
+
+
+def test_bearer_token_retries_a_dropped_connection(monkeypatch, capsys):
+    bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example/")
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "secret")
+    urls = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(request, timeout):
+        urls.append(request.full_url)
+        if len(urls) < 3:
+            raise bearer["urllib"].error.URLError(ssl.SSLEOFError("EOF"))
+        return Response(b'{"access_token": "fresh-token"}')
+
+    # The OIDC endpoint needs a live workspace; the retry loop stays real.
+    monkeypatch.setattr(bearer["urllib"].request, "urlopen", urlopen)
+    monkeypatch.setattr(bearer["time"], "sleep", lambda seconds: None)
+    bearer["main"]()
+    assert urls == ["https://workspace.example/oidc/v1/token"] * 3
+    assert capsys.readouterr().out == "fresh-token\n"
+
+
+def test_connector_readiness_waits_for_new_connection(tmp_path):
+    log = tmp_path / "main.log"
+    log.write_text("[custom3p-mcp] connected { name: 'web_search' }\n")
+    script = SCRIPTS.parent / "connector-readiness.py"
+    proc = subprocess.Popen(
+        [sys.executable, str(script), str(log), str(log.stat().st_size), "", "3"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        import time
+
+        time.sleep(0.1)
+        assert proc.poll() is None
+        with log.open("a") as stream:
+            stream.write(
+                "[custom3p-mcp] connected { name: 'web_search', toolCount: 1, auth: 'stdio' }\n"
+            )
+        stdout, stderr = proc.communicate(timeout=4)
+        assert proc.returncode == 0, stderr
+        assert "[custom3p-mcp] connected" in stdout
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+
+def test_connector_readiness_expired_deadline_reports_missing_connector(tmp_path):
+    log = tmp_path / "main.log"
+    log.write_text("still starting\n")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS.parent / "connector-readiness.py"), str(log), "0", "", "0"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode != 0
+    assert "web_search connector did not connect within the task deadline" in result.stderr
+
+
+def test_connector_readiness_fails_fast_when_the_desktop_log_never_existed(tmp_path):
+    log = tmp_path / "main.log"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS.parent / "connector-readiness.py"), str(log), "0", "-", "5"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode != 0
+    assert f"Desktop log not found at {log}" in result.stderr
+    assert "cannot observe the web_search connector" in result.stderr
+
+
+def test_connector_readiness_sentinel_prefix_hash_matches_the_real_hash(tmp_path):
+    log = tmp_path / "main.log"
+    log.write_text("startup\n")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS.parent / "connector-readiness.py"),
+            str(log),
+            str(log.stat().st_size),
+            "-",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode != 0
+    assert "web_search connector did not connect within the task deadline" in result.stderr
+
+
+def test_connector_readiness_reports_proxy_connection_failure(tmp_path):
+    log = tmp_path / "main.log"
+    log.write_text(
+        "[custom3p-mcp] connect failed — parked for retry { name: 'web_search', error: 'Connection closed' }\n"
+    )
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS.parent / "connector-readiness.py"), str(log), "0", "", "2"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode != 0
+    assert "connect failed" in result.stderr and "Connection closed" in result.stderr
+
+
+def test_connector_readiness_survives_a_parked_failure_until_the_lazy_retry(tmp_path):
+    # A passing run parked the first connect and still reached the session with the
+    # connector attached, so a parked failure must not end the wait early.
+    log = tmp_path / "main.log"
+    log.write_text(
+        "[custom3p-mcp] connect failed — parked for retry { name: 'web_search', error: 'Connection closed' }\n"
+    )
+    script = SCRIPTS.parent / "connector-readiness.py"
+    proc = subprocess.Popen(
+        [sys.executable, str(script), str(log), str(log.stat().st_size), "", "5"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        import time
+
+        time.sleep(0.1)
+        assert proc.poll() is None
+        with log.open("a") as stream:
+            stream.write(
+                "[custom3p-mcp] lazy reconnect attempt { server: 'web_search' }\n"
+                "[custom3p-mcp] connected { name: 'web_search', toolCount: 1, auth: 'stdio' }\n"
+            )
+        stdout, stderr = proc.communicate(timeout=6)
+        assert proc.returncode == 0, stderr
+        assert "[custom3p-mcp] connected" in stdout
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+
+def test_connector_readiness_accepts_replaced_log_longer_than_old_offset(tmp_path):
+    import base64
+    import hashlib
+
+    log = tmp_path / "main.log"
+    old = b"old log\n"
+    digest = base64.b64encode(hashlib.sha256(old).digest()).decode()
+    log.write_text("[custom3p-mcp] connected { name: 'web_search', toolCount: 1 }\n")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS.parent / "connector-readiness.py"),
+            str(log),
+            str(len(old)),
+            digest,
+            "2",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=3,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "[custom3p-mcp] connected" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "label, visible",
+    [
+        ("Read invoice · claude-haiku-5-5", True),
+        ("Read invoice · system.ai.claude-haiku-5-5", True),
+        ("Smart Router · Selected: system.ai.claude-haiku-5-5 · Reason: A clear target", True),
+        ("Read invoice · claude-sonnet-5-5", False),
+        ("Read invoice · claude-haiku-5-50", False),
+        ("Read invoice · claude-haiku-5-5-other", False),
+        ("claude-haiku-5-5", False),
+        (None, False),
+    ],
+)
+def test_native_routing_display_matches_selected_model(tasks, tmp_path, label, visible):
+    decision = {
+        "tool_use_id": "child-one",
+        "selected_model": "system.ai.claude-haiku-5-5",
+        "rationale": "This task has a clear target and limited scope.",
+    }
+    rows = [] if label is None else [["AXButton", label, "", "", "", "1", "0"]]
+    (tmp_path / "response-ui.json").write_text(json.dumps(rows))
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(
+        json.dumps(
+            {
+                "message": {
+                    "content": [
+                        {"id": "child-one", "name": "Agent", "input": {"description": label}}
+                    ]
+                }
+            }
+        )
+        + "\n"
+    )
+    desktop = SimpleNamespace(EVIDENCE=tmp_path)
+    result = {"routingDecisions": [decision], "transcript": str(transcript)}
+    if visible:
+        tasks.assert_routing_display(desktop, result)
+    else:
+        with pytest.raises(RuntimeError, match="child-one"):
+            tasks.assert_routing_display(desktop, result, timeout=0)
+
+
+@pytest.mark.parametrize(
+    "cards,late_cards,visible",
+    [
+        (0, None, False),
+        (1, None, False),
+        (2, None, True),
+        (0, 2, True),
+        (1, 2, True),
+        (0, 1, False),
+    ],
+)
+def test_routing_display_requires_a_card_for_each_child(
+    tasks, tmp_path, monkeypatch, cards, late_cards, visible
+):
+    model = "system.ai.claude-haiku-5-5"
+    label = "Read invoice · Team Haiku"
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(
+        json.dumps(
+            {
+                "message": {
+                    "content": [
+                        {"id": tool, "name": "Agent", "input": {"description": label}}
+                        for tool in ("child-one", "child-two")
+                    ]
+                }
+            }
+        )
+        + "\n"
+    )
+    snapshot = [["AXButton", label, "", "", "", "1", "0"]] * cards
+    snapshot.append(["AXStaticText", label, "", "", "", "1", "0"])
+    for filename in ("response-ui.json", "agent-activity-ui.json"):
+        (tmp_path / filename).write_text(json.dumps(snapshot))
+    result = {
+        "transcript": str(transcript),
+        "routingDecisions": [
+            {"tool_use_id": tool, "selected_model": model, "display_model": "Team Haiku"}
+            for tool in ("child-one", "child-two")
+        ],
+    }
+    now = 0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def native_ui(*args, **kwargs):
+        if now < 1:
+            raise subprocess.TimeoutExpired("native snapshot", 1)
+        rows = snapshot if now < 2 else [["AXButton", label, "", "", "", "1", "0"]] * late_cards
+        return json.dumps(rows)
+
+    # Only macOS Accessibility and elapsed time are controlled; real card counts stay required.
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    desktop = SimpleNamespace(
+        EVIDENCE=tmp_path,
+        ui=native_ui,
+        save=lambda name, text: (tmp_path / name).write_text(text),
+    )
+    timeout = 3 if late_cards is not None else 0
+    if visible:
+        tasks.assert_routing_display(desktop, result, timeout=timeout)
+        if late_cards is not None:
+            captured = json.loads((tmp_path / "agent-display-ui.json").read_text())
+            assert sum(row[0] == "AXButton" for row in captured) == late_cards
+    else:
+        with pytest.raises(RuntimeError, match="child-one"):
+            tasks.assert_routing_display(desktop, result, timeout=timeout)
+
+
+def test_bearer_deadline_bounds_attempt_timeouts_and_backoff(monkeypatch, capsys):
+    bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "sensitive")
+    now = [0.0]
+    timeouts = []
+
+    def monotonic():
+        return now[0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    def timeout(request, timeout):
+        timeouts.append(timeout)
+        now[0] += timeout
+        raise TimeoutError("sensitive token-value")
+
+    # The fake clock and network exercise the real retry policy without wall-clock delays.
+    monkeypatch.setitem(
+        bearer["main"].__globals__, "time", SimpleNamespace(monotonic=monotonic, sleep=sleep)
+    )
+    monkeypatch.setattr(bearer["urllib"].request, "urlopen", timeout)
+    assert bearer["main"]() == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "3 attempt(s)" in output.err and "TimeoutError" in output.err
+    assert "sensitive" not in output.err and "token-value" not in output.err
+    assert len(timeouts) == 3 and timeouts[-1] < timeouts[0]
+    assert now[0] <= 12 < 15
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_bearer_auth_rejection_is_not_retried(monkeypatch, capsys, status):
+    bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "secret")
+    calls = []
+
+    def denied(request, timeout):
+        calls.append(request.full_url)
+        raise bearer["urllib"].error.HTTPError(request.full_url, status, "secret", {}, None)
+
+    monkeypatch.setattr(bearer["urllib"].request, "urlopen", denied)
+    assert bearer["main"]() == 1
+    output = capsys.readouterr()
+    assert len(calls) == 1 and output.out == ""
+    assert f"HTTP {status}" in output.err and "1 attempt(s)" in output.err
+    assert "secret" not in output.err
+
+
+def test_bearer_retries_503_then_succeeds(monkeypatch, capsys):
+    bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "secret")
+    calls = []
+
+    def response(request, timeout):
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise bearer["urllib"].error.HTTPError(request.full_url, 503, "secret", {}, None)
+        return io.BytesIO(b'{"access_token":"fresh-token"}')
+
+    monkeypatch.setattr(bearer["urllib"].request, "urlopen", response)
+    monkeypatch.setattr(bearer["time"], "sleep", lambda _: None)
+    bearer["main"]()
+    output = capsys.readouterr()
+    assert len(calls) == 2 and output.out == "fresh-token\n" and not output.err
+
+
+def test_desktop_pat_create_never_retries_ambiguous_failure(monkeypatch, tmp_path):
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    calls = []
+
+    def request(path, payload, **kwargs):
+        calls.append(path)
+        raise pat["urllib"].error.URLError("response dropped")
+
+    monkeypatch.setitem(pat["create"].__globals__, "call", request)
+    with pytest.raises(pat["urllib"].error.URLError):
+        pat["create"](tmp_path / "config", "desktop-ci", tmp_path / "state")
+    assert len(calls) == 1 and not (tmp_path / "state").exists()
+
+
+def test_desktop_pat_revoke_exhaustion_is_redacted_and_preserves_state(monkeypatch, tmp_path):
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    calls = []
+
+    def request(path, payload, **kwargs):
+        calls.append(path)
+        raise pat["urllib"].error.HTTPError(path, 503, "secret", {}, None)
+
+    monkeypatch.setitem(pat["revoke"].__globals__, "call", request)
+    monkeypatch.setattr(pat["time"], "sleep", lambda _: None)
+    state = tmp_path / "state"
+    state.write_text("id")
+    with pytest.raises(RuntimeError) as error:
+        pat["revoke"](state)
+    assert len(calls) == 3 and state.exists()
+    assert "3 attempt(s)" in str(error.value) and "HTTP 503" in str(error.value)
+    assert "secret" not in str(error.value)
+
+
+def test_bearer_deadline_interrupts_a_stuck_network_call(monkeypatch, capsys):
+    import threading
+
+    bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "secret")
+    release = threading.Event()
+    entered = threading.Event()
+
+    def blocked(request, timeout):
+        entered.set()
+        release.wait(2)
+        raise TimeoutError("secret")
+
+    monkeypatch.setattr(bearer["urllib"].request, "urlopen", blocked)
+    monkeypatch.setitem(bearer["main"].__globals__, "TOTAL_TIMEOUT", 0.2)
+    try:
+        assert bearer["main"]() == 1
+        assert entered.is_set()
+        output = capsys.readouterr()
+        assert not output.out and "TimeoutError (deadline)" in output.err
+        assert "1 attempt(s)" in output.err and "secret" not in output.err
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize(
+    ("code", "body"),
+    [
+        (404, b"{}"),
+        (404, b'{"error_code":"NOT_FOUND","message":"Endpoint /api/2.0/token/delete not found"}'),
+        (
+            404,
+            b'{"error_code":"RESOURCE_DOES_NOT_EXIST","message":"Endpoint /api/2.0/token/delete not found"}',
+        ),
+        (
+            400,
+            b'{"error_code":"RESOURCE_DOES_NOT_EXIST","message":"No valid token with ID other found."}',
+        ),
+    ],
+)
+def test_desktop_pat_revoke_keeps_state_for_ambiguous_missing_resource(
+    monkeypatch, tmp_path, code, body
+):
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    calls = []
+
+    def request(path, payload, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise pat["urllib"].error.URLError(ConnectionResetError("dropped"))
+        raise pat["urllib"].error.HTTPError(path, code, "not found", {}, io.BytesIO(body))
+
+    monkeypatch.setitem(pat["revoke"].__globals__, "call", request)
+    monkeypatch.setattr(pat["time"], "sleep", lambda _: None)
+    state = tmp_path / "state"
+    state.write_text("token-1")
+    with pytest.raises(RuntimeError, match="HTTPError"):
+        pat["revoke"](state)
+    assert len(calls) == 2 and state.read_text() == "token-1"
+
+
+@pytest.mark.parametrize("status", [429, 500, 503, 599])
+def test_desktop_pat_revoke_retries_rate_limiting_and_server_errors(monkeypatch, tmp_path, status):
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    calls = []
+
+    def request(path, payload, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise pat["urllib"].error.HTTPError(path, status, "rate limit", {}, None)
+        return {}
+
+    monkeypatch.setitem(pat["_revoke_with_retries"].__globals__, "call", request)
+    monkeypatch.setattr(pat["time"], "sleep", lambda _: None)
+    state = tmp_path / "state"
+    state.write_text("token-1")
+    pat["revoke"](state)
+    assert len(calls) == 2 and not state.exists()
+
+
+def test_desktop_pat_revoke_total_deadline_bounds_retry_budget(monkeypatch, tmp_path):
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    now = [0.0]
+    deadlines = []
+
+    def request(path, payload, *, deadline):
+        deadlines.append(deadline)
+        now[0] += min(20, deadline - now[0])
+        raise TimeoutError("secret")
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    fake_clock = SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    monkeypatch.setitem(pat["revoke"].__globals__, "time", fake_clock)
+    monkeypatch.setitem(pat["revoke"].__globals__, "call", request)
+    state = tmp_path / "state"
+    state.write_text("token-1")
+    with pytest.raises(RuntimeError) as error:
+        pat["revoke"](state)
+    assert state.exists() and len(deadlines) == 2
+    assert now[0] <= 45 and "2 attempt(s)" in str(error.value)
+    assert "TimeoutError" in str(error.value) and "secret" not in str(error.value)
+
+
+def test_desktop_pat_revoke_stuck_call_hits_deadline_without_removing_state(monkeypatch, tmp_path):
+    import threading
+
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    entered, release = threading.Event(), threading.Event()
+
+    def request(path, payload, **kwargs):
+        entered.set()
+        release.wait(2)
+        return {}
+
+    monkeypatch.setitem(pat["revoke"].__globals__, "REVOKE_TOTAL_TIMEOUT", 0.2)
+    monkeypatch.setitem(pat["revoke"].__globals__, "call", request)
+    state = tmp_path / "state"
+    state.write_text("token-1")
+    try:
+        with pytest.raises(RuntimeError, match="TimeoutError \\(deadline\\)"):
+            pat["revoke"](state)
+        assert entered.is_set() and state.exists()
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_bearer_non_retryable_http_status_fails_immediately(monkeypatch, capsys, status):
+    bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "service-principal-id")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "secret")
+    calls = []
+
+    def denied(request, timeout):
+        calls.append(request.full_url)
+        raise bearer["urllib"].error.HTTPError(request.full_url, status, "secret", {}, None)
+
+    monkeypatch.setattr(bearer["urllib"].request, "urlopen", denied)
+    assert bearer["main"]() == 1
+    output = capsys.readouterr()
+    assert len(calls) == 1 and output.out == ""
+    assert f"HTTP {status}" in output.err and "1 attempt(s)" in output.err
+    assert "secret" not in output.err
+
+
+def test_desktop_pat_truncated_absence_exhausts_retries_and_keeps_state(monkeypatch, tmp_path):
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    calls = []
+    responses = []
+
+    class TruncatedBody(io.BytesIO):
+        def read(self, size=-1):
+            raise pat["http"].client.IncompleteRead(b"partial-secret")
+
+    def request(path, payload, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise pat["urllib"].error.URLError(ConnectionResetError("dropped"))
+        response = TruncatedBody()
+        responses.append(response)
+        raise pat["urllib"].error.HTTPError(path, 404, "missing", {}, response)
+
+    monkeypatch.setitem(pat["revoke"].__globals__, "call", request)
+    monkeypatch.setattr(pat["time"], "sleep", lambda _: None)
+    state = tmp_path / "state"
+    state.write_text("token-1")
+    with pytest.raises(RuntimeError) as error:
+        pat["revoke"](state)
+    assert calls == ["/api/2.0/token/delete"] * 3
+    assert state.read_text() == "token-1" and all(response.closed for response in responses)
+    assert "3 attempt(s)" in str(error.value) and "IncompleteRead" in str(error.value)
+    assert "partial-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize(("bearer_seconds", "expected_timeout"), [(3, 3), (7, None)])
+def test_desktop_pat_call_bounds_timeout_after_bearer_lookup(
+    monkeypatch, bearer_seconds, expected_timeout
+):
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    now = [39.0]
+    timeouts = []
+
+    def token(workspace):
+        now[0] += bearer_seconds
+        return "issuer"
+
+    def response(request, timeout):
+        timeouts.append(timeout)
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
+    monkeypatch.setitem(pat["call"].__globals__, "get_databricks_token", token)
+    monkeypatch.setitem(pat["call"].__globals__, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(pat["urllib"].request, "urlopen", response)
+    if expected_timeout is None:
+        with pytest.raises(TimeoutError):
+            pat["call"]("/api/2.0/token/delete", {"token_id": "token-1"}, deadline=45)
+        assert not timeouts
+    else:
+        assert pat["call"]("/api/2.0/token/delete", {"token_id": "token-1"}, deadline=45) == {}
+        assert timeouts == [expected_timeout]
+
+
+def test_desktop_pat_non_transient_absence_body_failure_is_not_retried(monkeypatch, tmp_path):
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    calls = []
+
+    class UnreadableBody(io.BytesIO):
+        def read(self, size=-1):
+            raise PermissionError("private detail")
+
+    response = UnreadableBody()
+
+    def request(path, payload, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise pat["urllib"].error.URLError(ConnectionResetError("dropped"))
+        raise pat["urllib"].error.HTTPError(path, 404, "missing", {}, response)
+
+    monkeypatch.setitem(pat["revoke"].__globals__, "call", request)
+    monkeypatch.setattr(pat["time"], "sleep", lambda _: None)
+    state = tmp_path / "state"
+    state.write_text("token-1")
+    with pytest.raises(RuntimeError) as error:
+        pat["revoke"](state)
+    assert len(calls) == 2 and state.read_text() == "token-1" and response.closed
+    assert "PermissionError" in str(error.value) and "private detail" not in str(error.value)
+
+
+def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypatch):
+    prompt = (
+        "Next task abc123. Use the Agent or Task tool.  Keep both spaces.\nReturn only its value."
+    )
+    copied = []
+    pasted = []
+    focused = False
+
+    def native_input(args, **kwargs):
+        nonlocal focused
+        if Path(args[0]).name == "desktop-pointer":
+            assert args[3:5] == ["AXTextArea", "Write your prompt to Claude"]
+            focused = True
+        elif args == ["/usr/bin/pbcopy"]:
+            copied.append(kwargs["input"])
+        else:
+            assert args[0] == "/usr/bin/osascript"
+            assert args[-2:] == ["paste", ""]
+            if focused:
+                pasted.extend(copied)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    # macOS input is external; verify the complete prompt crosses its clipboard boundary unchanged.
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
+    desktop = SimpleNamespace(
+        TEMP=Path("/runtime"),
+        ui=lambda *args: "123" if args == ("pid",) else "",
+        wait_for=lambda *args, **kwargs: None,
+    )
+    tasks.type_followup(desktop, prompt)
+    assert pasted == [prompt]

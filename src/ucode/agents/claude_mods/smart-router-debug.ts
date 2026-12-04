@@ -146,10 +146,11 @@ async function investigate(
     }, { signal: s.abort.signal });
     s.answerMs = Date.now() - answerStarted;
     s.outputTokens = result.usage.output_tokens;
-    const status = s.cancelled ? 'cancelled' : result.isAnswered ? 'completed' : 'failed';
+    const answerText = result.isAnswered ? clean(result.text).trim() : '';
+    const status = s.cancelled ? 'cancelled' : answerText ? 'completed' : 'failed';
     const answer = s.cancelled ? 'Investigation cancelled before an answer was available.'
-      : result.isAnswered ? result.text
-        : `No diagnostic answer was available (${result.reason}). This does not establish whether Smart Routing worked correctly.`;
+      : answerText || (result.isAnswered ? 'The diagnostic model returned no answer.'
+        : `No diagnostic answer was available (${result.reason}). This does not establish whether Smart Routing worked correctly.`);
     await recordResult($, executable, s, question, status, answer, Date.now() - started);
   } catch (error) {
     if (s.pending) {
@@ -182,15 +183,15 @@ type DebugSession = {
 
 async function submit($: EngineInterface, state: DebugSession, question: string): Promise<void> {
   question = clean(question).trim();
-  if (state.opening || state.current?.busy || !question) return;
+  if (!question) return;
   if (question.length > 4000) { state.note = 'Keep the question under 4,000 characters.'; $.ui.invalidate('ui.render'); return; }
+  state.input = question;
+  if (state.opening || state.current?.busy) { $.ui.invalidate('ui.render'); return; }
   if (state.current?.pending) {
-    state.input = question;
     state.current.note = 'Save the previous result first. Your follow-up has not been sent.';
     $.ui.invalidate('ui.render');
     return;
   }
-  state.input = question;
   state.opening = true;
   const generation = state.generation;
   try {
@@ -226,7 +227,7 @@ async function submit($: EngineInterface, state: DebugSession, question: string)
     }
     state.current.busy = true;
     state.current.cancelled = false;
-    state.input = '';
+    if (state.input === question) state.input = '';
     const current = state.current;
     current.displayQuestion = question;
     current.answer = '';
