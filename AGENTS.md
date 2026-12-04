@@ -38,6 +38,7 @@ Tests live in `tests/`.
 - Use `launcher.exec_or_spawn` when handing the terminal to an agent. Shell strings and explicit executable overrides keep their existing subprocess semantics.
 - Every child process inherits `UG_HEADERS`, including an agent started from another agent's session. The gateway records `Databricks-Custom-Coding-Agent` ahead of `User-Agent`, so the root callback drops an inherited one when it launches an agent (bare `ug` or `_AGENT_LAUNCH_COMMANDS` in `cli.py`); helper subcommands such as `mcp-proxy` keep it, since they run under the agent their parent launched. Add a new agent command outside `TOOL_ALIASES` to `_AGENT_LAUNCH_COMMANDS`, or it reports the parent's agent.
 - Add or update focused tests for behavior changes.
+- Keep fixture/test replacements on the same `monkeypatch` undo stack; independent `patch` or manual environment restore can leak stale state. Use `isolated_databricks_bearer` for PAT-export tests. The root pytest plugin checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries and reports without repairing state; fix owning fixtures instead of exempting application names. Keep subprocess regressions for teardown ordering, including absent/empty/set environment baselines, and run format/contract validators for added test artifacts.
 - In live agent tests, assert completed outcomes and correlated request/response semantics.
   Do not require an exact number or order of model, tool, subagent, or routing calls merely
   because a prompt requests it. Native recovery and agent planning can produce extra calls.
@@ -184,16 +185,17 @@ launch settings. Keep the TypeScript static; toggles must not write configuratio
 may delegate the session-control write to UG's CLI, which validates and replaces that file
 atomically; the mod itself still writes no file.
 
-Codex Auto is enabled only by `subagent_auto_v0`. Its native `/model` Auto row
+Codex Auto is enabled by `subagent_auto_v0` or `subagent_auto_savings_v0`. Its native `/model` Auto row
 opens a main-model selector through the session interposer. Keep the row and model changes
 launch-only; never send the synthetic row ID to inference or save it as a default.
 Manual model selection turns session routing off through the existing feedback control.
 
-Claude Auto is enabled by `subagent_auto_v0`, the legacy
+Claude Auto is enabled by `subagent_auto_v0`, `subagent_auto_savings_v0`, the legacy
 `subagent_auto_v0_claude_only`, or `subagent_auto_savings_v0_claude_only`. The last
 adds the Claude savings estimate and leaves Codex routing off.
+`subagent_auto_savings_v0` adds savings for both agents.
 `ENABLE_SMART_ROUTER_AUTO_MODE` is an internal derived flag: that version sets it to
-`"1"` for Claude, and the shared Auto version also sets it for Codex. Other versions set
+`"1"` for Claude, and the shared Auto versions also set it for Codex. Other versions set
 it to `"0"`. Setting the flag directly,
 managed smart routing alone, and an installed static Auto row cannot enable Auto.
 Capture the selected version in a scoped Python context before materializing its
@@ -221,7 +223,7 @@ Configure provisions Auto aliases only with the exact Auto version and effective
 enabled. For a UG-owned picker
 without managed smart routing, it sets `modelPicker.replaceBuiltInOptions=false`.
 When managed Claude `smart_routing_enabled` is true AND the configure-time selector
-is `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0`, the legacy
+is `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0`, `subagent_auto_savings_v0`, the legacy
 `subagent_auto_v0_claude_only`, or `subagent_auto_savings_v0_claude_only`,
 configure keeps `replaceBuiltInOptions=true` on the UG-owned static catalog and serves
 Auto from one row inside it, first among UG's rows (below Claude's native Default row): the default variant's alias with label `Auto`, its
@@ -371,10 +373,10 @@ and its tests.
 - When a change makes ug write, strip, or reserve an agent key, update the matching table entry.
   Then run `uv run python -m ucode.ownership --write docs/admin-managed-settings-reference.md`.
   Otherwise `tests/test_ownership.py` fails.
-- The run leaves the marker file `/etc/unitygateway/agents-state.json`. While the marker file
-  exists (`managed_files.published_agent_config_used()`), every other run skips the machine-wide
-  files, as `UG_SKIP_OS_SETTINGS` does, and reads the agent configuration that the managed run
-  saved.
+- The run leaves the marker file `/etc/unitygateway/agents-state.json` (or `%ProgramData%\UnityGateway\agents-state.json` on Windows). While the marker file
+ exists (`managed_files.published_agent_config_used()`), every other run skips the machine-wide
+ files, as `UG_SKIP_OS_SETTINGS` does, and reads the agent configuration that the managed run
+ saved.
 - A managed run also installs and enables the recipe mod (never the header mod: a managed run
   doesn't support per-launch headers), so the smart-router recipe reaches the gateway from the
   policy tier on Claude releases that seat the guard.

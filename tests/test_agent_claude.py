@@ -6265,7 +6265,7 @@ class TestAutoConfigurationCleanup:
         assert config.with_default_version({})["SMART_ROUTER_CONFIG_VERSION"] == (
             config.DEFAULT_ENABLED_VERSION
         )
-        assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_AUTO_V0
+        assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_AUTO_SAVINGS_V0
         explicit = {"SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_V0}
         assert config.with_default_version(explicit) == explicit
 

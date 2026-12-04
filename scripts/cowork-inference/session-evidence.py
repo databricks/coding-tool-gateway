@@ -438,6 +438,14 @@ def read_records(path):
     return records
 
 
+def transcript_checkpoint(path):
+    for row in reversed(read_records(path)):
+        checkpoint = row.get("uuid")
+        if isinstance(checkpoint, str) and checkpoint.strip():
+            return checkpoint
+    raise RuntimeError("Native transcript has no valid UUID checkpoint")
+
+
 def inspect_sessions(root, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
     paths = []

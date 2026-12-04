@@ -77,6 +77,7 @@ from ucode.managed_files import (
     ManagedFileWriteUnavailable,
     SettingsPassthrough,
     apply_settings_passthrough,
+    claude_header_mod_install_root,
     claude_header_mod_root,
     current_os,
     explicit_managed_writes,
@@ -2514,6 +2515,16 @@ def _managed_settings_doc() -> dict | None:
         return None
 
 
+def _installed_header_mod_root() -> Path | None:
+    """Where Claude Code loads ug's managed mods from, even when this run skips writing them."""
+    root = claude_header_mod_root()
+    if root is not None:
+        return root
+    if managed_settings_skipped():
+        return claude_header_mod_install_root()
+    return None
+
+
 def header_mod_active(*, require_current: bool = False) -> bool:
     """Whether a header mod is installed and enabled, so ``UG_HEADERS`` reaches Claude.
 
@@ -2532,7 +2543,7 @@ def header_mod_active(*, require_current: bool = False) -> bool:
         for key, value in plugins.items()
     ):
         return True
-    root = claude_header_mod_root()
+    root = _installed_header_mod_root()
     if require_current:
         marketplaces = settings.get("extraKnownMarketplaces")
         marketplace = (
@@ -2556,7 +2567,7 @@ def recipe_mod_active() -> bool:
     """
     settings = _managed_settings_doc()
     return settings is not None and _managed_mod_current(
-        settings, claude_header_mod_root(), CLAUDE_ROUTER_MOD_ID
+        settings, _installed_header_mod_root(), CLAUDE_ROUTER_MOD_ID
     )
 
 
@@ -3521,20 +3532,26 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     routing_setup_failed = False
     if options.launch_smart_routing:
         # A missing recipe mod costs routed requests their recipe; a stale header mod only
-        # language inheritance. The warning names whichever cannot be verified.
-        unverifiable = [
-            role
-            for role, active in (
+        # language inheritance. A managed run intentionally installs only the recipe mod.
+        managed_run = published_agent_config_used()
+        checks = (
+            (("the request recipe", recipe_mod_active()),)
+            if managed_run
+            else (
                 ("Smart Router language inheritance", header_mod_active(require_current=True)),
                 ("the request recipe", recipe_mod_active()),
             )
-            if not active
-        ]
+        )
+        unverifiable = [role for role, active in checks if not active]
         if unverifiable:
+            remedy = (
+                "Have an administrator rerun `ug configure --global`."
+                if managed_run
+                else "Run `ug configure` without `--user` or UG_SKIP_OS_SETTINGS."
+            )
             print_warning(
                 f"Cannot verify {' and '.join(unverifiable)}: it requires the current UG "
-                "managed mods. Run `ug configure` without `--user` or UG_SKIP_OS_SETTINGS. "
-                "Routing continues."
+                f"managed mods. {remedy} Routing continues."
             )
         try:
             smart_routing_v2.launch_claude(

@@ -29,7 +29,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { createIsaacFeedbackState, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
+import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
@@ -683,6 +683,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('prompt.submit', async ($, e, next) => {
+    savingsIntroSubmitted ||= savingsVisible();
     startStatusBandTurn();
     await savingsPromptSubmit($, e, auto);
     return next(e);
@@ -743,6 +744,7 @@ export function register(on: On, options: PluginOptions): void {
       if (pendingState) {
         pendingState.pendingSteps += 1;
         pendingState.dirty = true;
+        void publishSavingsStatusline($);
       }
       let completed = false;
       try {
@@ -776,7 +778,10 @@ export function register(on: On, options: PluginOptions): void {
         if (pendingState) {
           pendingState.pendingSteps -= 1;
           pendingState.dirty = true;
-          if (epoch !== sessionEpoch || pendingState !== sessionUsage || !savingsSessionActive) void flush($);
+          // A background step can finish after the parent's last turn.complete.
+          const turnFinished = pendingState.turnCompleted && pendingState.pendingSteps === 0;
+          if (turnFinished || epoch !== sessionEpoch
+            || pendingState !== sessionUsage || !savingsSessionActive) void flush($);
         }
       }
     }
@@ -1087,7 +1092,7 @@ export function register(on: On, options: PluginOptions): void {
             dismissAutoChooser();
             return result;
           }
-          if (envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))) {
+          if (offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING'))) {
             await $.ui.open({id:'auto-main', title:'Smart Router feedback'});
             await $.ui.close({id:'auto-main'});
           }
@@ -1155,7 +1160,7 @@ export function register(on: On, options: PluginOptions): void {
       const manualModel = setModel && !internalSwitch ? await selectedModel($, auto) : undefined;
       const requested: ManualOffRequest | undefined = manualModel && previousAuto && auto.models.some(row => row.autoModel === previousAuto)
         && !auto.models.some(row => row.autoModel === manualModel)
-        && envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))
+        && offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING'))
         && isRoutingEnabled(await readSessionEnvironment($))
         ? {autoModel: previousAuto, manualModel, phase:'restoring'} : undefined;
       const restored = internalSwitch && manualOffRequest?.phase === 'restoring'
@@ -1435,7 +1440,7 @@ type Entry = {
   usage: Totals;
 };
 // The pricer's segment: a saving, or a cost increase when routing chose pricier models.
-type Estimate = { saved: boolean; amount: string; percent: string; expiresAt: number };
+type Estimate = { saved: boolean; amount: string; percent: string; expiresAt: number; revision: number };
 
 const num = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : 0;
@@ -1443,8 +1448,17 @@ const num = (value: unknown): number =>
 const str = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 
 // Set from the launch's plugin options by register.
+const SAVINGS_READER_TTL_MS = 5000;
+let savingsPublicationTtlMs = 0;
 let pricer: string[] = [];
 let usageDirectory: string | null = null;
+let savingsStatuslineReceipt: string | null = null;
+let savingsActivation: string | null = null;
+let savingsIntroSubmitted = false;
+let savingsCompact = false;
+let statuslinePublishing: Promise<void> | undefined;
+let statuslineRequested = false;
+let statuslineAvailable = false;
 let savingsConfigured = false;
 let version: string | null = null;
 let savingsSessionActive = true;
@@ -1455,6 +1469,7 @@ let savingsRefresh: { cancel: () => void } | undefined;
 function stopSavingsRefresh(): void {
   savingsRefresh?.cancel();
   savingsRefresh = undefined;
+  savingsCompact = false;
 }
 
 type SessionUsage = {
@@ -1472,6 +1487,8 @@ type SessionUsage = {
   // Later totals cannot recover an unmetered response's possibly billed usage.
   incompleteUsage: boolean;
   pendingSteps: number;
+  // Remains true through later background steps until the next main turn starts.
+  turnCompleted: boolean;
   seeding?: Promise<void>;
   // A failed load must never replace an existing snapshot with partial totals.
   canPersist: boolean;
@@ -1654,6 +1671,12 @@ async function readSavingsState($: EngineInterface, snapshot?: Environment): Pro
 function setSavingsActive($: EngineInterface, active: boolean): void {
   if (savingsActive !== active) {
     savingsActive = active;
+    savingsCompact = false;
+    if (active) {
+      savingsIntroSubmitted = false;
+      savingsActivation = crypto.randomUUID();
+    }
+    void publishSavingsStatusline($);
     $.ui.invalidate('ui.render');
   }
 }
@@ -1676,6 +1699,8 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
     const sessionId = str(await $.session.id());
     if (!sessionId || sessionId === endedSessionId || !savingsSessionActive || epoch !== sessionEpoch) return false;
     if (sessionUsage?.sessionId !== sessionId) {
+      savingsIntroSubmitted = savingsCompact = false;
+      savingsActivation = crypto.randomUUID();
       endedSessionId = null;
       if (sessionUsage) endedUsage.set(sessionUsage.sessionId, sessionUsage);
       const previous = endedUsage.get(sessionId);
@@ -1690,7 +1715,8 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
           sessionId, usagePath: `${usageDirectory}/${encodeURIComponent(sessionId)}.json`,
           entries: new Map(), routedAgents: new Set(), startModel: null, firstPromptSeen: false,
           lastMainModel: null, firstMainModel: null, userSwitched: false,
-          incompleteUsage: false, pendingSteps: 0, canPersist: false, dirty: false, writeRevision: 0,
+          incompleteUsage: false, pendingSteps: 0, turnCompleted: false,
+          canPersist: false, dirty: false, writeRevision: 0,
         };
       }
       endedUsage.delete(sessionId);
@@ -1715,7 +1741,10 @@ async function savingsPromptSubmit($: EngineInterface, e: any, auto?: AutoPicker
     }
     await ready($);
     const state = sessionUsage;
-    if (!savingsSessionActive || !state?.canPersist || state.firstPromptSeen) return;
+    if (!savingsSessionActive || !state?.canPersist) return;
+    // Only a new user turn ends the idle period; native main-thread side requests do not.
+    state.turnCompleted = false;
+    if (state.firstPromptSeen) return;
     // Capture selection history while OFF too, before the PTY router handles this prompt.
     const selected = await savingsMainModel($, auto);
     if (state !== sessionUsage || !savingsSessionActive) return;
@@ -1735,7 +1764,7 @@ async function savingsNow($: EngineInterface): Promise<number | undefined> {
   }
 }
 
-function estimateOf(output: any, startedAt: number | undefined): Estimate | null {
+function estimateOf(output: any, startedAt: number | undefined, revision: number): Estimate | null {
   const value = output?.savings;
   const validForMs = num(output?.valid_for_ms);
   if (startedAt === undefined || validForMs <= 0) return null;
@@ -1744,7 +1773,7 @@ function estimateOf(output: any, startedAt: number | undefined): Estimate | null
   const percent = str(value.percent);
   const expiresAt = startedAt + validForMs;
   return amount && percent && Number.isFinite(expiresAt)
-    ? { saved: value.saved, amount, percent, expiresAt } : null;
+    ? { saved: value.saved, amount, percent, expiresAt, revision } : null;
 }
 
 async function expireEstimate($: EngineInterface): Promise<void> {
@@ -1790,7 +1819,9 @@ async function priceUsage($: EngineInterface, state: SessionUsage): Promise<void
   const revision = state.writeRevision;
   const current = (): boolean => state === sessionUsage && savingsSessionActive
     && state.writeRevision === revision && !state.dirty;
-  if (!current() || !savingsActive) return;
+  // Retain the last completed estimate while admitted requests finish. Missing
+  // usage and failed saves still clear it; pending work is not incomplete usage.
+  if (!current() || !savingsActive || state.pendingSteps > 0) return;
   try {
     // Starting before the subprocess makes its remaining lifetime conservative.
     const startedAt = await savingsNow($);
@@ -1798,7 +1829,7 @@ async function priceUsage($: EngineInterface, state: SessionUsage): Promise<void
     const run = await $.process.run([...pricer, '--usage', state.usagePath], { timeoutMs: PRICER_TIMEOUT_MS });
     if (run?.exitCode !== 0) throw new Error('Could not price savings usage.');
     const out = JSON.parse(String(run.stdout ?? '').trim().split('\n').pop() ?? '');
-    const next = estimateOf(out, startedAt);
+    const next = estimateOf(out, startedAt, revision);
     const now = next === null ? undefined : await savingsNow($);
     if (!current()) return;
     await refreshSavingsState($);
@@ -1832,6 +1863,45 @@ function markUsageIncomplete($: EngineInterface, state: SessionUsage): void {
   if (state === sessionUsage) setEstimate($, null);
 }
 
+// Native status-line commands inherit this process's environment. A short lease
+// suppresses stale values after a denied update, hot reload, or interrupted hook.
+function publishSavingsStatusline($: EngineInterface): Promise<void> {
+  if (!savingsStatuslineReceipt) return Promise.resolve();
+  statuslineRequested = true;
+  if (statuslinePublishing) return statuslinePublishing;
+  statuslinePublishing = (async () => {
+    while (statuslineRequested) {
+      statuslineRequested = false;
+      try {
+        const now = await savingsNow($);
+        const state = sessionUsage;
+        const value = savingsDisplayable() && estimate && state && savingsPublicationTtlMs > 0
+          && now !== undefined && now < estimate.expiresAt
+          ? JSON.stringify({
+            version: 1, session_id: state.sessionId, activation: savingsActivation, receipt: savingsStatuslineReceipt,
+            saved: estimate.saved, amount: estimate.amount, compact: savingsIntroSubmitted,
+            // Keep the reader alive without showing old totals beside a current cost.
+            pending: state.dirty || state.pendingSteps > 0 || estimate.revision !== state.writeRevision,
+            expires_at: Math.min(estimate.expiresAt, now + savingsPublicationTtlMs),
+          }) : undefined;
+        const result = await $.env.set('UCODE_CLAUDE_SAVINGS', value);
+        if (result?.deny) throw new Error('Savings status-line publication denied');
+        statuslineAvailable = value !== undefined;
+      } catch {
+        statuslineAvailable = false;
+        if (savingsCompact) {
+          savingsCompact = false;
+          $.ui.invalidate('ui.render');
+        }
+      }
+    }
+  })().finally(() => {
+    statuslinePublishing = undefined;
+    if (statuslineRequested) void publishSavingsStatusline($);
+  });
+  return statuslinePublishing;
+}
+
 function setEstimate($: EngineInterface, next: Estimate | null): void {
   if (next === null) stopSavingsRefresh();
   if (JSON.stringify(next) !== JSON.stringify(estimate)) {
@@ -1839,6 +1909,7 @@ function setEstimate($: EngineInterface, next: Estimate | null): void {
     // Claude Code only redraws the band when its props change, not when module state does.
     $.ui.invalidate('ui.render');
   }
+  void publishSavingsStatusline($);
 }
 
 // Serialize saves, including ending sessions, independently of controls and pricing.
@@ -1910,8 +1981,37 @@ async function recordSavingsModelSwitch($: EngineInterface, auto?: AutoPicker): 
   } catch {}
 }
 
+function savingsDisplayable(): boolean {
+  const state = sessionUsage;
+  return savingsSessionActive && savingsActive && estimate !== null
+    && state !== null && state.canPersist && !state.incompleteUsage;
+}
+
 function savingsVisible(): boolean {
-  return savingsSessionActive && savingsActive && estimate !== null && !statusBandTakesPriority();
+  return savingsDisplayable() && !savingsCompact && !statusBandTakesPriority();
+}
+
+async function refreshSavingsCompact($: EngineInterface): Promise<void> {
+  const state = sessionUsage;
+  const activation = savingsActivation;
+  let compact = false;
+  if (savingsDisplayable() && statuslineAvailable && savingsIntroSubmitted && savingsStatuslineReceipt && state && activation) {
+    try {
+      const receipt = JSON.parse(await $.fs.read(savingsStatuslineReceipt));
+      const now = await savingsNow($);
+      // Allow the reader's two-second refresh plus scheduling slack, but never
+      // reuse an acknowledgement from an earlier activation of this session.
+      compact = savingsDisplayable() && statuslineAvailable && receipt?.session_id === state.sessionId
+        && receipt?.activation === activation && typeof receipt?.rendered_at === 'number'
+        && Number.isFinite(receipt.rendered_at) && now !== undefined
+        && receipt.rendered_at <= now && now - receipt.rendered_at < SAVINGS_READER_TTL_MS;
+    } catch {}
+  }
+  if (state !== sessionUsage || activation !== savingsActivation) return;
+  if (compact !== savingsCompact) {
+    savingsCompact = compact;
+    $.ui.invalidate('ui.render');
+  }
 }
 
 function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
@@ -1922,6 +2022,8 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       ? (raw.savings_pricer as string[])
       : [];
   usageDirectory = str(raw.savings_usage_dir);
+  savingsStatuslineReceipt = str(raw.savings_statusline_receipt);
+  savingsPublicationTtlMs = num(raw.savings_publication_ttl_ms);
   savingsConfigured = pricer.length > 0 && usageDirectory !== null;
   version = str(raw.orchestrator_version);
 
@@ -1935,11 +2037,12 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     return result;
   });
 
-  // Price at the end of each turn, off the turn's critical path. The status band holds the
+  // Flush completed turns too, off the turn's critical path. The status band holds the
   // event's one unmatched hook, so this one matches every turn instead.
   on('turn.complete', { isAborted: [false, true] }, async ($, e, next) => {
     const result = await next(e);
     await ready($);
+    if (sessionUsage && !e.agentId) sessionUsage.turnCompleted = true;
     if (sessionUsage?.dirty || endedUsage.size) void flush($);
     return result;
   });
@@ -1963,6 +2066,8 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
           }
           try {
             await refreshSavingsState($);
+            void publishSavingsStatusline($);
+            await refreshSavingsCompact($);
           } catch {}
         });
       } catch {}
