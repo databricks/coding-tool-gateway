@@ -65,6 +65,9 @@ def clean_environment(home: Path) -> dict[str, str]:
         "NPM_CONFIG_CACHE",
         "UG_MOCK_LLM_URL",
         "UG_MOCK_LLM_MODE",
+        "UG_MOCK_LLM_STATE_DIR",
+        "UG_MOCK_WHITELIST",
+        "UG_MOCK_STRICT",
     )
     env = {key: os.environ[key] for key in keep if key in os.environ}
     env.update(

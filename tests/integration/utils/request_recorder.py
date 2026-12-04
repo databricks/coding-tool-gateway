@@ -22,13 +22,32 @@ from urllib.parse import urlsplit
 import httpx
 
 
-def _load_mock_llm_engine():
+def _load_mock_gateway():
     repo_root = str(Path(__file__).resolve().parents[3])
     if repo_root not in sys.path:
         sys.path.insert(0, repo_root)
-    from scripts.mock_llm.engine import MockLlmEngine, classify_inference_endpoint
+    from scripts.mock_llm.gateway import (
+        MockGateway,
+        classify_endpoint,
+        normalize_path_for_report,
+    )
+    from scripts.mock_llm.redaction import redact_json
 
-    return MockLlmEngine, classify_inference_endpoint
+    return MockGateway, classify_endpoint, normalize_path_for_report, redact_json
+
+
+def _record_tui_network_call(entry: dict[str, Any]) -> None:
+    state_dir_raw = os.environ.get("UG_MOCK_LLM_STATE_DIR", "").strip()
+    if not state_dir_raw:
+        return
+    try:
+        _, _, _, redact_json = _load_mock_gateway()
+        state_dir = Path(state_dir_raw)
+        state_dir.mkdir(parents=True, exist_ok=True)
+        with (state_dir / "network-calls.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(redact_json(entry), separators=(",", ":")) + "\n")
+    except OSError:
+        pass
 
 
 _STRIPPED_HEADERS = {
@@ -385,10 +404,9 @@ class TuiRequestRecorder:
         }
         stream_started = time.monotonic()
         if os.environ.get("UG_MOCK_LLM_MODE", "").strip().lower() == "mock":
-            engine_cls, classify_fn = _load_mock_llm_engine()
-            protocol = classify_fn(handler.command, handler.path)
-            if protocol is not None:
-                mock_resp = engine_cls().handle(protocol, handler.path, headers, body)
+            gateway_cls, classify_fn, norm_path_fn, _ = _load_mock_gateway()
+            group, mock_resp = gateway_cls().handle(handler.command, handler.path, headers, body)
+            if mock_resp is not None:
                 is_sse = any(
                     k.lower() == "content-type" and "text/event-stream" in v.lower()
                     for k, v in mock_resp.headers
@@ -413,13 +431,45 @@ class TuiRequestRecorder:
                     timing["chunk_count"] = 1 if mock_resp.body else 0
                     timing["time_to_first_byte_ms"] = elapsed_ms
                     timing["complete"] = True
+                    if request.path == ROUTE_VALIDATION_PATH:
+                        self._validation_timings[request.sequence].update(
+                            status_code=mock_resp.status_code,
+                            request_id=dict(mock_resp.headers).get("X-Request-Id"),
+                        )
                     self._responses[request.sequence] = RecordedResponse(
                         status_code=mock_resp.status_code,
                         headers={k.lower(): v for k, v in mock_resp.headers},
                         body=mock_resp.body,
                     )
                     self._condition.notify_all()
+                _record_tui_network_call(
+                    {
+                        "seq": request.sequence,
+                        "ts": request.timestamp,
+                        "source": "tui_recorder",
+                        "upstream_host": urlsplit(self.upstream).hostname or "",
+                        "method": handler.command,
+                        "path": norm_path_fn(handler.path),
+                        "endpoint_group": group,
+                        "handled_by": "mock",
+                        "status": mock_resp.status_code,
+                        "duration_ms": int(elapsed_ms),
+                        **mock_resp.summary,
+                    }
+                )
                 return
+            _record_tui_network_call(
+                {
+                    "seq": request.sequence,
+                    "ts": request.timestamp,
+                    "source": "tui_recorder",
+                    "upstream_host": urlsplit(self.upstream).hostname or "",
+                    "method": handler.command,
+                    "path": norm_path_fn(handler.path),
+                    "endpoint_group": group,
+                    "handled_by": "upstream",
+                }
+            )
         last_chunk = None
         try:
             with self._client.stream(

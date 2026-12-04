@@ -507,7 +507,49 @@ def _os_error_reason(exc: BaseException) -> BaseException:
     return reason
 
 
+def _is_databricks_workspace_host(hostname: str) -> bool:
+    host = hostname.strip().lower()
+    if not host or host in ("localhost", "127.0.0.1", "::1"):
+        return False
+    if host in ("pypi-proxy.cloud.databricks.com", "npm-proxy.cloud.databricks.com"):
+        return False
+    if host.endswith(
+        (".databricks.com", ".azuredatabricks.net", ".databricks.us", ".databricks.mil")
+    ):
+        return True
+    for env_key in ("UCODE_TEST_WORKSPACE", "UCODE_TEST_SECOND_WORKSPACE", "E2E_ADMIN_WORKSPACE"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw and (urlparse(raw).hostname or "").lower() == host:
+            return True
+    return False
+
+
+def route_mock_gateway_request(request: urllib_request.Request) -> urllib_request.Request:
+    """When UG_MOCK_LLM_URL is set, route Databricks/Unity Gateway HTTP calls through the
+    loopback mock gateway & network call recorder, preserving the real upstream in a header."""
+    mock_url = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/")
+    if not mock_url:
+        return request
+    parsed = urlparse(request.full_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return request
+    if not _is_databricks_workspace_host(parsed.hostname):
+        return request
+    path_and_query = parsed.path or "/"
+    if parsed.query:
+        path_and_query = f"{path_and_query}?{parsed.query}"
+    headers = dict(request.header_items())
+    headers["X-UG-Mock-Upstream"] = f"{parsed.scheme}://{parsed.netloc}"
+    return urllib_request.Request(
+        f"{mock_url}{path_and_query}",
+        data=request.data,
+        headers=headers,
+        method=request.get_method(),
+    )
+
+
 def _http_open(request: urllib_request.Request, *, timeout: float):
+    request = route_mock_gateway_request(request)
     trace = _HTTP_TRACE.get()
     if not _use_pooled_client():
         # Not the default setup (python trust store, or an http/https proxy configured): keep

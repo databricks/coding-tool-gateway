@@ -998,6 +998,8 @@ def isolated_base_environment(environment: Mapping[str, str]) -> dict[str, str]:
         "UG_MOCK_LLM_URL",
         "UG_MOCK_LLM_MODE",
         "UG_MOCK_LLM_STATE_DIR",
+        "UG_MOCK_WHITELIST",
+        "UG_MOCK_STRICT",
     )
     return {key: environment[key] for key in keep if key in environment}
 

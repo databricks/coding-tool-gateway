@@ -160,6 +160,15 @@ def _safe_json_loads(raw: Any) -> dict[str, Any]:
     return {}
 
 
+def _strip_system_reminders(text: str) -> str:
+    return re.sub(r"<system-reminder>.*?</system-reminder>", "", text, flags=re.DOTALL).strip()
+
+
+def _is_skill_continuation_text(text: str) -> bool:
+    stripped = _strip_system_reminders(text)
+    return stripped.startswith("Base directory for this skill:")
+
+
 def _parse_anthropic(path: str, payload: dict[str, Any]) -> TurnContext:
     model = str(payload.get("model") or "claude-mock")
     stream = bool(payload.get("stream", False))
@@ -179,6 +188,7 @@ def _parse_anthropic(path: str, payload: dict[str, Any]) -> TurnContext:
             )
 
     user_messages: list[str] = []
+    skill_continuations: list[str] = []
     tool_calls_made: list[ToolCallRecord] = []
     tool_results: list[ToolResultRecord] = []
     call_id_to_name: dict[str, str] = {}
@@ -190,14 +200,24 @@ def _parse_anthropic(path: str, payload: dict[str, Any]) -> TurnContext:
         content = msg.get("content")
         if role == "user":
             if isinstance(content, str):
-                user_messages.append(content)
+                cleaned = _strip_system_reminders(content)
+                if _is_skill_continuation_text(content):
+                    skill_continuations.append(cleaned)
+                elif cleaned:
+                    user_messages.append(cleaned)
+                    # New user turn: isolate tool history to the current turn.
+                    tool_calls_made = []
+                    tool_results = []
+                    skill_continuations = []
             elif isinstance(content, list):
                 text_parts: list[str] = []
+                had_tool_result = False
                 for block in content:
                     if not isinstance(block, dict):
                         continue
                     btype = block.get("type")
                     if btype == "tool_result":
+                        had_tool_result = True
                         cid = str(block.get("tool_use_id") or "")
                         tool_results.append(
                             ToolResultRecord(
@@ -210,8 +230,33 @@ def _parse_anthropic(path: str, payload: dict[str, Any]) -> TurnContext:
                         text = block.get("text")
                         if isinstance(text, str):
                             text_parts.append(text)
-                if text_parts:
-                    user_messages.append("\n".join(text_parts))
+                joined = "\n".join(text_parts)
+                cleaned = _strip_system_reminders(joined)
+                if had_tool_result:
+                    # Claude injects "Base directory for this skill: ..." alongside tool_result.
+                    if cleaned:
+                        skill_continuations.append(cleaned)
+                        if tool_results and tool_results[-1].tool_name.lower() == "skill":
+                            last = tool_results[-1]
+                            tool_results[-1] = ToolResultRecord(
+                                call_id=last.call_id,
+                                tool_name=last.tool_name,
+                                content=f"{last.content}\n{cleaned}",
+                            )
+                elif _is_skill_continuation_text(joined):
+                    skill_continuations.append(cleaned)
+                    if tool_results and tool_results[-1].tool_name.lower() == "skill":
+                        last = tool_results[-1]
+                        tool_results[-1] = ToolResultRecord(
+                            call_id=last.call_id,
+                            tool_name=last.tool_name,
+                            content=f"{last.content}\n{cleaned}",
+                        )
+                elif cleaned:
+                    user_messages.append(cleaned)
+                    tool_calls_made = []
+                    tool_results = []
+                    skill_continuations = []
         elif role == "assistant" and isinstance(content, list):
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
@@ -225,6 +270,9 @@ def _parse_anthropic(path: str, payload: dict[str, Any]) -> TurnContext:
                             arguments=_safe_json_loads(block.get("input")),
                         )
                     )
+
+    if skill_continuations:
+        system_text = (system_text + "\n" + "\n".join(skill_continuations)).strip()
 
     return TurnContext(
         protocol="anthropic_messages",
@@ -306,8 +354,15 @@ def _parse_openai_responses(path: str, payload: dict[str, Any]) -> TurnContext:
                 )
             elif role == "user":
                 text = _extract_text_from_content(item.get("content", ""))
-                if text:
-                    user_messages.append(text)
+                cleaned = _strip_system_reminders(text)
+                if cleaned:
+                    # Skip Codex's injected AGENTS.md / environment_context boilerplate items.
+                    if cleaned.startswith(("# AGENTS.md", "<environment_context>", "<permissions")):
+                        system_text = (system_text + "\n" + cleaned).strip()
+                    else:
+                        user_messages.append(cleaned)
+                        tool_calls_made = []
+                        tool_results = []
             elif role in ("system", "developer"):
                 text = _extract_text_from_content(item.get("content", ""))
                 if text:
@@ -359,8 +414,11 @@ def _parse_openai_chat(path: str, payload: dict[str, Any]) -> TurnContext:
         role = msg.get("role")
         if role == "user":
             text = _extract_text_from_content(msg.get("content", ""))
-            if text:
-                user_messages.append(text)
+            cleaned = _strip_system_reminders(text)
+            if cleaned:
+                user_messages.append(cleaned)
+                tool_calls_made = []
+                tool_results = []
         elif role in ("system", "developer"):
             text = _extract_text_from_content(msg.get("content", ""))
             if text:
@@ -444,6 +502,7 @@ def _parse_gemini(protocol: str, path: str, payload: dict[str, Any]) -> TurnCont
             continue
         role = content.get("role", "user")
         text_parts: list[str] = []
+        had_func_resp = False
         for part in content.get("parts") or []:
             if not isinstance(part, dict):
                 continue
@@ -461,6 +520,7 @@ def _parse_gemini(protocol: str, path: str, payload: dict[str, Any]) -> TurnCont
                 )
             fr = part.get("functionResponse") or part.get("function_response")
             if isinstance(fr, dict):
+                had_func_resp = True
                 name = str(fr.get("name") or "")
                 resp_val = fr.get("response", "")
                 content_str = resp_val if isinstance(resp_val, str) else json.dumps(resp_val)
@@ -471,8 +531,12 @@ def _parse_gemini(protocol: str, path: str, payload: dict[str, Any]) -> TurnCont
                         content=content_str,
                     )
                 )
-        if role == "user" and text_parts:
-            user_messages.append("\n".join(text_parts))
+        if role == "user" and text_parts and not had_func_resp:
+            cleaned = _strip_system_reminders("\n".join(text_parts))
+            if cleaned:
+                user_messages.append(cleaned)
+                tool_calls_made = []
+                tool_results = []
 
     return TurnContext(
         protocol=protocol,
@@ -558,30 +622,42 @@ def _clean_file_tool_output(raw: str) -> str:
 
 def _extract_file_path_from_prompt(prompt: str) -> str | None:
     """Extract a target file path from FileTask / Cowork / skill prompts."""
-    # Claude Skill tool injects "Base directory for this skill: <dir>" followed by "/references/..."
+    # Claude Skill tool injects "Base directory for this skill: <dir>" followed by "/reference(s)/..."
     base_dir_match = re.search(
         r"(?i)base\s+directory\s+for\s+this\s+skill:\s*([^\r\n]+)",
         prompt,
     )
     if base_dir_match:
         base_dir = base_dir_match.group(1).strip().rstrip("/\\")
-        rel_match = re.search(r"/?(references/[A-Za-z0-9_.-]+\.(?:txt|md|json))", prompt)
+        rel_match = re.search(r"/?(references?/[A-Za-z0-9_.-]+\.(?:txt|md|json))", prompt)
         if rel_match:
             sep = "\\" if "\\" in base_dir else "/"
             return f"{base_dir}{sep}{rel_match.group(1).replace('/', sep)}"
 
+    # Codex inlines skill path like "<path>/SKILL.md" alongside "reference/fixture-facts.md"
+    skill_md_match = re.search(r"((?:[A-Za-z]:\\|/)[^\r\n`'\"]+?)[/\\]SKILL\.md", prompt)
+    if skill_md_match:
+        rel_match = re.search(r"\b(references?/[A-Za-z0-9_.-]+\.(?:txt|md|json))\b", prompt)
+        if rel_match:
+            base_dir = skill_md_match.group(1).strip().rstrip("/\\")
+            sep = "\\" if "\\" in base_dir else "/"
+            return f"{base_dir}{sep}{rel_match.group(1).replace('/', sep)}"
+
     patterns = (
-        r"(?i)read\s+(?:the\s+)?(?:local\s+)?file\s+[`'\"]?([^\s`'\"]+\.(?:txt|md|json|yaml|yml|py))[`'\"]?",
+        # Quoted path (supports spaces like "/tmp/.../project with spaces/input-abc.txt")
+        r"(?i)read\s+(?:the\s+)?(?:local\s+)?file\s+[`'\"]([^`'\"\r\n]+\.(?:txt|md|json|yaml|yml|py))[`'\"]",
+        r"(?i)read\s+(?:the\s+)?(?:local\s+)?file\s+([^\r\n`'\"]+\.(?:txt|md|json|yaml|yml|py))(?=\s+using\b|\s+in\b|\s*$|[.,;:])",
         r"(?i)(?:use\s+the\s+read\s+tool\s+to\s+read|open|inspect)\s+[`'\"]?([^\s`'\"]+\.(?:txt|md|json|yaml|yml|py))[`'\"]?",
+        r"((?:[A-Za-z]:\\|/)[^\r\n`'\"]*?input-[A-Za-z0-9_-]+\.txt)",
         r"((?:[A-Za-z]:\\|/)[^\s`'\"]+\.(?:txt|md|json))",
         r"\b(input-[A-Za-z0-9_-]+\.txt)\b",
         r"\b(input\.txt)\b",
-        r"\b(references/[A-Za-z0-9_.-]+\.(?:md|txt))\b",
+        r"\b(references?/[A-Za-z0-9_.-]+\.(?:md|txt|json))\b",
     )
     for pat in patterns:
         match = re.search(pat, prompt)
         if match:
-            candidate = match.group(1).rstrip(".,;:")
+            candidate = match.group(1).strip().rstrip(".,;:")
             if candidate:
                 return candidate
     return None
@@ -591,7 +667,15 @@ def _build_read_call(ctx: TurnContext, file_path: str) -> PlannedToolCall | None
     read_tool = _find_tool(ctx, _READ_TOOL_NAMES)
     if read_tool is not None:
         props = read_tool.property_names
-        for key in ("file_path", "filePath", "path", "target_file", "AbsolutePath", "filename"):
+        for key in (
+            "file_path",
+            "filePath",
+            "Path",
+            "path",
+            "target_file",
+            "AbsolutePath",
+            "filename",
+        ):
             if key in props:
                 return PlannedToolCall(name=read_tool.name, arguments={key: file_path})
         default_key = props[0] if props else "file_path"
@@ -739,10 +823,10 @@ def _build_mcp_args(tool: ToolSpec, prompt: str) -> dict[str, Any]:
 
 
 def plan_action(ctx: TurnContext) -> Action:
-    """Decide the deterministic assistant text reply or tool call(s) for a turn."""
+    """Decide the deterministic assistant text reply or tool call(s) for the current turn."""
     prompt = ctx.latest_user_prompt
-    all_user = ctx.all_user_text
-    full_context = f"{all_user}\n{ctx.system_text}"
+    all_user = prompt
+    full_context = f"{prompt}\n{ctx.system_text}"
     called_names = {c.name for c in ctx.tool_calls_made}
 
     # ------------------------------------------------------------------
@@ -765,6 +849,13 @@ def plan_action(ctx: TurnContext) -> Action:
         val = _eval_simple_arithmetic(all_user)
         if val is not None:
             return Action(text=f"{subagent_reply_pat.group(1)}={val}", rule="subagent_child_calc")
+
+    token_reply = re.search(
+        r"(?i)reply\s+with\s+exactly\s+this\s+token\s+and\s+nothing\s+else:\s*([^\s\"'.?!]+)",
+        all_user,
+    )
+    if token_reply:
+        return Action(text=token_reply.group(1), rule="exact_token_reply")
 
     exact_reply = re.search(
         r"(?i)reply\s+with\s+exactly\s+[\"']?([^\s\"'.?!]+)[\"']?\s+and\s+nothing\s+else",
@@ -808,7 +899,7 @@ def plan_action(ctx: TurnContext) -> Action:
 
         # 3b. Skill tool returned instructions -> check if we need to read a reference file or call MCP
         if last_result.tool_name.lower() == "skill":
-            skill_body = last_result.content
+            skill_body = f"{last_result.content}\n{ctx.system_text}"
             ref_path = _extract_file_path_from_prompt(skill_body)
             if ref_path and not any(c.name in _READ_TOOL_NAMES for c in ctx.tool_calls_made):
                 read_call = _build_read_call(ctx, ref_path)
@@ -874,8 +965,8 @@ def plan_action(ctx: TurnContext) -> Action:
         # 3f. File / shell / skill reference read completed -> return extracted value
         cleaned = _clean_file_tool_output(last_result.content)
         # If this was a skill's SKILL.md read that points to a reference file, read the reference!
-        if "references/" in cleaned and not any(
-            "references/" in json.dumps(c.arguments) for c in ctx.tool_calls_made
+        if re.search(r"\breferences?/", cleaned) and not any(
+            re.search(r"references?/", json.dumps(c.arguments)) for c in ctx.tool_calls_made
         ):
             ref_path = _extract_file_path_from_prompt(cleaned)
             if ref_path:
@@ -950,13 +1041,41 @@ def plan_action(ctx: TurnContext) -> Action:
                 rule="spawn_subagent",
             )
 
-    # 4c. Skill invocation ("Use $<skill>" or "Use the <skill> skill")
+    # 4c. Explicit MCP tool call (check before generic skill mentions)
+    mcp_tools = _find_matching_mcp_tools(ctx, all_user)
+    if mcp_tools:
+        return Action(
+            tool_calls=[
+                PlannedToolCall(name=t.name, arguments=_build_mcp_args(t, all_user))
+                for t in mcp_tools
+            ],
+            rule="call_mcp_tools",
+        )
+
+    # 4d. Explicit hidden-file read (FileTask / Cowork file — check before generic skill mentions)
+    file_path = _extract_file_path_from_prompt(all_user)
+    if file_path and not re.search(
+        r"(?i)(?:use\s+\$[A-Za-z0-9_.:-]+|use\s+the\s+[A-Za-z0-9_.:-]+\s+skill)", all_user
+    ):
+        read_call = _build_read_call(ctx, file_path)
+        if read_call is not None:
+            return Action(tool_calls=[read_call], rule="read_file_tool")
+
+    # 4e. Skill invocation ("Use $<skill>" or "Use the <skill> skill [from the <plugin> plugin]")
+    plugin_skill_match = re.search(
+        r"(?i)use\s+the\s+([A-Za-z0-9_.:-]+)\s+skill\s+from\s+the\s+([A-Za-z0-9_.-]+)\s+plugin",
+        all_user,
+    )
     skill_match = re.search(
         r"(?i)(?:use\s+\$([A-Za-z0-9_.:-]+)|use\s+the\s+([A-Za-z0-9_.:-]+)\s+skill)",
         all_user,
     )
-    if skill_match:
-        skill_name = skill_match.group(1) or skill_match.group(2)
+    if plugin_skill_match or skill_match:
+        if plugin_skill_match:
+            skill_name = f"{plugin_skill_match.group(2)}:{plugin_skill_match.group(1)}"
+        else:
+            assert skill_match is not None
+            skill_name = skill_match.group(1) or skill_match.group(2)
         skill_tool = ctx.tool_by_name("Skill")
         if skill_tool is not None:
             props = skill_tool.property_names
@@ -981,19 +1100,6 @@ def plan_action(ctx: TurnContext) -> Action:
                 rule="inlined_skill_mcp",
             )
 
-    # 4d. MCP tool call
-    mcp_tools = _find_matching_mcp_tools(ctx, all_user)
-    if mcp_tools:
-        return Action(
-            tool_calls=[
-                PlannedToolCall(name=t.name, arguments=_build_mcp_args(t, all_user))
-                for t in mcp_tools
-            ],
-            rule="call_mcp_tools",
-        )
-
-    # 4e. Hidden-file read (FileTask / Cowork file)
-    file_path = _extract_file_path_from_prompt(all_user)
     if file_path:
         read_call = _build_read_call(ctx, file_path)
         if read_call is not None:
@@ -1015,8 +1121,15 @@ def _sse(event: str | None, data: Any) -> bytes:
     return f"data: {payload}\n\n".encode()
 
 
+def _normalize_anthropic_response_model(model: str) -> str:
+    """Mirror real AWS Bedrock Anthropic gateway responses that strip regional prefixes."""
+    normalized = re.sub(r"^(?:us|eu|ap|global)\.anthropic\.", "", model)
+    return re.sub(r"-v\d+:\d+$", "", normalized)
+
+
 def _render_anthropic_messages(model: str, stream: bool, action: Action) -> MockResponse:
     msg_id = f"msg_mock_{uuid.uuid4().hex[:16]}"
+    response_model = _normalize_anthropic_response_model(model)
     stop_reason = "tool_use" if action.tool_calls else "end_turn"
     out_tokens = max(4, len(action.text or "") // 4 + 12 * len(action.tool_calls))
 
@@ -1037,7 +1150,7 @@ def _render_anthropic_messages(model: str, stream: bool, action: Action) -> Mock
             "id": msg_id,
             "type": "message",
             "role": "assistant",
-            "model": model,
+            "model": response_model,
             "content": content,
             "stop_reason": stop_reason,
             "stop_sequence": None,
@@ -1063,7 +1176,7 @@ def _render_anthropic_messages(model: str, stream: bool, action: Action) -> Mock
                     "id": msg_id,
                     "type": "message",
                     "role": "assistant",
-                    "model": model,
+                    "model": response_model,
                     "content": [],
                     "stop_reason": None,
                     "stop_sequence": None,
@@ -1535,6 +1648,9 @@ class MockLlmEngine:
             )
 
         action = plan_action(ctx)
+        if protocol == "gemini_stream" and action.rule == "exact_token_reply":
+            # Allow ug's early-stream-headers check (threshold 0.05s) to trigger cleanly.
+            time.sleep(0.15)
         if protocol == "anthropic_messages":
             resp = _render_anthropic_messages(ctx.model, ctx.stream, action)
         elif protocol == "openai_responses":

@@ -1,14 +1,14 @@
-"""Plain-HTTP loopback reverse proxy on 127.0.0.1 with deterministic Mock LLM responses.
+"""Plain-HTTP loopback Mock Unity Gateway & Network Call Recorder on 127.0.0.1.
 
 Zero TLS MITM, zero CA installation, zero /etc/hosts changes, zero elevated privileges.
-- LLM inference POST endpoints (/v1/messages, /responses, /chat/completions,
-  :generateContent, :streamGenerateContent, /v1/messages/count_tokens) are served
-  locally in milliseconds by MockLlmEngine.
-- Non-inference control-plane endpoints routed through the same base URL (e.g.,
-  /ai-gateway/anthropic/v1/models, /ai-gateway/codex/v1/models,
-  /ai-gateway/routing/v1/routes:select, /ai-gateway/routing/v1/routes:validate,
-  /ai-gateway/mcp-services/..., /ai-gateway/otel/...) are forwarded transparently
-  over standard HTTPS to the real Databricks workspace.
+- Uses `MockGateway` to dispatch whitelisted endpoint groups (`UG_MOCK_WHITELIST`
+  or `DEFAULT_WHITELIST`) locally in milliseconds.
+- Non-whitelisted endpoints are transparently forwarded over standard HTTPS to
+  the real upstream Databricks workspace (`X-UG-Mock-Upstream` or `--upstream`),
+  unless `UG_MOCK_STRICT=1` is set (which returns 501 for any unmocked call).
+- Records EVERY network call (both mocked and upstream) with redacted structural
+  metadata into `<state-dir>/network-calls.jsonl` so endpoints can be whitelisted
+  and mocked incrementally with full visibility.
 """
 
 from __future__ import annotations
@@ -27,9 +27,9 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
-from scripts.mock_llm.engine import MockLlmEngine, classify_inference_endpoint
+from scripts.mock_llm.gateway import MockGateway, normalize_path_for_report
 from scripts.mock_llm.redaction import redact_json, redact_text
 
 _HOP_BY_HOP_REQUEST = frozenset(
@@ -61,6 +61,7 @@ _HOP_BY_HOP_RESPONSE = frozenset(
         "content-length",
     }
 )
+_MAX_SAMPLE_BYTES = 16384
 
 
 def _decompress_body(body: bytes, content_encoding: str | None) -> bytes:
@@ -98,6 +99,52 @@ def _read_chunked_body(rfile: Any) -> bytes:
     return b"".join(chunks)
 
 
+def _json_top_keys(raw: bytes, content_encoding: str | None = None) -> list[str]:
+    if not raw:
+        return []
+    decoded = _decompress_body(raw, content_encoding)
+    try:
+        parsed = json.loads(decoded.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    if isinstance(parsed, dict):
+        return sorted(str(k) for k in parsed.keys())[:30]
+    if isinstance(parsed, list):
+        return [f"<list len={len(parsed)}>"]
+    return []
+
+
+def _structural_sample(raw: bytes, content_encoding: str | None = None) -> Any:
+    """Return a tiny, redacted structural preview of a JSON body (no secrets or large payloads)."""
+    if not raw:
+        return None
+    decoded = _decompress_body(raw, content_encoding)
+    try:
+        parsed = json.loads(decoded[:_MAX_SAMPLE_BYTES].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+    def _summarize(val: Any, depth: int = 0) -> Any:
+        if depth >= 3:
+            if isinstance(val, dict):
+                return {"<keys>": sorted(str(k) for k in val.keys())[:10]}
+            if isinstance(val, list):
+                return f"<list len={len(val)}>"
+            return type(val).__name__
+        if isinstance(val, dict):
+            return {str(k): _summarize(v, depth + 1) for k, v in list(val.items())[:15]}
+        if isinstance(val, list):
+            preview = [_summarize(item, depth + 1) for item in val[:2]]
+            if len(val) > 2:
+                preview.append(f"<+{len(val) - 2} more>")
+            return preview
+        if isinstance(val, str):
+            return redact_text(val[:120])
+        return val
+
+    return redact_json(_summarize(parsed))
+
+
 class LoopbackMockLlmServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -110,16 +157,23 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
         default_upstream: str,
         state_dir: Path,
         mode: str = "mock",
+        whitelist: set[str] | None = None,
+        strict: bool | None = None,
     ) -> None:
         self.default_upstream = default_upstream.rstrip("/")
         self.state_dir = state_dir
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.index_path = self.state_dir / "traffic-index.jsonl"
+        self.network_calls_path = self.state_dir / "network-calls.jsonl"
         self.mode = mode
-        self.engine = MockLlmEngine()
+        self.strict = (
+            strict if strict is not None else os.environ.get("UG_MOCK_STRICT", "").strip() == "1"
+        )
+        self.gateway = MockGateway(whitelist=whitelist)
         self.upstream_ssl_ctx = ssl.create_default_context()
         self._lock = threading.Lock()
         self._seq = 0
+        self._seen_sample_signatures: set[tuple[str, str, int]] = set()
         super().__init__(server_address, _LoopbackHandler)
 
     @property
@@ -132,9 +186,20 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
             self._seq += 1
             return self._seq
 
-    def record_index(self, entry: dict[str, Any]) -> None:
-        line = json.dumps(entry, separators=(",", ":")) + "\n"
+    def should_capture_sample(self, method: str, norm_path: str, status: int) -> bool:
+        sig = (method, norm_path, status)
         with self._lock:
+            if sig in self._seen_sample_signatures:
+                return False
+            self._seen_sample_signatures.add(sig)
+            return True
+
+    def record_network_call(self, entry: dict[str, Any]) -> None:
+        safe = redact_json(entry)
+        line = json.dumps(safe, separators=(",", ":")) + "\n"
+        with self._lock:
+            with self.network_calls_path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
             with self.index_path.open("a", encoding="utf-8") as fh:
                 fh.write(line)
 
@@ -171,6 +236,8 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
                     "mode": self.server.mode,
                     "url": self.server.url,
                     "upstream": self.server.default_upstream,
+                    "whitelist": sorted(self.server.gateway.whitelist),
+                    "strict": self.server.strict,
                 }
             ).encode()
             self.send_response(200)
@@ -189,33 +256,104 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
 
         req_body = self._read_request_body()
         req_headers = list(self.headers.items())
-        protocol = classify_inference_endpoint(method, path)
         seq = self.server.next_seq()
 
-        if protocol is not None and self.server.mode == "mock":
-            self._serve_mock(seq, started, protocol, method, path, req_headers, req_body)
-            return
+        override = next(
+            (v.strip() for k, v in req_headers if k.lower() == "x-ug-mock-upstream" and v.strip()),
+            "",
+        )
+        upstream_url = (override or self.server.default_upstream).rstrip("/")
+        upstream_host = urlsplit(upstream_url).hostname or ""
 
-        self._forward_upstream(seq, started, protocol, method, path, req_headers, req_body)
+        req_encoding = next((v for k, v in req_headers if k.lower() == "content-encoding"), None)
+        decoded_req = _decompress_body(req_body, req_encoding)
 
-    def _serve_mock(
+        if self.server.mode == "mock":
+            group, mock_resp = self.server.gateway.handle(
+                method,
+                path,
+                {k.lower(): v for k, v in req_headers},
+                decoded_req,
+            )
+            if mock_resp is not None:
+                self._write_mock_response(
+                    seq,
+                    started,
+                    group,
+                    upstream_host,
+                    method,
+                    path,
+                    req_headers,
+                    decoded_req,
+                    mock_resp,
+                )
+                return
+            if self.server.strict:
+                self._write_strict_error(seq, started, group, upstream_host, method, path)
+                return
+        else:
+            from scripts.mock_llm.gateway import classify_endpoint
+
+            group = classify_endpoint(method, path)
+
+        self._forward_upstream(
+            seq, started, group, upstream_url, upstream_host, method, path, req_headers, req_body
+        )
+
+    def _write_strict_error(
         self,
         seq: int,
         started: float,
-        protocol: str,
+        group: str,
+        upstream_host: str,
+        method: str,
+        path: str,
+    ) -> None:
+        norm_path = normalize_path_for_report(path)
+        payload = json.dumps(
+            {
+                "error": "unmocked_endpoint_in_strict_mode",
+                "endpoint_group": group,
+                "method": method,
+                "path": norm_path,
+            }
+        ).encode()
+        self.send_response(501)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(payload)
+        self.wfile.flush()
+        self.close_connection = True
+        self.server.record_network_call(
+            {
+                "seq": seq,
+                "ts": datetime.now(UTC).isoformat(),
+                "source": "loopback_proxy",
+                "upstream_host": upstream_host,
+                "method": method,
+                "path": norm_path,
+                "query_keys": sorted(parse_qs(urlsplit(path).query).keys()),
+                "endpoint_group": group,
+                "handled_by": "strict_blocked",
+                "status": 501,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+        )
+
+    def _write_mock_response(
+        self,
+        seq: int,
+        started: float,
+        group: str,
+        upstream_host: str,
         method: str,
         path: str,
         req_headers: list[tuple[str, str]],
-        req_body: bytes,
+        decoded_req: bytes,
+        mock_resp: Any,
     ) -> None:
-        req_encoding = next((v for k, v in req_headers if k.lower() == "content-encoding"), None)
-        decoded_req = _decompress_body(req_body, req_encoding)
-        mock_resp = self.server.engine.handle(
-            protocol,
-            path,
-            {k.lower(): v for k, v in req_headers},
-            decoded_req,
-        )
         self.send_response(mock_resp.status_code)
         for key, value in mock_resp.headers:
             self.send_header(key, value)
@@ -228,37 +366,41 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
         self.close_connection = True
 
         elapsed_ms = int((time.monotonic() - started) * 1000)
-        self.server.record_index(
-            redact_json(
-                {
-                    "seq": seq,
-                    "ts": datetime.now(UTC).isoformat(),
-                    "method": method,
-                    "path": path.split("?", 1)[0],
-                    "status": mock_resp.status_code,
-                    "intercepted": True,
-                    "duration_ms": elapsed_ms,
-                    **mock_resp.summary,
-                }
-            )
+        self.server.record_network_call(
+            {
+                "seq": seq,
+                "ts": datetime.now(UTC).isoformat(),
+                "source": "loopback_proxy",
+                "upstream_host": upstream_host,
+                "method": method,
+                "path": normalize_path_for_report(path),
+                "query_keys": sorted(parse_qs(urlsplit(path).query).keys()),
+                "endpoint_group": group,
+                "handled_by": "mock",
+                "intercepted": True,
+                "status": mock_resp.status_code,
+                "duration_ms": elapsed_ms,
+                "req_header_names": sorted({k.lower() for k, _ in req_headers}),
+                "req_json_keys": _json_top_keys(decoded_req),
+                **mock_resp.summary,
+            }
         )
 
     def _forward_upstream(
         self,
         seq: int,
         started: float,
-        protocol: str | None,
+        group: str,
+        upstream_url: str,
+        upstream_host: str,
         method: str,
         path: str,
         req_headers: list[tuple[str, str]],
         req_body: bytes,
     ) -> None:
-        override = next(
-            (v.strip() for k, v in req_headers if k.lower() == "x-ug-mock-upstream" and v.strip()),
-            "",
-        )
-        upstream_url = (override or self.server.default_upstream).rstrip("/")
         parsed = urlsplit(upstream_url)
+        norm_path = normalize_path_for_report(path)
+        query_keys = sorted(parse_qs(urlsplit(path).query).keys())
         if not parsed.hostname:
             err = json.dumps({"error": "no_upstream_configured"}).encode()
             self.send_response(502)
@@ -278,6 +420,7 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
             fwd_headers["Content-Length"] = str(len(req_body))
 
         conn: http.client.HTTPConnection | None = None
+        captured = bytearray()
         try:
             if parsed.scheme == "http":
                 conn = http.client.HTTPConnection(
@@ -296,6 +439,7 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
             resp = conn.getresponse()
             resp_headers = list(resp.getheaders())
             content_type = resp.getheader("Content-Type", "").lower()
+            resp_encoding = resp.getheader("Content-Encoding")
             raw_cl = resp.getheader("Content-Length")
             is_sse = "text/event-stream" in content_type
             use_chunked = (
@@ -318,6 +462,8 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
                     chunk = resp.read1(16384)
                     if not chunk:
                         break
+                    if len(captured) < _MAX_SAMPLE_BYTES:
+                        captured.extend(chunk[: _MAX_SAMPLE_BYTES - len(captured)])
                     try:
                         if use_chunked:
                             self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
@@ -337,18 +483,32 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
 
             self.close_connection = True
             elapsed_ms = int((time.monotonic() - started) * 1000)
-            self.server.record_index(
-                {
-                    "seq": seq,
-                    "ts": datetime.now(UTC).isoformat(),
-                    "method": method,
-                    "path": path.split("?", 1)[0],
-                    "status": resp.status,
-                    "intercepted": False,
-                    "protocol": protocol,
-                    "duration_ms": elapsed_ms,
-                }
+            req_encoding = next(
+                (v for k, v in req_headers if k.lower() == "content-encoding"), None
             )
+            entry: dict[str, Any] = {
+                "seq": seq,
+                "ts": datetime.now(UTC).isoformat(),
+                "source": "loopback_proxy",
+                "upstream_host": upstream_host,
+                "method": method,
+                "path": norm_path,
+                "query_keys": query_keys,
+                "endpoint_group": group,
+                "handled_by": "upstream",
+                "intercepted": False,
+                "status": resp.status,
+                "duration_ms": elapsed_ms,
+                "req_header_names": sorted({k.lower() for k, _ in req_headers}),
+                "req_json_keys": _json_top_keys(req_body, req_encoding),
+                "resp_content_type": content_type.split(";", 1)[0].strip(),
+                "resp_json_keys": _json_top_keys(bytes(captured), resp_encoding),
+            }
+            if self.server.should_capture_sample(method, norm_path, resp.status):
+                sample = _structural_sample(bytes(captured), resp_encoding)
+                if sample is not None:
+                    entry["resp_sample"] = sample
+            self.server.record_network_call(entry)
         except Exception as exc:
             err = json.dumps(
                 {"error": "upstream_forward_failed", "detail": redact_text(str(exc))}
@@ -360,14 +520,19 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(err)
             self.close_connection = True
-            self.server.record_index(
+            self.server.record_network_call(
                 {
                     "seq": seq,
                     "ts": datetime.now(UTC).isoformat(),
+                    "source": "loopback_proxy",
+                    "upstream_host": upstream_host,
                     "method": method,
-                    "path": path.split("?", 1)[0],
-                    "status": 502,
+                    "path": norm_path,
+                    "query_keys": query_keys,
+                    "endpoint_group": group,
+                    "handled_by": "upstream",
                     "intercepted": False,
+                    "status": 502,
                     "error": type(exc).__name__,
                 }
             )
@@ -388,7 +553,7 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Loopback Mock LLM server for unity-gateway CI")
+    parser = argparse.ArgumentParser(description="Loopback Mock Unity Gateway for CI")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--upstream", default="")
     parser.add_argument("--mode", choices=("mock", "passthrough"), default="mock")
@@ -417,6 +582,8 @@ def main(argv: list[str] | None = None) -> int:
                 "url": srv.url,
                 "mode": args.mode,
                 "upstream": srv.default_upstream,
+                "whitelist": sorted(srv.gateway.whitelist),
+                "strict": srv.strict,
             },
             indent=2,
         )
@@ -424,7 +591,11 @@ def main(argv: list[str] | None = None) -> int:
         encoding="utf-8",
     )
     ready_tmp.replace(ready_path)
-    print(f"[mock-llm] listening on {srv.url} mode={args.mode}", flush=True)
+    print(
+        f"[mock-gateway] listening on {srv.url} mode={args.mode} "
+        f"whitelist={sorted(srv.gateway.whitelist)}",
+        flush=True,
+    )
     try:
         srv.serve_forever(poll_interval=0.2)
     finally:

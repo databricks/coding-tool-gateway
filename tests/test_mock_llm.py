@@ -5,15 +5,19 @@ from __future__ import annotations
 import http.server
 import json
 import threading
+import urllib.error
 import urllib.request
 
 from scripts.mock_llm.engine import MockLlmEngine, classify_inference_endpoint
+from scripts.mock_llm.gateway import MockGateway, classify_endpoint
 from scripts.mock_llm.server import LoopbackMockLlmServer
+from scripts.mock_llm.summarize_network_calls import summarize
 from ucode.databricks import (
     build_copilot_base_url,
     build_opencode_base_urls,
     build_pi_base_urls,
     build_tool_base_url,
+    route_mock_gateway_request,
 )
 
 
@@ -356,3 +360,200 @@ def test_ug_mock_llm_url_overrides_inference_builders_only(monkeypatch):
     # Existing local TuiRequestRecorder URLs remain intact
     rec = "http://127.0.0.1:55555"
     assert build_tool_base_url("claude", rec) == "http://127.0.0.1:55555/ai-gateway/anthropic"
+
+
+def test_multi_turn_isolation_bedrock_and_antigravity_path():
+    engine = MockLlmEngine()
+    # Multi-turn: Turn 2 asks for a different file; must NOT replay Turn 1's tool_result
+    req = {
+        "model": "us.anthropic.claude-opus-5-5",
+        "stream": False,
+        "tools": [
+            {
+                "name": "read_file",
+                "input_schema": {"type": "object", "properties": {"Path": {"type": "string"}}},
+            }
+        ],
+        "messages": [
+            {
+                "role": "user",
+                "content": "Read the local file /tmp/project with spaces/input-1.txt using a tool.",
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "t1",
+                        "name": "read_file",
+                        "input": {"Path": "/tmp/project with spaces/input-1.txt"},
+                    }
+                ],
+            },
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "OLD_VALUE"}],
+            },
+            {"role": "assistant", "content": [{"type": "text", "text": "OLD_VALUE"}]},
+            {
+                "role": "user",
+                "content": "<system-reminder>You may use the pdf skill when needed.</system-reminder>\nRead the local file /tmp/project with spaces/input-2.txt using a tool. Reply with only its contents.",
+            },
+        ],
+    }
+    resp = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(req).encode(),
+    )
+    body = json.loads(resp.body)
+    assert body["model"] == "claude-opus-5-5"
+    assert body["content"][0]["type"] == "tool_use"
+    assert body["content"][0]["name"] == "read_file"
+    assert body["content"][0]["input"] == {"Path": "/tmp/project with spaces/input-2.txt"}
+
+
+def test_skill_continuation_reads_singular_reference_file():
+    engine = MockLlmEngine()
+    req = {
+        "model": "system.ai.claude-haiku-4-5",
+        "stream": False,
+        "tools": [
+            {
+                "name": "Skill",
+                "input_schema": {"type": "object", "properties": {"skill": {"type": "string"}}},
+            },
+            {
+                "name": "Read",
+                "input_schema": {"type": "object", "properties": {"file_path": {"type": "string"}}},
+            },
+        ],
+        "messages": [
+            {
+                "role": "user",
+                "content": "Use the fixture-summary skill and reply with only the one-line summary.",
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "s1",
+                        "name": "Skill",
+                        "input": {"skill": "fixture-summary"},
+                    }
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "s1",
+                        "content": "Launching skill: fixture-summary",
+                    },
+                    {
+                        "type": "text",
+                        "text": "Base directory for this skill: /home/u/.claude/skills/fixture-summary\nRead reference/fixture-facts.md for the token.",
+                    },
+                ],
+            },
+        ],
+    }
+    resp = engine.handle(
+        "anthropic_messages", "/ai-gateway/anthropic/v1/messages", {}, json.dumps(req).encode()
+    )
+    body = json.loads(resp.body)
+    assert body["content"][0]["type"] == "tool_use"
+    assert body["content"][0]["name"] == "Read"
+    assert body["content"][0]["input"] == {
+        "file_path": "/home/u/.claude/skills/fixture-summary/reference/fixture-facts.md"
+    }
+
+
+def test_mock_gateway_whitelist_strict_and_network_call_summary(tmp_path, monkeypatch):
+    assert (
+        classify_endpoint("POST", "/ai-gateway/routing/v1/routes:validate")
+        == "smart_routing_validate"
+    )
+    assert (
+        classify_endpoint("POST", "/ai-gateway/routing/v1/routes:select") == "smart_routing_select"
+    )
+    assert (
+        classify_endpoint("GET", "/api/2.1/unity-catalog/model-services?page_size=100")
+        == "uc_model_services"
+    )
+
+    gw = MockGateway(whitelist={"smart_routing_validate", "smart_routing_select"})
+    group, resp = gw.handle(
+        "POST",
+        "/ai-gateway/routing/v1/routes:select",
+        {},
+        json.dumps(
+            {
+                "route_options": [
+                    {"model": "system.ai.claude-opus-5-5", "harness": "claude"},
+                    {"model": "system.ai.claude-haiku-4-5", "harness": "claude"},
+                ]
+            }
+        ).encode(),
+    )
+    assert group == "smart_routing_select"
+    assert resp is not None
+    selected = json.loads(resp.body)["route_selection"][0]["route_option"]["model"]
+    assert selected == "system.ai.claude-haiku-4-5"
+
+    # Non-whitelisted group returns None (passthrough)
+    group2, resp2 = gw.handle("GET", "/api/2.1/unity-catalog/model-services?page_size=100", {}, b"")
+    assert group2 == "uc_model_services"
+    assert resp2 is None
+
+    # route_mock_gateway_request intercepts Databricks workspace hosts but NOT pypi-proxy
+    monkeypatch.setenv("UG_MOCK_LLM_URL", "http://127.0.0.1:49999")
+    db_req = route_mock_gateway_request(
+        urllib.request.Request(
+            "https://demo.cloud.databricks.com/api/2.1/unity-catalog/model-services?page_size=50"
+        )
+    )
+    assert (
+        db_req.full_url
+        == "http://127.0.0.1:49999/api/2.1/unity-catalog/model-services?page_size=50"
+    )
+    assert dict(db_req.header_items())["X-ug-mock-upstream"] == "https://demo.cloud.databricks.com"
+
+    pypi_req = route_mock_gateway_request(
+        urllib.request.Request("https://pypi-proxy.cloud.databricks.com/simple/httpx/")
+    )
+    assert pypi_req.full_url == "https://pypi-proxy.cloud.databricks.com/simple/httpx/"
+
+    # Verify strict mode + network-calls.jsonl summarizer
+    srv = LoopbackMockLlmServer(
+        ("127.0.0.1", 0),
+        default_upstream="https://demo.cloud.databricks.com",
+        state_dir=tmp_path / "job-a",
+        mode="mock",
+        whitelist={"smart_routing_validate"},
+        strict=True,
+    )
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(
+            f"{srv.url}/ai-gateway/routing/v1/routes:validate",
+            data=json.dumps({"route_options": [{"model": "system.ai.claude-haiku-4-5"}]}).encode(),
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as r:
+            assert json.load(r)["is_supported"] is True
+        try:
+            urllib.request.urlopen(f"{srv.url}/api/2.1/unity-catalog/model-services", timeout=5)
+            raise AssertionError("Expected 501 in strict mode")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 501
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    report = summarize(tmp_path)
+    assert "`smart_routing_validate`" in report
+    assert "`uc_model_services`" in report

@@ -35,6 +35,9 @@ def _workspace_cimd_capability(workspace: str) -> bool:
         f"{workspace.rstrip('/')}/oidc/.well-known/oauth-authorization-server",
         headers=ug_headers(),
     )
+    from ucode.databricks import route_mock_gateway_request
+
+    request = route_mock_gateway_request(request)
     with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
         metadata = json.load(response)
     if not isinstance(metadata, dict):
@@ -74,6 +77,9 @@ def oauth_client_available(workspace: str, client_id: str) -> bool:
             "Content-Type": "application/x-www-form-urlencoded",
         },
     )
+    from ucode.databricks import route_mock_gateway_request
+
+    request = route_mock_gateway_request(request)
     try:
         urllib.request.urlopen(request, timeout=10)  # noqa: S310
     except urllib.error.HTTPError as exc:

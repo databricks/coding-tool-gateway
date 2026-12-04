@@ -156,6 +156,7 @@ runs:
           ${{ runner.temp }}/ug-integration/*.log
           ${{ runner.temp }}/ug-integration/artifacts/
           ${{ runner.temp }}/ug-integration/wheels/
+          ${{ runner.temp }}/ug-mock-llm/network-calls.jsonl
           ${{ runner.temp }}/ug-mock-llm/traffic-index.jsonl
           ${{ runner.temp }}/ug-mock-llm/mock-llm.log
     - name: Save public OpenCode npm downloads
