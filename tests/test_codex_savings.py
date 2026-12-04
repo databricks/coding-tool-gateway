@@ -867,3 +867,43 @@ def test_queue_overflow_does_not_poison_a_fresh_session(events, monkeypatch):
     finally:
         release.set()
         stop_collector(collector)
+
+
+def test_usage_command_excludes_its_inflight_turn_without_changing_footer(events, monkeypatch):
+    from ucode.smart_routing import session_log
+    from ucode.smart_routing.usage import render_usage
+
+    monkeypatch.setattr(session_log, "LOG_DIR", events.controls.parent / "logs")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(events.controls))
+    events.start()
+    events.response()
+    events.spawn()
+    events.child_turn()
+    events.complete()
+    assert events.display()["savings"]["amount"] == "$9.90"
+    before = render_usage("codex", "root")
+    events.start(turn="usage-command")
+    events.response(turn="usage-command", response="usage-response")
+    assert events.display()["savings"] is None
+    during = render_usage("codex", "root")
+    assert "completed turns only" in during
+    for line in before.splitlines():
+        if line.startswith(
+            ("Estimated savings:", "Actual estimated cost:", "Baseline estimated cost:")
+        ):
+            assert line in during
+
+
+def test_native_request_history_is_distinct_from_aggregated_totals(events):
+    events.start()
+    events.response(response="first")
+    events.response(response="second")
+    events.complete()
+    events.display()
+    document = json.loads(events.account._path("root").read_text())
+    assert len(document["entries"]) == 1
+    requests = document["requests"]
+    assert [request["request_id"] for request in requests] == ["first", "second"]
+    assert all(request["at"] > 0 for request in requests)
+    assert all(request["entry"]["usage"]["input_tokens"] == 800_000 for request in requests)
+    assert all(request["entry"]["served"] == MAIN for request in requests)

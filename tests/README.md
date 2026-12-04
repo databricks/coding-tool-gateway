@@ -2814,3 +2814,19 @@ TLS/refused-connect recovery sends one POST, while write/read EOF, resets, certi
 and HTTP errors never replay it. Proxy selection/bypass and restored response timeouts remain
 covered; `test_mcp_web_search_concurrency.py` retains dispatch/cancellation coverage.
 These checks do not establish live staging recovery or native MCP proxy retry coverage.
+
+Smart Router usage reports: `test_smart_router_usage.py` checks both harnesses' CLI
+costs against cached prices, cost increases, missing rates/snapshots, pending and
+incomplete usage, session isolation, Codex launch discovery and read-only behavior. The native event
+journey in `test_codex_savings.py` starts the usage command's next turn, receives
+an in-flight response and verifies that the report keeps completed-turn costs
+while the footer still hides its whole-session estimate.
+`native_claude/mod_tests/routing-logs.test.ts` checks native usage dispatch and
+reader failures without a routing toggle. These are local component checks;
+live Claude/Codex usage command rendering remains unverified.
+
+Usage request history now has component coverage for distinct native Codex responses
+beside aggregate totals, request-level served/baseline cost comparisons, shared log
+age formatting, durations and legacy snapshots without request history. Claude's
+native `savings.test.ts` checks separate response records and timing across two
+steps without changing cumulative totals. Live UI rendering remains unverified.

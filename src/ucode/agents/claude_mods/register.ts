@@ -747,8 +747,10 @@ export function register(on: On, options: PluginOptions): void {
         void publishSavingsStatusline($);
       }
       let completed = false;
+      const requestStarted = trackSavings ? await savingsNow($) : undefined;
       try {
         const result = yield* forward(request);
+        const requestCompleted = trackSavings ? await savingsNow($) : undefined;
         completed = true;
         try {
           const usage = (result as any)?.usage;
@@ -762,6 +764,16 @@ export function register(on: On, options: PluginOptions): void {
                 markUsageIncomplete($, state);
               } else {
                 accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
+                const counts = Object.fromEntries(TOKEN_KEYS.map(key => [key, num(usage[key])])) as Totals;
+                if (usage.cache_creation) counts.cache_creation = { ...usage.cache_creation };
+                if (usage.cache_creation_input_tokens === undefined) counts.cache_creation_input_tokens =
+                  CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(usage.cache_creation?.[key]), 0);
+                state.requests.push({
+                  entry: { agent: agent ?? 'main', baseline: base, served, before_user_switch: beforeUserSwitch, routed, usage: counts },
+                  at: requestCompleted === undefined ? undefined : requestCompleted / 1000,
+                  duration_ms: requestStarted === undefined || requestCompleted === undefined
+                    ? undefined : Math.max(0, requestCompleted - requestStarted),
+                });
                 state.dirty = true;
               }
             }
@@ -1345,7 +1357,7 @@ export function register(on: On, options: PluginOptions): void {
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (auto) return { text: 'Choose Auto in /model to enable Smart Routing, or choose a model to turn it off. Use /model auto to customize the main agent model.' };
-    if (!command) return {text: 'Usage: /smart-router on|off|logs'};
+    if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
     if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
@@ -1476,6 +1488,8 @@ type SessionUsage = {
   sessionId: string;
   usagePath: string;
   entries: Map<string, Entry>;
+  requests: { entry: Entry; at?: number; duration_ms?: number }[];
+  requestHistoryComplete: boolean;
   routedAgents: Set<string>;
   // Captured before first-prompt routing; a preceding /model choice is honored.
   startModel: string | null;
@@ -1610,6 +1624,9 @@ async function loadUsage($: any, state: SessionUsage): Promise<void> {
     if (state !== sessionUsage || !validSavedUsage(saved)) return;
     if (typeof saved.session_id === 'string' && saved.session_id !== state.sessionId) return;
     state.canPersist = true;
+    state.requestHistoryComplete = saved.request_history_complete === true || saved.entries.length === 0;
+    if (Array.isArray(saved.requests)) state.requests = saved.requests.filter((item: any) =>
+      item?.entry && validTokenUsage(item.entry.usage));
     for (const agent of saved.routed_agents ?? []) state.routedAgents.add(agent);
     // Older snapshots cannot establish which session owns their recorded usage.
     if (saved.session_id !== state.sessionId && saved.entries.length) state.incompleteUsage = true;
@@ -1708,12 +1725,12 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
         // Reuse the owner while saves or requests are pending. An unfinished load
         // gets a fresh object so its old callback cannot populate the resumed state.
         sessionUsage = previous.canPersist ? previous
-          : { ...previous, entries: new Map(), routedAgents: new Set(), seeding: undefined };
+          : { ...previous, entries: new Map(), requests: [], requestHistoryComplete: true, routedAgents: new Set(), seeding: undefined };
         sessionUsage.dirty = true;
       } else {
         sessionUsage = {
           sessionId, usagePath: `${usageDirectory}/${encodeURIComponent(sessionId)}.json`,
-          entries: new Map(), routedAgents: new Set(), startModel: null, firstPromptSeen: false,
+          entries: new Map(), requests: [], requestHistoryComplete: true, routedAgents: new Set(), startModel: null, firstPromptSeen: false,
           lastMainModel: null, firstMainModel: null, userSwitched: false,
           incompleteUsage: false, pendingSteps: 0, turnCompleted: false,
           canPersist: false, dirty: false, writeRevision: 0,
@@ -1801,6 +1818,8 @@ async function writeUsage($: any, state: SessionUsage): Promise<void> {
         pending_steps: state.pendingSteps,
         routed_agents: Array.from(state.routedAgents),
         entries: Array.from(state.entries.values()),
+        requests: state.requests,
+        request_history_complete: state.requestHistoryComplete,
       }),
     });
     if (run?.exitCode !== 0) throw new Error('Could not persist savings usage.');

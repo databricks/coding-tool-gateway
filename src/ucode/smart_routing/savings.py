@@ -182,6 +182,13 @@ def usage_savings(
     # The launch flag still tells the mod which baseline to capture for new requests.
     # It cannot reinterpret a saved request after a preset change.
     _ = baseline_session_start
+    return _price_usage_entries(document, entries, price_cache=price_cache)
+
+
+def _price_usage_entries(
+    document: dict, entries: list, *, price_cache: Path, require_change: bool = True
+) -> tuple[Decimal, Decimal, float] | None:
+    """Price validated entries; callers must establish their completeness and scope."""
     cached = read_price_cache_with_expiry(price_cache)
     if cached is None:
         return None
@@ -228,7 +235,7 @@ def usage_savings(
         baseline_total += costs[1]
         expires_at = min(expires_at, cached[served_key][1], cached[baseline_key][1])
         rerouted = rerouted or served_key != baseline_key
-    if not rerouted or baseline_total <= 0:
+    if (require_change and not rerouted) or baseline_total <= 0:
         return None
     return baseline_total - actual_total, baseline_total, expires_at
 

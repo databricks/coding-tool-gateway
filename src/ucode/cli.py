@@ -3801,6 +3801,23 @@ def smart_router_describe_cmd() -> None:
     sys.stdout.write(json.dumps(asdict(smart_routing_v2.describe_routing())) + "\n")
 
 
+@app.command("smart-router-usage", hidden=True)
+def smart_router_usage_cmd(
+    session: Annotated[str, typer.Option("--session")],
+    harness: Annotated[str, typer.Option("--harness")] = AGENT_CLAUDE,
+    usage: Annotated[Path | None, typer.Option("--usage")] = None,
+    price_cache: Annotated[Path | None, typer.Option("--price-cache")] = None,
+) -> None:
+    """Show persisted savings and the local sources available for diagnosis."""
+    from ucode.smart_routing.usage import render_usage
+
+    if harness not in (AGENT_CLAUDE, AGENT_CODEX) or not session.strip():
+        raise typer.BadParameter("a Claude or Codex harness and nonempty session are required")
+    sys.stdout.write(
+        render_usage(harness, session, usage_path=usage, price_cache=price_cache) + "\n"
+    )
+
+
 @app.command("smart-router-logs", hidden=True)
 def smart_router_logs_cmd(
     session: Annotated[str, typer.Option("--session")],

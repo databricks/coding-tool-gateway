@@ -140,7 +140,7 @@ class _Turn:
     model: str | None
     baseline: str | None
     enabled: bool | None
-    responses: list[tuple[str, dict | None, bool | None]] = field(default_factory=list)
+    responses: list[tuple[str, dict | None, bool | None, float]] = field(default_factory=list)
     completed: bool = False
 
 
@@ -173,6 +173,8 @@ class Accounting:
             "version": 2,
             "session_id": root,
             "entries": [],
+            "requests": [],
+            "request_history_complete": True,
             "incomplete_usage": False,
             "pending_steps": 0,
             "codex": {
@@ -411,7 +413,7 @@ class Accounting:
                 document["incomplete_usage"] = True
             return
         seen[key] = digest
-        pending.responses.append((response, usage, enabled))
+        pending.responses.append((response, usage, enabled, time.time()))
 
     def _finish(self, key: tuple[str, str]) -> None:
         pending = self.turns[key]
@@ -420,7 +422,7 @@ class Accounting:
         if not pending.completed:
             return
         if pending.enabled is False or not any(
-            active is not False for _, _, active in pending.responses
+            active is not False for _, _, active, _ in pending.responses
         ):
             del self.turns[key]
             return
@@ -430,7 +432,7 @@ class Accounting:
             # A fast child can finish before its parent's spawn receipt arrives.
             # Leave it pending until that receipt supplies the exact call identity.
             return
-        for _, usage, enabled in pending.responses:
+        for response, usage, enabled, at in pending.responses:
             if enabled is False:
                 continue
             model = pending.model or details.get("model")
@@ -471,6 +473,24 @@ class Accounting:
                 entry["usage"]["cache_creation"] = {
                     "ephemeral_5m_input_tokens": entry["usage"]["cache_creation_input_tokens"]
                 }
+            request_usage = dict(usage)
+            if usage.get("cache_creation_input_tokens"):
+                request_usage["cache_creation"] = {
+                    "ephemeral_5m_input_tokens": usage["cache_creation_input_tokens"]
+                }
+            document.setdefault("requests", []).append(
+                {
+                    "request_id": response,
+                    "at": at,
+                    "entry": {
+                        "agent": agent,
+                        "served": model,
+                        "baseline": baseline,
+                        "routed": routed,
+                        "usage": request_usage,
+                    },
+                }
+            )
         del self.turns[key]
 
     def publish(self, *, save: bool = True) -> None:

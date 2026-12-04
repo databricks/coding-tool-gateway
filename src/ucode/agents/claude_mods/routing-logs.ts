@@ -391,6 +391,23 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
   });
 
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
+    if (e.args.trim() === 'usage') {
+      try {
+        const command = logsReaderCommand(options);
+        const session = await $.session.id();
+        const args = [...command.slice(0, -1), 'smart-router-usage', '--harness', 'claude', '--session', session];
+        const pricer = options.savings_pricer as string[] | undefined;
+        const cacheIndex = pricer?.indexOf('--price-cache') ?? -1;
+        if (typeof options.savings_usage_dir === 'string' && options.savings_usage_dir && cacheIndex >= 0 && pricer?.[cacheIndex + 1]) {
+          args.push('--usage', `${options.savings_usage_dir}/${encodeURIComponent(session)}.json`, '--price-cache', pricer[cacheIndex + 1]);
+        }
+        const result = await $.process.run(args, { timeoutMs: LOGS_COMMAND_TIMEOUT_MS });
+        if (result.exitCode !== 0 || result.isStdoutTruncated) return { text: 'Could not read Smart Router usage. Retry or restart through an updated Unity Gateway.' };
+        return { text: result.stdout };
+      } catch {
+        return { text: 'Could not read Smart Router usage. Retry or restart through an updated Unity Gateway.' };
+      }
+    }
     if (e.args.trim() !== 'logs') return next(e);
     if (!launchedEnabled) return { text: 'Smart Router was not enabled for this session.' };
     detailRequest++;
