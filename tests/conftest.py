@@ -93,22 +93,40 @@ def pytest_xdist_auto_num_workers(config):
     return None
 
 
+@pytest.fixture
+def isolated_databricks_bearer(monkeypatch):
+    # Seed first so the shared undo stack records initial absence as well as an inherited value.
+    monkeypatch.setenv("DATABRICKS_BEARER", "")
+    monkeypatch.delenv("DATABRICKS_BEARER")
+    yield
+    # Product code writes directly to os.environ, outside monkeypatch's tracking.
+    os.environ.pop("DATABRICKS_BEARER", None)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_product_selectors(monkeypatch, request):
     if request.node.path.name == "test_e2e.py":
         return
     for name in (
+        "ANTHROPIC_DEFAULT_MODEL",
+        "ANTHROPIC_MODEL",
+        "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
         "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY",
         "ENABLE_CUSTOM_OAUTH_FROM_CLI",
         "ENABLE_PROMPT_CACHING_1H",
         "ENABLE_SMART_ROUTER_AUTO_MODE",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR",
+        "ENABLE_SMART_ROUTING_SAVINGS",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY",
         "ENABLE_SMART_ROUTING_V2",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI",
         "ENABLE_TOOL_SEARCH",
         "ISAAC_LAUNCH_MODE",
         "ISAAC_SMART_ROUTER_FEEDBACK",
+        "OAUTH_TOKEN",
+        "OTEL_BLRP_SCHEDULE_DELAY",
+        "OTEL_METRIC_EXPORT_INTERVAL",
+        "OTEL_RESOURCE_ATTRIBUTES",
         "SMART_ROUTER_CONFIG_VERSION",
         "SMART_ROUTER_NAME",
         "UCODE_AGENT_LABELS_DIR",
@@ -125,6 +143,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UCODE_SMART_ROUTER_PYTHON",
         "UCODE_WEB_SEARCH_MODEL",
         "UG_AUTO_UPGRADE_AGENT",
+        "UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL",
         "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH",
         "UG_CODEX_CALLER_OWNS_APP_SERVER",
         "UG_CODEX_MODEL_PROVIDER_SERVICE",
@@ -143,7 +162,9 @@ def _isolate_product_selectors(monkeypatch, request):
         "UG_WORKSPACE",
         "UG_WORKSPACE_ID",
     ):
-        monkeypatch.delenv(name, raising=False)
+        # Track absence too: product code can set these without going through monkeypatch.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture(autouse=True)
