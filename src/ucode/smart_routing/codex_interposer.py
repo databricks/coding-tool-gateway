@@ -435,6 +435,8 @@ async def _handle_tui(
             async for frame in upstream:
                 message = parse(frame)
                 if savings is not None and message is not None:
+                    # Snapshot native billing fields before Auto rewrites models for the TUI.
+                    savings.submit("engine", message)
                     params = message.get("params")
                     params = params if isinstance(params, dict) else {}
                     result = message.get("result")
@@ -453,7 +455,6 @@ async def _handle_tui(
                         if requested or (isinstance(parent, str) and parent in native_raw_threads):
                             native_raw_threads.add(thread["id"])
                     if str(message.get("method", "")).startswith("rawResponse/"):
-                        savings.submit("engine", message)
                         # Internal usage subscriptions must not add traffic to the native TUI.
                         thread_id = params.get("threadId")
                         if not isinstance(thread_id, str) or thread_id not in native_raw_threads:
@@ -478,8 +479,6 @@ async def _handle_tui(
                         continue
                     frame = json.dumps(message)
                 await tui.send(frame)
-                if savings is not None and message is not None:
-                    savings.submit("engine", message)
                 if selection is not None and picker is not None:
                     task = asyncio.create_task(picker.choose(selection))
                     tool_tasks.add(task)

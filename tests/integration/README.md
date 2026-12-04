@@ -1657,7 +1657,7 @@ and preset cases as the former launch-only test. The separate off-before-first-c
 journey remains because it covers disabling before any child has been spawned.
 With orchestration enabled through legacy flags or a preset, both routed Codex children must show
 `[orchestrator on]` in their own subagent banner. The managed default is the shared
-`subagent_auto_v0` preset, which hides the child's model row, so its Claude and Codex journeys assert the
+`subagent_auto_savings_v0` preset, which hides the child's model row, so its Claude and Codex journeys assert the
 row is absent and rely on the audited decision and recorded gateway traffic. Codex's version-aware
 journey covers old-version fallback and
 supported-version routing; a separate routing-lane journey requires the supported behavior. Claude shows the selected
@@ -2908,7 +2908,8 @@ See the [component and native coverage](../README.md#smart-routing-savings).
 Codex savings accounting and footer component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
 server-request IDs, invalid startup requests, exact response usage, hosted GPT base
-cache-write pricing (including dotted native aliases), registered hook
+cache-write pricing (including dotted native aliases), Auto display rewriting with real
+billing models and delayed accounting, registered hook
 receipts, nested v2 and legacy spawns, absent child events, idle main-model switches,
 suppression after collector startup failures, recovery after footer write failures and
 queue overflow, non-GPT price aliases and dotted `system.ai` service names,
@@ -2921,12 +2922,17 @@ Component collector cleanup joins the worker before fixture-owned accounting clo
 The selected-credential catalog component case controls its clock; the separate
 deadline case still verifies lookup suppression after the shared budget expires.
 
-CUJ4 adds the savings preset to its existing Codex parent/child file-task journey.
-After both native tasks complete, it requires a footer estimate if routing changed
-a model, or no estimate if all routed children kept the main model. It accepts extra
-cost and zero savings for changed models without asserting an exact price, and saves
-the native ANSI screen and model evidence before exit. Its current
-live CI result must be checked separately from the component suite.
+CUJ4 runs the complete correlated parent/child file-task journey with
+`subagent_auto_savings_v0` for Claude and Codex, and uses that preset for both Auto
+picker journeys. After the child and parent complete, the delegation journey requires
+numeric dollars and percentages in Claude's native savings band (or dollars in its
+compact cost line) and Codex's footer when routing changed a model. If routing kept
+the main model, the native product hides the estimate and the journey requires absence.
+Router selection cannot guarantee a different model, so an unchanged-model run does
+not establish numeric savings display. Offline negative controls reject quoted prose,
+stale rows, malformed amounts and routing OFF. The journey retains native ANSI output,
+screens and model evidence before exit. Live CI remains required; these assertions do
+not establish a fixed-dollar or billing-reconciliation result.
 
 ## CUJ2 request matching
 

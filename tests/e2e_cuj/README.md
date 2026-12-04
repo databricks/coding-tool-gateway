@@ -181,23 +181,23 @@ Its Auto toggle journey returns from a manual model through `/model auto`.
 The full-screen alias assertion is temporarily commented out with a TODO: Claude
 2.1.290 exposes internal Auto aliases in some headers and in `/status`. Model-selection
 and routing-indicator assertions remain enabled.
-It runs the managed-default and explicit-model journeys and seven
+It runs the managed-default and explicit-model journeys and explicit
 `SMART_ROUTER_CONFIG_VERSION` presets using the shared version constants. With no selector,
 managed smart routing leaves the first prompt unrouted: the admin's default model completes the
 file task, no `routes:select` request is sent, and the Smart Router Orchestrator context reaches
 that inference request. Each preset runs as independent tests so a slow live subagent call
 cannot fail unrelated assertions: one first-prompt-then-explicit-subagent journey per agent
-(14 cases, including the Auto preset, with Claude ending in the native background-task wait) and one Claude-only status
-band/hint row/toggle journey per preset (6 cases, which needs no delegation or background-task
-wait).
+(including the Auto savings preset for both agents, with Claude ending in the native
+background-task wait) and separate Claude status band/hint row/toggle journeys
+without delegation or a background-task wait.
 The CUJ derives routing and orchestration assertions from each agent's resolved preset flags.
-Its Codex Auto case uses the shared `subagent_auto_v0` selector, checks Auto above
+Its Codex Auto case uses the shared `subagent_auto_savings_v0` selector, checks Auto above
 the regular models in one native picker, chooses an alternate main model by its display
 name and one of its supported reasoning efforts, and requires a completed file task
 with paired gateway inference on that model and effort and no first-prompt routing request.
 It then switches to a manual model and back to Auto, requiring both choosers to reopen.
-An additional Claude-only selector journey overrides the version with
-`subagent_auto_v0_claude_only`, checks startup Auto with the managed default model,
+An additional Claude selector journey uses
+`subagent_auto_savings_v0`, checks startup Auto with the managed default model,
 selects a regular model and verifies the band and footer show OFF, then returns
 to Auto and verifies both show ON. It selects the first available alternative with Down and Enter,
 and checks that saving updates
@@ -215,11 +215,12 @@ and verifies its correlated routing decision, real model IDs, and completed answ
 The selector journey has its own class-scoped user session so its saved main-model
 preference cannot change later preset journeys. Its native evidence baseline is captured
 before Claude starts, including sessions whose transcript begins with model commands.
-The existing parent/child journey also runs Codex with
+The parent/child journey runs both agents with `subagent_auto_savings_v0` and Codex with
 `subagent_orch_savings_v0_blind_subagent_model`. After the hidden-file tasks complete,
-it requires an estimate with the main-model comparison in the native footer when
-routing changes a model. If every routed child keeps the main model, it requires
-the ON footer without an estimate. Changed models can save money, cost more, or
+it requires numeric dollars and percentages in Claude’s native savings band (or
+dollars in its compact cost line) and Codex’s footer when routing changes a model.
+If every routed child keeps the main model, it requires the ON routing indicator
+without an estimate. Changed models can save money, cost more, or
 cost the same; the journey accepts each outcome without fixing a dollar amount.
 It rejects transcript quotations and retains the native ANSI screen and model evidence before exit.
 This uses the workspace's published main model and the router's actual child choice;
