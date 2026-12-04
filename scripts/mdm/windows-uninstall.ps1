@@ -1,4 +1,8 @@
-# Run as administrator or SYSTEM in 64-bit PowerShell.
+# Uninstall Unity Gateway and clean up its settings (run as administrator or SYSTEM in 64-bit PowerShell).
+# Default: revert the elevated account and machine, remove ug-owned files, and uninstall ug.
+# -PurgeAgentSettings deletes all listed agent settings on the device, including user-authored
+# Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, .ucode backups,
+# and machine-managed Claude/Codex configs.
 [CmdletBinding()]
 param(
   [switch]$DryRun,
@@ -11,34 +15,53 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not [Environment]::Is64BitProcess) { throw 'Run this script in 64-bit PowerShell.' }
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$principal = New-Object Security.Principal.WindowsPrincipal($identity)
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and
-    $identity.User.Value -ne 'S-1-5-18') { throw 'Run this script as administrator or SYSTEM.' }
-if ($AllUsers -and $User) { throw 'Use -User or -AllUsers, not both.' }
-if (-not [IO.Path]::IsPathRooted($Prefix)) { throw 'Prefix must be an absolute directory.' }
-$Prefix = [IO.Path]::GetFullPath($Prefix).TrimEnd('\')
-if (-not [IO.Path]::IsPathRooted($Prefix) -or $Prefix -eq [IO.Path]::GetPathRoot($Prefix).TrimEnd('\')) {
-  throw 'Prefix must be an absolute non-root directory.'
-}
-$programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { 'C:\Program Files' }
-$protectedPrefixes = @(
-  $programFiles, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:SystemRoot,
-  $env:ProgramData, (Join-Path $env:SystemDrive 'Users'), $env:USERPROFILE
-) | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') }
-foreach ($protected in $protectedPrefixes) {
-  if ($Prefix.Equals($protected, [StringComparison]::OrdinalIgnoreCase)) {
-    throw "Refusing to use shared system directory as Prefix: $Prefix"
+
+function Test-AllowedPrefix(
+  [string]$CandidatePrefix,
+  [string]$ProgramFilesDir = $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { 'C:\Program Files' }),
+  [string]$ProgramFilesX86Dir = ${env:ProgramFiles(x86)},
+  [string]$SystemRootDir = $env:SystemRoot,
+  [string]$ProgramDataDir = $env:ProgramData,
+  [string]$UsersRootDir = $(if ($env:SystemDrive) { Join-Path $env:SystemDrive 'Users' } else { 'C:\Users' }),
+  [string]$UserProfileDir = $env:USERPROFILE
+) {
+  if (-not $CandidatePrefix -or -not [IO.Path]::IsPathRooted($CandidatePrefix)) { return $false }
+  $full = [IO.Path]::GetFullPath($CandidatePrefix).TrimEnd('\')
+  $root = [IO.Path]::GetPathRoot($full).TrimEnd('\')
+  if ($full.Equals($root, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+  if ($SystemRootDir) {
+    $sysFull = [IO.Path]::GetFullPath($SystemRootDir).TrimEnd('\')
+    if ($full.Equals($sysFull, [StringComparison]::OrdinalIgnoreCase) -or
+        $full.StartsWith($sysFull + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
   }
+  $protected = @($ProgramFilesDir, $env:ProgramFiles, $ProgramFilesX86Dir, $ProgramDataDir, $UsersRootDir, $UserProfileDir) |
+    Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') }
+  foreach ($p in $protected) {
+    if ($full.Equals($p, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+  }
+  if ($UsersRootDir) {
+    $usersFull = [IO.Path]::GetFullPath($UsersRootDir).TrimEnd('\')
+    if ($full.StartsWith($usersFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
+      $rest = $full.Substring($usersFull.Length + 1)
+      if ($rest -notlike '*\*') { return $false }
+    }
+  }
+  return $true
 }
-$bin = Join-Path $Prefix 'bin'
-$node = Join-Path $Prefix 'node'
-$npm = Join-Path $Prefix 'npm'
-$warnings = 0
-$failures = 0
+
+function Update-MachinePathValue([string]$RawPath, [string[]]$RemoveDirs) {
+  if (-not $RawPath) { return '' }
+  $normalized = @($RemoveDirs | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\').ToLowerInvariant() })
+  $kept = @($RawPath -split ';' | Where-Object {
+    $entry = $_.TrimEnd('\').ToLowerInvariant()
+    $normalized -notcontains $entry
+  })
+  return ($kept -join ';')
+}
+
 function Warn($Message) { $script:warnings++; Write-Warning $Message }
 function Failed($Message) { $script:failures++; Warn $Message }
+
 function Has-LinkInPath($Path) {
   $part = $Path
   while ($part) {
@@ -52,6 +75,7 @@ function Has-LinkInPath($Path) {
   }
   return $false
 }
+
 function Grant-AdminOwnership($Path) {
   $oldAction = $ErrorActionPreference
   try {
@@ -60,6 +84,7 @@ function Grant-AdminOwnership($Path) {
     & icacls.exe $Path /grant '*S-1-5-32-544:F' /L 2>$null | Out-Null
   } finally { $ErrorActionPreference = $oldAction }
 }
+
 function Remove-ItemWithAclFallback($Path, [switch]$IsDir) {
   try {
     if ($IsDir) { [IO.Directory]::Delete($Path, $false) }
@@ -81,6 +106,7 @@ function Remove-ItemWithAclFallback($Path, [switch]$IsDir) {
     else { [IO.File]::Delete($Path) }
   } catch { Failed "Could not remove ${Path}: $_" }
 }
+
 function Remove-TreeSafely($Root) {
   $stack = New-Object 'System.Collections.Generic.Stack[string]'
   $dirs = New-Object 'System.Collections.Generic.Stack[string]'
@@ -117,31 +143,159 @@ function Remove-TreeSafely($Root) {
     if (Test-Path -LiteralPath $dir) { Remove-ItemWithAclFallback $dir -IsDir }
   }
 }
+
 function Remove-Owned($Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
   if (Has-LinkInPath $Path) { Failed "Leaving linked path $Path"; return }
   if ($DryRun) { Write-Output "[dry run] Remove $Path"; return }
   Remove-TreeSafely $Path
 }
+
 function Remove-Pattern($Directory, $Pattern) {
   if (-not (Test-Path -LiteralPath $Directory)) { return }
   if (Has-LinkInPath $Directory) { Failed "Leaving linked directory $Directory"; return }
   foreach ($item in @(Get-ChildItem -LiteralPath $Directory -Filter $Pattern -Force)) { Remove-Owned $item.FullName }
 }
+
 function Strip-Profile($Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
   if (Has-LinkInPath $Path) { Failed "Leaving linked profile $Path"; return }
-  $reader = New-Object IO.StreamReader($Path, $true)
-  try { $text = $reader.ReadToEnd(); $encoding = $reader.CurrentEncoding } finally { $reader.Dispose() }
+  $bytes = [IO.File]::ReadAllBytes($Path)
+  $encoding = $null
+  $offset = 0
+  if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+    $encoding = New-Object Text.UTF8Encoding($true)
+    $offset = 3
+  } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+    $encoding = New-Object Text.UnicodeEncoding($false, $true)
+    $offset = 2
+  } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) {
+    $encoding = New-Object Text.UnicodeEncoding($true, $true)
+    $offset = 2
+  } else {
+    $strictUtf8 = New-Object Text.UTF8Encoding($false, $true)
+    try {
+      $text = $strictUtf8.GetString($bytes)
+      $encoding = New-Object Text.UTF8Encoding($false)
+    } catch {
+      $encoding = [Text.Encoding]::Default
+      $text = $encoding.GetString($bytes)
+    }
+  }
+  if ($offset -gt 0) { $text = $encoding.GetString($bytes, $offset, $bytes.Length - $offset) }
   $begin = [regex]::Matches($text, '(?m)^# BEGIN unity-gateway[^\r\n]*\r?$').Count
   $end = [regex]::Matches($text, '(?m)^# END unity-gateway\r?$').Count
   $pattern = '(?ms)^# BEGIN unity-gateway[^\r\n]*\r?\n.*?^# END unity-gateway\r?\n?'
-  $matches = [regex]::Matches($text, $pattern).Count
-  if ($begin -ne $end -or $begin -ne $matches) { Failed "Malformed markers in $Path; left unchanged."; return }
-  if ($matches) {
+  $blockCount = [regex]::Matches($text, $pattern).Count
+  if ($begin -ne $end -or $begin -ne $blockCount) { Failed "Malformed markers in $Path; left unchanged."; return }
+  if ($blockCount) {
     if ($DryRun) { Write-Output "[dry run] Strip unity-gateway block from $Path" }
     else { [IO.File]::WriteAllText($Path, [regex]::Replace($text, $pattern, ''), $encoding) }
   }
+}
+
+function Remove-DesktopMdmPolicy($DesktopMdmRoot) {
+  $ownershipPath = Join-Path $DesktopMdmRoot 'ownership.json'
+  if (-not (Test-Path -LiteralPath $ownershipPath)) { return $true }
+  if (Has-LinkInPath $ownershipPath) { Failed "Leaving linked Desktop ownership record $ownershipPath"; return $false }
+  $policyNames = @(
+    'inferenceProvider', 'inferenceGatewayBaseUrl', 'inferenceGatewayAuthScheme',
+    'inferenceCredentialKind', 'inferenceCredentialHelper', 'inferenceCredentialHelperArgs',
+    'inferenceCredentialHelperTtlSec', 'inferenceCredentialHelperTimeoutSec',
+    'inferenceCredentialHelperSilentRefreshEnabled', 'modelDiscoveryEnabled', 'toolSearchEnabled',
+    'inferenceModels', 'inferenceCustomHeaders', 'claudeAiImport', 'managedMcpServers',
+    'otlpEndpoint', 'otlpProtocol', 'otlpHeadersHelper', 'otlpTracesEnabled'
+  )
+  try { $state = Get-Content -Raw -LiteralPath $ownershipPath | ConvertFrom-Json }
+  catch { Failed "Invalid Desktop ownership record ${ownershipPath}: $_"; return $false }
+  if ($state.version -ne 1) { Failed "Unsupported Desktop ownership record version in $ownershipPath"; return $false }
+  $recorded = @{}
+  foreach ($field in @('registry', 'pending_registry')) {
+    $section = $state.$field
+    if (-not $section) { continue }
+    foreach ($prop in $section.PSObject.Properties) {
+      if ($policyNames -notcontains $prop.Name) { Failed "Unexpected Desktop policy key $($prop.Name) in $ownershipPath"; return $false }
+      $val = @($prop.Value)
+      if ($val.Count -ne 2 -or -not ($val[0] -is [string]) -or [int]$val[1] -ne 1) {
+        Failed "Invalid Desktop policy value for $($prop.Name) in $ownershipPath"; return $false
+      }
+      if (-not $recorded.ContainsKey($prop.Name)) { $recorded[$prop.Name] = @() }
+      $recorded[$prop.Name] += $val[0]
+    }
+  }
+  $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+    [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+  try {
+    $policyKey = $baseKey.OpenSubKey('SOFTWARE\Policies\Claude', (-not $DryRun))
+    if (-not $policyKey) { return $true }
+    try {
+      $toDelete = @()
+      $allOk = $true
+      foreach ($name in $recorded.Keys) {
+        $current = $policyKey.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -eq $current) { continue }
+        $kind = $policyKey.GetValueKind($name)
+        if ($kind -eq [Microsoft.Win32.RegistryValueKind]::String -and ($recorded[$name] -ccontains [string]$current)) {
+          $toDelete += $name
+        } else {
+          Warn "Desktop policy HKLM\SOFTWARE\Policies\Claude\$name changed outside UG; leaving it and Desktop MDM ownership record intact."
+          $allOk = $false
+        }
+      }
+      if (-not $allOk) { return $false }
+      foreach ($name in $toDelete) {
+        if ($DryRun) { Write-Output "[dry run] Delete HKLM\SOFTWARE\Policies\Claude\$name" }
+        else { $policyKey.DeleteValue($name, $false) }
+      }
+      return $true
+    } finally { $policyKey.Dispose() }
+  } catch {
+    Failed "Could not clean Desktop policy registry values: $_"
+    return $false
+  } finally { $baseKey.Dispose() }
+}
+
+function Invoke-UserUvUninstall($UvPath) {
+  $oldTool = $env:UV_TOOL_DIR; $oldBin = $env:UV_TOOL_BIN_DIR; $oldPython = $env:UV_PYTHON_INSTALL_DIR; $oldAction = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = 'Continue'
+    $env:UV_TOOL_DIR = $null; $env:UV_TOOL_BIN_DIR = $null; $env:UV_PYTHON_INSTALL_DIR = $null
+    $installed = @(& $UvPath tool list 2>$null)
+    foreach ($package in @('unity-gateway', 'ucode')) {
+      if ($installed | Where-Object { $_ -match "^$([regex]::Escape($package))\s" }) {
+        if ($DryRun) { Write-Output "[dry run] Uninstall $package from current user uv tools" }
+        else {
+          & $UvPath tool uninstall $package
+          if ($LASTEXITCODE -ne 0) { Warn "User uv could not uninstall $package." }
+        }
+      }
+    }
+  } finally {
+    $env:UV_TOOL_DIR = $oldTool; $env:UV_TOOL_BIN_DIR = $oldBin; $env:UV_PYTHON_INSTALL_DIR = $oldPython
+    $ErrorActionPreference = $oldAction
+  }
+}
+
+if (-not [Environment]::Is64BitProcess) { throw 'Run this script in 64-bit PowerShell.' }
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = New-Object Security.Principal.WindowsPrincipal($identity)
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and
+    $identity.User.Value -ne 'S-1-5-18') { throw 'Run this script as administrator or SYSTEM.' }
+if ($AllUsers -and $User) { throw 'Use -User or -AllUsers, not both.' }
+if (-not (Test-AllowedPrefix $Prefix)) { throw "Refusing to use invalid or shared system directory as Prefix: $Prefix" }
+$Prefix = [IO.Path]::GetFullPath($Prefix).TrimEnd('\')
+$programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { 'C:\Program Files' }
+$bin = Join-Path $Prefix 'bin'
+$node = Join-Path $Prefix 'node'
+$npm = Join-Path $Prefix 'npm'
+$desktopMdmRoot = Join-Path $Prefix 'claude-desktop-mdm'
+$warnings = 0
+$failures = 0
+
+$hasPrefixMarker = $false
+foreach ($marker in @((Join-Path $Prefix 'provisioned.json'), (Join-Path $Prefix 'windows-provision.ps1'),
+    (Join-Path $Prefix 'tools\unity-gateway'), (Join-Path $bin 'ug.exe'), (Join-Path $desktopMdmRoot 'ownership.json'))) {
+  if (Test-Path -LiteralPath $marker) { $hasPrefixMarker = $true; break }
 }
 
 $profileRecords = @(Get-CimInstance Win32_UserProfile | Where-Object {
@@ -186,20 +340,25 @@ if (-not (Test-Path -LiteralPath $ug) -or (Has-LinkInPath $ug)) {
 }
 if ($SkipRevert) { Warn 'Revert skipped; shared agent settings may still reference ug.' }
 elseif ($DryRun) {
-  Write-Output "[dry run] Run ug revert elevated ($ug); on failure or if missing, delete shared managed settings."
-} elseif (-not $ug) { Warn 'ug not found; using manual fallback.'; $fallback = $true }
+  if ($ug) {
+    Write-Output "[dry run] Run ug revert elevated ($ug)"
+  } else {
+    Write-Output '[dry run] ug not found; ownership-aware fallback preserves shared managed settings and retains recovery state.'
+    $fallback = $true
+  }
+} elseif (-not $ug) { Warn 'ug not found; using ownership-aware fallback.'; $fallback = $true }
 else {
   $previous = $env:UG_SKIP_OS_SETTINGS
   try {
     $env:UG_SKIP_OS_SETTINGS = $null
     $null | & $ug revert
-    if ($LASTEXITCODE -ne 0) { Warn "ug revert failed ($LASTEXITCODE); using manual fallback."; $fallback = $true }
-  } catch { Warn "ug revert failed: $_; using manual fallback."; $fallback = $true }
+    if ($LASTEXITCODE -ne 0) { Warn "ug revert failed ($LASTEXITCODE); using ownership-aware fallback."; $fallback = $true }
+  } catch { Warn "ug revert failed: $_; using ownership-aware fallback."; $fallback = $true }
   finally { $env:UG_SKIP_OS_SETTINGS = $previous }
 }
-if ($fallback) { Warn 'Fallback deletes shared managed agent files and cannot remove ug entries from shared per-user settings; inspect them manually.' }
+$elevatedRevertOk = (-not $SkipRevert) -and (-not $fallback)
 if ($selected | Where-Object { $_.SID -ne $identity.User.Value }) {
-  Warn 'Other users are cleaned directly, not reverted; shared settings and their uv tool registrations may need manual cleanup.'
+  Warn 'Other user profiles are not impersonated; their shared agent settings (and .ucode backups unless -PurgeAgentSettings is set) and user uv tools may need separate cleanup.'
 }
 
 $task = 'com.databricks.ug-codex-otel'
@@ -217,15 +376,29 @@ else {
   } catch { Failed "Could not inspect or delete scheduled task ${task}: $_" }
   finally { $ErrorActionPreference = $previousAction }
 }
+
 foreach ($userProfile in $selected) {
   $userHome = $userProfile.LocalPath
+  $isElevatedUser = ($userProfile.SID -eq $identity.User.Value)
   Write-Output "Cleaning profile $userHome"
-  foreach ($name in @('.ucode', '.claude\ucode-settings.json', '.claude.json.ug.lock',
+  if (($isElevatedUser -and $elevatedRevertOk) -or $PurgeAgentSettings) {
+    Remove-Owned (Join-Path $userHome '.ucode')
+  } elseif (Test-Path -LiteralPath (Join-Path $userHome '.ucode')) {
+    Warn "Keeping $userHome\.ucode because ug revert did not run for this user."
+  }
+  foreach ($name in @('.claude\ucode-settings.json', '.claude.json.ug.lock',
       '.codex\ucode.config.toml', '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env')) {
     Remove-Owned (Join-Path $userHome $name)
   }
   Remove-Pattern (Join-Path $userHome '.copilot') 'ug-providers-*.json'
   if ($PurgeAgentSettings) {
+    if ($isElevatedUser) {
+      $code = Get-Command code.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($code) {
+        if ($DryRun) { Write-Output '[dry run] Uninstall VS Code extension for current user' }
+        else { & $code.Source --uninstall-extension databricks.unity-gateway; if ($LASTEXITCODE -ne 0) { Warn 'VS Code extension uninstall failed.' } }
+      }
+    } else { Warn "VS Code CLI not run for $userHome; extension directories are swept directly." }
     foreach ($name in @('.claude\settings.json', '.claude\settings.local.json', '.claude\skills', '.claude.json',
         'AppData\Local\Claude-3p', '.codex\config.toml', '.copilot\mcp-config.json',
         '.gemini\config\skills.json', '.gemini\config\mcp_config.json', '.cursor\mcp.json', '.agents\skills')) {
@@ -234,67 +407,76 @@ foreach ($userProfile in $selected) {
     foreach ($name in @('.vscode\extensions', '.vscode-insiders\extensions')) {
       Remove-Pattern (Join-Path $userHome $name) 'databricks.unity-gateway-*'
     }
-    if ($userProfile.SID -eq $identity.User.Value) {
-      $code = Get-Command code.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-      if ($code) {
-        if ($DryRun) { Write-Output '[dry run] Uninstall VS Code extension for current user' }
-        else { & $code.Source --uninstall-extension databricks.unity-gateway; if ($LASTEXITCODE -ne 0) { Warn 'VS Code extension uninstall failed.' } }
-      }
-    } else { Warn "VS Code CLI not run for $userHome; extension directories are swept directly." }
   }
 }
 
-foreach ($path in @((Join-Path $env:ProgramData 'UnityGateway'),
-    (Join-Path $programFiles 'ClaudeCode\ucode-plugins'), (Join-Path $programFiles 'Claude\org-plugins\ug'))) { Remove-Owned $path }
-if ($fallback -or $PurgeAgentSettings -or $SkipRevert) {
-  foreach ($path in @((Join-Path $programFiles 'ClaudeCode\managed-settings.json'),
-      (Join-Path $env:ProgramData 'OpenAI\Codex\requirements.toml'),
-      (Join-Path $env:ProgramData 'OpenAI\Codex\config.toml'),
-      (Join-Path $env:ProgramData 'OpenAI\Codex\managed_config.toml'),
-      (Join-Path $env:ProgramData 'OpenAI\Codex\ug-model-catalog.json'))) { Remove-Owned $path }
+# Remove owned Desktop MDM HKLM policy before deleting its helper files and ownership record.
+$desktopPolicyCleaned = Remove-DesktopMdmPolicy $desktopMdmRoot
+if ($desktopPolicyCleaned) {
+  Remove-Owned (Join-Path $programFiles 'Claude\org-plugins\ug')
+  Remove-Owned $desktopMdmRoot
+} else {
+  Warn "Keeping Desktop org plugin and $desktopMdmRoot until Desktop policy ownership is resolved."
 }
+
+$ugProgramData = Join-Path $env:ProgramData 'UnityGateway'
+Remove-Owned (Join-Path $programFiles 'ClaudeCode\ucode-plugins')
+Remove-Owned (Join-Path $env:ProgramData 'OpenAI\Codex\ug-model-catalog.json')
+if ($elevatedRevertOk -or $PurgeAgentSettings) {
+  Remove-Owned $ugProgramData
+} else {
+  Remove-Owned (Join-Path $ugProgramData 'managed-settings.json')
+  if (Test-Path -LiteralPath (Join-Path $ugProgramData 'agents-state.json')) {
+    Warn "Keeping $ugProgramData\agents-state.json because ug revert did not succeed."
+  } elseif ((Test-Path -LiteralPath $ugProgramData) -and -not (Has-LinkInPath $ugProgramData) -and
+      -not @(Get-ChildItem -LiteralPath $ugProgramData -Force).Count) {
+    Remove-Owned $ugProgramData
+  }
+}
+
+$sharedManagedFiles = @(
+  (Join-Path $programFiles 'ClaudeCode\managed-settings.json'),
+  (Join-Path $env:ProgramData 'OpenAI\Codex\requirements.toml'),
+  (Join-Path $env:ProgramData 'OpenAI\Codex\config.toml'),
+  (Join-Path $env:ProgramData 'OpenAI\Codex\managed_config.toml')
+)
+if ($PurgeAgentSettings) {
+  foreach ($path in $sharedManagedFiles) { Remove-Owned $path }
+} elseif (-not $elevatedRevertOk) {
+  foreach ($path in $sharedManagedFiles) {
+    if (Test-Path -LiteralPath $path) {
+      Warn "Leaving shared policy file $path (revert did not run or failed; remove manually or re-run with -PurgeAgentSettings)."
+    }
+  }
+}
+
 foreach ($path in @((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\profile.ps1'),
     (Join-Path $programFiles 'PowerShell\7\profile.ps1'))) { Strip-Profile $path }
 
-$uv = Join-Path $bin 'uv.exe'
-if ((Test-Path -LiteralPath $uv) -and -not (Has-LinkInPath $uv)) {
-  $oldTool = $env:UV_TOOL_DIR; $oldBin = $env:UV_TOOL_BIN_DIR; $oldPython = $env:UV_PYTHON_INSTALL_DIR; $oldAction = $ErrorActionPreference
-  try {
-    $ErrorActionPreference = 'Continue'
-    $env:UV_TOOL_DIR = Join-Path $Prefix 'tools'; $env:UV_TOOL_BIN_DIR = $bin; $env:UV_PYTHON_INSTALL_DIR = Join-Path $Prefix 'python'
-    $installed = @(& $uv tool list 2>$null)
-    foreach ($package in @('unity-gateway', 'ucode')) {
-      if ($installed | Where-Object { $_ -match "^$([regex]::Escape($package))\s" }) {
-        if ($DryRun) { Write-Output "[dry run] Run uv tool uninstall $package in $Prefix\tools" }
-        else { & $uv tool uninstall $package 2>$null | Out-Null }
-      }
-    }
-  } finally { $env:UV_TOOL_DIR = $oldTool; $env:UV_TOOL_BIN_DIR = $oldBin; $env:UV_PYTHON_INSTALL_DIR = $oldPython; $ErrorActionPreference = $oldAction }
-}
 foreach ($userProfile in $selected) {
   if ($userProfile.SID -ne $identity.User.Value) { continue }
   $userUv = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($userUv) {
-    $oldTool = $env:UV_TOOL_DIR; $oldBin = $env:UV_TOOL_BIN_DIR; $oldPython = $env:UV_PYTHON_INSTALL_DIR; $oldAction = $ErrorActionPreference
-    try {
-      $ErrorActionPreference = 'Continue'
-      $env:UV_TOOL_DIR = $null; $env:UV_TOOL_BIN_DIR = $null; $env:UV_PYTHON_INSTALL_DIR = $null
-      $installed = @(& $userUv.Source tool list 2>$null)
-      foreach ($package in @('unity-gateway', 'ucode')) {
-        if ($installed | Where-Object { $_ -match "^$([regex]::Escape($package))\s" }) {
-          if ($DryRun) { Write-Output "[dry run] Uninstall $package from current user uv tools" }
-          else { & $userUv.Source tool uninstall $package; if ($LASTEXITCODE -ne 0) { Warn "User uv could not uninstall $package." } }
-        }
-      }
-    } finally { $env:UV_TOOL_DIR = $oldTool; $env:UV_TOOL_BIN_DIR = $oldBin; $env:UV_PYTHON_INSTALL_DIR = $oldPython; $ErrorActionPreference = $oldAction }
-  } else { Warn 'uv not found for current user; user tool registrations may remain.' }
+  if ($userUv) { Invoke-UserUvUninstall $userUv.Source }
+  else { Warn 'uv not found for current user; user tool registrations may remain.' }
 }
+
 foreach ($path in @((Join-Path $bin 'ug.exe'), (Join-Path $bin 'ucode.exe'), (Join-Path $Prefix 'tools'),
-    (Join-Path $Prefix 'python'), (Join-Path $Prefix 'claude-desktop-mdm'),
-    (Join-Path $Prefix 'windows-provision.ps1'), (Join-Path $Prefix 'provisioned.json'))) { Remove-Owned $path }
+    (Join-Path $Prefix 'python'), (Join-Path $Prefix 'windows-provision.ps1'), (Join-Path $Prefix 'provisioned.json'))) { Remove-Owned $path }
 Remove-Pattern $Prefix '.tmp-*'
-if ($RemoveMdmTools) { Remove-Owned $Prefix }
-elseif (Test-Path -LiteralPath $Prefix) {
+
+$removeFullPrefix = $false
+if ($RemoveMdmTools) {
+  if ($hasPrefixMarker) {
+    if ($desktopPolicyCleaned) {
+      Remove-Owned $Prefix
+      $removeFullPrefix = $true
+    } else {
+      Warn "Keeping $Prefix because Desktop MDM policy cleanup did not complete."
+    }
+  } else {
+    Failed "Refusing -RemoveMdmTools on ${Prefix}: no Unity Gateway deployment marker found."
+  }
+} elseif (Test-Path -LiteralPath $Prefix) {
   foreach ($dir in @($bin, $node, $npm)) {
     if ((Test-Path -LiteralPath $dir) -and -not (Has-LinkInPath $dir) -and
         -not @(Get-ChildItem -LiteralPath $dir -Force).Count) { Remove-Owned $dir }
@@ -304,14 +486,22 @@ elseif (Test-Path -LiteralPath $Prefix) {
   else { Write-Output "Keeping remaining files in $Prefix (empty directories are removed after cleanup)." }
   if ($DryRun) { Write-Output '[dry run] Remove the prefix and its Machine PATH entries if empty after cleanup.' }
 }
-if ($RemoveMdmTools -or -not (Test-Path -LiteralPath $Prefix)) {
-  $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-  $dirs = @($bin, $node, $npm)
-  $updated = (($machinePath -split ';') | Where-Object { $dirs -notcontains $_.TrimEnd('\') }) -join ';'
-  if ($updated -ne $machinePath) {
-    if ($DryRun) { Write-Output "[dry run] Remove $bin, $node and $npm from Machine PATH" }
-    else { [Environment]::SetEnvironmentVariable('Path', $updated, 'Machine') }
+
+if ($removeFullPrefix -or -not (Test-Path -LiteralPath $Prefix)) {
+  $envKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+    'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', (-not $DryRun))
+  if ($envKey) {
+    try {
+      $machinePath = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+      $kind = $envKey.GetValueKind('Path')
+      $updated = Update-MachinePathValue $machinePath @($bin, $node, $npm)
+      if ($updated -ne $machinePath) {
+        if ($DryRun) { Write-Output "[dry run] Remove $bin, $node and $npm from Machine PATH" }
+        else { $envKey.SetValue('Path', $updated, $kind) }
+      }
+    } finally { $envKey.Dispose() }
   }
 }
+
 Write-Output "Unity Gateway uninstall $(if ($DryRun) { 'previewed' } else { 'finished' }). Warnings: $warnings; failures: $failures."
 if ($failures) { exit 1 }
