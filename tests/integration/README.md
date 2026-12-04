@@ -2568,8 +2568,9 @@ If writing a JSON evidence file fails, inspect the CI log for `Integration stora
 and `Unwritten integration evidence`. These contain redacted path lengths/stat errors,
 volume space and the unwritten evidence tail without needing the artifact disk. Windows
 also attempts a 15-second PowerShell inspection of volume/disk status and recent System
-storage events, launched from the OS directory. Inspection errors are logged, not substituted
-for the original write failure. No credential files or complete environments are captured;
+storage events, launched from the OS directory. Volume state and the Windows inspection run
+once per session, while each failed write still prints its own evidence tail. Inspection errors
+are logged, not substituted for the original write failure. No credential files or complete environments are captured;
 there are no new task or I/O retries. A lost runner temp volume can prevent later upload
 steps from starting, so these diagnostics deliberately use stdout rather than another artifact.
 

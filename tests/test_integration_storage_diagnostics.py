@@ -43,14 +43,64 @@ def test_failed_report_does_not_mask_original_error(session, monkeypatch, capsys
         return real_write(target, *args, **kwargs)
 
     def broken_report(*args, **kwargs):
-        raise RuntimeError("report exploded")
+        raise RuntimeError("report exploded private-storage-test-token")
 
     monkeypatch.setattr(Path, "write_text", write)
     monkeypatch.setattr(session, "_report_storage_error", broken_report)
     with pytest.raises(PermissionError) as caught:
         session.record("evidence.json", {"status": "failed"})
     assert caught.value is failure
-    assert "Integration storage report failed" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "Integration storage report failed" in output
+    assert "<redacted>" in output and "private-storage-test-token" not in output
+
+
+def test_broken_stdout_does_not_mask_original_error(session, monkeypatch):
+    path = session.artifacts / "evidence.json"
+    failure = PermissionError(errno.EACCES, "locked", str(path))
+    real_write = Path.write_text
+
+    def write(target, *args, **kwargs):
+        if target == path:
+            raise failure
+        return real_write(target, *args, **kwargs)
+
+    def broken_print(*args, **kwargs):
+        raise OSError(errno.EBADF, "stdout is gone")
+
+    monkeypatch.setattr(Path, "write_text", write)
+    monkeypatch.setattr(harness, "print", broken_print, raising=False)
+    with pytest.raises(PermissionError) as caught:
+        session.record("evidence.json", {"status": "failed"})
+    assert caught.value is failure
+
+
+def test_repeated_failures_report_storage_state_once(session, monkeypatch, capsys):
+    path = session.artifacts / "evidence.json"
+    failure = OSError(errno.EIO, "io error", str(path))
+    real_write = Path.write_text
+    calls = []
+
+    def write(target, *args, **kwargs):
+        if target == path:
+            raise failure
+        return real_write(target, *args, **kwargs)
+
+    def inspect(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(Path, "write_text", write)
+    monkeypatch.setattr(harness.subprocess, "run", inspect)
+    monkeypatch.setattr(harness, "os", SimpleNamespace(name="nt", environ=os.environ))
+    for attempt in range(2):
+        with pytest.raises(OSError) as caught:
+            session.record("evidence.json", {"attempt": attempt})
+        assert caught.value is failure
+    output = capsys.readouterr().out
+    assert len(calls) == 1
+    assert output.count("Integration storage failure:") == 1
+    assert output.count("Unwritten integration evidence") == 2
 
 
 def test_failed_write_keeps_real_local_disk_state(session, monkeypatch, capsys):
@@ -150,3 +200,4 @@ def test_failed_write_logs_path_volume_and_windows_events_without_masking_error(
         if inspection in {"success", "exit"}
         else "inspection failed" in output
     )
+    assert ("Windows storage inspection: 1" in output) == (inspection == "exit")

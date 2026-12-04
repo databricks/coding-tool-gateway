@@ -259,6 +259,7 @@ class UserSession:
         self.artifacts = artifacts
         self.artifacts.mkdir(parents=True, exist_ok=True)
         self.commands = 0
+        self._storage_reported = False
 
     def redact(self, text: str, *, strip_ansi: bool = True) -> str:
         return redact_text(text, self.env, strip_ansi=strip_ansi)
@@ -344,11 +345,23 @@ class UserSession:
             try:
                 self._report_storage_error(path, error, text)
             except Exception as report_error:
-                print(f"Integration storage report failed: {report_error!r}", flush=True)
-            raise
+                try:
+                    print(
+                        "Integration storage report failed: " + self.redact(repr(report_error)),
+                        flush=True,
+                    )
+                except Exception:
+                    pass
+            raise error
 
     def _report_storage_error(self, path: Path, error: OSError, text: str) -> None:
         # The runner's temp volume can disappear, so diagnostics must not need another file write.
+        print("Unwritten integration evidence:\n" + text[-16000:], flush=True)
+        if self._storage_reported:
+            # Volume state and the Windows inspection are identical for every failed write.
+            return
+        self._storage_reported = True
+
         def describe(error):
             return {
                 "error": str(error),
@@ -370,7 +383,6 @@ class UserSession:
         except OSError as inspection_error:
             state["volume"] = describe(inspection_error)
         print("Integration storage failure: " + self.redact(json.dumps(state)), flush=True)
-        print("Unwritten integration evidence:\n" + text[-16000:], flush=True)
         if os.name != "nt":
             return
         system = Path(self.env.get("SYSTEMROOT", "C:/Windows"))
