@@ -53,8 +53,15 @@ def _condition(name, event, draft, gate="success", *, cancelled=False):
     return eval(compile(tree, "<workflow condition>", "eval"), {"__builtins__": {}})
 
 
-def test_pull_request_subscriptions_include_ready_and_draft_transitions():
-    triggers = CI.read_text().split("\npermissions:", 1)[0]
+def test_ci_subscriptions_cover_pr_queue_and_scheduled_main_checks():
+    triggers = CI.read_text().split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert set(re.findall(r"(?m)^  ([a-z_]+):", triggers)) == {
+        "pull_request",
+        "merge_group",
+        "schedule",
+        "workflow_dispatch",
+    }
+    assert "cron: '5 * * * *'" in triggers
     assert (
         "types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]" in triggers
     )
@@ -66,7 +73,8 @@ def test_pull_request_subscriptions_include_ready_and_draft_transitions():
         ("pull_request", True, False),
         ("pull_request", False, True),
         ("merge_group", False, False),
-        ("push", False, True),
+        ("schedule", False, True),
+        ("workflow_dispatch", False, True),
     ],
 )
 @pytest.mark.parametrize("job", ["e2e-shards", "integration"])

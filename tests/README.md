@@ -155,7 +155,11 @@ the repeated-on no-op, and the final answer in one native session. It reads the
 controls contents before exiting, since launch cleanup removes temporary session
 files. Native history and attribution checks use the retained session evidence.
 
-`test_ci_live_contract.py` checks draft and ready scheduling, conversion cancellation,
+CI runs on PR events and merge groups, hourly on `main`, and on manual dispatch. Merges
+to `main` do not start another CI run. Scheduled runs retain full live coverage and
+fresh timing artifacts.
+
+`test_ci_live_contract.py` checks these triggers, draft and ready scheduling, conversion cancellation,
 unchanged fork and merge-group conditions, security-gate dependencies, and the required
 `e2e` rollup's response to passing, failed, skipped, and cancelled results. These are
 workflow-contract tests; they do not verify GitHub event delivery or live suites.
