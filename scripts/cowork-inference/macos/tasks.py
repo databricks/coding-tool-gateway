@@ -216,14 +216,14 @@ def type_followup(desktop, text, *, task_page):
     if not on_task and matches_labels(snapshot, "Show sidebar", enabled=True, role="AXButton"):
         pointer_click(desktop, "AXButton", "Show sidebar")
         snapshot = desktop.wait_for(task_label, enabled=True, role="AXButton")
-    candidates = [
-        row
-        for row in json.loads(snapshot)
-        if len(row) == 7 and row[0] == "AXButton" and row[-2] == "1" and task_label in row[1:4]
-    ]
-    if len(candidates) > 1 or (not on_task and len(candidates) != 1):
-        raise RuntimeError("Could not uniquely identify the original Cowork task")
     if not on_task:
+        candidates = [
+            row
+            for row in json.loads(snapshot)
+            if len(row) == 7 and row[0] == "AXButton" and row[-2] == "1" and task_label in row[1:4]
+        ]
+        if len(candidates) != 1:
+            raise RuntimeError("Could not uniquely identify the original Cowork task")
         pointer_click(desktop, "AXButton", task_label)
     desktop.wait_for(task_page, role="AXWebArea")
     pointer_click(desktop, "AXTextArea", "Write your prompt to Claude", task_page=task_page)
@@ -388,6 +388,7 @@ def run_task(desktop, task, report, deadline=None):
     if task.get("followup"):
         type_followup(desktop, task["prompt"], task_page=task["taskPage"])
     else:
+        desktop.wait_for("New task - Claude", role="AXWebArea")
         desktop.ui("type", "Write your prompt to Claude", task["prompt"])
     if deadline is not None and time.monotonic() >= deadline:
         raise RuntimeError("Cowork task deadline expired before submission")

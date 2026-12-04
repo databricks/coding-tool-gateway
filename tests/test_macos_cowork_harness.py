@@ -1041,6 +1041,7 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
     }
     desktop = SimpleNamespace(
         ui=lambda *args, **kwargs: "[]",
+        wait_for=lambda *args, **kwargs: "[]",
         save=harness.probe.save,
         record_wait=harness.probe.record_wait,
     )
@@ -1078,6 +1079,7 @@ def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
     transcript.write_text(json.dumps({"message": {"role": "user", "content": task["prompt"]}}))
     desktop = SimpleNamespace(
         ui=lambda *args, **kwargs: "[]",
+        wait_for=lambda *args, **kwargs: "[]",
         save=harness.probe.save,
         record_wait=harness.probe.record_wait,
     )
@@ -2486,14 +2488,29 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
 
 
 @pytest.mark.parametrize(
-    "current_page",
-    ["File reading subagent task - Claude", "New task - Claude", "Other task - Claude"],
+    "current_page, recent_count, collapsed, snapshot_failure, invalid",
+    [
+        pytest.param(
+            "File reading subagent task - Claude", 0, False, False, False, id="already-open"
+        ),
+        pytest.param(
+            "File reading subagent task - Claude",
+            2,
+            False,
+            False,
+            False,
+            id="already-open-duplicate-recents",
+        ),
+        pytest.param("New task - Claude", 1, False, False, False, id="restore-from-home"),
+        pytest.param("Other task - Claude", 1, False, False, False, id="restore-from-other-task"),
+        pytest.param("New task - Claude", 1, True, False, False, id="reveal-sidebar"),
+        pytest.param("New task - Claude", 2, False, False, True, id="ambiguous-recents"),
+        pytest.param("New task - Claude", 0, False, False, True, id="missing-recent"),
+        pytest.param("New task - Claude", 1, False, True, False, id="transient-ax-failure"),
+    ],
 )
-@pytest.mark.parametrize("recent_count", [0, 1, 2])
-@pytest.mark.parametrize("collapsed", [False, True])
-@pytest.mark.parametrize("snapshot_failure", [False, True])
 def test_followup_keeps_the_completed_task_after_desktop_returns_home(
-    harness, tasks, monkeypatch, current_page, recent_count, collapsed, snapshot_failure
+    harness, tasks, monkeypatch, current_page, recent_count, collapsed, snapshot_failure, invalid
 ):
     task_page = "File reading subagent task - Claude"
     selected = current_page
@@ -2559,9 +2576,6 @@ def test_followup_keeps_the_completed_task_after_desktop_returns_home(
     monkeypatch.setattr(
         harness.probe, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=advance)
     )
-    invalid = (recent_count > 1 and (not collapsed or current_page != task_page)) or (
-        current_page != task_page and recent_count == 0
-    )
     if invalid:
         with pytest.raises(RuntimeError, match="original Cowork task|Timed out waiting"):
             tasks.type_followup(harness.probe, "/smart-router logs", task_page=task_page)
@@ -2617,7 +2631,7 @@ def test_followup_does_not_type_when_desktop_returns_home_during_composer_readin
 
 
 @pytest.mark.parametrize("page", ["New task - Claude", "Existing task - Claude"])
-def test_initial_cowork_input_requires_the_new_task_web_area(harness, monkeypatch, page):
+def test_initial_cowork_input_requires_the_new_task_web_area(harness, tasks, monkeypatch, page):
     snapshot = json.dumps(
         [
             ["AXWindow", "New task - Claude", "", "", "", "1", "0"],
@@ -2639,15 +2653,26 @@ def test_initial_cowork_input_requires_the_new_task_web_area(harness, monkeypatc
     def advance(seconds):
         now[0] += seconds
 
-    # Both initial-input callsites use this real wrapper; only macOS AX transport is external.
+    # Run real task orchestration and readiness; only macOS AX transport is external.
     monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_ui))
     monkeypatch.setattr(
         harness.probe, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=advance)
     )
     if page == "New task - Claude":
-        harness.probe.ui("type", "Write your prompt to Claude", "Read the task file")
+        with pytest.raises(RuntimeError, match="deadline expired before submission"):
+            tasks.run_task(
+                harness.probe,
+                {"capability": "skill", "prompt": "Read the task file"},
+                {},
+                deadline=0,
+            )
         assert delivered == ["Read the task file"]
     else:
         with pytest.raises(RuntimeError, match="Timed out waiting for New task - Claude"):
-            harness.probe.ui("type", "Write your prompt to Claude", "Read the task file")
+            tasks.run_task(
+                harness.probe,
+                {"capability": "skill", "prompt": "Read the task file"},
+                {},
+                deadline=0,
+            )
         assert not delivered

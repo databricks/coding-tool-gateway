@@ -49,8 +49,6 @@ def save(name, text):
 
 
 def ui(*args, wait_until_enabled=True, timeout=45):
-    if args[:2] == ("type", "Write your prompt to Claude"):
-        wait_for("New task - Claude", role="AXWebArea")
     if wait_until_enabled and args[0] in ("click", "type"):
         wait_for(args[1], enabled=True)
     result = process.run(
@@ -463,6 +461,7 @@ def main(private, capability="inference"):
             if capability == "routing-on":
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
+            wait_for("New task - Claude", role="AXWebArea")
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")
             print("Start task requested", flush=True)
