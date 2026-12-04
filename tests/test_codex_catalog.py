@@ -392,6 +392,7 @@ def test_mixed_primary_and_fallback_models_are_resolved(monkeypatch, bundled):
 def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
     monkeypatch, bundled
 ):
+    monkeypatch.setattr(catalog, "monotonic", lambda: 100.0)
     names = ["mlops_ont.models.codegen-gpt-6-luna", "main.team.opaque", "main.team.oss"]
     native = {**bundled[2], "slug": "gpt-6-luna", "default_reasoning_level": "high"}
     services = [

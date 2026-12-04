@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Any
 
+from ucode import metrics
 from ucode.config_io import atomic_write_json
 from ucode.os_compatibility import subprocess_cross_os
 
@@ -432,6 +433,7 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
         marker.touch()
     try:
         with TemporaryFile() as captured:
+            metrics.agent_handoff()
             proc = subprocess_cross_os.popen(
                 argv,
                 stdin=subprocess.PIPE if stdin_prompt is not None else None,
@@ -450,7 +452,14 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
                 events, receipts, failed = deliver_events(captured.read().decode("utf-8"))
             except (ValueError, UnicodeError) as exc:
                 print(f"Claude answer delivery failed: {exc}", file=sys.stderr)
+                # A nonzero code is Claude's own failure, already counted as the child's
+                # exit; only ug's own delivery failures are recorded here.
+                if proc.returncode == 0:
+                    metrics.failure(metrics.CLAUDE_ANSWER_DELIVERY_OPERATION, exc)
                 return _exit_status(proc.returncode) or 1
+        for receipt in receipts:
+            if receipt.get("status") == "rejected":
+                metrics.failure(metrics.CLAUDE_ANSWER_DELIVERY_OPERATION, receipt["reason"])
         atomic_write_json(session_path.parent / "claude-answer-delivery-receipts.json", receipts)
         results = [event for event in events if event.get("type") == "result"]
         if output_format == "stream-json":

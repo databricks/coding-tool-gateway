@@ -14,7 +14,7 @@ from pathlib import Path
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-from ucode.smart_routing import codex_routing, routing
+from ucode.smart_routing import codex_routing, codex_savings, routing
 from ucode.smart_routing.codex_auto import CodexAutoPicker
 from ucode.smart_routing.codex_feedback import (
     CodexFeedbackInput,
@@ -255,6 +255,9 @@ async def _handle_tui(
         switch_message_fn,
     )
     async with connect(uri, max_size=None) as upstream:
+        savings = None
+        native_raw_requests: set[str | int] = set()
+        native_raw_threads: set[str] = set()
         controller = (
             RoutingMetadata(session_controls, log) if session_controls is not None else None
         )
@@ -328,9 +331,22 @@ async def _handle_tui(
                             continue
                         smart_router.before_tui(message)
                         message = await controller.before_tui(message)
+                        if savings is not None:
+                            savings.submit("tui", message)
+                            params = message.get("params")
+                            if message.get("method") == "thread/start" and isinstance(params, dict):
+                                if params.get("experimentalRawEvents") is True and type(
+                                    message.get("id")
+                                ) in (str, int):
+                                    native_raw_requests.add(message["id"])
+                                params["experimentalRawEvents"] = True
                         frame = json.dumps(message)
                     result = await asyncio.to_thread(sess.on_tui_frame, frame)
                     if result.needs_settings_update and sess.thread_id:
+                        if savings is not None:
+                            savings.submit(
+                                "route", {"thread": sess.thread_id, "model": sess.target}
+                            )
                         update_id = f"ucode-route-{uuid.uuid4().hex}"
                         update_req = json.dumps(
                             {
@@ -418,6 +434,33 @@ async def _handle_tui(
         async def app_to_tui():
             async for frame in upstream:
                 message = parse(frame)
+                if savings is not None and message is not None:
+                    # Snapshot native billing fields before Auto rewrites models for the TUI.
+                    savings.submit("engine", message)
+                    params = message.get("params")
+                    params = params if isinstance(params, dict) else {}
+                    result = message.get("result")
+                    result = result if isinstance(result, dict) else {}
+                    thread = result.get("thread") or params.get("thread")
+                    request = message.get("id")
+                    requested = (
+                        message.get("method") is None
+                        and type(request) in (str, int)
+                        and request in native_raw_requests
+                    )
+                    if requested:
+                        native_raw_requests.discard(request)
+                    if isinstance(thread, dict) and isinstance(thread.get("id"), str):
+                        parent = thread.get("parentThreadId")
+                        if requested or (isinstance(parent, str) and parent in native_raw_threads):
+                            native_raw_threads.add(thread["id"])
+                    if str(message.get("method", "")).startswith("rawResponse/"):
+                        # Internal usage subscriptions must not add traffic to the native TUI.
+                        thread_id = params.get("threadId")
+                        if not isinstance(thread_id, str) or thread_id not in native_raw_threads:
+                            continue
+                        await tui.send(frame)
+                        continue
                 if smart_router is not None and message is not None:
                     smart_router.observe(message)
                     if smart_router.handles(message):
@@ -470,6 +513,7 @@ async def _handle_tui(
         if controller is not None:
             tasks.add(asyncio.create_task(read_tui()))
         try:
+            savings = codex_savings.start(session_controls, log)
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 task.result()
@@ -485,6 +529,8 @@ async def _handle_tui(
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            if savings is not None:
+                await asyncio.to_thread(savings.stop)
     log("[CONN] TUI session closed")
 
 

@@ -585,3 +585,53 @@ def test_model_guard_rejects_empty_and_unmapped_evidence():
                 desktop_models={"system.ai.gpt-5-6-sol"},
                 smart_models={"system.ai.gpt-6-sol"},
             )
+
+
+def test_codex_native_catalog_slug_maps_to_its_model_service():
+    context = {
+        "type": "turn_context",
+        "payload": {"turn_id": "turn-1", "model": "gpt-6.1-sol"},
+    }
+    usage = {
+        "timestamp": "2026-12-02T13:23:32.385Z",
+        "type": "token_usage_record",
+        "payload": {
+            "response_id": "response-1",
+            "turn_id": "turn-1",
+            "usage": {"input_tokens": 11274, "output_tokens": 11},
+        },
+    }
+    result = ledger.native_usage(
+        {"path": [context, usage]},
+        {},
+        workspace="managed-primary",
+        known_models={"system.ai.gpt-6-sol", "system.ai.gpt-6-1-sol"},
+    )
+    assert result["coverage"] == "partial"
+    assert result["responses"][0]["model"] == "system.ai.gpt-6-1-sol"
+    assert result["responses"][0]["reported_model"] == "gpt-6.1-sol"
+
+
+def test_native_slug_match_must_be_unambiguous():
+    known = {"system.ai.gpt-6-1-sol", "system.ai.gpt-6.1-sol"}
+    assert ledger.canonical_model("gpt-6.1-sol", known) == "system.ai.gpt-6.1-sol"
+    assert ledger.canonical_model("gpt-6-1-sol", known) == "system.ai.gpt-6-1-sol"
+    assert ledger.canonical_model("gpt-6.1.sol", known) is None
+    assert ledger.canonical_model("gpt-6.2-sol", known) is None
+
+
+def test_unmapped_lane_error_names_the_unmapped_case(tmp_path):
+    for name, coverage in (("mapped_case", "partial"), ("unmapped_case", "unmapped")):
+        case = tmp_path / "artifacts" / name
+        case.mkdir(parents=True)
+        (case / "model-ledger.json").write_text(
+            json.dumps(
+                {
+                    "coverage": coverage,
+                    "model_coverage": "partial",
+                    "responses": [{"model": "system.ai.gpt-6-sol", "workspace": "managed-primary"}],
+                }
+            )
+        )
+    with pytest.raises(ValueError, match="unmapped case evidence: unmapped_case$"):
+        ledger.finish_lane(tmp_path, lane="smart")

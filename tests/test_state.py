@@ -22,15 +22,20 @@ from ucode.state import (
     load_config_scope,
     load_full_state,
     load_state,
+    load_user_mcp_delivery,
     mark_tool_managed,
     remove_self_managed_agent,
     save_config_scope,
+    save_pending_user_mcp_delivery,
     save_state,
+    save_user_mcp_delivery,
+    seed_user_mcp_delivery,
     self_managed_agents,
     set_applied_managed_update_time,
     set_current_workspace,
     set_model_location,
     set_provider_service,
+    user_mcp_delivery_pending,
     workspace_self_managed_agents,
 )
 
@@ -106,6 +111,44 @@ class TestLoadFullState:
         assert result["current_workspace"] == FAKE_WS
 
 
+def test_user_mcp_delivery_survives_workspace_state_writes():
+    other = "https://other.databricks.com"
+    server = {"name": "shared", "url": f"{FAKE_WS}/mcp", "clients": ["claude"]}
+    save_state({"workspace": FAKE_WS})
+    save_user_mcp_delivery(FAKE_WS, [server])
+    save_state({"workspace": other})
+    assert load_user_mcp_delivery() == (FAKE_WS, [server])
+    save_user_mcp_delivery(other, [])
+    assert load_user_mcp_delivery() == (other, [])
+
+
+def test_pending_user_mcp_delivery_is_replaced_only_after_success():
+    server = {"name": "shared", "url": f"{FAKE_WS}/mcp", "clients": ["claude"]}
+    save_pending_user_mcp_delivery(FAKE_WS, [server])
+    assert load_user_mcp_delivery() == (FAKE_WS, [server])
+    assert user_mcp_delivery_pending()
+    save_state({"workspace": FAKE_WS})
+    assert user_mcp_delivery_pending()
+    save_user_mcp_delivery(FAKE_WS, [server])
+    assert not user_mcp_delivery_pending()
+
+
+def test_pending_user_mcp_delivery_tracks_target_workspace():
+    target = "https://other.databricks.com"
+    save_pending_user_mcp_delivery(FAKE_WS, [], target=target)
+    assert state_mod.pending_user_mcp_delivery_target() == target
+    save_user_mcp_delivery(FAKE_WS, [])
+    assert state_mod.pending_user_mcp_delivery_target() is None
+
+
+def test_seed_user_mcp_delivery_only_for_a_pre_marker_state():
+    first = {"name": "first", "url": f"{FAKE_WS}/mcp", "clients": ["claude"]}
+    seed_user_mcp_delivery(FAKE_WS, [first])
+    assert load_user_mcp_delivery() == (FAKE_WS, [first])
+    seed_user_mcp_delivery("https://other.databricks.com", [])
+    assert load_user_mcp_delivery() == (FAKE_WS, [first])
+
+
 # ---------------------------------------------------------------------------
 # save_state / load_state round-trip
 # ---------------------------------------------------------------------------
@@ -162,10 +205,12 @@ class TestSaveLoadRoundTrip:
 class TestClearState:
     def test_clears_current_workspace(self):
         save_state({"workspace": FAKE_WS, "claude_models": {}})
+        save_user_mcp_delivery(FAKE_WS, [{"name": "managed", "clients": ["claude"]}])
         clear_state()
         full = load_full_state()
         assert full["current_workspace"] is None
         assert FAKE_WS not in full.get("workspaces", {})
+        assert load_user_mcp_delivery() == (None, [])
 
     def test_resets_config_scope(self):
         save_config_scope("user")

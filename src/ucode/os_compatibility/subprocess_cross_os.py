@@ -8,7 +8,7 @@ import re
 import shlex
 import shutil
 import subprocess
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 # Launch lines of npm's cmd-shim (the last line containing `%*`). A JS entry point
@@ -66,6 +66,14 @@ def shell_command(argv: list[str]) -> str:
     """Quote ``argv`` as one command string for the platform's shell."""
     if platform.system() == "Windows":
         return subprocess.list2cmdline(argv)
+    return shlex.join(argv)
+
+
+def bash_command(argv: list[str]) -> str:
+    """Quote Bash commands even when Windows is the host, as in native Claude hooks."""
+    executable = PureWindowsPath(argv[0])
+    if executable.is_absolute():
+        argv = [executable.as_posix(), *argv[1:]]
     return shlex.join(argv)
 
 

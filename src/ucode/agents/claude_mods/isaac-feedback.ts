@@ -10,6 +10,10 @@ type FeedbackCategory = 'smart-routing' | 'other';
 
 type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
 
+export function offFeedbackRequired(feedback: string | undefined, skip: string | undefined): boolean {
+  return envBool(feedback) && skip !== '1';
+}
+
 export function parseSmartRouterCommand(args: string): SmartRouterCommand | undefined {
   const [action, flag, ...rest] = args.trim().split(/\s+/);
   if (action !== 'on' && action !== 'off') return undefined;
@@ -44,6 +48,8 @@ type FeedbackState = {
   turnOff?: boolean;
   readRoutingEnabled?: () => Promise<boolean>;
   disableRouting?: (sessionControlArgs: readonly string[]) => Promise<void>;
+  cancelRoutingOff?: () => void;
+  routingOffPending?: () => boolean;
   paneId?: 'auto-main';
   openRoutingOff?: () => Promise<string | undefined>;
 };
@@ -184,12 +190,13 @@ async function openRoutingOff(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
 ): Promise<string | undefined> {
   if (state.submitted) return 'Feedback is being prepared.';
-  const offRetry = state.paneId === 'auto-main' ? 'selecting a model in /model' : '/smart-router off';
+  const autoRequest = state.paneId === 'auto-main';
   try {
     if (!state.readRoutingEnabled || !state.disableRouting) {
       throw new Error('Smart Router controls are unavailable.');
     }
-    if (!await state.readRoutingEnabled()) return SMART_ROUTER_OFF_REPLY;
+    if (!await state.readRoutingEnabled()
+      && !(autoRequest && state.routingOffPending?.())) return SMART_ROUTER_OFF_REPLY;
     state.submitted = false;
     state.reason = '';
     state.category = 'smart-routing';
@@ -198,7 +205,9 @@ async function openRoutingOff(
   } catch {
     // No reason was collected, so leave routing unchanged.
   }
-  return `Could not open the feedback form. Smart Router is still on; retry ${offRetry}.`;
+  return autoRequest
+    ? 'Could not open the feedback form. Retry selecting a model in /model.'
+    : 'Could not open the feedback form. Smart Router is still on; retry /smart-router off.';
 }
 
 export function registerIsaacFeedback(
@@ -221,6 +230,8 @@ export function registerIsaacFeedback(
     state.lastPromptId = undefined;
     state.paneId = undefined;
     state.openRoutingOff = undefined;
+    state.cancelRoutingOff = undefined;
+    state.routingOffPending = undefined;
     return next(e);
   });
   on('command.run', { command: 'isaac-feedback' }, async ($, e, next) => {
@@ -276,8 +287,7 @@ export function registerIsaacFeedback(
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (command?.action !== 'off') return next(e);
-    const feedbackRequired = envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'));
-    if (!feedbackRequired || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {
+    if (!offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING')) || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {
       return next(e);
     }
     state.paneId = undefined;
@@ -325,7 +335,10 @@ export function registerIsaacFeedback(
             if (error) $.ui.toast(error);
           },
         }),
-        Button({ key: 'cancel', label: state.turnOff ? 'Cancel (keep routing on)' : 'Cancel', onPress: () => $.ui.close({ id: state.paneId ?? FEEDBACK_PANE }) }),
+        Button({ key: 'cancel', label: state.turnOff && state.paneId !== 'auto-main' ? 'Cancel (keep routing on)' : 'Cancel', onPress: () => {
+          if (state.paneId === 'auto-main') state.cancelRoutingOff?.();
+          return $.ui.close({ id: state.paneId ?? FEEDBACK_PANE });
+        } }),
       ],
     });
   });

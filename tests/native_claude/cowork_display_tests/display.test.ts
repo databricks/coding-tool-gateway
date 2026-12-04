@@ -1,0 +1,190 @@
+import {expect, test} from 'claude-code/testing';
+
+const input = {prompt: 'Read invoice.txt', description: 'Read invoice', subagent_type: 'general-purpose', model: 'sonnet'};
+const spawn = (id: string) => ({tool_use_id: id, prompt: input.prompt, description: input.description,
+  subagentType: input.subagent_type, parentModel: 'parent-model', provider: {plugin: 'engine', tier: 'core' as const},
+  background: false, fork: false, name: 'native-name', permissionMode: 'default' as const, cwd: '/workspace'});
+
+test('native smart-router skill toggles this session without forwarding to inference', async ($, on) => {
+  let enabled = true;
+  const actions: string[] = [];
+  const env: Record<string, string> = {};
+  on('session.id', () => ({value: 'session-one'}));
+  on('fs.read', () => ({value: '{"routeCommand":["/runtime/python","-m","ucode.cli","cowork-router-hook"]}'}));
+  on('env.set', ($, e) => {env[e.name] = e.value; return {value: undefined};});
+  on('process.run', ($, e) => {
+    const payload = JSON.parse(e.init.stdin);
+    expect(payload.hook_event_name).toBe('NativeControl');
+    expect(payload.session_id).toBe('session-one');
+    actions.push(payload.action);
+    if (payload.action !== 'status') enabled = payload.action === 'on';
+    return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({enabled,
+      controls_path: '/session/one.cowork.json', router_name: 'task_v3', text: `Smart Router is ${enabled ? 'on' : 'off'}`})}};
+  });
+  for (const action of ['off', 'on', 'off']) {
+    const result = await $.command.run({command: 'smart-router', args: action});
+    expect(result.text).toBe(`Smart Router is ${action}`);
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(action === 'on' ? '1' : '0');
+    expect(env.UCODE_SESSION_ENV_FILE).toBe('/session/one.cowork.json');
+    expect(env.SMART_ROUTER_NAME).toBe('task_v3');
+  }
+  expect((await $.command.run({command: 'smart-router', args: 'off because reasons'})).text).toContain('Usage:');
+  expect(actions).toEqual(['off', 'on', 'off']);
+  expect(env.CLAUDE_CODE_EXTRA_BODY).toBeUndefined();
+});
+
+test('logs use the local Cowork reader and native command output without inference', async ($, on) => {
+  const runs: string[][] = [];
+  let response: any = {exitCode: 0, stderr: '', stdout: '| ID | Model |\n| --- | --- |\n| abcd1234 | sonnet |\n'};
+  on('session.id', () => ({value: 'session-one'}));
+  on('fs.read', () => ({value: '{"logsCommand":["/runtime/python","-m","ucode.cli","smart-router-logs","--harness","cowork"]}'}));
+  on('process.run', ($, e) => {
+    runs.push(e.argv);
+    if (response instanceof Error) throw response;
+    return {value: response};
+  });
+  const list = await $.command.run({command: 'smart-router', args: 'logs'});
+  expect(list.text).toBe('| ID | Model |\n| --- | --- |\n| abcd1234 | sonnet |');
+  await $.command.run({command: 'smart-router', args: 'logs --id abcd1234'});
+  expect(runs).toEqual([
+    ['/runtime/python', '-m', 'ucode.cli', 'smart-router-logs', '--harness', 'cowork', '--session', 'session-one', '--format', 'markdown'],
+    ['/runtime/python', '-m', 'ucode.cli', 'smart-router-logs', '--harness', 'cowork', '--session', 'session-one', '--format', 'markdown', '--decision', 'abcd1234'],
+  ]);
+  expect((await $.command.run({command: 'smart-router', args: 'logs --id invalid; command'})).text).toContain('Usage:');
+  expect(runs.length).toBe(2);
+  response = {exitCode: 1, stderr: '', stdout: 'error: decision not found\n'};
+  expect((await $.command.run({command: 'smart-router', args: 'logs --id ffff'})).text).toBe('error: decision not found');
+  for (const failure of [
+    {exitCode: 1, stderr: 'Reader crashed', stdout: ''},
+    {exitCode: 0, stderr: '', stdout: 'partial output', isStdoutTruncated: true},
+    new Error('Reader timed out'),
+  ]) {
+    response = failure;
+    expect((await $.command.run({command: 'smart-router', args: 'logs'})).text).toContain('Retry the command');
+  }
+});
+
+for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn']) {
+  test(`native stream selection and permission preservation: ${mode}`, async ($, on) => {
+    const host = $;
+    const requests: any[] = [];
+    const forwarded: any[] = [];
+    const spawns: any[] = [];
+    const traces: any[] = [];
+    const selectedModel = (id: string) => (mode === 'gateway-alias' ? 'anthropic-aigw-77df06ea-' : '')
+      + (id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5');
+    on('env.get', ($, e) => ({value: (['server-review', 'gateway-alias'].includes(mode) && e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER')
+      || (mode === 'fallback-off' && e.name === 'DISABLE_TELEMETRY') ? '1' : undefined}));
+    on('fs.read', () => ({value: '{"routeCommand":["/runtime/python","-m","ucode.cli","cowork-router-hook"]}'}));
+    on('session.id', () => ({value: 'session-one'}));
+    on('env.set', () => ({value: undefined}));
+    // Only the external router process and native host are controlled; run the real module.
+    on('process.run', ($, e) => {
+      const payload = JSON.parse(e.init.stdin);
+      if (payload.hook_event_name === 'NativeControl') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+      if (payload.hook_event_name === 'NativeDisplay') {
+        traces.push(payload); return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
+      }
+      requests.push(payload);
+      const model = selectedModel(payload.tool_use_id);
+      // The router's reason may repeat the model; the truncated Desktop header drops that sentence.
+      const repeat = mode === 'server-review' ? `Selected ${model.replace('system.ai.', '')}. ` : '';
+      return {value: {exitCode: 0, stderr: '', stdout: mode === 'unavailable' ? '{}' : JSON.stringify({
+        model, ...(mode === 'gateway-alias' ? {display_model: `Team ${payload.tool_use_id}`} : {}),
+        rationale: `${repeat}Clear target for ${payload.tool_use_id}.`,
+      })}};
+    });
+    on('tool.call', async (_context, e) => {
+      forwarded.push(e);
+      if (mode === 'denied') return {deny: 'User denied'};
+      if (mode !== 'host-no-spawn') await host.agent.spawn(spawn(e.tool_use_id));
+      return {result: 'Started'};
+    });
+    on('agent.spawn', ($, e) => {spawns.push(e); return {agentId: `child-${e.tool_use_id}`, model: e.model || e.parentModel};});
+    on('turn.step', async function* ($, e) {
+      yield {kind: 'text', index: 0, text: 'Delegating.'};
+      for (const [index, id] of [[1, 'one'], [2, 'two']] as const) {
+        if (['no-streamed-input', 'host-no-spawn'].includes(mode)) continue;
+        yield {kind: 'tool', index, id, name: 'Agent'};
+        yield {kind: 'input', index, json: JSON.stringify(input).slice(0, 20)};
+        yield {kind: 'input', index, json: JSON.stringify(input).slice(20)};
+      }
+      yield {kind: 'stop', stopReason: 'tool_use', usage: null};
+      return {turnId: e.turnId, index: e.index, answer: 'Delegating.', toolUses: [], stopReason: 'tool_use', usage: null};
+    });
+    const stream = $.turn.step({turnId: 'parent', index: 0, model: 'parent-model', messageCount: 1});
+    const chunks: any[] = [];
+    let item = await stream.next();
+    while (!item.done) {chunks.push(item.value); item = await stream.next();}
+    expect(item.value.answer).toBe('Delegating.');
+    const early = !['fallback-off', 'no-streamed-input', 'host-no-spawn'].includes(mode);
+    expect(requests.length).toBe(early ? 2 : 0);
+    for (const [index, id] of [[1, 'one'], [2, 'two']] as const) {
+      const rewritten = ['no-streamed-input', 'host-no-spawn'].includes(mode) ? input : JSON.parse(chunks.filter(c => c.kind === 'input' && c.index === index).map(c => c.json).join(''));
+      if (mode === 'gateway-alias') {
+        expect(rewritten).toEqual({...input, description: `Read invoice · Team ${id}`});
+      } else if (mode === 'server-review') {
+        // Only the description changes, so the server-reviewed call otherwise runs as streamed.
+        expect(rewritten).toEqual({...input, description: `Read invoice · ${id === 'one' ? 'claude-haiku-5-5' : 'claude-sonnet-5-5'}`});
+      } else if (early && mode !== 'unavailable') {
+        expect(rewritten).toEqual({...input, description: `Smart Router · Selected: ${id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'} · Task: Read invoice.txt · Reason: Clear target for ${id}.`});
+      } else {expect(rewritten).toEqual(input);}
+      const event = {tool: 'Agent' as const, tool_use_id: id, ...(mode === 'host-records-original' ? input : rewritten)};
+      const result = await $.tool.call(event);
+      expect(forwarded.at(-1)).toEqual(event);
+      if (mode === 'denied') {expect(result.deny).toBe('User denied'); continue;}
+      // A call that runs without its label gets the CLI's launch receipt so the parent can report the routing.
+      const receipt = (result.context ?? []).filter((c: string) => c.startsWith('Smart Router launch: '));
+      if (['fallback-off', 'host-records-original', 'no-streamed-input'].includes(mode)) {
+        expect(receipt.length).toBe(1);
+        expect(receipt[0]).toContain(`"agent_id":"child-${id}"`);
+        expect(receipt[0]).toContain(`"router_reason":"Clear target for ${id}."`);
+      } else {expect(receipt).toEqual([]);}
+      if (mode !== 'host-no-spawn') expect(spawns.at(-1)).toEqual(mode === 'unavailable' ? spawn(id)
+          : {...spawn(id), model: selectedModel(id)});
+    }
+    expect(requests.length).toBe(2);
+    expect(requests.map(r => r.tool_input)).toEqual([input, input]);
+    if (mode !== 'unavailable') {
+      expect(traces.map(t => t.tool_use_id)).toEqual(['one', 'two']);
+      expect(traces[0].display.native_call_has_label).toBe(!['fallback-off', 'host-records-original', 'no-streamed-input', 'host-no-spawn'].includes(mode));
+      expect(traces[0].display.stream_label_produced).toBe(early);
+      expect(traces[0].display.spawn_observed).toBe(!['denied', 'host-no-spawn'].includes(mode));
+      expect(traces[0].display.tool_denied).toBe(mode === 'denied');
+      expect(traces.every(t => t.tool_input === undefined)).toBe(true);
+    }
+    if (mode === 'denied') expect(spawns).toEqual([]);
+  });
+}
+
+test('off discards a selection still returning from the router process', async ($, on) => {
+  let started!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { started = resolve; });
+  const selected = new Promise<void>(resolve => { release = resolve; });
+  const launched: any[] = [];
+  on('session.id', () => ({value: 'session-one'}));
+  on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"]}'}));
+  on('env.set', () => ({value: undefined}));
+  on('process.run', async ($, e) => {
+    const payload = JSON.parse(e.init.stdin);
+    if (payload.hook_event_name === 'NativeRoute') {
+      started();
+      await selected;
+      return {value: {exitCode: 0, stderr: '', stdout: '{"model":"system.ai.claude-haiku-5-5","rationale":"Simple task"}'}};
+    }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":false,"text":"Smart Router is off"}'}};
+  });
+  const host = $;
+  on('tool.call', async ($, e) => {
+    await host.agent.spawn(spawn(e.tool_use_id));
+    return {result: 'Started'};
+  });
+  on('agent.spawn', ($, e) => {launched.push(e); return {agentId: 'child', model: e.model ?? e.parentModel};});
+  const call = $.tool.call({tool: 'Agent', tool_use_id: 'one', ...input});
+  await waiting;
+  await $.command.run({command: 'smart-router', args: 'off'});
+  release();
+  await call;
+  expect(launched).toEqual([spawn('one')]);
+});
