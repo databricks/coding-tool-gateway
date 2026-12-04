@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from typer.testing import CliRunner
@@ -29,14 +29,11 @@ BASE_STATE = {"workspace": WORKSPACE, "managed_configs": {}, "available_tools": 
 
 
 @pytest.fixture(autouse=True)
-def no_state_writes():
+def no_state_writes(monkeypatch):
     """Prevent tests from touching the real state file."""
-    with (
-        patch("ucode.state.save_state"),
-        patch("ucode.cli.save_state"),
-        patch("ucode.agents.__init__.save_state"),
-    ):
-        yield
+    monkeypatch.setattr("ucode.state.save_state", MagicMock())
+    monkeypatch.setattr("ucode.cli.save_state", MagicMock())
+    monkeypatch.setattr("ucode.agents.save_state", MagicMock())
 
 
 # ---------------------------------------------------------------------------
@@ -439,7 +436,6 @@ class TestConfigureSharedStateWorkspaceIsolation:
         monkeypatch.setattr("ucode.cli.build_shared_base_urls", lambda ws: {})
         monkeypatch.setattr("ucode.cli.find_profile_name_for_host", lambda ws: None)
         monkeypatch.setattr("ucode.cli.purge_cross_workspace_mcp_residue", lambda *a, **kw: None)
-        monkeypatch.setattr("ucode.cli.save_state", lambda s: None)
         # skip_preflight returns right after the base state is assembled — no login/discovery.
         return cli_mod.configure_shared_state(dest, skip_preflight=True)
 
