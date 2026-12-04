@@ -1941,11 +1941,17 @@ def _privileged_remove(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
+def _windows_codex_targets() -> tuple[Path, ...]:
+    return (
+        windows_codex_managed_settings_path(),
+        windows_codex_system_config_path(),
+    )
+
+
 def _windows_managed_targets() -> tuple[Path, ...]:
     return (
         windows_claude_managed_settings_path(),
-        windows_codex_managed_settings_path(),
-        windows_codex_system_config_path(),
+        *_windows_codex_targets(),
         UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
         PUBLISHED_AGENT_CONFIG_MARKER_PATH,
     )
@@ -1963,7 +1969,7 @@ def _validate_windows_target(path: Path) -> None:
         windows_machine_paths.validate(path)
     if path.is_symlink():
         raise RuntimeError(f"Refusing to replace symlinked managed settings: {path}")
-    if path in (windows_codex_managed_settings_path(), windows_codex_system_config_path()):
+    if path in _windows_codex_targets():
         # Standard users can create folders under ProgramData; a linked one would redirect us.
         for folder in (path.parent, path.parent.parent):
             if folder.is_symlink() or folder.is_junction():
@@ -2028,7 +2034,7 @@ def _windows_replace(path: Path, desired_text: str) -> None:
     if not system_cross_os.is_admin():
         raise PermissionError("administrator rights are required")
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path in (windows_codex_managed_settings_path(), windows_codex_system_config_path()):
+    if path in _windows_codex_targets():
         _secure_windows_codex_folders(path)
     elif path in (UNITY_GATEWAY_MANAGED_SETTINGS_PATH, PUBLISHED_AGENT_CONFIG_MARKER_PATH):
         _secure_windows_leaf_folder(path.parent)

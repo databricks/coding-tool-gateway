@@ -3631,13 +3631,20 @@ class TestCodexReadManagedMcpUrls:
             "ws": "https://w/api/2.0/mcp/functions/system/ai",
         }
 
-    def test_unrelated_admin_mcp_in_system_config_does_not_block_conflict_clear(
-        self, tmp_path, monkeypatch
-    ):
+    def test_unrelated_admin_mcp_in_system_config_is_excluded(self, tmp_path, monkeypatch):
         sys_cfg = tmp_path / "config.toml"
-        sys_cfg.write_text('[mcp_servers.jira]\nurl = "https://jira.example.com/mcp"\n')
+        sys_cfg.write_text(
+            '[mcp_servers.jira]\nurl = "https://jira.example.com/mcp"\n'
+            '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/system.ai.github"\n'
+        )
         monkeypatch.setattr(codex, "codex_system_config_path", lambda: sys_cfg)
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
+        assert codex.read_managed_mcp_urls() == {
+            "gh": "https://w/ai-gateway/mcp-services/system.ai.github"
+        }
+
+        sys_cfg.write_text('[mcp_servers.jira]\nurl = "https://jira.example.com/mcp"\n')
+        assert codex.read_managed_mcp_urls() == {}
         assert codex.managed_mcp_entries_present() is False
 
     def test_malformed_system_config_toml_fails_strict_presence_check(self, tmp_path, monkeypatch):

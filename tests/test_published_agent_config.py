@@ -2868,7 +2868,15 @@ class TestWindowsPublishedAgentConfig:
         )
         policy.parent.mkdir(parents=True, exist_ok=True)
         policy.write_text(json.dumps({"workspace": WS, "config": raw}), encoding="utf-8")
-        marker.write_text(json.dumps({"workspace": WS, "agents": {}}), encoding="utf-8")
+        win_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
+        win_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        win_req.parent.mkdir(parents=True, exist_ok=True)
+        win_req.write_text('model_provider = "Databricks"\n', encoding="utf-8")
+        # Legacy marker from an older managed run that wrote only requirements.toml.
+        marker.write_text(
+            json.dumps({"workspace": WS, "agents": {"codex": {"paths": [str(win_req)]}}}),
+            encoding="utf-8",
+        )
         monkeypatch.setattr(windows_machine_paths, "is_admin_owned", lambda p: True)
         monkeypatch.setattr(
             managed_config_mod,
@@ -2880,16 +2888,11 @@ class TestWindowsPublishedAgentConfig:
         refreshed = managed_config_mod.refresh_managed_config({"workspace": WS}, force_refresh=True)
         assert refreshed.manifest is not None
 
-        # Managed runs write machine-wide ProgramData\OpenAI\Codex\config.toml, so per-user
-        # launches leave both requirements.toml and ~/.codex/config.toml untouched.
         monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
         user_codex_dir = tmp_path / "user-codex"
         user_config = user_codex_dir / "config.toml"
         user_codex_dir.mkdir(parents=True)
         user_config.write_text('approval_policy = "never"\n', encoding="utf-8")
-        win_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
-        win_req.parent.mkdir(parents=True, exist_ok=True)
-        win_req.write_text('model_provider = "Databricks"\n', encoding="utf-8")
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
         monkeypatch.setattr(codex, "_explicit_configure", False)
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", user_codex_dir / "ucode.config.toml")
@@ -2897,39 +2900,46 @@ class TestWindowsPublishedAgentConfig:
         monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
         monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
 
-        resolved = {
+        # Without ProgramData config.toml, defaults still land in ~/.codex/config.toml.
+        legacy_state = {
             "workspace": WS,
             "codex_native_config_manifest": refreshed.manifest,
         }
-        codex.write_tool_config(resolved)
+        codex.write_tool_config(legacy_state)
 
         assert win_req.read_text(encoding="utf-8") == 'model_provider = "Databricks"\n'
         assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
-            "approval_policy": "never"
+            "approval_policy": "never",
+            "model": "system.ai.gpt-5-2",
+            "tui": {"animations": False},
         }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY in legacy_state
 
-        # Upgraded users who previously had UG defaults written to ~/.codex/config.toml get
-        # untouched recorded entries pruned once the managed run owns ProgramData config.toml,
-        # while user-edited keys stay intact.
-        user_config.write_text(
-            'approval_policy = "never"\nmodel = "system.ai.gpt-5-2"\n[tui]\nanimations = false\n',
+        # Once a managed run owns ProgramData\OpenAI\Codex\config.toml, untouched recorded
+        # entries are pruned while user-edited keys stay intact.
+        win_cfg.write_text('model = "system.ai.gpt-5-2"\n', encoding="utf-8")
+        marker.write_text(
+            json.dumps(
+                {"workspace": WS, "agents": {"codex": {"paths": [str(win_req), str(win_cfg)]}}}
+            ),
             encoding="utf-8",
         )
-        upgraded = {
-            "workspace": WS,
-            "codex_native_config_manifest": refreshed.manifest,
-            machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY: [
-                [["approval_policy"], "on-request"],
-                [["model"], "system.ai.gpt-5-2"],
-                [["tui", "animations"], False],
-            ],
-        }
-        codex.write_tool_config(upgraded)
+        codex.write_tool_config(legacy_state)
 
         assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
             "approval_policy": "never"
         }
-        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY not in upgraded
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY not in legacy_state
+
+        # Fresh users under a current managed run leave ~/.codex/config.toml untouched.
+        fresh = {
+            "workspace": WS,
+            "codex_native_config_manifest": refreshed.manifest,
+        }
+        codex.write_tool_config(fresh)
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never"
+        }
 
     def test_windows_revert_respects_admin_elevation(self, monkeypatch, win_env):
         from ucode.os_compatibility import windows_machine_paths

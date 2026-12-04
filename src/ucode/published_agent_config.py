@@ -455,12 +455,24 @@ def _recorded_user_config_entries(raw: object) -> list[tuple[list[str], object]]
     return entries
 
 
+def _windows_managed_run_owns_codex_config(marker: dict | None) -> bool:
+    if not isinstance(marker, dict):
+        return False
+    cfg_path = managed_files.windows_codex_system_config_path()
+    if cfg_path.is_file():
+        return True
+    codex_paths = (((marker.get("agents") or {}).get("codex") or {}).get("paths")) or []
+    return any(isinstance(raw, str) and Path(raw) == cfg_path for raw in codex_paths)
+
+
 def reconcile_codex_windows_user_config(state: dict) -> bool:
     """Apply ``codex.config`` defaults into ``~/.codex/config.toml`` on Windows during ordinary
-    ``ug configure``, or prune previously recorded entries once a managed run owns
+    ``ug configure`` (or under an older managed run that wrote only ``requirements.toml``), and
+    prune previously recorded entries once a managed run owns
     ``%ProgramData%\\OpenAI\\Codex\\config.toml``.
     """
-    published = managed_files.published_agent_config_used()
+    marker = managed_files.published_agent_config_marker()
+    published = marker is not None
     if (
         managed_files.current_os() is not managed_files.OS.WINDOWS
         or (not published and managed_files.managed_settings_skipped())
@@ -471,7 +483,7 @@ def reconcile_codex_windows_user_config(state: dict) -> bool:
     previous_entries = _recorded_user_config_entries(
         state.get(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY)
     )
-    if published:
+    if _windows_managed_run_owns_codex_config(marker):
         if not previous_entries:
             return False
         plan = managed_files.SettingsPassthrough(leaves=[], ignored=[])
