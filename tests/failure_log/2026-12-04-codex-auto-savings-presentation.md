@@ -1,7 +1,7 @@
 - date: 2026-12-04
 - test: `tests/test_codex_metadata.py::test_auto_savings_prices_real_models_before_presentation`
 - kind: caught regression
-- PR: pending
+- PR: #2077
 
 Auto rewrote native model identities to its synthetic display row before savings
 accounting received them. The regression failed before the source fix with an
