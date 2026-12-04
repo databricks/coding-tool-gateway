@@ -23,6 +23,15 @@ if (-not [IO.Path]::IsPathRooted($Prefix) -or $Prefix -eq [IO.Path]::GetPathRoot
   throw 'Prefix must be an absolute non-root directory.'
 }
 $programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { 'C:\Program Files' }
+$protectedPrefixes = @(
+  $programFiles, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:SystemRoot,
+  $env:ProgramData, (Join-Path $env:SystemDrive 'Users'), $env:USERPROFILE
+) | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') }
+foreach ($protected in $protectedPrefixes) {
+  if ($Prefix.Equals($protected, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Refusing to use shared system directory as Prefix: $Prefix"
+  }
+}
 $bin = Join-Path $Prefix 'bin'
 $node = Join-Path $Prefix 'node'
 $npm = Join-Path $Prefix 'npm'
@@ -194,27 +203,35 @@ foreach ($path in @((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\
 
 $uv = Join-Path $bin 'uv.exe'
 if ((Test-Path -LiteralPath $uv) -and -not (Has-LinkInPath $uv)) {
-  if ($DryRun) { Write-Output "[dry run] Run uv tool uninstall unity-gateway and ucode in $Prefix\tools" }
-  else {
-    $oldTool = $env:UV_TOOL_DIR; $oldBin = $env:UV_TOOL_BIN_DIR; $oldPython = $env:UV_PYTHON_INSTALL_DIR
-    try {
-      $env:UV_TOOL_DIR = Join-Path $Prefix 'tools'; $env:UV_TOOL_BIN_DIR = $bin; $env:UV_PYTHON_INSTALL_DIR = Join-Path $Prefix 'python'
-      foreach ($package in @('unity-gateway', 'ucode')) { & $uv tool uninstall $package; if ($LASTEXITCODE -ne 0) { Warn "uv could not uninstall $package from $Prefix (it may not be installed)." } }
-    } finally { $env:UV_TOOL_DIR = $oldTool; $env:UV_TOOL_BIN_DIR = $oldBin; $env:UV_PYTHON_INSTALL_DIR = $oldPython }
-  }
-} else { Warn 'MDM uv not found; removing its ug files directly.' }
+  $oldTool = $env:UV_TOOL_DIR; $oldBin = $env:UV_TOOL_BIN_DIR; $oldPython = $env:UV_PYTHON_INSTALL_DIR; $oldAction = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = 'Continue'
+    $env:UV_TOOL_DIR = Join-Path $Prefix 'tools'; $env:UV_TOOL_BIN_DIR = $bin; $env:UV_PYTHON_INSTALL_DIR = Join-Path $Prefix 'python'
+    $installed = @(& $uv tool list 2>$null)
+    foreach ($package in @('unity-gateway', 'ucode')) {
+      if ($installed | Where-Object { $_ -match "^$([regex]::Escape($package))\s" }) {
+        if ($DryRun) { Write-Output "[dry run] Run uv tool uninstall $package in $Prefix\tools" }
+        else { & $uv tool uninstall $package; if ($LASTEXITCODE -ne 0) { Warn "uv could not uninstall $package from $Prefix." } }
+      }
+    }
+  } finally { $env:UV_TOOL_DIR = $oldTool; $env:UV_TOOL_BIN_DIR = $oldBin; $env:UV_PYTHON_INSTALL_DIR = $oldPython; $ErrorActionPreference = $oldAction }
+} elseif (Test-Path -LiteralPath (Join-Path $Prefix 'tools')) { Warn 'MDM uv not found; removing its ug files directly.' }
 foreach ($userProfile in $selected) {
   if ($userProfile.SID -ne $identity.User.Value) { continue }
   $userUv = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($userUv) {
-    if ($DryRun) { Write-Output '[dry run] Uninstall unity-gateway and ucode from current user uv tools' }
-    else {
-      $oldTool = $env:UV_TOOL_DIR; $oldBin = $env:UV_TOOL_BIN_DIR; $oldPython = $env:UV_PYTHON_INSTALL_DIR
-      try {
-        $env:UV_TOOL_DIR = $null; $env:UV_TOOL_BIN_DIR = $null; $env:UV_PYTHON_INSTALL_DIR = $null
-        foreach ($package in @('unity-gateway', 'ucode')) { & $userUv.Source tool uninstall $package; if ($LASTEXITCODE -ne 0) { Warn "User uv could not uninstall $package (it may not be installed)." } }
-      } finally { $env:UV_TOOL_DIR = $oldTool; $env:UV_TOOL_BIN_DIR = $oldBin; $env:UV_PYTHON_INSTALL_DIR = $oldPython }
-    }
+    $oldTool = $env:UV_TOOL_DIR; $oldBin = $env:UV_TOOL_BIN_DIR; $oldPython = $env:UV_PYTHON_INSTALL_DIR; $oldAction = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      $env:UV_TOOL_DIR = $null; $env:UV_TOOL_BIN_DIR = $null; $env:UV_PYTHON_INSTALL_DIR = $null
+      $installed = @(& $userUv.Source tool list 2>$null)
+      foreach ($package in @('unity-gateway', 'ucode')) {
+        if ($installed | Where-Object { $_ -match "^$([regex]::Escape($package))\s" }) {
+          if ($DryRun) { Write-Output "[dry run] Uninstall $package from current user uv tools" }
+          else { & $userUv.Source tool uninstall $package; if ($LASTEXITCODE -ne 0) { Warn "User uv could not uninstall $package." } }
+        }
+      }
+    } finally { $env:UV_TOOL_DIR = $oldTool; $env:UV_TOOL_BIN_DIR = $oldBin; $env:UV_PYTHON_INSTALL_DIR = $oldPython; $ErrorActionPreference = $oldAction }
   } else { Warn 'uv not found for current user; user tool registrations may remain.' }
 }
 foreach ($path in @((Join-Path $bin 'ug.exe'), (Join-Path $bin 'ucode.exe'), (Join-Path $Prefix 'tools'),
@@ -241,5 +258,4 @@ if ($RemoveMdmTools -or -not (Test-Path -LiteralPath $Prefix)) {
   }
 }
 Write-Output "Unity Gateway uninstall $(if ($DryRun) { 'previewed' } else { 'finished' }). Warnings: $warnings; failures: $failures."
-Write-Output 'Unscope the device from Intune/MDM provisioning or ug may be reinstalled at the next check-in.'
 if ($failures) { exit 1 }

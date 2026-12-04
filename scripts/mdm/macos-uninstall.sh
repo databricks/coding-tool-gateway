@@ -1,5 +1,5 @@
 #!/bin/bash
-# Remove an MDM deployment. Jamf reserves arguments 1-3; options start at 4.
+# Uninstall Unity Gateway and clean up its settings (works standalone or via MDM).
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin
 
@@ -41,6 +41,10 @@ run() {
 remove() {
   for path in "$@"; do
     [ -e "$path" ] || [ -L "$path" ] || continue
+    case "$path" in
+      /etc/*) [ -d /private/etc ] && path="/private$path" ;;
+      /var/*) [ -d /private/var ] && path="/private$path" ;;
+    esac
     parent=${path%/*}
     while [ -n "$parent" ] && [ "$parent" != / ]; do
       if [ -L "$parent" ]; then warn "Leaving $path: linked parent $parent."; continue 2; fi
@@ -150,7 +154,9 @@ fi
 
 for ((i=0; i<valid_count; i++)); do
   user=${valid_users[$i]} home=${homes[$i]} uid=${uids[$i]}
-  run launchctl bootout "gui/$uid/com.databricks.ug-codex-otel" || warn "Could not unload Codex service for $user (it may not be running)."
+  if launchctl print "gui/$uid/com.databricks.ug-codex-otel" >/dev/null 2>&1; then
+    run launchctl bootout "gui/$uid/com.databricks.ug-codex-otel" || warn "Could not unload Codex service for $user."
+  fi
   # Run file cleanup as the user so links in a home cannot redirect root's deletions.
   user_command "$user" "$home" /bin/sh -c '
     set -e
@@ -174,7 +180,10 @@ for ((i=0; i<valid_count; i++)); do
   user_command "$user" "$home" /bin/sh -c '
     if command -v uv >/dev/null 2>&1; then
       unset UV_TOOL_DIR UV_TOOL_BIN_DIR UV_PYTHON_INSTALL_DIR
-      for package in unity-gateway ucode; do uv tool uninstall "$package" || :; done
+      installed=$(uv tool list 2>/dev/null || true)
+      for package in unity-gateway ucode; do
+        printf "%s\n" "$installed" | grep -qE "^${package} " && uv tool uninstall "$package" || :
+      done
     else
       exit 1
     fi
@@ -206,8 +215,11 @@ done
 
 prefix=/usr/local/unity-gateway
 if trusted_binary /usr/local/bin/uv; then
+  installed=$(/usr/bin/env UV_TOOL_DIR="$prefix/tools" UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR="$prefix/python" /usr/local/bin/uv tool list 2>/dev/null || true)
   for package in unity-gateway ucode; do
-    run /usr/bin/env UV_TOOL_DIR="$prefix/tools" UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR="$prefix/python" /usr/local/bin/uv tool uninstall "$package" || true
+    if printf '%s\n' "$installed" | grep -qE "^${package} "; then
+      run /usr/bin/env UV_TOOL_DIR="$prefix/tools" UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR="$prefix/python" /usr/local/bin/uv tool uninstall "$package" || true
+    fi
   done
 elif [ -e "$prefix/tools" ]; then
   warn 'No trusted MDM uv found; removing the MDM tool directory directly.'
@@ -229,4 +241,3 @@ if command -v pkgutil >/dev/null 2>&1 && pkgutil --pkg-info com.databricks.unity
   run pkgutil --forget com.databricks.unitygateway.dev || warn 'Could not forget legacy package receipt.'
 fi
 printf '\nUnity Gateway uninstall %s. Warnings: %s.\n' "$( [ "$dry_run" -eq 1 ] && printf 'previewed' || printf 'finished' )" "$warnings"
-printf '%s\n' 'Unscope the device from Jamf/MDM provisioning or ug may be reinstalled at the next check-in.'

@@ -29,8 +29,9 @@ written to disk. See [macos-setup.md](macos-setup.md) for the full setup.
 
 ## Uninstall
 
-First remove the device from the provisioning policy's scope, or the next MDM check-in can reinstall
-`ug`. Run the standalone uninstall script as root on macOS or as Administrator/SYSTEM on Windows.
+The standalone uninstall scripts work for both MDM-provisioned and local installations. If the
+device is managed by an MDM provisioning policy, remove it from that policy's scope first so a later
+check-in does not reinstall `ug`. Run as root on macOS or as Administrator/SYSTEM on Windows.
 Preview the operation first:
 
 ```bash
