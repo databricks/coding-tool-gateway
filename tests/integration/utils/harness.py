@@ -259,6 +259,7 @@ class UserSession:
         self.artifacts = artifacts
         self.artifacts.mkdir(parents=True, exist_ok=True)
         self.commands = 0
+        self._storage_reported = False
 
     def redact(self, text: str, *, strip_ansi: bool = True) -> str:
         return redact_text(text, self.env, strip_ansi=strip_ansi)
@@ -335,7 +336,91 @@ class UserSession:
             config.write_text(existing + '\n[windows]\nsandbox = "unelevated"\n', encoding="utf-8")
 
     def record(self, name: str, value: object) -> None:
-        (self.artifacts / name).write_text(self.redact(json.dumps(value, indent=2)))
+        path = self.artifacts / name
+        text = self.redact(json.dumps(value, indent=2))
+        try:
+            path.write_text(text)
+        except OSError as error:
+            # The report is best-effort; losing the original I/O error would hide the real failure.
+            try:
+                self._report_storage_error(path, error, text)
+            except Exception as report_error:
+                try:
+                    print(
+                        "Integration storage report failed: " + self.redact(repr(report_error)),
+                        flush=True,
+                    )
+                except Exception:
+                    pass
+            raise error
+
+    def _report_storage_error(self, path: Path, error: OSError, text: str) -> None:
+        # The runner's temp volume can disappear, so diagnostics must not need another file write.
+        print("Unwritten integration evidence:\n" + text[-16000:], flush=True)
+        if self._storage_reported:
+            # Volume state and the Windows inspection are identical for every failed write.
+            return
+        self._storage_reported = True
+
+        def describe(error):
+            return {
+                "error": str(error),
+                "errno": error.errno,
+                "winerror": getattr(error, "winerror", None),
+            }
+
+        state = {"time": time.time(), "write": describe(error), "paths": []}
+        for target in (path, path.parent, self.home, self.cwd, Path(path.anchor)):
+            entry = {"path": str(target), "length": len(str(target))}
+            try:
+                info = target.stat()
+                entry.update(device=info.st_dev, mode=info.st_mode)
+            except OSError as inspection_error:
+                entry.update(describe(inspection_error))
+            state["paths"].append(entry)
+        try:
+            state["volume"] = shutil.disk_usage(path.anchor)._asdict()
+        except OSError as inspection_error:
+            state["volume"] = describe(inspection_error)
+        print("Integration storage failure: " + self.redact(json.dumps(state)), flush=True)
+        if os.name != "nt":
+            return
+        system = Path(self.env.get("SYSTEMROOT", "C:/Windows"))
+        try:
+            result = subprocess.run(
+                [
+                    str(system / "System32/WindowsPowerShell/v1.0/powershell.exe"),
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "Get-Volume | Select-Object DriveLetter,HealthStatus,OperationalStatus,Size,SizeRemaining | Format-List; "
+                    "Get-Disk | Select-Object Number,HealthStatus,OperationalStatus,Size | Format-List; "
+                    "Get-WinEvent -FilterHashtable @{LogName='System';StartTime=(Get-Date).AddMinutes(-15)} -MaxEvents 200 "
+                    "| Where-Object ProviderName -Match 'disk|stor|Ntfs|volmgr|partmgr' "
+                    "| Select-Object -First 20 TimeCreated,Id,ProviderName,LevelDisplayName,Message | Format-List",
+                ],
+                cwd=system,
+                # The session env lacks Windows module paths and points profiles at the
+                # failing temp volume, so the inspection uses the runner's own environment.
+                env=os.environ.copy(),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            print(
+                "Windows storage inspection: "
+                + str(result.returncode)
+                + "\n"
+                + self.redact(result.stdout + result.stderr)[-16000:],
+                flush=True,
+            )
+        except (OSError, subprocess.SubprocessError) as inspection_error:
+            print(
+                "Windows storage inspection failed: " + self.redact(str(inspection_error)),
+                flush=True,
+            )
 
     def record_claude_gateway_diagnostics(self, expected_ids: list[str]) -> None:
         path = Path(self.env["CLAUDE_CONFIG_DIR"]) / "cache/gateway-models.json"
