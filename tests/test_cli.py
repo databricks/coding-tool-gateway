@@ -813,16 +813,22 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("launch_env", "expected_version"),
         [
-            ({}, smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0),
-            ({"ENABLE_SMART_ROUTING_V2": "1"}, smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0),
-            ({"ENABLE_SMART_ROUTING_V2": "0"}, smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0),
+            ({}, smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL),
+            (
+                {"ENABLE_SMART_ROUTING_V2": "1"},
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+            ),
+            (
+                {"ENABLE_SMART_ROUTING_V2": "0"},
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+            ),
             (
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
             ),
             (
                 {"SMART_ROUTER_CONFIG_VERSION": "unknown_version"},
-                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
             ),
             *(
                 ({"SMART_ROUTER_CONFIG_VERSION": version}, version)
@@ -1146,29 +1152,34 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("launch_args", "launch_env", "expected_version", "routed_tools"),
         [
-            ([], {}, smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0, {"claude", "codex"}),
+            (
+                [],
+                {},
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                {"claude", "codex"},
+            ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
-                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
@@ -1196,7 +1207,7 @@ class TestSubcommandRouting:
             (
                 ["--enable-smart-routing"],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (["--disable-smart-routing"], {}, None, set()),
@@ -1245,10 +1256,10 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("version", "legacy_flag", "enabled", "disabled"),
         [
-            # No known version: managed routing applies the default, subagent_auto_savings_v0 (Auto with savings).
-            (None, "1", True, False),
-            ("", "1", True, False),
-            ("unknown_v99", "1", True, False),
+            # No known version: managed routing applies blind orchestration without Auto.
+            (None, "1", False, False),
+            ("", "1", False, False),
+            ("unknown_v99", "1", False, False),
             (smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY, "1", False, False),
             (smart_routing_config.SUBAGENT_AUTO_V0_CLAUDE_ONLY, "0", True, False),
             (smart_routing_config.SUBAGENT_AUTO_V0_CLAUDE_ONLY, "1", False, True),
@@ -1284,7 +1295,7 @@ class TestSubcommandRouting:
             result = runner.invoke(app, [] if bare else ["claude"])
             assert result.exit_code == 0, result.output
             # The second launch resolves its own default; nothing carries over from the first.
-            assert observed == [enabled, True]
+            assert observed == [enabled, False]
             assert smart_routing_config.selected_version() == ""
 
     @pytest.mark.parametrize(

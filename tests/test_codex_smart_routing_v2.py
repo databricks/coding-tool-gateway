@@ -1759,6 +1759,7 @@ def test_codex_session_routing_under_the_auto_version(
     monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
     monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
     with config.version_scope():
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", config.SUBAGENT_AUTO_SAVINGS_V0)
         config.apply_enabled_version(agent="codex")
         assert config.auto_mode_enabled()
         try:
