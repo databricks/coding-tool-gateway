@@ -2707,7 +2707,9 @@ absent child events, cold-resume suppression, malformed snapshots, recovery afte
 collector startup failures, footer write failures and queue overflow, delayed controls
 reads, and missing/expired rates. `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,
 preserved native subscriptions, colliding server-request IDs, invalid startup requests
-and continued forwarding while accounting or its controls read stalls. Savings-off cases
+and continued forwarding while accounting or its controls read stalls. Auto coverage retains
+real served/baseline models and prices GPT cache writes while the TUI displays Auto,
+including a delayed accounting worker. Savings-off cases
 cover each native subscription once, since neither accounting stall applies while disabled.
 `test_codex_statusline.py` checks savings/extra-cost colors, amounts and percentages,
 including the main-model comparison label,

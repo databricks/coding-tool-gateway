@@ -2908,7 +2908,8 @@ See the [component and native coverage](../README.md#smart-routing-savings).
 Codex savings accounting and footer component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
 server-request IDs, invalid startup requests, exact response usage, hosted GPT base
-cache-write pricing (including dotted native aliases), registered hook
+cache-write pricing (including dotted native aliases), Auto display rewriting with real
+billing models and delayed accounting, registered hook
 receipts, nested v2 and legacy spawns, absent child events, idle main-model switches,
 suppression after collector startup failures, recovery after footer write failures and
 queue overflow, non-GPT price aliases and dotted `system.ai` service names,
