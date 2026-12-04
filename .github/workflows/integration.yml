@@ -633,8 +633,8 @@ jobs:
       - *budget-setup-done
       - name: Configure and assert Cowork inference through macOS Accessibility
         id: cowork-inference
-        # Above the inference probe's 300s self-timeout and 420s terminal deadline, so a hang still writes its evidence.
-        timeout-minutes: 8
+        # Outlasts the inference probe's 420s terminal deadline plus its ~2-minute cleanup, so a hang still writes evidence.
+        timeout-minutes: 10
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}

@@ -2466,7 +2466,10 @@ def test_inference_probe_bound_is_shorter_and_inside_workflow_step_timeout(harne
         "      - name: Configure and assert Cowork inference through macOS Accessibility\n", 1
     )[1].split("      - name: ", 1)[0]
     step_seconds = int(re.search(r"timeout-minutes: (\d+)", step)[1]) * 60
-    assert harness.terminal.probe_timeout_seconds("inference") == 300
-    assert harness.terminal.probe_timeout_seconds("file") == 900
-    assert harness.terminal.terminal_timeout_seconds("inference") == 420
-    assert step_seconds > harness.terminal.terminal_timeout_seconds("inference")
+    terminal = harness.terminal
+    assert terminal.probe_timeout_seconds("inference") < terminal.probe_timeout_seconds("file")
+    # After the terminal deadline, cleanup may wait PROBE_CLEANUP_SECONDS for SIGTERM, then
+    # spends about 30s on ps/open before evidence is copied; the step must outlast all of it.
+    assert step_seconds > (
+        terminal.terminal_timeout_seconds("inference") + terminal.PROBE_CLEANUP_SECONDS + 30
+    )
