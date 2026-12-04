@@ -281,7 +281,20 @@ After verifying the delegated task, Claude sessions also wait in the native `/ta
 until no background work remains, including a child resumed after its initial answer.
 Each Claude preset then opens `/smart-router logs`, requires a nonzero session routing
 count, closes the pane, and submits `/exit`. This includes presets that hide inline
-subagent model details; the live log-pane checks have not been run locally.
+subagent model details. Under `subagent_auto_savings_v0`, both agents also exercise
+logs and usage in the same completed delegation session: Claude opens its native
+logs pane and runs `/smart-router usage`; Codex completes `$smart-router logs` and
+`$smart-router usage` turns. Logs must show populated decisions with a model selected
+by the observed router response. Usage must show numeric summary and request-level
+counterfactual, actual and saved amounts, including zero or negative savings, with
+an observed model in its request rows. Summary and row arithmetic allow currency
+rounding; no fixed decision/request count or elapsed time is assumed. The rendered
+output must follow the current command, and Codex's completed native turn must
+independently contain the report. Screens are retained as per-agent logs/usage UI
+artifacts. Offline controls reject echoed commands, stale reports, empty tables,
+unavailable/malformed costs and inconsistent arithmetic, and accept terminal wrapping.
+These expanded live command checks have not been run locally: the CUJ service
+principal credentials (`UG_CUJ_SP_CLIENT_ID`, `UG_CUJ_SP_CLIENT_SECRET`) are required.
 These Claude launches pass `--disallowedTools ScheduleWakeup,CronCreate`: a reminder the model
 schedules to check on its subagent would outlive the finished child and hold `/exit` open.
 Each preset also runs public `ug revert` in cleanup, including after a failed assertion, so

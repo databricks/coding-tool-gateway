@@ -2830,3 +2830,10 @@ beside aggregate totals, request-level served/baseline cost comparisons, shared 
 age formatting and legacy snapshots without request history. Claude's
 native `savings.test.ts` checks separate response records and timestamps across two
 steps without changing cumulative totals. Live UI rendering remains unverified.
+
+CUJ4 Auto savings command coverage extends the completed native delegation journey
+for both agents with logs and usage output. `test_cuj_evidence.py` checks its display
+predicates against echoed input, stale/header-only output, malformed/unavailable
+costs, inconsistent arithmetic, zero/negative savings and wrapping. The real CUJ
+checks both native completed command turns (Codex) and current rendered reports;
+these offline controls do not establish a live workspace pass. See `e2e_cuj/README.md`.

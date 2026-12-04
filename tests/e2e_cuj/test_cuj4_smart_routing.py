@@ -5,6 +5,8 @@ import json
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -118,6 +120,73 @@ def _claude_savings_matches_selection(screen, *, model_changed):
     )
     compact = re.search(r"(?m)(?:^|·)\s*(?:savings|extra cost):\s+<?\$[\d,]+\.\d{2}\b", footer)
     return bool(band or compact) == model_changed
+
+
+def _smart_router_logs_shown(screen, *, agent, models, command=None):
+    """Require populated local history, not an echoed command or an empty header."""
+    if command is not None:
+        _, found, screen = screen.rpartition(command)
+        if not found:
+            return False
+    text = " ".join(screen.split())
+    if agent == CLAUDE:
+        populated = "Smart Router logs" in text and re.search(
+            r"\b[1-9]\d* routed prompts? this session\b", text
+        )
+        rows = re.findall(r"(?:just now|\d+[mhd] ago)\s+(.+)", text)
+    elif agent == CODEX:
+        populated = re.search(r"\b[1-9]\d* routed subagents this session\b", text)
+        rows = re.findall(r"\b[0-9a-f]{8}\s+(?:just now|\d+[mhd] ago)\s+(.+?)\s+\d+ ms\b", text)
+    else:
+        raise ValueError(f"Unsupported agent: {agent}")
+    return bool(populated) and any(
+        canonical_model(model).removeprefix("system.ai.")
+        in re.sub(r"(gpt-\d+)\.(\d+)", r"\1-\2", "".join(row.split()))
+        for row in rows
+        for model in models
+    )
+
+
+def _smart_router_usage_shown(screen, *, models, command=None):
+    """Read complete numeric rows even when terminal wrapping splits a model or amount."""
+    if command is not None:
+        _, found, screen = screen.rpartition(command)
+        if not found:
+            return False
+    text = "".join(screen.split())
+    money = r"<?\$(-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2,6})"
+    summary = re.search(rf"Estimated(savings|costincrease):{money}\(\d+%\)", text)
+    actual = re.search(rf"Actualestimatedcost:{money}", text)
+    baseline = re.search(rf"Baselineestimatedcost:{money}", text)
+    if "Savingsunavailable:" in text or not summary or not actual or not baseline:
+        return False
+    saved = Decimal(summary[2].replace(",", ""))
+    if summary[1] == "costincrease":
+        saved = -saved
+    if abs(
+        Decimal(baseline[1].replace(",", "")) - Decimal(actual[1].replace(",", "")) - saved
+    ) > Decimal("0.02"):
+        return False
+    _, header, table = text.partition("WHENMODELBASELINEWOULDCOSTACTUALSAVED")
+    body, footer, _ = table.partition("When=responsecompleted")
+    if not header or not footer:
+        return False
+    rows = re.split(r"(justnow|\d+[mhd]ago|\?)", body)
+    if rows[0] or len(rows) < 3:
+        return False
+    matched_model = False
+    for row in rows[2::2]:
+        match = re.fullmatch(rf"([^$—]+?){money}{money}{money}", row)
+        if match is None:
+            return False
+        row_models, would, actual, saved = match.groups()
+        would, actual, saved = (Decimal(value.replace(",", "")) for value in (would, actual, saved))
+        if would < 0 or actual < 0 or abs(would - actual - saved) > Decimal("0.02"):
+            return False
+        matched_model |= any(
+            canonical_model(row_models).startswith(canonical_model(model)) for model in models
+        )
+    return matched_model
 
 
 @dataclass(frozen=True)
@@ -603,7 +672,11 @@ class TestCujSmartRouting(BaseCujTest):
         After the completed child and parent turns, both agents under the Auto savings
         preset (and Codex under the blinded savings preset) show a numeric estimate when
         routing changed a model and omit it when every routed response used the main model.
-        Savings may be zero or negative.
+        Savings may be zero or negative. Both agents under Auto savings also run their
+        logs and usage commands. Logs must show populated history with an observed
+        router-selected model; usage must show numeric summary/request costs correlated
+        with observed models. Codex commands must finish a native turn and show the
+        resulting output in the terminal, including wrapped output.
         The agent exits cleanly after closing the logs pane.
         """
         with smart_router_preset(cuj, SMART_ROUTER_CONFIG_VERSION) as (
@@ -828,10 +901,23 @@ class TestCujSmartRouting(BaseCujTest):
                     routed_count = r"\b[1-9]\d* routed prompts? this session\b"
                     tui.wait_for(
                         lambda screen: (
-                            "Smart Router logs" in screen and re.search(routed_count, screen)
+                            "Smart Router logs" in screen
+                            and re.search(routed_count, screen)
+                            and (
+                                SMART_ROUTER_CONFIG_VERSION != SUBAGENT_AUTO_SAVINGS_V0
+                                or _smart_router_logs_shown(
+                                    screen,
+                                    agent=agent,
+                                    models={decision["router_model"] for decision in decisions},
+                                )
+                            )
                         ),
                         "Smart Router logs with at least one recorded decision",
                     )
+                    if SMART_ROUTER_CONFIG_VERSION == SUBAGENT_AUTO_SAVINGS_V0:
+                        session.record(
+                            f"{agent}-smart-router-logs-ui.json", {"screen": tui.visible}
+                        )
                     tui.send("\x1b", "close Smart Router logs")
                     tui.wait_for(
                         lambda screen: not re.search(routed_count, screen),
@@ -866,6 +952,54 @@ class TestCujSmartRouting(BaseCujTest):
                             "transcript": "".join(tui.output),
                             "screen": tui.visible,
                         },
+                    )
+                if SMART_ROUTER_CONFIG_VERSION == SUBAGENT_AUTO_SAVINGS_V0:
+                    selected_models = {decision["router_model"] for decision in decisions}
+                    assert selected_models, "Auto savings requires an observed routing decision"
+                    if agent == CODEX:
+                        logs_command = "$smart-router logs"
+                        command_task = SimpleNamespace(prompt=logs_command, value=None)
+                        tui.submit(logs_command)
+                        tui.wait_until(
+                            lambda: (
+                                (turn := evidence.completed(command_task)) is not None
+                                and _smart_router_logs_shown(
+                                    turn.answer, agent=agent, models=selected_models
+                                )
+                            ),
+                            "completed Codex logs command with populated recorded decisions",
+                        )
+                        tui.wait_for(
+                            lambda screen: _smart_router_logs_shown(
+                                screen, agent=agent, models=selected_models, command=logs_command
+                            ),
+                            "visible Codex routing history from the current logs command",
+                        )
+                        session.record(
+                            f"{agent}-smart-router-logs-ui.json", {"screen": tui.visible}
+                        )
+                    usage_command = (
+                        "/smart-router usage" if agent == CLAUDE else "$smart-router usage"
+                    )
+                    tui.submit(usage_command)
+                    if agent == CODEX:
+                        command_task = SimpleNamespace(prompt=usage_command, value=None)
+                        tui.wait_until(
+                            lambda: (
+                                (turn := evidence.completed(command_task)) is not None
+                                and _smart_router_usage_shown(turn.answer, models=selected_models)
+                            ),
+                            "completed Codex usage command with numeric request costs",
+                        )
+                    tui.wait_for(
+                        lambda screen: _smart_router_usage_shown(
+                            screen, models=selected_models, command=usage_command
+                        ),
+                        f"{agent} usage summary and per-request actual/counterfactual costs",
+                    )
+                    session.record(
+                        f"{agent}-smart-router-usage-ui.json",
+                        {"selected_models": sorted(selected_models), "screen": tui.visible},
                     )
                 tui.exit_normally()
 

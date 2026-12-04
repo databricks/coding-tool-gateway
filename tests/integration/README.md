@@ -2747,7 +2747,14 @@ unknown selectors, and absent versus empty flags. These checks do not establish 
 
 CUJ 4's delegation journeys open `/smart-router logs` for every Claude preset, require a
 nonzero session routing count, and close the pane before exit. This includes presets that
-hide inline model details; these live log-pane checks have not been run locally.
+hide inline model details. Both Auto savings cases additionally require populated
+logs and a numeric per-request usage report in that live session. Claude uses its
+native slash commands; Codex completes the `$smart-router logs` and `$smart-router usage`
+turns and shows their output. Checks correlate displayed models with observed routing,
+allow zero/negative savings and currency rounding, and reject stale/header-only output.
+Offline evidence checks cover wrapping and malformed/unavailable costs. The expanded
+live command checks have not been run locally; CUJ4's service-principal credentials
+and dedicated preconfigured workspace are required.
 Its status-band journeys check Claude's visible ON/OFF status band and routing scope
 before work and after off/on toggles. Checks ignore terminal styling and trailing
 UI controls; offline cases reject stale states, wrong scope, and command confirmations.
