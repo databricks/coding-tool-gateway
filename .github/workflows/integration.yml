@@ -290,6 +290,28 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
+      - name: Bound Windows Databricks CLI download retries
+        shell: pwsh
+        run: |
+          $curlHome = Join-Path $env:RUNNER_TEMP "databricks-cli-curl"
+          New-Item -ItemType Directory -Force -Path $curlHome | Out-Null
+          @(
+            "retry = 3"
+            "retry-all-errors"
+            "retry-max-time = 60"
+            "connect-timeout = 20"
+            "max-time = 120"
+          ) | Set-Content -Path (Join-Path $curlHome ".curlrc") -Encoding ascii
+      - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
+        env:
+          CURL_HOME: ${{ runner.temp }}/databricks-cli-curl
+        with:
+          version: 1.17.0
+      - name: Expose the Databricks CLI on Windows
+        shell: bash
+        run: |
+          test -f "$RUNNER_TEMP/.bin/databricks.exe"
+          cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"
       - name: Validate Cowork test scripts
         shell: pwsh
         run: |

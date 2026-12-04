@@ -2956,6 +2956,12 @@ def test_cowork_ci_covers_each_claude_model_source(job_name):
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
 def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     job = _integration_jobs()[job_name]
+    configure = job.index("      - name: Configure ")
+    assert job.index("      - uses: databricks/setup-cli@") < configure
+    if job_name.endswith("windows"):
+        expose = job.index("      - name: Expose the Databricks CLI on Windows\n")
+        assert job.index("      - uses: databricks/setup-cli@") < expose < configure
+        assert 'cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"' in job
     step = job.split("      - name: Assert Cowork MCP web search\n", 1)[1].split(
         "      - name: ", 1
     )[0]
@@ -4385,7 +4391,6 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     runtime_save = job.index("      - name: Save desktop runtime dependencies\n")
     checkout_install = job.index("      - name: Install UG checkout\n")
     inference = job.index("      - name: Configure and assert Cowork inference")
-    assert job.index("      - uses: databricks/setup-cli@") < inference
     assert cli_restore < cli_install < cli_save < inference
     assert runtime_restore < runtime_install < runtime_save < checkout_install < inference
     for name in ("Restore pinned Claude CLI", "Restore desktop runtime dependencies"):
