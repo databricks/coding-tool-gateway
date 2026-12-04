@@ -3755,6 +3755,20 @@ class TestRegisterWebSearchMcp:
         captured = capsys.readouterr()
         assert "web_search" in captured.out.lower() or "web search" in captured.out.lower()
 
+    def test_add_failure_warning_shows_bracketed_cli_output(self, monkeypatch, capsys):
+        # The agent CLI's own output reaches a Rich-rendered warning; bracketed text such as a
+        # closing tag must be shown, not parsed as markup (which raises or drops it).
+        monkeypatch.setattr(claude, "remove_claude_mcp_server", lambda name, scope: False)
+
+        def fail(args, **kwargs):
+            raise subprocess.CalledProcessError(
+                1, args, output="", stderr="Error: invalid entry [/x] in [server config]"
+            )
+
+        monkeypatch.setattr(claude.subprocess, "run", fail)
+        assert claude._register_web_search_mcp(WS, "m") is False
+        assert "invalid entry [/x] in [server config]" in " ".join(capsys.readouterr().out.split())
+
     def test_add_success_returns_true(self, monkeypatch):
         monkeypatch.setattr(claude, "remove_claude_mcp_server", lambda name, scope: False)
         monkeypatch.setattr(
