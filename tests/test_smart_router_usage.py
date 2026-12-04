@@ -128,6 +128,26 @@ def test_no_collection_configuration(monkeypatch):
     assert "not configured" in render_usage("codex", "session-one")
 
 
+def test_usage_dir_is_claude_only(recorded):
+    usage, cache = recorded
+    result = CliRunner().invoke(
+        app,
+        [
+            "smart-router-usage",
+            "--harness",
+            "codex",
+            "--session",
+            "session-one",
+            "--usage-dir",
+            str(usage.parent),
+            "--price-cache",
+            str(cache),
+        ],
+    )
+    assert result.exit_code != 0
+    assert "Claude-specific" in result.output
+
+
 def test_codex_pending_command_prices_completed_turns_only(recorded):
     usage, cache = recorded
     document = json.loads(usage.read_text())

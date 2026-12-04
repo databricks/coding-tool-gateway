@@ -923,16 +923,10 @@ a savings summary followed by one row per newly recorded request: completion
 age (using the routing logs' time format), model, baseline model, counterfactual
 cost, actual cost and savings. Both agents retain the latest 200 request rows;
 session totals still include older requests, and the report notes omitted history.
-Older snapshots keep their totals without invented per-request history. The report explains unavailable estimates, including pending
-or incomplete usage. It reads
-local files without changing routing, contacting the gateway, or refreshing prices.
-These are token-cost estimates against captured baseline rates, not billing totals
-or measurements of time saved. Usage can lag while a turn is in flight. The report
-remains available with routing off. In Codex, the command itself runs during a
-pending turn, so the report explicitly prices completed turns only and excludes
-the current request and other pending work; incomplete usage still hides costs.
-The footer retains its whole-session completeness requirement. The report describes previously collected usage and
-does not treat missing data as zero savings.
+It reads local files without changing routing, contacting the gateway, or refreshing
+prices, and explains why an estimate is unavailable instead of showing zero.
+These are token-cost estimates against captured baseline rates, not billing totals.
+In Codex, the report prices completed turns only; its own in-flight turn is excluded.
 
 Each Claude launch has its own controls and price files, removed on normal exit.
 Usage totals persist per workspace and native session for `ug claude --resume`.

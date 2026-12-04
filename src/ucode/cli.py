@@ -3814,6 +3814,10 @@ def smart_router_usage_cmd(
 
     if harness not in (AGENT_CLAUDE, AGENT_CODEX) or not session.strip():
         raise typer.BadParameter("a Claude or Codex harness and nonempty session are required")
+    if usage_dir is not None and harness == AGENT_CODEX:
+        raise typer.BadParameter(
+            "--usage-dir is Claude-specific; Codex resolves usage from the launch config"
+        )
     if usage_dir is not None and usage is None:
         from urllib.parse import quote
 

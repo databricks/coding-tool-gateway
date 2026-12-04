@@ -764,15 +764,21 @@ export function register(on: On, options: PluginOptions): void {
               } else {
                 accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
                 const counts = Object.fromEntries(TOKEN_KEYS.map(key => [key, num(usage[key])])) as Totals;
-                if (usage.cache_creation) counts.cache_creation = { ...usage.cache_creation };
+                const split = usage.cache_creation;
+                if (split && typeof split === 'object') {
+                  // Keep only the TTL keys accumulate records, so rows and totals price alike.
+                  const sums: NonNullable<Totals['cache_creation']> = {};
+                  for (const k of CACHE_SPLIT_KEYS) if (k in split) sums[k] = num(split[k]);
+                  counts.cache_creation = sums;
+                }
                 if (usage.cache_creation_input_tokens === undefined) counts.cache_creation_input_tokens =
                   CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(usage.cache_creation?.[key]), 0);
                 state.requests.push({
                   entry: { agent: agent ?? 'main', baseline: base, served, before_user_switch: beforeUserSwitch, routed, usage: counts },
                   at: requestCompleted === undefined ? undefined : requestCompleted / 1000,
                 });
-                if (state.requests.length > 200) {
-                  state.requests.splice(0, state.requests.length - 200);
+                if (state.requests.length > REQUEST_HISTORY_LIMIT) {
+                  state.requests.splice(0, state.requests.length - REQUEST_HISTORY_LIMIT);
                   state.requestHistoryComplete = false;
                 }
                 state.dirty = true;
@@ -1431,6 +1437,7 @@ export function register(on: On, options: PluginOptions): void {
 const USAGE_VERSION = 2;
 // Match the idle snapshot cleanup in smart_routing/savings.py.
 const USAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const REQUEST_HISTORY_LIMIT = 200;
 const PRICER_TIMEOUT_MS = 20_000;
 const USAGE_SAVE_TIMEOUT_MS = 5_000;
 const TOKEN_KEYS = [
@@ -1626,10 +1633,16 @@ async function loadUsage($: any, state: SessionUsage): Promise<void> {
     if (typeof saved.session_id === 'string' && saved.session_id !== state.sessionId) return;
     state.canPersist = true;
     state.requestHistoryComplete = saved.request_history_complete === true || saved.entries.length === 0;
-    if (Array.isArray(saved.requests)) state.requests = saved.requests.filter((item: any) =>
-      item?.entry && validTokenUsage(item.entry.usage));
-    if (state.requests.length > 200) {
-      state.requests = state.requests.slice(-200);
+    if (Array.isArray(saved.requests)) {
+      const kept = saved.requests.filter((item: any) => str(item?.entry?.agent)
+        && str(item?.entry?.baseline) && str(item?.entry?.served)
+        && validTokenUsage(item.entry.usage)
+        && (item.at === undefined || (typeof item.at === 'number' && Number.isFinite(item.at))));
+      if (kept.length !== saved.requests.length) state.requestHistoryComplete = false;
+      state.requests = kept;
+    }
+    if (state.requests.length > REQUEST_HISTORY_LIMIT) {
+      state.requests = state.requests.slice(-REQUEST_HISTORY_LIMIT);
       state.requestHistoryComplete = false;
     }
     for (const agent of saved.routed_agents ?? []) state.routedAgents.add(agent);

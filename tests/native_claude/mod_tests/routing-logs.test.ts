@@ -816,12 +816,12 @@ test('usage reads the current savings snapshot without toggling routing', {
   expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('$4.00');
 });
 
-for (const failure of ['nonzero exit', 'truncated output', 'process error'] as const) {
+for (const failure of ['nonzero exit', 'truncated output', 'empty output', 'process error'] as const) {
   test(`usage reports ${failure} instead of showing partial amounts`, { options }, async ($, on) => {
     on('session.id', () => ({ value: 'session-one' }));
     on('process.run', () => {
       if (failure === 'process error') throw new Error('process unavailable');
-      return { value: { exitCode: failure === 'nonzero exit' ? 1 : 0, stdout: 'partial', stderr: '', isStdoutTruncated: failure === 'truncated output' } };
+      return { value: { exitCode: failure === 'nonzero exit' ? 1 : 0, stdout: failure === 'empty output' ? '' : 'partial', stderr: '', isStdoutTruncated: failure === 'truncated output' } };
     });
     const text = (await $.command.run({ command: 'smart-router', args: 'usage' })).text;
     expect(text).toContain('Could not read');

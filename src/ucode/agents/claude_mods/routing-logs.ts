@@ -3,6 +3,8 @@ import { parseRoutingExplanation, type RoutingExplanation } from './subagent-rou
 
 export const ROUTING_LOGS_PANE = 'smart-router-logs';
 export const LOGS_COMMAND_TIMEOUT_MS = 10000;
+const USAGE_FAILURE_TEXT =
+  'Could not read Smart Router usage. Retry or restart through an updated Unity Gateway.';
 export const ROUTE_VALIDATION_ROW = 'Failed to enable smart routing. Press enter for details.';
 export const ROUTE_VALIDATION_FAILED_ROW = 'Failed to validate smart routing. Press enter for details.';
 export const ROUTE_VALIDATION_ON_ROW = 'Warning: unsupported model list. Press enter for details.';
@@ -399,10 +401,10 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         const session = await $.session.id();
         const args = [...command, '--session', session];
         const result = await $.process.run(args, { timeoutMs: LOGS_COMMAND_TIMEOUT_MS });
-        if (result.exitCode !== 0 || result.isStdoutTruncated) return { text: 'Could not read Smart Router usage. Retry or restart through an updated Unity Gateway.' };
+        if (result.exitCode !== 0 || result.isStdoutTruncated || !result.stdout) return { text: USAGE_FAILURE_TEXT };
         return { text: result.stdout };
       } catch {
-        return { text: 'Could not read Smart Router usage. Retry or restart through an updated Unity Gateway.' };
+        return { text: USAGE_FAILURE_TEXT };
       }
     }
     if (e.args.trim() !== 'logs') return next(e);

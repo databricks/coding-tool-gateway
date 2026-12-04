@@ -893,6 +893,7 @@ def test_usage_command_excludes_its_inflight_turn_without_changing_footer(events
     events.complete()
     assert events.display()["savings"]["amount"] == "$9.90"
     before = render_usage("codex", "root")
+    assert "Estimated savings: $9.90" in before
     events.start(turn="usage-command")
     events.response(turn="usage-command", response="usage-response")
     assert events.display()["savings"] is None
