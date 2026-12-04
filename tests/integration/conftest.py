@@ -333,7 +333,7 @@ def claude_foundry_provider_model():
     return os.environ["UG_INTEGRATION_CLAUDE_FOUNDRY_PROVIDER_MODEL"]
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def shared_ug(installed_binary):
     """The version under test installed outside every home folder, as ``--global`` requires.
 
