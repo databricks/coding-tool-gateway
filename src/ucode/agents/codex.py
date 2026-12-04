@@ -100,12 +100,14 @@ from ucode.managed_files import (
     mark_managed_file_verified,
     published_agent_config_used,
     read_managed_file,
-    reconcile_managed_file,
     reconcile_privileged_files,
     record_settings_passthrough,
     revert_managed_file,
     warn_managed_write_skipped,
     withdraw_ug_managed_paths,
+)
+from ucode.managed_files import (
+    _reconcile_managed_file as reconcile_managed_file,
 )
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import v2 as smart_routing_v2
@@ -1444,6 +1446,8 @@ def _reconcile_managed_config(
                 display="Codex",
                 owned_paths=owned_paths,
                 parser=_parse_managed_config,
+                dumper=tomlkit.dumps,
+                expected_current_text=current_text,
                 quiet=not announce,
             )
     except ManagedFileWriteUnavailable:
@@ -1677,6 +1681,9 @@ def reconcile_managed_mcp(state: dict, servers: dict[str, dict]) -> bool:
             display="Codex",
             owned_paths=[[MANAGED_MCP_CONFIG_KEY]],
             parser=_parse_managed_config,
+            dumper=tomlkit.dumps,
+            expected_current_text=current_text,
+            quiet=False,
         )
     except ManagedFileWriteUnavailable:
         # Without --global the caller falls back to user scope; `--global` has no fallback, so a

@@ -9,6 +9,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import tomlkit
 from typer.testing import CliRunner
 
 import ucode.agents.model_sources as model_sources_mod
@@ -2284,19 +2285,29 @@ class TestOrdinaryCodexNativeConfig:
         assert tracing_req["model_provider"] == "Databricks"
         assert "Databricks" in tracing_req["model_providers"]
 
-    def test_configure_migrates_both_owned_provider_locks(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("preexisting", [False, True])
+    def test_configure_migrates_both_owned_provider_locks(self, monkeypatch, tmp_path, preexisting):
         managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
         monkeypatch.setattr(codex, "_explicit_configure", True)
         monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
         monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+        paths = (managed_path, managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH)
+        if preexisting:
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('[mcp_servers.admin]\nurl = "https://original.example/mcp"\n')
         state = codex.write_tool_config(
             self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
         )
-        paths = (managed_path, managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH)
         before = [tomllib.loads(path.read_text()) for path in paths]
         assert all(doc["model_provider"] == "Databricks" for doc in before)
+        external = {"mcp_servers": {"admin": {"url": "https://updated.example/mcp"}}}
+        for path in paths:
+            doc = codex._parse_managed_config(path.read_text())
+            doc.update(external)
+            path.write_text(tomlkit.dumps(doc))
 
         codex.write_tool_config(state, relayed=True)
         for path, old in zip(paths, before, strict=True):
@@ -2311,6 +2322,13 @@ class TestOrdinaryCodexNativeConfig:
         monkeypatch.setattr(codex, "_explicit_configure", False)
         codex.write_tool_config(state, relayed=False)
         assert [path.read_bytes() for path in paths] == after
+
+        # A later configure must not claim the preserved administrator edit either.
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        state.update(self.state(requirements={"allowed_sandbox_modes": ["workspace-write"]}))
+        codex.write_tool_config(state, relayed=True)
+        codex.revert_managed_config()
+        assert [tomllib.loads(path.read_text()) for path in paths] == [external, external]
 
     def test_relayed_conflict_aborts_before_writing_native_files(self, monkeypatch, tmp_path):
         managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"

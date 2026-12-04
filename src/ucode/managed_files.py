@@ -1050,6 +1050,7 @@ def reconcile_managed_file(
         display=display,
         owned_paths=owned_paths,
         parser=parser,
+        dumper=None,
         expected_current_text=None,
         quiet=quiet,
     )
@@ -1063,6 +1064,7 @@ def _reconcile_managed_file(
     display: str,
     owned_paths: list[list[str]],
     parser: ManagedParser,
+    dumper: ManagedDumper | None,
     expected_current_text: str | None,
     quiet: bool,
 ) -> str:
@@ -1108,6 +1110,24 @@ def _reconcile_managed_file(
 
     created = current_text is None
     _ensure_backup(tool, path, current_text)
+    snapshot_text = desired_text
+    if dumper is not None and current_text is not None:
+        entry = _manifest_files(_load_manifest())[tool]
+        last_text = _snapshot_text(entry, "last_applied_file")
+        if last_text is not None:
+            last = parser(last_text)
+            before = {tuple(key): value for key, value in _leaf_paths(parser(current_text), [])}
+            desired = parser(desired_text)
+            after = {tuple(key): value for key, value in _leaf_paths(desired, [])}
+            # Retained external edits are not ug writes and must stay out of its revert snapshot.
+            for key in dict.fromkeys([*before, *after]):
+                if before.get(key, _MISSING) != after.get(key, _MISSING):
+                    if key in after:
+                        _set_path_value(last, list(key), after[key])
+                    else:
+                        _delete_path_value(last, list(key))
+            if not is_semantically_equal(last, desired):
+                snapshot_text = dumper(last)
     if _sudo_may_prompt():
         _print_managed_write_permission(display)
     if read_managed_file(path) != current_text:
@@ -1163,7 +1183,7 @@ def _reconcile_managed_file(
             f"{display} managed settings changed concurrently at {path}. ucode will not overwrite "
             "the newer policy; run the command again or contact your administrator."
         )
-    _record_last_applied(tool, path, desired_text, owned_paths)
+    _record_last_applied(tool, path, snapshot_text, owned_paths)
     if not _managed_write_batch and not quiet:
         print_success(f"Settings configured for {display}")
     return "created" if created else "written"
@@ -1217,6 +1237,7 @@ def withdraw_ug_managed_paths(
         display=display,
         owned_paths=paths,
         parser=parser,
+        dumper=dumper,
         expected_current_text=current_text,
         quiet=False,
     )

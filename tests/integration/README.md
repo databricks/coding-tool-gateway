@@ -3004,6 +3004,8 @@ ordinary, explicit-model and exec launches.
 Launches leave machine authentication unchanged and point users to explicit configure when
 the provider lock prevents relay. Configure relaxes only unchanged ug-owned selection locks,
 retains gateway credentials and native defaults, and keeps the catalog and MCP settings.
+Configure/revert checks preserve independent MCP additions and edits across migration and a
+subsequent configure, for both new files and pre-existing managed settings.
 Logout/re-login does not restore the lock or require sudo during launch. Login/privilege failures,
 external policy and incomplete ownership records preserve existing authentication. Browser consent,
 live privileged migration and gateway fallback remain separate checks.

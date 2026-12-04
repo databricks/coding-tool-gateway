@@ -600,13 +600,15 @@ def reconcile_codex_native_config(
                     dumper=tomlkit.dumps,
                 )
                 continue
-            outcome = managed_files.reconcile_managed_file(
+            outcome = managed_files._reconcile_managed_file(
                 path,
                 tomlkit.dumps(desired),
                 tool=tool,
                 display="Codex",
                 owned_paths=plan.paths,
                 parser=codex_agent._parse_managed_config,
+                dumper=tomlkit.dumps,
+                expected_current_text=text,
                 quiet=True,
             )
             if outcome in ("created", "written"):
