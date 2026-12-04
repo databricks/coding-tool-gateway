@@ -169,6 +169,7 @@ def test_cuj4_claude_savings_requires_numeric_native_band_or_cost_line():
         assert _claude_savings_matches_selection(
             footer + f"Total cost: $0.80 · {label}: $0.53\n", model_changed=True
         )
+        assert _claude_savings_matches_selection(footer + f" {label}: <$0.01\n", model_changed=True)
     assert _claude_savings_matches_selection(footer, model_changed=False)
     for screen in (
         band,

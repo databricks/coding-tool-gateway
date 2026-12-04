@@ -58,6 +58,8 @@ SUBAGENT_AUTO_V0 = "subagent_auto_v0"
 SUBAGENT_AUTO_SAVINGS_V0 = "subagent_auto_savings_v0"
 SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY = "subagent_auto_savings_v0_claude_only"
 
+CODEX_AUTO_VERSIONS = (SUBAGENT_AUTO_V0, SUBAGENT_AUTO_SAVINGS_V0)
+
 # Route the first prompt and subagents with orchestration.
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0 = "first_prompt_and_subagent_orch_v0"
 
@@ -269,8 +271,7 @@ def version_scope() -> Iterator[None]:
 def auto_mode_enabled(env: Mapping[str, str] | None = None) -> bool:
     """Whether this launch selected an Auto configuration version."""
     return selected_version(env) in (
-        SUBAGENT_AUTO_V0,
-        SUBAGENT_AUTO_SAVINGS_V0,
+        *CODEX_AUTO_VERSIONS,
         SUBAGENT_AUTO_V0_CLAUDE_ONLY,
         SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
     )

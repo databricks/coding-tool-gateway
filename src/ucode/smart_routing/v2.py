@@ -93,8 +93,7 @@ from ucode.smart_routing.claude_hooks import (
 )
 from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks, routing_models
 from ucode.smart_routing.config import (
-    SUBAGENT_AUTO_SAVINGS_V0,
-    SUBAGENT_AUTO_V0,
+    CODEX_AUTO_VERSIONS,
     apply_config,
     apply_enabled_version,
     auto_mode_enabled,
@@ -1536,7 +1535,7 @@ def launch_codex(
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
     auto_picker = (
-        selected_version() in (SUBAGENT_AUTO_V0, SUBAGENT_AUTO_SAVINGS_V0)
+        selected_version() in CODEX_AUTO_VERSIONS
         and not app_server_launch
         and not has_explicit_model_arg(tool_args)
         and tool_args[:1] != ["resume"]

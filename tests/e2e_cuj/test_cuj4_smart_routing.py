@@ -116,7 +116,7 @@ def _claude_savings_matches_selection(screen, *, model_changed):
         r"(?:\s*[─━]+\s*\n)?\s*\Z",
         above,
     )
-    compact = re.search(r"(?:^|·)\s*(?:savings|extra cost):\s+<?\$[\d,]+\.\d{2}\b", footer)
+    compact = re.search(r"(?m)(?:^|·)\s*(?:savings|extra cost):\s+<?\$[\d,]+\.\d{2}\b", footer)
     return bool(band or compact) == model_changed
 
 
