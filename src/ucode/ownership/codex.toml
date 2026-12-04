@@ -95,4 +95,4 @@ note = "Use `models.sources`. Unity Gateway names its model catalog in managed_c
 [[config]]
 path = "mcp_servers"
 class = "shared_table"
-note = "Unity Gateway registers its MCP servers for each developer. Your entries with the same names are dropped."
+note = "Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped."

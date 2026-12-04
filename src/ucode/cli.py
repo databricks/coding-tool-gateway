@@ -3314,7 +3314,7 @@ def copilot_seat_runtime_cmd(
 def cowork_smart_routing_cmd(
     action: Annotated[str, typer.Argument(help="on, off, or status for the configured workspace.")],
 ) -> None:
-    """Enable or disable Claude-only subagent Smart Routing in Claude Desktop Cowork."""
+    """Enable or disable subagent Smart Routing in Claude Desktop Cowork."""
     from ucode.agents.desktop import cowork, cowork_routing
 
     if action not in {"on", "off", "status"}:

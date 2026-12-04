@@ -123,6 +123,7 @@ class AgentPlan:
     # The admin's keys in each file, and what happened to each.
     reports: list[tuple[Path, ownership.Composed]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    mcp_servers: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -317,6 +318,7 @@ def build_codex(
     parent_schema: str | None = None,
     custom_oauth: codex_agent.CustomOAuthConfig | None = None,
     include_provider: bool = True,
+    include_mcp_servers: bool = True,
 ) -> tuple[ownership.Composed, ownership.Composed]:
     table = ownership.load_table("codex")
     entry = _agent_entry(manifest, "codex")
@@ -345,10 +347,15 @@ def build_codex(
         ug_table_names={("mcp_servers",): req_mcp_names},
     )
     default_model = managed_default_model(manifest, "codex")
+    config_ug_values: dict = {}
+    if default_model:
+        config_ug_values["model"] = default_model
+    if include_mcp_servers and mcp_entries:
+        config_ug_values["mcp_servers"] = dict(mcp_entries)
     settings = ownership.compose(
         table.section("config"),
         native=_native(entry, "codex", "config"),
-        ug_values={"model": default_model} if default_model else {},
+        ug_values=config_ug_values,
         features=features,
         ug_table_names={("mcp_servers",): mcp_names},
     )
@@ -400,6 +407,7 @@ def _compose_codex_native(
         parent_schema=state.get("parent_schema"),
         custom_oauth=state.get("custom_oauth"),
         include_provider=include_provider,
+        include_mcp_servers=False,
     )
     composed = {"requirements": requirements, "config": settings}
     for name in sections:
@@ -413,12 +421,8 @@ def _compose_codex_native(
 
 
 def codex_windows_requirements_passthrough(state: dict) -> managed_files.SettingsPassthrough:
-    """Native ``codex.requirements`` keys to layer into Windows's single ``requirements.toml``.
-
-    Windows Codex has no machine-wide ``config.toml`` layer, and ``_reconcile_managed_config``
-    already owns ``model_provider`` and ``model_providers.Databricks`` via ``MANAGED_KEYS``; this
-    returns only the admin requirement keys (and merged ``[mcp_servers]`` allowlist) so one
-    elevated write handles the whole file.
+    """Admin ``codex.requirements`` keys (and merged ``[mcp_servers]`` allowlist) to layer into
+    Windows's ``requirements.toml`` alongside the provider keys ``_reconcile_managed_config`` owns.
     """
     requirements_doc, _ = _compose_codex_native(
         state, sections=("requirements",), include_provider=False
@@ -452,31 +456,42 @@ def _recorded_user_config_entries(raw: object) -> list[tuple[list[str], object]]
     return entries
 
 
-def reconcile_codex_windows_user_config(state: dict) -> bool:
-    """Apply ``codex.config`` defaults into ``~/.codex/config.toml`` on Windows.
+def _windows_managed_run_owns_codex_config(marker: dict | None) -> bool:
+    cfg_path = managed_files.windows_codex_system_config_path()
+    codex_paths = managed_files.published_agent_config_agent_state(marker, "codex").get("paths")
+    if not isinstance(codex_paths, list):
+        return False
+    return any(isinstance(raw, str) and Path(raw) == cfg_path for raw in codex_paths)
 
-    Codex has no machine-wide ``config.toml`` layer on Windows. Writing admin defaults into the
-    user's ``~/.codex/config.toml`` lets them apply across bare ``codex``, Codex Desktop, and the
-    IDE extension while preserving any keys the user already configured or later edited.
+
+def reconcile_codex_windows_user_config(state: dict) -> bool:
+    """Apply ``codex.config`` defaults into ``~/.codex/config.toml`` on Windows during ordinary
+    ``ug configure`` (or under an older managed run that wrote only ``requirements.toml``), and
+    prune previously recorded entries once a managed run owns
+    ``%ProgramData%\\OpenAI\\Codex\\config.toml``.
     """
+    marker = managed_files.published_agent_config_marker()
+    published = marker is not None
     if (
         managed_files.current_os() is not managed_files.OS.WINDOWS
-        or (
-            not managed_files.published_agent_config_used()
-            and managed_files.managed_settings_skipped()
-        )
+        or (not published and managed_files.managed_settings_skipped())
         or managed_files.machine_wide_only()
         or is_dry_run()
     ):
         return False
-    _, config_doc = _compose_codex_native(state, sections=("config",), include_provider=False)
-    for key in _strip_nulls(config_doc):
-        print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
-    _prune_empty_dicts(config_doc)
-    plan = managed_files.plan_settings_passthrough(config_doc, reserved_paths=[])
     previous_entries = _recorded_user_config_entries(
         state.get(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY)
     )
+    if _windows_managed_run_owns_codex_config(marker):
+        if not previous_entries:
+            return False
+        plan = managed_files.SettingsPassthrough(leaves=[], ignored=[])
+    else:
+        _, config_doc = _compose_codex_native(state, sections=("config",), include_provider=False)
+        for key in _strip_nulls(config_doc):
+            print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
+        _prune_empty_dicts(config_doc)
+        plan = managed_files.plan_settings_passthrough(config_doc, reserved_paths=[])
     if not plan.leaves and not previous_entries:
         return False
     try:
@@ -738,7 +753,10 @@ def agent_paths(agent: str) -> list[Path]:
         path = claude_agent.managed_settings_path()
         return [path] if path is not None else []
     if managed_files.current_os() is managed_files.OS.WINDOWS:
-        return [managed_files.windows_codex_managed_settings_path()]
+        return [
+            managed_files.windows_codex_managed_settings_path(),
+            managed_files.windows_codex_system_config_path(),
+        ]
     return [managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH, managed_files.CODEX_SYSTEM_CONFIG_PATH]
 
 
@@ -826,46 +844,34 @@ def plan_agents(
                     "replace your own OTEL export settings."
                 )
         else:
-            requirements, settings = build_codex(manifest, workspace, mcp_entries.get("codex"))
-            if managed_files.current_os() is managed_files.OS.WINDOWS:
-                req_path = managed_files.windows_codex_managed_settings_path()
-                for dotted in _strip_nulls(requirements.doc):
-                    requirements.items.append(
+            codex_mcp = mcp_entries.get("codex") or {}
+            plan.mcp_servers = sorted(codex_mcp)
+            requirements, settings = build_codex(manifest, workspace, codex_mcp)
+            is_windows = managed_files.current_os() is managed_files.OS.WINDOWS
+            req_path = (
+                managed_files.windows_codex_managed_settings_path()
+                if is_windows
+                else managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+            )
+            cfg_path = (
+                managed_files.windows_codex_system_config_path()
+                if is_windows
+                else managed_files.CODEX_SYSTEM_CONFIG_PATH
+            )
+            for composed, path in ((requirements, req_path), (settings, cfg_path)):
+                for dotted in _strip_nulls(composed.doc):
+                    composed.items.append(
                         ownership.ReportItem(ownership.SKIPPED, dotted, "TOML has no null value.")
                     )
-                plan.files[req_path] = dump_codex(requirements.doc)
-                plan.reports.append((req_path, requirements))
-                if "mcp_servers" in settings.doc or mcp_entries.get("codex"):
-                    plan.warnings.append(
-                        "Codex on Windows has no machine-wide config.toml layer, so managed "
-                        "Codex mcp_servers aren't written machine-wide (requirements.toml only "
-                        "enforces the allowlist)."
-                    )
-                if any(key != "mcp_servers" for key in settings.doc):
-                    plan.warnings.append(
-                        "Codex on Windows has no machine-wide config.toml layer, so codex.config "
-                        "defaults and default_models.default_model aren't written machine-wide; "
-                        "developers get codex.config defaults in ~/.codex/config.toml when they "
-                        "run `ug configure` or `ug codex`."
-                    )
+                plan.files[path] = dump_codex(composed.doc)
+                plan.reports.append((path, composed))
+            if is_windows:
                 if _codex_static_models(manifest):
                     plan.warnings.append(
                         "Codex on Windows has no machine-wide model catalog layer, so the static "
                         "model list isn't enforced for bare `codex`; `ug codex` still applies it."
                     )
             else:
-                for composed, path in (
-                    (requirements, managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH),
-                    (settings, managed_files.CODEX_SYSTEM_CONFIG_PATH),
-                ):
-                    for dotted in _strip_nulls(composed.doc):
-                        composed.items.append(
-                            ownership.ReportItem(
-                                ownership.SKIPPED, dotted, "TOML has no null value."
-                            )
-                        )
-                    plan.files[path] = dump_codex(composed.doc)
-                    plan.reports.append((path, composed))
                 previous_paths = set(
                     (((previous_state or {}).get("agents") or {}).get("codex") or {}).get("paths")
                     or []
@@ -1124,7 +1130,10 @@ def _next_state(workspace: str, plans: list[AgentPlan], previous: dict | None) -
     agents = dict((previous or {}).get("agents") or {})
     for plan in plans:
         if plan.outcome == "written":
-            agents[plan.agent] = {"paths": [str(path) for path in _written_paths(plan)]}
+            info: dict[str, object] = {"paths": [str(path) for path in _written_paths(plan)]}
+            if plan.mcp_servers:
+                info["mcp_servers"] = list(plan.mcp_servers)
+            agents[plan.agent] = info
         else:
             agents.pop(plan.agent, None)
     return {

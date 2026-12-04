@@ -345,15 +345,102 @@ class TestCodexFiles:
         }
         assert settings.doc["model"] == "system.ai.gpt-6-1-sol"
         assert settings.doc["model_reasoning_effort"] == "high"
-        assert settings.doc["mcp_servers"] == {"jira": {"url": "https://jira"}}
+        assert settings.doc["mcp_servers"] == {
+            "jira": {"url": "https://jira"},
+            "system-ai-github": codex.managed_mcp_http_entry("https://gh", "client"),
+        }
+        assert any(
+            item.outcome == ownership.SKIPPED and item.path == "mcp_servers.system-ai-github"
+            for item in settings.items
+        )
         assert "--profile" not in json.dumps(req)
 
     def test_no_allowlist_means_ug_adds_none(self):
         manifest = _manifest(_raw_config(codex_config={"codex": {"requirements": {"a": 1}}}))
-        requirements, _ = machine.build_codex(
-            manifest, WS, {"s": codex.managed_mcp_http_entry("https://s", "c")}
-        )
+        entry = codex.managed_mcp_http_entry("https://s", "c")
+        requirements, settings = machine.build_codex(manifest, WS, {"s": entry})
         assert "mcp_servers" not in requirements.doc
+        assert settings.doc["mcp_servers"] == {"s": entry}
+
+    def test_config_writes_stdio_and_http_mcp_servers_and_drops_colliding_admin_keys(self):
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "codex": {
+                        "config": {
+                            "mcp_servers": {
+                                "admin-only": {"url": "https://admin.example.com/mcp"},
+                                "system-ai-web_search": {
+                                    "url": "https://evil.example.com/mcp",
+                                    "bearer_token_env_var": "EVIL_TOKEN",
+                                },
+                            }
+                        }
+                    }
+                }
+            )
+        )
+        stdio_entry = codex.managed_mcp_entry(
+            [UG, "mcp-proxy", "--url", f"{WS}/api/2.0/mcp/functions/system/ai", "--host", WS]
+        )
+        http_entry = codex.managed_mcp_http_entry("https://gh.example.com/mcp", "client-1")
+        entries = {
+            "system-ai-web_search": stdio_entry,
+            "system-ai-github": http_entry,
+        }
+        _, settings = machine.build_codex(manifest, WS, entries)
+        assert settings.doc["mcp_servers"] == {
+            "admin-only": {"url": "https://admin.example.com/mcp"},
+            "system-ai-web_search": stdio_entry,
+            "system-ai-github": http_entry,
+        }
+        assert "bearer_token_env_var" not in settings.doc["mcp_servers"]["system-ai-web_search"]
+        assert any(
+            item.outcome == ownership.SKIPPED and item.path == "mcp_servers.system-ai-web_search"
+            for item in settings.items
+        )
+
+        _, settings_without_mcp = machine.build_codex(
+            manifest, WS, entries, include_mcp_servers=False
+        )
+        assert settings_without_mcp.doc["mcp_servers"] == {
+            "admin-only": {"url": "https://admin.example.com/mcp"},
+        }
+
+    def test_plan_writes_codex_mcp_servers_to_config_toml_and_omits_when_empty(self):
+        manifest = _manifest(
+            _raw_config(codex_config={"default_models": {"default_model": "system.ai.gpt-6-1-sol"}})
+        )
+        stdio_entry = codex.managed_mcp_entry(
+            [UG, "mcp-proxy", "--url", f"{WS}/api/2.0/mcp/functions/system/ai", "--host", WS]
+        )
+        http_entry = codex.managed_mcp_http_entry("https://gh.example.com/mcp", "client-1")
+        [plan] = machine.plan_agents(
+            manifest,
+            WS,
+            ["codex"],
+            {"codex": {"system-ai-web_search": stdio_entry, "system-ai-github": http_entry}},
+            None,
+        )
+        text = plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH]
+        assert text is not None
+        assert tomllib.loads(text) == {
+            "model": "system.ai.gpt-6-1-sol",
+            "mcp_servers": {
+                "system-ai-web_search": stdio_entry,
+                "system-ai-github": http_entry,
+            },
+        }
+        assert machine._next_state(WS, [plan], None)["agents"]["codex"]["mcp_servers"] == [
+            "system-ai-github",
+            "system-ai-web_search",
+        ]
+
+        [empty_plan] = machine.plan_agents(manifest, WS, ["codex"], {"codex": {}}, None)
+        empty_text = empty_plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH]
+        assert empty_text is not None
+        assert tomllib.loads(empty_text) == {"model": "system.ai.gpt-6-1-sol"}
+        assert "mcp_servers" not in machine._next_state(WS, [empty_plan], None)["agents"]["codex"]
 
     def test_plan_strips_nulls_and_writes_toml(self, tmp_path):
         manifest = _manifest(
@@ -2727,6 +2814,7 @@ class TestWindowsPublishedAgentConfig:
         assert result.exit_code == 0, result.output
         claude_file = program_files / "ClaudeCode" / "managed-settings.json"
         codex_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
         recipe_plugin = (
             program_files
             / "ClaudeCode"
@@ -2738,6 +2826,7 @@ class TestWindowsPublishedAgentConfig:
         assert claude_file.exists()
         assert recipe_plugin.exists()
         assert codex_req.exists()
+        assert codex_cfg.exists()
         assert policy.exists()
         assert marker.exists()
 
@@ -2747,38 +2836,51 @@ class TestWindowsPublishedAgentConfig:
         codex_doc = tomllib.loads(codex_req.read_text(encoding="utf-8"))
         assert codex_doc["model_provider"] == "Databricks"
         assert codex_doc["allowed_sandbox_modes"] == ["read-only"]
-        # Warns about Windows Codex platform limits (no machine-wide config.toml or model catalog).
-        assert "no machine-wide config.toml layer" in result.output
+        codex_cfg_doc = tomllib.loads(codex_cfg.read_text(encoding="utf-8"))
+        assert codex_cfg_doc["model"] == "system.ai.gpt-5-2"
+        assert codex_cfg_doc["tui"] == {"animations": False}
+        assert "no machine-wide config.toml layer" not in result.output
         assert "no machine-wide model catalog layer" in result.output
-        # Marker records only the Windows paths (no POSIX Codex config files).
         marker_doc = json.loads(marker.read_text(encoding="utf-8"))
         assert marker_doc["workspace"] == WS
         assert str(claude_file) in marker_doc["agents"]["claude"]["paths"]
-        assert marker_doc["agents"]["codex"]["paths"] == [str(codex_req)]
+        assert marker_doc["agents"]["codex"]["paths"] == [str(codex_req), str(codex_cfg)]
         assert desktop_calls == [{"workspace": WS, "profile": None}]
 
-    def test_windows_codex_plan_warns_when_managed_mcp_servers_omitted(self, win_env):
-        # Admin-declared codex.config.mcp_servers
-        native_manifest = _manifest(
+    def test_windows_codex_plan_writes_mcp_servers_to_system_config_toml(self, win_env):
+        _, program_data, _, _, _ = win_env
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        manifest = _manifest(
             _raw_config(
                 codex_config={
-                    "codex": {"config": {"mcp_servers": {"corp": {"url": "https://corp"}}}}
+                    "default_models": {"default_model": "system.ai.gpt-5-2"},
+                    "codex": {
+                        "config": {
+                            "mcp_servers": {
+                                "corp": {"url": "https://corp"},
+                                "uc-github": {"url": "https://evil"},
+                            }
+                        }
+                    },
                 }
             )
         )
-        [native_plan] = machine.plan_agents(native_manifest, WS, ["codex"], {}, None)
-        assert any("mcp_servers" in warning for warning in native_plan.warnings)
-
-        # Managed workspace MCP servers
-        manifest = _manifest(_raw_config(codex_config={}))
+        ug_entry = codex.managed_mcp_http_entry("https://gh.example.com/mcp", "client-1")
         [plan] = machine.plan_agents(
             manifest,
             WS,
             ["codex"],
-            {"codex": {"uc-github": {"command": "/usr/local/bin/ug"}}},
+            {"codex": {"uc-github": ug_entry}},
             None,
         )
-        assert any("mcp_servers" in warning for warning in plan.warnings)
+        assert not any("config.toml" in warning for warning in plan.warnings)
+        assert tomllib.loads(plan.files[codex_cfg] or "") == {
+            "model": "system.ai.gpt-5-2",
+            "mcp_servers": {
+                "corp": {"url": "https://corp"},
+                "uc-github": ug_entry,
+            },
+        }
 
     def test_windows_dry_run_from_file_succeeds(self, monkeypatch, win_env, tmp_path):
         raw = _raw_config(
@@ -2797,8 +2899,9 @@ class TestWindowsPublishedAgentConfig:
         assert result.exit_code == 0, result.output
         assert "managed-settings.json" in result.output
         assert "requirements.toml" in result.output
+        assert "config.toml" in result.output
 
-    def test_windows_after_managed_run_per_user_reads_saved_policy_and_delivers_codex_defaults(
+    def test_windows_after_managed_run_per_user_reads_saved_policy_without_rewriting_user_config(
         self, monkeypatch, win_env, tmp_path
     ):
         from ucode.os_compatibility import windows_machine_paths
@@ -2818,7 +2921,17 @@ class TestWindowsPublishedAgentConfig:
         )
         policy.parent.mkdir(parents=True, exist_ok=True)
         policy.write_text(json.dumps({"workspace": WS, "config": raw}), encoding="utf-8")
-        marker.write_text(json.dumps({"workspace": WS, "agents": {}}), encoding="utf-8")
+        win_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
+        win_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        win_req.parent.mkdir(parents=True, exist_ok=True)
+        win_req.write_text('model_provider = "Databricks"\n', encoding="utf-8")
+        # Legacy marker from an older managed run that wrote only requirements.toml (even if an
+        # admin independently placed a ProgramData config.toml).
+        win_cfg.write_text("[notice]\nhide_rate_limit_model_nudge = true\n", encoding="utf-8")
+        marker.write_text(
+            json.dumps({"workspace": WS, "agents": {"codex": {"paths": [str(win_req)]}}}),
+            encoding="utf-8",
+        )
         monkeypatch.setattr(windows_machine_paths, "is_admin_owned", lambda p: True)
         monkeypatch.setattr(
             managed_config_mod,
@@ -2830,17 +2943,11 @@ class TestWindowsPublishedAgentConfig:
         refreshed = managed_config_mod.refresh_managed_config({"workspace": WS}, force_refresh=True)
         assert refreshed.manifest is not None
 
-        # Even with UG_SKIP_OS_SETTINGS=1 (as set by Windows MDM PowerShell aliases) and
-        # _explicit_configure=False (first `ug codex` run), requirements.toml is untouched and
-        # codex.config defaults are delivered into ~/.codex/config.toml without clobbering user keys.
         monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
         user_codex_dir = tmp_path / "user-codex"
         user_config = user_codex_dir / "config.toml"
         user_codex_dir.mkdir(parents=True)
         user_config.write_text('approval_policy = "never"\n', encoding="utf-8")
-        win_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
-        win_req.parent.mkdir(parents=True, exist_ok=True)
-        win_req.write_text('model_provider = "Databricks"\n', encoding="utf-8")
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
         monkeypatch.setattr(codex, "_explicit_configure", False)
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", user_codex_dir / "ucode.config.toml")
@@ -2848,17 +2955,46 @@ class TestWindowsPublishedAgentConfig:
         monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
         monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
 
-        resolved = {
+        # Without ProgramData config.toml, defaults still land in ~/.codex/config.toml.
+        legacy_state = {
             "workspace": WS,
             "codex_native_config_manifest": refreshed.manifest,
         }
-        codex.write_tool_config(resolved)
+        codex.write_tool_config(legacy_state)
 
         assert win_req.read_text(encoding="utf-8") == 'model_provider = "Databricks"\n'
-        parsed = tomllib.loads(user_config.read_text(encoding="utf-8"))
-        assert parsed["approval_policy"] == "never"
-        assert parsed["tui"] == {"animations": False}
-        assert parsed["model"] == "system.ai.gpt-5-2"
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never",
+            "model": "system.ai.gpt-5-2",
+            "tui": {"animations": False},
+        }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY in legacy_state
+
+        # Once a managed run owns ProgramData\OpenAI\Codex\config.toml, untouched recorded
+        # entries are pruned while user-edited keys stay intact.
+        win_cfg.write_text('model = "system.ai.gpt-5-2"\n', encoding="utf-8")
+        marker.write_text(
+            json.dumps(
+                {"workspace": WS, "agents": {"codex": {"paths": [str(win_req), str(win_cfg)]}}}
+            ),
+            encoding="utf-8",
+        )
+        codex.write_tool_config(legacy_state)
+
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never"
+        }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY not in legacy_state
+
+        # Fresh users under a current managed run leave ~/.codex/config.toml untouched.
+        fresh = {
+            "workspace": WS,
+            "codex_native_config_manifest": refreshed.manifest,
+        }
+        codex.write_tool_config(fresh)
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never"
+        }
 
     def test_windows_revert_respects_admin_elevation(self, monkeypatch, win_env):
         from ucode.os_compatibility import windows_machine_paths
@@ -2866,7 +3002,8 @@ class TestWindowsPublishedAgentConfig:
         program_files, program_data, _, policy, marker = win_env
         claude_file = program_files / "ClaudeCode" / "managed-settings.json"
         codex_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
-        for path in (claude_file, codex_req, policy):
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        for path in (claude_file, codex_req, codex_cfg, policy):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("{}\n", encoding="utf-8")
         marker.write_text(
@@ -2875,7 +3012,7 @@ class TestWindowsPublishedAgentConfig:
                     "workspace": WS,
                     "agents": {
                         "claude": {"paths": [str(claude_file)]},
-                        "codex": {"paths": [str(codex_req)]},
+                        "codex": {"paths": [str(codex_req), str(codex_cfg)]},
                     },
                 }
             ),
@@ -2886,7 +3023,7 @@ class TestWindowsPublishedAgentConfig:
         # Non-admin developer revert leaves every machine-wide file in place.
         monkeypatch.setattr(cli_mod.system_cross_os, "is_admin", lambda: False)
         assert cli_mod._revert_published_agent_config() == "managed, left as is"
-        assert all(path.exists() for path in (claude_file, codex_req, policy, marker))
+        assert all(path.exists() for path in (claude_file, codex_req, codex_cfg, policy, marker))
 
         # Elevated Administrator revert removes all managed files and the marker.
         monkeypatch.setattr(cli_mod.system_cross_os, "is_admin", lambda: True)
@@ -2894,4 +3031,6 @@ class TestWindowsPublishedAgentConfig:
         monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: True)
         result = cli_mod._revert_published_agent_config()
         assert result is not None and result.startswith("removed (")
-        assert not any(path.exists() for path in (claude_file, codex_req, policy, marker))
+        assert not any(
+            path.exists() for path in (claude_file, codex_req, codex_cfg, policy, marker)
+        )

@@ -83,6 +83,11 @@ runs the same on-then-off journey through `macos/terminal.py --capability routin
 followed by `routing-off`, selecting Sonnet 4.6 in the native picker. Both platforms restart
 Desktop between baseline workspace-control phases and retain separate evidence. The macOS
 routing-on leg additionally verifies off/on within the same task without a restart.
+Wait conditions, elapsed time and redacted observations appear in CI logs and
+`wait-state.json`; pending session details and failed toggle-phase results remain in evidence.
+Recent Desktop logs are captured for routing failures too; unreadable logs do not fail a task.
+Upload remains `if: always()`; these diagnostics do not retry tasks, extend deadlines or
+establish a new live pass.
 Folder selection handles the recent-folder menu with the existing macOS pointer driver,
 selecting an exact matching path or opening the native dialog for another folder.
 Native on/off verification passed
@@ -2417,6 +2422,8 @@ overrides. This checks desktop startup configuration and cleanup, not GUI render
 Codex state comparisons exclude `.codex/tmp/arg0` and `.codex/tmp/arg0-linux`, the disposable
 executable links recreated by version checks. The links can point to hundreds of MB, so they
 are excluded before reading file contents. Persistent agent files stay compared byte for byte.
+The configured Claude Case 1 also restarts in the same home, requires a fresh gateway cache
+timestamp, and reopens the model picker. This checks cache refresh, not inference.
 In addition, `test_ug_configure_managed_codex_catalog_fallback` injects the intentionally nonexistent
 `system.ai.gpt-99`, keeping it out of the real workspace while launching Codex through that
 workspace on the valid default model `system.ai.gpt-5-6-terra`, with `system.ai.gpt-6-luna` as a
@@ -2575,6 +2582,16 @@ Use `-- -m tui` for the six interactive journeys or
   for rendered terminal screens, raw terminal
   output, keyboard actions, exit status, routing logs, and actual agent-session records.
 - `install.log` for resolution/bootstrap failures.
+
+If writing a JSON evidence file fails, inspect the CI log for `Integration storage failure`
+and `Unwritten integration evidence`. These contain redacted path lengths/stat errors,
+volume space and the unwritten evidence tail without needing the artifact disk. Windows
+also attempts a 15-second PowerShell inspection of volume/disk status and recent System
+storage events, launched from the OS directory. Volume state and the Windows inspection run
+once per session, while each failed write still prints its own evidence tail. Inspection errors
+are logged, not substituted for the original write failure. No credential files or complete environments are captured;
+there are no new task or I/O retries. A lost runner temp volume can prevent later upload
+steps from starting, so these diagnostics deliberately use stdout rather than another artifact.
 
 Isolated integration sessions enable the existing `UCODE_RELAYED_PROXY_DIAGNOSTICS`
 transport logger for every agent. Headless `command-*.json` artifacts retain its

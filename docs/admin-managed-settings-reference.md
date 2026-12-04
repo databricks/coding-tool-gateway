@@ -24,7 +24,7 @@ leaves a marker that makes subsequent runs without `--global` leave those files 
 | --- | --- | --- |
 | Claude Code | `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `/etc/claude-code/managed-settings.json` on Linux, `C:\Program Files\ClaudeCode\managed-settings.json` on Windows | No |
 | Codex | `/etc/codex/requirements.toml` on Linux and macOS, `C:\ProgramData\OpenAI\Codex\requirements.toml` on Windows | No |
-| Codex | `/etc/codex/config.toml` (Linux and macOS; Windows Codex has no machine-wide `config.toml` layer, so `codex.config` defaults are written into `~/.codex/config.toml` per user) | Yes |
+| Codex | `/etc/codex/config.toml` on Linux and macOS, `C:\ProgramData\OpenAI\Codex\config.toml` on Windows | Yes |
 | Codex | `/etc/codex/ug-model-catalog.json` and `/etc/codex/managed_config.toml` (Linux and macOS, only for a static model list) | No |
 | Unity Gateway | `/etc/unitygateway/managed-settings.json` on Linux and macOS, `C:\ProgramData\UnityGateway\managed-settings.json` on Windows: the saved agent configuration | — |
 | Unity Gateway | `/etc/unitygateway/agents-state.json` on Linux and macOS, `C:\ProgramData\UnityGateway\agents-state.json` on Windows: the marker file | — |
@@ -36,7 +36,7 @@ The run builds each agent file from these layers. A later layer replaces an earl
 | --- | --- |
 | `managed-settings.json` | Unity Gateway defaults, `agent_native_settings` and `claude_code.managed_settings`, feature settings, gateway settings |
 | `requirements.toml` | `codex.requirements`, the gateway provider |
-| `config.toml` | `codex.config`, `model` from `default_models.default_model` |
+| `config.toml` | `codex.config`, `model` from `default_models.default_model`, `mcp_servers` |
 | `managed_config.toml` | Only `model_catalog_json`, naming `ug-model-catalog.json` |
 
 While the marker file exists, no other `ug` run writes these files, and other runs read the saved
@@ -53,7 +53,7 @@ agent configuration instead of fetching it.
 | `http_headers` | Added to `env.ANTHROPIC_CUSTOM_HEADERS` | Added to the provider's `http_headers` |
 | `tracing` | Seven OTEL `env` keys and `otelHeadersHelper` | Set per launch by `ug codex` |
 | `smart_routing` | The model is chosen per launch by `ug claude` | The model is chosen per launch by `ug codex` |
-| `mcp_servers` | `managedMcpServers` | Registered per developer. Added to an allowlist that `codex.requirements` sets |
+| `mcp_servers` | `managedMcpServers` | `mcp_servers` in `config.toml`. Added to an allowlist that `codex.requirements` sets |
 
 ## Native fields
 
@@ -61,8 +61,8 @@ agent configuration instead of fetching it.
 | --- | --- | --- | --- |
 | `agent_native_settings` | Claude Code | `managed-settings.json` | No |
 | `agent_native_config.claude_code.managed_settings` | Claude Code | `managed-settings.json` | No |
-| `agent_native_config.codex.config` | Codex | `/etc/codex/config.toml` | Yes |
-| `agent_native_config.codex.requirements` | Codex | `/etc/codex/requirements.toml` | No |
+| `agent_native_config.codex.config` | Codex | `config.toml` | Yes |
+| `agent_native_config.codex.requirements` | Codex | `requirements.toml` | No |
 
 Each agent's `config` takes one `agent_native_config` object, which sets one variant named for
 the agent, such as `claude_code` or `codex`. This page shortens the paths, for example to
@@ -238,6 +238,6 @@ Check the tables for the `ug` version that your fleet runs.
 | `model_providers.Databricks` | Reserved |  | No |  | Unity Gateway sets it in requirements.toml, so a value here has no effect. For a model list containing subscription relay destinations, configure can relax unchanged provider-selection locks ug introduced before the user signs in, retaining gateway authentication, unrelated settings and independently managed policy. |
 | `model` | Reserved |  | Yes |  | The default model comes from `default_models.default_model`. |
 | `model_catalog_json` | Reserved |  | No |  | Use `models.sources`. Unity Gateway names its model catalog in managed_config.toml. |
-| `mcp_servers` | Shared table |  | Yes |  | Unity Gateway registers its MCP servers for each developer. Your entries with the same names are dropped. |
+| `mcp_servers` | Shared table |  | Yes |  | Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped. |
 
 <!-- END GENERATED OWNERSHIP TABLES -->

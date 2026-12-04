@@ -82,6 +82,17 @@ def pytest_sessionfinish(session, exitstatus):
         from tests import live_shard
 
         live_shard.write_report(os.environ["UG_E2E_SHARD_REPORT"], _launch_shard_report, {})
+        # Without a workspace, the recorded live plan can own none of the placeholder cases.
+        if (
+            exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
+            and not os.environ.get("UCODE_TEST_WORKSPACE", "").strip()
+            and _launch_shard_report["files"]
+            and not _launch_shard_report["owned"]
+            and not session.config.option.keyword
+            and not session.config.option.markexpr
+        ):
+            print("No workspace configured; this launch shard owns no collected cases.")
+            session.exitstatus = pytest.ExitCode.OK
 
 
 def pytest_xdist_auto_num_workers(config):
@@ -417,6 +428,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     )
 
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
+    monkeypatch.setattr(codex_mod, "codex_system_config_path", lambda: None)
     monkeypatch.setattr(codex_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_warned_published_agent_config_headers", False)
     monkeypatch.setattr(claude_mod, "_managed_settings_path", lambda: None)

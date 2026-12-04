@@ -95,7 +95,8 @@ def prepare_task(capability, desktop):
                 candidates=[entry["name"] for entry in profile["inferenceModels"]],
                 prompt=(
                     "Use the Agent or Task tool to delegate to a general-purpose subagent: "
-                    "use the Read tool to read input.txt in the selected local folder and return only its value. "
+                    "use the Read tool to read input.txt at the top level of the selected local folder and return only its value. "
+                    "Do not ask clarifying questions. "
                     "Do not delegate further. Wait for the child and copy its final text verbatim as your answer. "
                     "You must actually launch a subagent. Do not read the file in the parent."
                 ),
@@ -222,7 +223,10 @@ def type_followup(desktop, text):
 
 
 def pointer_click(desktop, role, label):
-    desktop.wait_for(label, enabled=True)
+    if role == "AXTextArea" and label == "Write your prompt to Claude":
+        desktop.wait_for_followup_prompt()
+    else:
+        desktop.wait_for(label, enabled=True)
     result = process.run(
         [
             str(desktop.TEMP / "desktop-pointer"),
@@ -377,8 +381,17 @@ def run_task(desktop, task, report, deadline=None):
     else:
         desktop.ui("click", "Start task")
     report["submitted"] = True
+    started = time.monotonic()
     if deadline is None:
-        deadline = time.monotonic() + 300
+        deadline = started + 300
+    next_log = started + 30
+    condition = {
+        "capability": task["capability"],
+        "followup": task.get("followup", False),
+        "routingEnabled": task.get("routingEnabled"),
+        "waitingFor": "completed native task with successful tool evidence",
+    }
+    result = {"status": "pending"}
     captured_decisions = set()
     while time.monotonic() < deadline:
         if task["capability"] == "mcp":
@@ -387,6 +400,10 @@ def run_task(desktop, task, report, deadline=None):
         if task["capability"] == "skill":
             report["runtimeSkillCopyFound"] = runtime is not None
         result = inspect_sessions(session_root(), runtime) if runtime else {"status": "pending"}
+        report["session"] = result
+        if time.monotonic() >= next_log:
+            desktop.record_wait(condition, started, result)
+            next_log = time.monotonic() + 30
         if task["capability"] == "routing" and task["routingEnabled"]:
             for path in Path(task["routerLogDirectory"]).glob("cowork-*.jsonl"):
                 if path.name not in captured_decisions:
@@ -397,7 +414,6 @@ def run_task(desktop, task, report, deadline=None):
         if result["status"] == "pending":
             time.sleep(3)
             continue
-        report["session"] = result
         desktop.save(
             "session.jsonl",
             Path(result["transcript"]).read_text(encoding="utf-8", errors="replace"),
@@ -416,7 +432,11 @@ def run_task(desktop, task, report, deadline=None):
             report["routingDisplayVerified"] = True
         report.update(passed=True, responseAsserted=True)
         return
-    raise RuntimeError("No completed native task with successful tool evidence within 300 seconds")
+    desktop.record_wait(condition, started, result)
+    raise RuntimeError(
+        f"No completed native task with successful tool evidence after "
+        f"{time.monotonic() - started:.1f} seconds; see wait-state.json"
+    )
 
 
 def run_session_command(desktop, transcript, action, expected, name="command"):
@@ -470,8 +490,11 @@ def run_session_toggles(desktop, task, report):
         phase_dir = original_evidence / f"session-{action}"
         phase_dir.mkdir()
         desktop.EVIDENCE = phase_dir
+        phase_report = {"action": action, "nativeCommandVerified": False, "passed": False}
+        phases.append(phase_report)
         try:
             run_session_command(desktop, transcript, action, [f"Smart Router is {action}"])
+            phase_report["nativeCommandVerified"] = True
             checkpoint = session_evidence["transcript_checkpoint"](transcript)
             expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
             Path(task["expectedFile"]).write_text(expected)
@@ -488,8 +511,6 @@ def run_session_toggles(desktop, task, report):
                 else 0,
             }
             desktop.save("task.json", json.dumps(phase, indent=2))
-            phase_report = {"action": action, "nativeCommandVerified": True, "passed": False}
-            phases.append(phase_report)
             run_task(desktop, phase, phase_report)
             capture_sessions(desktop, phase)
             decision = session["routingDecisions"][0]
@@ -509,6 +530,10 @@ def run_session_toggles(desktop, task, report):
             )
             phase_report["logsDisplayVerified"] = True
             desktop.save("result.json", json.dumps(phase_report, indent=2))
+        except Exception as exc:
+            phase_report.update(passed=False, error=str(exc))
+            desktop.save("result.json", json.dumps(phase_report, indent=2))
+            raise
         finally:
             desktop.EVIDENCE = original_evidence
 
@@ -533,8 +558,7 @@ def capture_sessions(desktop, task):
                 history = Path(task["routerLogDirectory"]) / f"cowork-{path.stem}.jsonl"
                 if history.exists():
                     desktop.save(history.name, history.read_text(encoding="utf-8"))
-    if task["capability"] == "mcp":
-        capture_desktop_logs(desktop, started)
+    capture_desktop_logs(desktop, started)
     if task["capability"] == "routing":
         roots = [
             session_root(),
@@ -564,11 +588,12 @@ def capture_desktop_logs(desktop, started):
         ]
     )
     for path in paths:
+        # Optional logs may vanish or be unreadable; evidence write failures must still surface.
         try:
             if path.stat().st_mtime < started:
                 continue
             data = path.read_bytes()[-DESKTOP_LOG_TAIL_BYTES:]
-        except FileNotFoundError:
+        except OSError:
             continue
         name = "-".join(path.relative_to(Path.home()).parts)
         desktop.save(f"desktop-log-{name}", data.decode("utf-8", errors="replace"))

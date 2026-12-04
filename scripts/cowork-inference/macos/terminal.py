@@ -202,7 +202,9 @@ def run_terminal(capability="inference"):
         while time.monotonic() < deadline:
             if output.exists():
                 for line in output.read_text(errors="replace").splitlines():
-                    if line in stages and line not in reported:
+                    if (
+                        line in stages or line.startswith(("Cowork wait: ", "Cowork probe error: "))
+                    ) and line not in reported:
                         print(line, flush=True)
                         reported.add(line)
             if status.exists():

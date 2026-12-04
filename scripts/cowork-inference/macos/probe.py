@@ -29,6 +29,7 @@ DESKTOP_PROFILE = Path(
     "Library/Application Support/Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
 )
 MODEL_LABEL_SUFFIXES = ("", " Extended", " Low", " Medium", " High", " Max")
+EXIT_BUSY_TIMEOUT_SECONDS = 90
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
 )
@@ -37,7 +38,14 @@ EVIDENCE = TEMP / "macos-cowork-evidence"
 
 
 def save(name, text):
-    (EVIDENCE / name).write_text(redact(text))
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        safe_text = redact(text)
+    else:
+        safe_value = redact_json_value(value)
+        safe_text = text if safe_value == value else json.dumps(safe_value)
+    (EVIDENCE / name).write_text(safe_text)
 
 
 def ui(*args, wait_until_enabled=True, timeout=45):
@@ -55,8 +63,45 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     return result.stdout
 
 
+def redact_json_value(value):
+    if isinstance(value, dict):
+        return {redact(key): redact_json_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_json_value(item) for item in value]
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except (ValueError, RecursionError):
+            return redact(value)
+        if not isinstance(decoded, (dict, list)):
+            return redact(value)
+        redacted = redact_json_value(decoded)
+        # Keep clean embedded JSON byte-for-byte; only re-encode when redaction changed it.
+        return value if redacted == decoded else json.dumps(redacted)
+    return value
+
+
+def record_wait(condition, started, observation):
+    state = redact_json_value(
+        {
+            "condition": condition,
+            "elapsedSeconds": round(time.monotonic() - started, 1),
+            "lastObservation": observation,
+        }
+    )
+    (EVIDENCE / "wait-state.json").write_text(json.dumps(state, indent=2))
+    print("Cowork wait: " + json.dumps(state)[:1000], flush=True)
+
+
 def wait_for(label, timeout=60, require_all=False, enabled=False):
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
+    next_log = started + 30
+    condition = {
+        "labels": sorted(label) if not isinstance(label, str) else label,
+        "requireAll": require_all,
+        "enabled": enabled,
+    }
     last = ""
     while (remaining := deadline - time.monotonic()) > 0:
         try:
@@ -65,7 +110,11 @@ def wait_for(label, timeout=60, require_all=False, enabled=False):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
+        if time.monotonic() >= next_log:
+            record_wait(condition, started, last)
+            next_log = time.monotonic() + 30
         time.sleep(min(2, max(0, deadline - time.monotonic())))
+    record_wait(condition, started, last)
     save("last-ui.json", last)
     raise RuntimeError(f"Timed out waiting for {label}")
 
@@ -113,6 +162,97 @@ def wait_for_model_option(label, timeout=60):
         time.sleep(min(2, max(0, deadline - time.monotonic())))
     save("last-ui.json", snapshot)
     raise RuntimeError(f"Timed out waiting for model option {label}")
+
+
+def wait_for_followup_prompt():
+    label = "Write your prompt to Claude"
+    deadline = time.monotonic() + 60
+    busy_started = None
+    busy_elapsed = 0.0
+    busy_snapshot = last = ""
+    next_busy_log = 0.0
+    while True:
+        now = time.monotonic()
+        remaining = (
+            EXIT_BUSY_TIMEOUT_SECONDS - busy_elapsed - (now - busy_started)
+            if busy_started is not None
+            else deadline - now
+        )
+        if remaining <= 0:
+            if busy_started is not None:
+                save("last-ui.json", busy_snapshot)
+                print(
+                    f"Cowork exit-busy state timed out after {EXIT_BUSY_TIMEOUT_SECONDS}s",
+                    flush=True,
+                )
+                raise RuntimeError(
+                    f"Cowork exit-busy state did not clear within {EXIT_BUSY_TIMEOUT_SECONDS} seconds"
+                )
+            break
+        try:
+            last = ui("snapshot", timeout=min(45, remaining))
+            busy = any(
+                len(row) == 7
+                and (
+                    row[0] == "AXBusyIndicator"
+                    or any(
+                        marker in field.casefold()
+                        for field in row[1:5]
+                        for marker in ("cleanly exit", "finishing up")
+                    )
+                )
+                for row in json.loads(last)
+            )
+            now = time.monotonic()
+            if (
+                busy_started is not None
+                and busy_elapsed + now - busy_started >= EXIT_BUSY_TIMEOUT_SECONDS
+            ):
+                continue
+            if busy:
+                if busy_started is None:
+                    busy_started = now
+                    next_busy_log = now
+                busy_snapshot = last
+            elif busy_started is not None:
+                elapsed = now - busy_started
+                busy_elapsed += elapsed
+                deadline += elapsed
+                busy_started = None
+                print(f"Cowork exit-busy state cleared after {busy_elapsed:.1f}s", flush=True)
+            if busy_started is None and matches_labels(last, label, enabled=True):
+                return last
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            last = str(exc)
+            if (
+                busy_started is not None or busy_elapsed
+            ) and last == "Claude process is unavailable":
+                save("last-ui.json", busy_snapshot)
+                elapsed = busy_elapsed + (
+                    time.monotonic() - busy_started if busy_started is not None else 0
+                )
+                print(
+                    f"Cowork exit-busy state failed after {elapsed:.1f}s: Claude process unavailable",
+                    flush=True,
+                )
+                raise RuntimeError(
+                    "Claude process is unavailable after Cowork exit-busy state"
+                ) from exc
+        now = time.monotonic()
+        if busy_started is not None and now >= next_busy_log:
+            print(
+                f"Cowork exit-busy state active for {busy_elapsed + now - busy_started:.1f}s",
+                flush=True,
+            )
+            next_busy_log = now + 30
+        remaining = (
+            EXIT_BUSY_TIMEOUT_SECONDS - busy_elapsed - (now - busy_started)
+            if busy_started is not None
+            else deadline - now
+        )
+        time.sleep(min(2, max(0, remaining)))
+    save("last-ui.json", last)
+    raise RuntimeError(f"Timed out waiting for {label}")
 
 
 def check_model_source(profile):
@@ -327,6 +467,7 @@ def main(private, capability="inference"):
     except Exception as exc:
         report["error"] = str(exc)
         report["responseAsserted"] = False
+        print("Cowork probe error: " + redact(str(exc)), flush=True)
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)

@@ -313,6 +313,28 @@ def test_accessibility_timeout_uses_remaining_wait_budget(harness, monkeypatch, 
         assert now == 60
         assert calls == [45, 13]
         assert "timed out" in (harness.root / "macos-cowork-evidence/last-ui.json").read_text()
+        state = json.loads((harness.probe.EVIDENCE / "wait-state.json").read_text())
+        assert state["condition"]["labels"] == "Ready"
+        assert state["elapsedSeconds"] == 60
+        assert "timed out" in state["lastObservation"]
+
+
+def test_short_successful_wait_does_not_overwrite_wait_evidence(harness, monkeypatch):
+    now = 0
+    snapshots = iter(["[]", json.dumps([["AXButton", "Ready", "", "", "", "1", "0"]])])
+    previous = harness.probe.EVIDENCE / "wait-state.json"
+    previous.write_text("previous failure")
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(harness.probe, "ui", lambda *args, **kwargs: next(snapshots))
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    )
+    harness.probe.wait_for("Ready", timeout=60)
+    assert previous.read_text() == "previous failure"
 
 
 def _row(label, enabled="1"):
@@ -746,6 +768,24 @@ def test_cleanup_errors_still_remove_credentials_and_keep_logs(
     assert (evidence / "native.log").read_text() == "Authorization: Bearer [REDACTED]"
 
 
+def test_terminal_surfaces_wait_and_failure_diagnostics(harness, monkeypatch, capsys):
+    def open_terminal(args, **kwargs):
+        private = Path(args[-1]).parent
+        (private / "output.txt").write_text(
+            'Cowork wait: {"condition":"native task", "elapsedSeconds":300}\n'
+            "Cowork probe error: parent turn did not complete\n"
+            "unrelated native chatter\n"
+        )
+        (private / "status.txt").write_text("1")
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=open_terminal))
+    assert harness.terminal.run_terminal() == 1
+    console = capsys.readouterr().out
+    assert "elapsedSeconds" in console and "parent turn did not complete" in console
+    assert "unrelated native chatter" not in console
+
+
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
 @pytest.mark.parametrize(
     ("snapshot", "exit_code"),
@@ -997,7 +1037,11 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
         "startedAfter": "2020-01-01T00:00:00+00:00",
         "routerLogDirectory": str(harness.root / "routing-logs"),
     }
-    desktop = SimpleNamespace(ui=lambda *args, **kwargs: "[]", save=harness.probe.save)
+    desktop = SimpleNamespace(
+        ui=lambda *args, **kwargs: "[]",
+        save=harness.probe.save,
+        record_wait=harness.probe.record_wait,
+    )
     # Folder interaction is covered separately; run the real evidence and activity parsers.
     monkeypatch.setattr(tasks, "select_folder", lambda *args: None)
     with pytest.raises(RuntimeError, match="No completed native delegation receipt"):
@@ -1007,6 +1051,128 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
         "No native agent activity labels"
         in (harness.probe.EVIDENCE / "agent-activity-error.txt").read_text()
     )
+
+
+def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
+    harness, tasks, monkeypatch, capsys
+):
+    now = 0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    clock = SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    monkeypatch.setattr(tasks, "time", clock)
+    monkeypatch.setattr(harness.probe, "time", clock)
+    monkeypatch.setattr(tasks, "select_folder", lambda *_: None)
+    task = {
+        "capability": "file",
+        "prompt": "read the hidden file test-bearer",
+        "startedAfter": "2020-01-01T00:00:00+00:00",
+    }
+    transcript = tasks.session_root() / "org/account/projects/session/current.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(json.dumps({"message": {"role": "user", "content": task["prompt"]}}))
+    desktop = SimpleNamespace(
+        ui=lambda *args, **kwargs: "[]",
+        save=harness.probe.save,
+        record_wait=harness.probe.record_wait,
+    )
+    report = {}
+    with pytest.raises(RuntimeError, match="successful tool evidence after"):
+        tasks.run_task(desktop, task, report, deadline=3)
+    assert now == 3 and report["submitted"]
+    assert report["session"]["status"] == "pending"
+    assert report["session"]["transcript"] == str(transcript)
+    state = json.loads((harness.probe.EVIDENCE / "wait-state.json").read_text())
+    assert state["elapsedSeconds"] == 3
+    assert state["lastObservation"]["transcript"] == str(transcript)
+    assert "Cowork wait:" in capsys.readouterr().out
+
+
+def test_toggle_command_failure_keeps_phase_evidence(harness, tasks, monkeypatch):
+    def unavailable(*args):
+        raise RuntimeError("Claude process is unavailable test-bearer")
+
+    monkeypatch.setattr(tasks, "run_session_command", unavailable)
+    original = harness.probe.EVIDENCE
+    report = {"session": {"transcript": str(harness.root / "parent.jsonl")}}
+    with pytest.raises(RuntimeError, match="Claude process is unavailable"):
+        tasks.run_session_toggles(harness.probe, {"routerLogDirectory": str(harness.root)}, report)
+    assert harness.probe.EVIDENCE == original
+    phase = json.loads((original / "session-off/result.json").read_text())
+    assert not phase["passed"] and not phase["nativeCommandVerified"]
+    assert phase["error"] == "Claude process is unavailable [REDACTED]"
+
+
+def test_wait_diagnostics_keep_clean_embedded_json_unchanged(harness):
+    clean = '[["AXTextArea","Write your prompt to Claude"]]'
+    assert harness.probe.redact_json_value({"ui": clean, "count": "3"}) == {
+        "ui": clean,
+        "count": "3",
+    }
+
+
+def test_wait_diagnostics_redact_ui_and_console(harness, capsys):
+    snapshot = json.dumps(
+        [["AXTextArea", "Authorization: Bearer\nfake-value", "Bearer quoted-value", "test-bearer"]]
+    )
+    harness.probe.record_wait("prompt editor", 0, snapshot)
+    state = (harness.probe.EVIDENCE / "wait-state.json").read_text()
+    console = capsys.readouterr().out
+    for value in ("fake-value", "quoted-value", "test-bearer"):
+        assert value not in state + console
+    observation = json.loads(json.loads(state)["lastObservation"])
+    assert observation[0][1:] == [
+        "Authorization: Bearer [REDACTED]",
+        "Bearer [REDACTED]",
+        "[REDACTED]",
+    ]
+    assert json.loads(console.removeprefix("Cowork wait: "))["lastObservation"]
+    harness.probe.save("last-ui.json", snapshot)
+    saved_snapshot = (harness.probe.EVIDENCE / "last-ui.json").read_text()
+    assert json.loads(saved_snapshot) == observation
+    assert "fake-value" not in saved_snapshot and "quoted-value" not in saved_snapshot
+
+
+def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks, monkeypatch):
+    logs = harness.root / "Library/Logs/Claude-3p"
+    logs.mkdir(parents=True)
+    unreadable = logs / "a.log"
+    unreadable.write_text("unreadable")
+    (logs / "b.log").write_text("available")
+    read_bytes = Path.read_bytes
+
+    def read_log(path):
+        if path == unreadable:
+            raise PermissionError("unreadable log")
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_log)
+    monkeypatch.setattr(tasks, "run_session_command", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "run_task", lambda desktop, task, report: report.update(passed=True))
+    transcript = harness.root / "parent.jsonl"
+    transcript.write_text(json.dumps({"uuid": "checkpoint"}) + "\n")
+    expected_file = harness.root / "input.txt"
+    task = {
+        "capability": "routing",
+        "startedAfter": "2020-01-01T00:00:00+00:00",
+        "prompt": "read file",
+        "expectedFile": str(expected_file),
+        "routerLogDirectory": str(harness.root),
+    }
+    report = {
+        "session": {
+            "transcript": str(transcript),
+            "routingDecisions": [{"decision_id": "abcdefgh", "selected_model": "system.ai.model"}],
+        }
+    }
+    tasks.run_session_toggles(harness.probe, task, report)
+    assert all(phase["passed"] for phase in report["togglePhases"])
+    assert (
+        harness.probe.EVIDENCE / "session-off/desktop-log-Library-Logs-Claude-3p-b.log"
+    ).read_text() == "available"
 
 
 def test_routing_capture_retains_matching_parent_child_and_decision(harness, tasks):
@@ -1440,6 +1606,18 @@ def test_macos_mcp_task_saves_recent_desktop_logs(tasks, tmp_path):
         "desktop-log-.ucode-mcp-proxy-session-transport.log": "current trace",
         "desktop-log-.ucode-mcp-proxy-session-transport.log.1": "previous trace",
     }
+
+
+def test_macos_desktop_log_save_failure_is_not_swallowed(tasks, tmp_path):
+    logs = tmp_path / "Library/Logs/Claude-3p"
+    logs.mkdir(parents=True)
+    (logs / "main.log").write_text("recent")
+
+    def save(name, text):
+        raise OSError("No space left on device")
+
+    with pytest.raises(OSError, match="No space left"):
+        tasks.capture_desktop_logs(SimpleNamespace(save=save), started=1)
 
 
 @pytest.mark.parametrize("source", ["bearer", "bearer_command"])
@@ -2273,7 +2451,7 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
     desktop = SimpleNamespace(
         TEMP=Path("/runtime"),
         ui=lambda *args: "123" if args == ("pid",) else "",
-        wait_for=lambda *args, **kwargs: None,
+        wait_for_followup_prompt=lambda: None,
     )
     tasks.type_followup(desktop, prompt)
     assert pasted == [prompt]
