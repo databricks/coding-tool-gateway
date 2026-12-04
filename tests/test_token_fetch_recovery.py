@@ -93,21 +93,34 @@ def test_recovery_scope_is_operation_and_context_local(metrics_recorder):
     assert [e["continued_with_fallback"] for e in errors] == [True, False, False, False, False]
 
 
-def test_uncaught_token_oserror_remains_terminal(metrics_recorder, missing_token, monkeypatch):
-    databricks.clear_databricks_token_cache()
+@pytest.mark.parametrize("caller", ["budget", "live_models", "live_managed"])
+def test_token_oserror_matches_caller_recovery(metrics_recorder, monkeypatch, caller):
+    state = {"workspace": HOST, "profile": PROFILE}
+    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+    monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+    monkeypatch.setattr(databricks, "_log_auth_diagnostics", lambda: None)
     monkeypatch.setattr(databricks, "databricks_cli_path", lambda: "/unavailable/databricks")
+    unavailable = OSError("CLI unavailable")
 
     def unavailable_cli(*args, **kwargs):
-        raise OSError("CLI unavailable")
+        raise unavailable
 
     monkeypatch.setattr(databricks, "run", unavailable_cli)
-    with pytest.raises(OSError) as raised:
-        cli._live_status_managed_state(missing_token, None)
-    metrics.failure(metrics.COMMAND_OPERATION, raised.value)
+    if caller == "budget":
+        managed = {"smart_defaults": {"tiers": [{"model": "default"}]}}
+        assert cli._fetch_budget_recommendation(state, managed) is None
+    else:
+        with pytest.raises(OSError) as raised:
+            if caller == "live_models":
+                cli._live_status_model_state(state, {"claude"})
+            else:
+                cli._live_status_managed_state(state, None)
+        assert raised.value is unavailable
+        metrics.failure(metrics.COMMAND_OPERATION, raised.value)
     [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
     assert error["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
     assert error["error_code"] == "network_error"
-    assert error["continued_with_fallback"] is False
+    assert error["continued_with_fallback"] is (caller == "budget")
 
 
 @pytest.mark.parametrize(
