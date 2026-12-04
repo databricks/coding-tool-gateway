@@ -709,7 +709,7 @@ def write_tool_config(
             )
         elif not relayed and not managed_settings_skipped():
             _warn_stale_requirements_provider(overlay)
-    if _explicit_configure:
+    if _explicit_configure or published_agent_config_used():
         from ucode.published_agent_config import reconcile_codex_windows_user_config
 
         reconcile_codex_windows_user_config(state)
