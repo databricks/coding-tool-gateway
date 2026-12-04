@@ -205,6 +205,7 @@ def get_custom_client_token(
     with metrics.measure(
         metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS,
         workspace=workspace,
+        deferred_operation=metrics.DATABRICKS_TOKEN_FETCH_OPERATION,
         token_source="sdk",
         in_process_cache_hit=False,
     ):
@@ -253,6 +254,7 @@ def get_custom_client_token(
                     with metrics.measure(
                         metrics.DATABRICKS_LOGIN_DURATION_MS,
                         workspace=workspace,
+                        deferred_operation=metrics.DATABRICKS_LOGIN_OPERATION,
                         login_method="sdk",
                     ):
                         credentials = consent.launch_external_browser()

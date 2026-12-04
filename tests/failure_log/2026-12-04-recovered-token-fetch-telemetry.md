@@ -5,11 +5,8 @@
 
 Budget and skill-refresh callers continued after a memoized credential failure, but token
 instrumentation recorded a terminal authentication error. Both parameterized cases failed
-before the source fix. Existing handlers now record recovered failures while later required token acquisition
-records a terminal command failure.
-
-`test_indirect_token_failures_recover` also failed for router hooks, managed skill sync,
-Cowork routing hooks, and Gemini background refresh. Their existing catch boundaries now record fallback outcomes.
+before the source fix. Existing handlers now record recovered failures while a later required
+token acquisition records one terminal `databricks_token_fetch` error.
 
 Review follow-up: the managed Codex MCP composition handler caught token failures and continued
 without a token error event. Regressions exercise both CLI memoized failure and SDK browser failure

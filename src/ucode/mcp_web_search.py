@@ -180,6 +180,9 @@ def _call_responses_api(query: str) -> dict[str, Any]:
     except RuntimeError as exc:
         metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc)
         raise RuntimeError(f"Failed to acquire Databricks token: {exc}") from exc
+    except Exception as exc:
+        metrics.failure(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, exc)
+        raise
 
     body = json.dumps(
         {

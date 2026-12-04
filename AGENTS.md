@@ -79,7 +79,10 @@ Recording is enabled only by `UG_ENABLE_METRICS_EXPORT=1` and defaults off.
   `continued_with_fallback=True` when execution recovers. Use the existing `phase` label
   (`startup`, `command`, or `agent_session`) to distinguish errors. Preserve the original
   result or exception; telemetry must never rerun an operation or change its exit status.
-  Time token fetches without an automatic error operation; handlers report the outcome.
+  `measure(operation=...)` reports immediately; `measure(deferred_operation=...)` preserves
+  an operation on a propagated exception without reporting or marking it reported. The
+  eventual `failure()` uses the innermost deferred operation through chained exceptions and
+  retains the caller's `continued_with_fallback` value.
 - Define new metric-name constants in `metrics/__init__.py` and register them in
   `DURATION_METRICS` or `COUNTER_METRICS`; add labels to the typed
   label allowlists. String values must be bounded identifiers; never record tokens, URLs,
@@ -115,10 +118,10 @@ Authentication and API instrumentation uses these constants (all in `metrics`):
 
 | Constant | Where and how to use it |
 | --- | --- |
-| `DATABRICKS_TOKEN_FETCH_DURATION_MS` | `measure()` around a token fetch, including refresh or login, with `token_source` (`environment`, `command`, `cli`, or `sdk`) and `in_process_cache_hit`; SDK imports happen before timing. |
-| `DATABRICKS_TOKEN_FETCH_OPERATION` | Pass to `failure()` in token-specific catch handlers, with `continued_with_fallback=True` when execution recovers. Token duration measurements omit `operation`. |
+| `DATABRICKS_TOKEN_FETCH_DURATION_MS` | `measure()` around a token fetch, including refresh or login, with `deferred_operation=DATABRICKS_TOKEN_FETCH_OPERATION`, `token_source` (`environment`, `command`, `cli`, or `sdk`), and `in_process_cache_hit`; SDK imports happen before timing. |
+| `DATABRICKS_TOKEN_FETCH_OPERATION` | Deferred by token measurements and used by `failure()` when no more specific nested operation applies. Handlers set `continued_with_fallback=True` when execution recovers. |
 | `DATABRICKS_LOGIN_DURATION_MS` | `timed()` or `measure()` around browser login, with `login_method` (`cli` or `sdk`); call `mark_login()` when login starts so startup samples include `interactive_login`. |
-| `DATABRICKS_LOGIN_OPERATION` | The error operation for CLI login measurements and `failure()` on a nonzero login-process exit. Nested SDK login measurements omit `operation` so the caller reports recovery or failure. |
+| `DATABRICKS_LOGIN_OPERATION` | The error operation for CLI login measurements and `failure()` on a nonzero login-process exit. Nested SDK login measurements use `deferred_operation` so the caller reports recovery or failure with login attribution. |
 | `CODING_AGENT_CONFIG_FETCH_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around fetching the workspace's managed coding-agent configuration. |
 | `MODEL_SERVICE_DISCOVERY_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around listing and classifying model services, with `cache_hit` for the in-process catalog cache. |
 | `MODEL_SERVICE_ACCESS_CHECK_DURATION_MS` | `timed()` around the model-services access check, including all pages it reads. |

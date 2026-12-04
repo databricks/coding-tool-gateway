@@ -2457,6 +2457,7 @@ def get_databricks_token(
     with metrics.measure(
         metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS,
         workspace=workspace,
+        deferred_operation=metrics.DATABRICKS_TOKEN_FETCH_OPERATION,
         token_source="cli",
         in_process_cache_hit=False,
     ):

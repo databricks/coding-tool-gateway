@@ -2799,7 +2799,11 @@ These checks do not establish live staging recovery or native MCP proxy retry co
 
 `test_token_fetch_recovery.py` covers memoized failures, recovered and terminal CLI errors, and hook
 and skill paths. `test_custom_oauth.py` covers SDK browser-login recovery and terminal failure,
-including managed Codex MCP configuration. Token and SDK login durations remain recorded.
+including managed Codex MCP configuration. Deferred attribution preserves token-fetch labels for
+handled token failures and the innermost SDK login label through wrapped exceptions; caller recovery
+flags and both durations remain recorded. `test_mcp_web_search_concurrency.py` checks that an
+asynchronous token `OSError` records a terminal token-fetch error while retaining the JSON-RPC
+internal-error response and allowing later requests.
 `test_published_agent_config.py` covers global configure retry success and terminal sign-in controls.
 Authentication subprocesses and SDK boundaries are mocked; live auth and telemetry export are not
 covered. Direct token library calls and MCP proxy daemon requests have no command recorder. The web-search

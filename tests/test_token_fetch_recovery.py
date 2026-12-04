@@ -54,7 +54,7 @@ def test_recovered_token_memo_remains_terminal_when_required(
     errors = [attrs for _, attrs in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)]
     assert [(e["operation"], e["continued_with_fallback"]) for e in errors] == [
         *[(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, True)] * (2 if caller == "budget" else 1),
-        (str(metrics_recorder.common.get("command", metrics.COMMAND_OPERATION)), False),
+        (metrics.DATABRICKS_TOKEN_FETCH_OPERATION, False),
     ]
     assert all(e["error_code"] == "authentication_failed" for e in errors)
     assert len(
@@ -87,11 +87,7 @@ def test_token_oserror_matches_caller_recovery(metrics_recorder, monkeypatch, ca
         assert raised.value is unavailable
         metrics.failure(metrics.COMMAND_OPERATION, raised.value)
     [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-    assert error["operation"] == (
-        metrics.DATABRICKS_TOKEN_FETCH_OPERATION
-        if caller == "budget"
-        else str(metrics_recorder.common.get("command", metrics.COMMAND_OPERATION))
-    )
+    assert error["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
     assert error["error_code"] == "network_error"
     assert error["continued_with_fallback"] is (caller == "budget")
 
@@ -140,9 +136,7 @@ def test_indirect_token_failures_recover(
         gemini._refresh_forever({**missing_token, "gemini_models": ["gemini-test"]}, stop)
 
     [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-    assert error["operation"] == str(
-        metrics_recorder.common.get("command", metrics.COMMAND_OPERATION)
-    )
+    assert error["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
     assert error["error_code"] == "authentication_failed"
     assert error["continued_with_fallback"] is True
     assert (
@@ -169,7 +163,7 @@ def test_auth_token_command_reports_terminal_failure(metrics_recorder, missing_t
     result = CliRunner().invoke(cli.app, ["auth-token"])
     assert result.exit_code == 1
     [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-    assert error["operation"] == "auth-token"
+    assert error["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
     assert error["error_code"] == "authentication_failed"
     assert error["continued_with_fallback"] is False
 
@@ -214,7 +208,7 @@ def test_cli_failure_recovers_then_auth_token_fails(metrics_recorder, monkeypatc
     errors = [attrs for _, attrs in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)]
     assert [(e["operation"], e["continued_with_fallback"]) for e in errors] == [
         (metrics.DATABRICKS_TOKEN_FETCH_OPERATION, True),
-        ("auth-token", False),
+        (metrics.DATABRICKS_TOKEN_FETCH_OPERATION, False),
     ]
     assert all(e["error_code"] == "authentication_failed" for e in errors)
 

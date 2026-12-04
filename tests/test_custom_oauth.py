@@ -228,11 +228,7 @@ class TestCustomClientToken:
         [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
         assert error["continued_with_fallback"] is recovered
         assert error["error_code"] == "authentication_failed"
-        assert error["operation"] == (
-            str(metrics_recorder.common.get("command", metrics.COMMAND_OPERATION))
-            if recovered
-            else "auth-token"
-        )
+        assert error["operation"] == metrics.DATABRICKS_LOGIN_OPERATION
         assert (
             len(metric_observations(metrics_recorder, metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS))
             == 1
@@ -269,7 +265,7 @@ class TestCustomClientToken:
         assert "admin" in requirements["mcp_servers"]
         assert "Could not resolve managed Codex MCP servers" in capsys.readouterr().out
         [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-        assert error["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
+        assert error["operation"] == metrics.DATABRICKS_LOGIN_OPERATION
         assert error["continued_with_fallback"] is True
         assert error["error_code"] == "authentication_failed"
         assert (
