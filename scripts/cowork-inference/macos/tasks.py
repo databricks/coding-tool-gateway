@@ -410,7 +410,6 @@ def run_task(desktop, task, report, deadline=None):
         if result["status"] == "pending":
             time.sleep(3)
             continue
-        report["session"] = result
         desktop.save(
             "session.jsonl",
             Path(result["transcript"]).read_text(encoding="utf-8", errors="replace"),
