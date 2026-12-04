@@ -829,6 +829,13 @@ test('model labels read like the Desktop picker and IDs drop the gateway wrapper
   expect(modelLabel('anthropic-aigw-77df06ea-system.ai.glm-5-3-flash')).toBe('GLM 5.3 Flash');
   expect(modelLabel('system.ai.claude-haiku-4-5')).toBe('Claude Haiku 4.5');
   expect(modelLabel('anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('Claude Sonnet 4.5');
+  // Bedrock inference-profile IDs are routable Claude models, labeled like Python does, however deeply nested.
+  expect(modelLabel('us.anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('Claude Sonnet 4.5');
+  expect(modelLabel('global.anthropic.claude-opus-4-8')).toBe('Claude Opus 4.8');
+  expect(modelLabel('anthropic-aigw-77df06ea-global.anthropic.claude-opus-4-8')).toBe('Claude Opus 4.8');
+  expect(modelLabel('main.default.bedrock-mps.us.anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('Claude Sonnet 4.5');
+  // Only Claude models under an anthropic schema are exempt; another model there is a custom service.
+  expect(modelLabel('main.anthropic.custom-model')).toBe('main.anthropic.custom-model');
   expect(modelLabel('anthropic-aigw-c442a48-system.ai.databricks-gpt-5-5[1m]')).toBe('GPT 5.5');
   expect(modelLabel('system.ai.kimi-k3-1-pro')).toBe('Kimi K3.1 Pro');
   // Parity with Python's model_picker_label(claude_model_name(...)): provider prefixes drop and

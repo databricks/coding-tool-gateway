@@ -54,12 +54,14 @@ const titleToken = (token: string): string => token.replace(/[a-z]+/g, (run) => 
 // panes read like Claude Desktop's picker: anthropic-aigw-77df06ea-system.ai.glm-5-3-flash and
 // us.anthropic.claude-sonnet-4-5-20250929-v1:0 become GLM 5.3 Flash and Claude Sonnet 4.5.
 // A custom catalog.schema.name service keeps its full name, as in Desktop, so it never reads
-// like the hosted system.ai model it may be named after.
+// like the hosted system.ai model it may be named after. Bedrock inference-profile IDs
+// (us.anthropic.claude-…, global.anthropic.claude-…) are routable Claude models, not custom services.
 export function modelLabel(model: string): string {
   const unwrapped = unwrapGatewayModel(model)
   const bare = unwrapped.split('[')[0]
   const namespaces = bare.split(/\.(?!\d)/)
-  if (namespaces.length === 3 && !bare.startsWith('system.ai.') && namespaces.every(Boolean)) return unwrapped
+  const bedrock = namespaces[1]?.toLowerCase() === 'anthropic' && /^claude-/i.test(namespaces[2] ?? '')
+  if (namespaces.length === 3 && !bare.startsWith('system.ai.') && !bedrock && namespaces.every(Boolean)) return unwrapped
   let stem = namespaces.pop()!.toLowerCase().replace(/^[^/.\[]+\//, '').replace(/^databricks-/, '')
   if (stem.startsWith('claude-')) stem = stem.replace(/(?:-\d{8}|@\d{8})?(?:-v\d+(?::\d+)?)?$/, '')
   const parts: string[] = []
