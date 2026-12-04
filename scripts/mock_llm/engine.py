@@ -201,6 +201,12 @@ def _extract_async_subagent_handback(text: str) -> str | None:
             except json.JSONDecodeError:
                 if raw:
                     return raw
+    if "<agent_message" in text:
+        m_am = re.search(r"<agent_message[^>]*>(.*?)</agent_message>", text, flags=re.DOTALL)
+        if m_am:
+            body = m_am.group(1).strip()
+            if body:
+                return body
     if "<agent-message" not in text and "<task-notification>" not in text:
         return None
     report_match = re.search(
@@ -820,8 +826,8 @@ def _find_tool(ctx: TurnContext, preferred_names: tuple[str, ...]) -> ToolSpec |
 
 def _clean_file_tool_output(raw: str) -> str:
     """Strip line-number formatting or JSON envelopes from file-read / shell tool results."""
-    text = raw.strip()
-    if not text:
+    text = raw.strip("\r\n")
+    if not text.strip():
         return ""
     # Unwrap JSON envelope e.g. {"output": "...", "content": "..."}
     if text.startswith("{") and text.endswith("}"):
@@ -979,6 +985,8 @@ def _find_prior_agent_id(ctx: TurnContext) -> str | None:
     for pat in (
         r"agentId[:\s=\"']+([A-Za-z0-9_-]{6,})",
         r"agent_id[\"'\s:=]+([A-Za-z0-9_-]{6,})",
+        r'from=\\?"([A-Za-z0-9_-]{6,})\\?"',
+        r"<task-id>([A-Za-z0-9_-]{6,})</task-id>",
     ):
         matches = re.findall(pat, raw_str)
         if matches:
@@ -1362,8 +1370,14 @@ def plan_action(ctx: TurnContext) -> Action:
                         return Action(
                             tool_calls=[read_call], rule="unsupported_spawn_read_fallback"
                         )
-            if "async agent launched successfully" in last_result.content.lower():
-                # Do not echo Claude's internal metadata; end turn and wait for <agent-message>.
+            if "async agent launched successfully" in last_result.content.lower() or (
+                last_result.tool_name == "SendMessage"
+                and any(
+                    w in last_result.content.lower()
+                    for w in ("sent", "queued", "delivered", "routing", "resumed")
+                )
+            ):
+                # Do not echo Claude's internal launch/delivery metadata; end turn and wait for <agent-message>.
                 return Action(
                     text="Waiting for the background subagent to complete.",
                     rule="async_subagent_waiting",
@@ -1631,6 +1645,8 @@ def plan_action(ctx: TurnContext) -> Action:
             )
         if exec_tool is not None and exec_tool.tool_type == "custom":
             # Codex 0.171.0 Code Mode exposes collaboration tools nested on `tools` inside `exec`.
+            # Call spawn_agent, then block via wait_agent({timeout_ms: 60000}) so the parent stays
+            # alive until the routed child completes and delivers its <agent_message> / notification.
             spawn_payload = json.dumps({"message": child_prompt, "task_name": desc})
             js_code = (
                 _js_find_tool
@@ -1638,9 +1654,13 @@ def plan_action(ctx: TurnContext) -> Action:
                 + "if (!spawnFn) { text('AVAILABLE_TOOLS=' + JSON.stringify(Object.keys(tools))); }\n"
                 + "else {\n"
                 + f"  const spawned = await spawnFn({spawn_payload});\n"
-                + "  const id = typeof spawned === 'string' ? spawned : (spawned.agent_id || spawned.id || spawned.thread_id || spawned.path);\n"
+                + "  const id = typeof spawned === 'string' ? spawned : (spawned.task_name || spawned.agent_id || spawned.id || spawned.thread_id || spawned.path);\n"
                 + "  const waitFn = findTool(tools, 'wait_agent') || findTool(tools, 'wait');\n"
-                + "  const res = (id && waitFn) ? await waitFn({ids: [id]}) : spawned;\n"
+                + "  let res = spawned;\n"
+                + "  if (waitFn) {\n"
+                + "    try { res = await waitFn({timeout_ms: 60000}); }\n"
+                + "    catch (e) { res = id ? await waitFn({ids: [id], timeout_ms: 60000}) : spawned; }\n"
+                + "  }\n"
                 + "  text(typeof res === 'string' ? res : JSON.stringify(res));\n"
                 + "}"
             )
