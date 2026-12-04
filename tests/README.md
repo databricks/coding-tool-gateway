@@ -1,5 +1,7 @@
 # Test suites and user journeys
 
+The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
+
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable
 command. The component journey in `test_cowork_routing.py` checks real plugin generation,
 child routing, status, policy refresh, agent/workspace isolation and explicit on/off
@@ -1474,6 +1476,20 @@ The empty-UC-listing fallback to legacy Codex endpoints remains covered by
 `TestConfigureSharedStateSkipDiscovery::test_fetches_web_search_model_without_replacing_agent_models`.
 The skip-preflight tests also reject starting a background worker. These are component
 checks, not live gateway timing, agent launch, or launch-time savings evidence.
+
+`TestConfigureSharedStateCachedGatewayVerification` in `test_cli.py` serves the gateway probe and
+model-services listing from a loopback HTTP server, so requests use the real HTTP client and
+the saved state file. A cold launch probes and records verification; a warm launch within 7 days
+by the same ug version, profile and auth mode that skips model discovery sends no request, for
+Claude and Codex. Full discovery, explicit configure, a missing, malformed, expired or
+future-dated record, a changed ug version, profile or auth mode, changed custom OAuth settings
+(reordered scopes excepted), a workspace switch on another host or workspace ID, and a missing
+saved web-search model still probe. PAT and external-bearer launches always probe live and never
+write the record. Empty, inconclusive and not-enabled (HTTP 404) probes clear the same workspace's record
+on disk. `TestWarmClaudeLaunchGatewayVerification` runs two `ug claude` launches through the CLI
+and asserts the second sends no model-services request. `TestExplicitConfigureGatewayVerification`
+asserts `ug configure` probes despite a fresh record. Authentication, managed-config and budget
+fetches, agent configuration and the agent launch are faked at the CLI boundary. These are component checks and do not establish live launch-time savings.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled
 HTTP and authentication boundaries. It covers concurrent results and catalog requests,

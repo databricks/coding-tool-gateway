@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from importlib import metadata
@@ -258,6 +258,7 @@ from ucode.state import (
     workspace_self_managed_agents,
 )
 from ucode.string_utils import is_valid_catalog_schema, is_valid_catalog_schema_name
+from ucode.telemetry import ug_version
 from ucode.ug_headers import CODING_AGENT_HEADER, parse_header_line, without_header
 from ucode.ui import (
     console,
@@ -631,6 +632,11 @@ def _start_in_background[T](fn: Callable[..., T], *args: object) -> Future[T]:
     return future
 
 
+# Warm launches trust a successful gateway probe for a week.
+GATEWAY_VERIFICATION_STATE_KEY = "gateway_verified"
+GATEWAY_VERIFICATION_TTL_SECONDS = 7 * 24 * 60 * 60
+
+
 def configure_shared_state(
     workspace: str,
     profile: str | None = None,
@@ -643,6 +649,7 @@ def configure_shared_state(
     custom_oauth: CustomOAuthConfig | None = None,
     clear_custom_oauth: bool = False,
     claude_server_side_web_search: bool | None = None,
+    allow_cached_gateway_verification: bool = False,
 ) -> dict:
     """Log into Databricks, verify Unity Gateway, fetch model lists, persist state.
 
@@ -662,6 +669,12 @@ def configure_shared_state(
     in ``_launch_tool``) and the gateway was verified by that earlier configure.
     Only the local profile resolution and the shared state assembly still run;
     the saved model lists are preserved.
+    If allow_cached_gateway_verification is True (warm launches that skip model discovery),
+    a successful Unity Gateway probe recorded within ``GATEWAY_VERIFICATION_TTL_SECONDS`` by
+    the same ug version for the same workspace, profile and auth configuration skips the probe
+    and the web-search model lookup when one is already saved. Auth validation still runs.
+    Only CLI and custom OAuth launches use the cache: PAT and external-bearer launches always
+    probe live, because their auth validation never calls the workspace.
     """
     workspace = normalize_workspace_url(workspace)
     if not split_workspace_key(workspace)[1]:
@@ -710,6 +723,7 @@ def configure_shared_state(
         # Keep it until reconciliation removes registrations the destination no longer wants.
         # Routing, web search and managed source expansions are likewise per workspace.
         for field in (
+            GATEWAY_VERIFICATION_STATE_KEY,
             "mcp_servers",
             "mcp_clients",
             "cowork_smart_routing_enabled",
@@ -813,6 +827,24 @@ def configure_shared_state(
         profile = _find_profile_name(workspace, workspace_id)
         if profile:
             state["profile"] = profile
+    if use_pat and not cli_custom_oauth:
+        auth_mode = "pat"
+    elif external_bearer_configured():
+        auth_mode = "external_bearer"
+    elif cli_custom_oauth:
+        auth_mode = "custom_oauth"
+    else:
+        auth_mode = "cli"
+    oauth_verification = (
+        {
+            "client_id": cli_custom_oauth["client_id"],
+            "scopes": sorted(cli_custom_oauth["scopes"]),
+            "redirect_url": cli_custom_oauth["redirect_url"],
+            "profile": cli_custom_oauth.get("profile"),
+        }
+        if cli_custom_oauth
+        else None
+    )
     want_claude = (
         fetch_all
         or "claude" in tools
@@ -821,6 +853,68 @@ def configure_shared_state(
         or "copilot" in tools
         or "pi" in tools
     )
+    cacheable_auth = auth_mode in ("cli", "custom_oauth")
+    verification = state.get(GATEWAY_VERIFICATION_STATE_KEY)
+    if not isinstance(verification, dict):
+        verification = {}
+    verified_at = verification.get("at")
+    gateway_verified = (
+        allow_cached_gateway_verification
+        and cacheable_auth
+        and skip_model_discovery
+        and previous_key == key
+        and isinstance(verified_at, int | float)
+        and 0 <= time.time() - verified_at < GATEWAY_VERIFICATION_TTL_SECONDS
+        and (verification.get("profile"), verification.get("auth"), verification.get("version"))
+        == (profile, auth_mode, ug_version())
+        and verification.get("custom_oauth") == oauth_verification
+        and not (want_claude and not state.get("web_search_model"))
+    )
+
+    def clear_saved_gateway_verification() -> None:
+        state.pop(GATEWAY_VERIFICATION_STATE_KEY, None)
+        if previous_key == key and GATEWAY_VERIFICATION_STATE_KEY in prior_state:
+            prior_state.pop(GATEWAY_VERIFICATION_STATE_KEY)
+            save_state(prior_state)
+
+    with (
+        nullcontext()
+        if gateway_verified and cli_custom_oauth
+        else spinner("Authenticating..." if gateway_verified else "Verifying Unity Gateway...")
+    ):
+        if not cli_custom_oauth:
+            token = get_databricks_token(workspace, profile)
+        # The listing is independent of the probe, so overlap the two round trips. The probe still
+        # gates the launch; its failure abandons the listing rather than waiting for it.
+        needs_web_search_model = want_claude and not gateway_verified
+        needs_model_listing = not skip_model_discovery or needs_web_search_model
+        model_services_discovery = (
+            _start_in_background(discover_model_services, workspace, token)
+            if needs_model_listing
+            else None
+        )
+        model_service_probe = None
+        if not gateway_verified:
+            try:
+                model_service_probe = probe_unity_gateway_capabilities(workspace, token)
+            except Exception:
+                clear_saved_gateway_verification()
+                raise
+    if model_service_probe is not None:
+        if model_service_probe.resource_available:
+            print_success("Unity Gateway connected")
+            if cacheable_auth:
+                state[GATEWAY_VERIFICATION_STATE_KEY] = {
+                    "at": time.time(),
+                    "profile": profile,
+                    "auth": auth_mode,
+                    "custom_oauth": oauth_verification,
+                    "version": ug_version(),
+                }
+        else:
+            clear_saved_gateway_verification()
+            print_warning(f"Model service: {model_service_probe.detail}")
+
     want_gemini = (
         fetch_all
         or "gemini" in tools
@@ -838,22 +932,6 @@ def configure_shared_state(
     want_oss = fetch_all or "opencode" in tools or "kilo" in tools or "codex" in tools
     want_copilot = fetch_all or "copilot" in tools
 
-    with spinner("Verifying Unity Gateway..."):
-        if not cli_custom_oauth:
-            token = get_databricks_token(workspace, profile)
-        # A skip-discovery launch still needs the listing for Claude's web-search model.
-        needs_model_listing = not skip_model_discovery or want_claude
-        model_services_discovery = (
-            _start_in_background(discover_model_services, workspace, token)
-            if needs_model_listing
-            else None
-        )
-        model_service_probe = probe_unity_gateway_capabilities(workspace, token)
-    if model_service_probe.resource_available:
-        print_success("Unity Gateway connected")
-    else:
-        print_warning(f"Model service: {model_service_probe.detail}")
-
     claude_reason: str | None = None
     gemini_reason: str | None = None
     codex_reason: str | None = None
@@ -869,7 +947,7 @@ def configure_shared_state(
     if skip_model_discovery:
         # The agent uses its provider, but web search needs a hosted model. Prefer UC IDs
         # so gateway-only models do not inherit legacy serving-endpoint names.
-        if want_claude:
+        if needs_web_search_model:
             with spinner("Fetching available models..."):
                 assert model_services_discovery is not None
                 _, ws_models, _, _, _ = model_services_discovery.result()
@@ -2537,8 +2615,6 @@ class SkillsVia(StrEnum):
 
 def _version_callback(value: bool) -> None:
     if value:
-        from ucode.telemetry import ug_version
-
         print(ug_version())
         raise typer.Exit()
 
@@ -4975,6 +5051,7 @@ def _launch_tool(
                 family_defaults=family_defaults,
             ),
             skip_preflight=skip_preflight,
+            allow_cached_gateway_verification=not needs_auto_configure,
             **configure_kwargs,
         )
         # An admin-published managed config wins over the developer's own settings. Layered on after
