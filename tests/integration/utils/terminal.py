@@ -614,12 +614,6 @@ class AgentTerminal(TerminalProcess):
                     "\r",
                 ),
                 (
-                    "auto-mode-loopback-notice",
-                    "Auto mode is now Claude Code's default permission mode" in text
-                    and "Enter to continue" in text,
-                    "\r",
-                ),
-                (
                     "antigravity-color-scheme",
                     self.agent == "antigravity"
                     and "Choose your color scheme:" in text

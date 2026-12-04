@@ -1334,8 +1334,36 @@ def plan_action(ctx: TurnContext) -> Action:
             if url_match:
                 return Action(text=url_match.group(0).rstrip(".,;:"), rule="mcp_databricks_url")
 
-        # 3e. ToolSearch loaded deferred tools -> now invoke the requested MCP tool!
+        # 3e. ToolSearch loaded deferred tools -> now invoke SendMessage or the requested MCP tool!
         if last_result.tool_name.lower() == "toolsearch":
+            if "sendmessage" in all_user.lower():
+                sm_tool = ctx.tool_by_name("SendMessage")
+                prior_id = _find_prior_agent_id(ctx)
+                if sm_tool is not None and prior_id:
+                    file_path = _extract_file_path_from_prompt(all_user)
+                    followup = (
+                        f"Read the local file {file_path} using a tool. Reply with only its contents."
+                        if file_path
+                        else all_user
+                    )
+                    props = sm_tool.property_names
+                    sm_args: dict[str, Any] = {}
+                    for k in ("to", "agent_id", "target"):
+                        if k in props:
+                            sm_args[k] = prior_id
+                            break
+                    else:
+                        sm_args["to"] = prior_id
+                    for k in ("message", "prompt", "content"):
+                        if k in props:
+                            sm_args[k] = followup
+                            break
+                    else:
+                        sm_args["message"] = followup
+                    return Action(
+                        tool_calls=[PlannedToolCall(name=sm_tool.name, arguments=sm_args)],
+                        rule="resume_subagent_send_message",
+                    )
             loaded_mcp = _find_matching_mcp_tools(ctx, all_user)
             if loaded_mcp:
                 return Action(
@@ -1370,14 +1398,18 @@ def plan_action(ctx: TurnContext) -> Action:
                         return Action(
                             tool_calls=[read_call], rule="unsupported_spawn_read_fallback"
                         )
-            if "async agent launched successfully" in last_result.content.lower() or (
-                last_result.tool_name == "SendMessage"
-                and any(
-                    w in last_result.content.lower()
-                    for w in ("sent", "queued", "delivered", "routing", "resumed")
+            if (
+                "async agent launched successfully" in last_result.content.lower()
+                or '"wait completed."' in last_result.content.lower()
+                or (
+                    last_result.tool_name == "SendMessage"
+                    and any(
+                        w in last_result.content.lower()
+                        for w in ("sent", "queued", "delivered", "routing", "resumed")
+                    )
                 )
             ):
-                # Do not echo Claude's internal launch/delivery metadata; end turn and wait for <agent-message>.
+                # Do not echo internal launch/wait metadata; end turn and wait for the child's handback message.
                 return Action(
                     text="Waiting for the background subagent to complete.",
                     rule="async_subagent_waiting",
@@ -1466,12 +1498,20 @@ def plan_action(ctx: TurnContext) -> Action:
     # 4. Turn 1 (no tool results yet) — Tool-requiring tasks
     # ------------------------------------------------------------------
 
-    # 4a0. SendMessage follow-up to resume an existing Claude child subagent
-    if "sendmessage" in all_user.lower() and ctx.tool_by_name("SendMessage") is not None:
+    # 4a0. SendMessage follow-up to resume an existing Claude child subagent (may be deferred via ToolSearch)
+    if "sendmessage" in all_user.lower():
         sm_tool = ctx.tool_by_name("SendMessage")
-        assert sm_tool is not None
         prior_id = _find_prior_agent_id(ctx)
-        if prior_id:
+        if sm_tool is None and prior_id and ctx.tool_by_name("ToolSearch") is not None:
+            ts_tool = ctx.tool_by_name("ToolSearch")
+            assert ts_tool is not None
+            return Action(
+                tool_calls=[
+                    PlannedToolCall(name=ts_tool.name, arguments={"query": "select:SendMessage"})
+                ],
+                rule="toolsearch_send_message",
+            )
+        if sm_tool is not None and prior_id:
             file_path = _extract_file_path_from_prompt(all_user)
             followup = (
                 f"Read the local file {file_path} using a tool. Reply with only its contents."
@@ -1645,9 +1685,11 @@ def plan_action(ctx: TurnContext) -> Action:
             )
         if exec_tool is not None and exec_tool.tool_type == "custom":
             # Codex 0.171.0 Code Mode exposes collaboration tools nested on `tools` inside `exec`.
-            # Call spawn_agent, then block via wait_agent({timeout_ms: 60000}) so the parent stays
-            # alive until the routed child completes and delivers its <agent_message> / notification.
-            spawn_payload = json.dumps({"message": child_prompt, "task_name": desc})
+            # Call spawn_agent with fork_turns="none" so the child starts clean (no forked in-flight
+            # parent `exec`), then block via wait_agent({timeout_ms: 60000}) until the child finishes.
+            spawn_payload = json.dumps(
+                {"message": child_prompt, "task_name": desc, "fork_turns": "none"}
+            )
             js_code = (
                 _js_find_tool
                 + "const spawnFn = findTool(tools, 'spawn_agent');\n"
