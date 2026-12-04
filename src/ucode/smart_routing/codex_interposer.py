@@ -14,7 +14,7 @@ from pathlib import Path
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-from ucode.smart_routing import codex_routing, codex_savings, routing
+from ucode.smart_routing import codex_routing, codex_savings, codex_statusline, routing
 from ucode.smart_routing.codex_auto import CodexAutoPicker
 from ucode.smart_routing.codex_feedback import (
     CodexFeedbackInput,
@@ -307,7 +307,18 @@ async def _handle_tui(
                             # Auto prompts have private turn IDs, not the TUI's last inference ID.
                             turn_id = None
                         feedback_input.cancel(params["threadId"], turn_id)
-                if message is not None and message.get("method") in (None, "turn/interrupt"):
+                params = message.get("params") if message is not None else None
+                # Codex abandons the footer after a one-second resource-read timeout.
+                footer_read = (
+                    message is not None
+                    and message.get("method") == "mcpServer/resource/read"
+                    and isinstance(params, dict)
+                    and params.get("server") == codex_statusline.SERVER_NAME
+                    and params.get("uri") == codex_statusline.RESOURCE_URI
+                )
+                if message is not None and (
+                    message.get("method") in (None, "turn/interrupt") or footer_read
+                ):
                     await upstream.send(frame)
                 else:
                     await queued_frames.put(frame)
@@ -329,6 +340,22 @@ async def _handle_tui(
                         assert smart_router is not None
                         if picker is not None and await picker.before_tui(message):
                             continue
+                        params = message.get("params")
+                        if (
+                            message.get("method") == "thread/start"
+                            and isinstance(params, dict)
+                            and params.get("ephemeral") is True
+                            and isinstance(params.get("config"), dict)
+                        ):
+                            servers = params["config"].get("mcp_servers")
+                            if isinstance(servers, dict) and servers.get(
+                                codex_statusline.SERVER_NAME
+                            ) == {"enabled": False}:
+                                # An enabled-only override replaces the launch transport.
+                                server = codex_statusline.launch_config(controller.controls)[
+                                    "mcp_servers"
+                                ][codex_statusline.SERVER_NAME]
+                                servers[codex_statusline.SERVER_NAME] = {**server, "enabled": False}
                         smart_router.before_tui(message)
                         message = await controller.before_tui(message)
                         if savings is not None:

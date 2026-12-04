@@ -196,6 +196,8 @@ The remote TUI and app-server receive matching feature overrides so the footer's
 forwarded feature table preserves plaintext subagent routing and collaboration guidance.
 `test_codex_statusline.py` and `test_codex_smart_routing_v2.py` cover this configuration
 boundary; they do not establish a live routed-child pass.
+`test_codex_metadata.py` checks that footer reads pass a stalled turn through the interposer,
+and temporary title threads retain a valid disabled footer registration.
 
 The Codex smart-routing floor is stable 0.171.0. `test_agent_codex.py` covers the
 stable boundary, prerelease rejection at the minimum, and slow-probe recovery.

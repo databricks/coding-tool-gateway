@@ -295,6 +295,72 @@ def running_interposer(tmp_path, monkeypatch):
     return run
 
 
+def test_footer_read_is_not_blocked_by_a_slow_turn(running_interposer, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    original = codex_interposer._Session.on_tui_frame
+
+    def slow_turn(self, raw):
+        if json.loads(raw).get("method") == "turn/start":
+            entered.set()
+            assert release.wait(5)
+        return original(self, raw)
+
+    monkeypatch.setattr(codex_interposer._Session, "on_tui_frame", slow_turn)
+
+    async def run():
+        async with running_interposer() as (_, upstream, tui, _):
+            try:
+                tui.incoming.put_nowait(
+                    {"id": 1, "method": "turn/start", "params": {"threadId": "main"}}
+                )
+                assert await asyncio.to_thread(entered.wait, 2)
+                read = {
+                    "id": 2,
+                    "method": "mcpServer/resource/read",
+                    "params": {
+                        "server": "ug-smart-router-statusline",
+                        "uri": "ui://ug-smart-router/footer",
+                    },
+                }
+                tui.incoming.put_nowait(read)
+                assert await asyncio.wait_for(upstream.outgoing.get(), 1) == read
+                response = {"id": 2, "result": {"contents": []}}
+                upstream.incoming.put_nowait(response)
+                assert await asyncio.wait_for(tui.outgoing.get(), 1) == response
+            finally:
+                release.set()
+
+    asyncio.run(run())
+
+
+def test_temporary_thread_keeps_footer_disabled_with_valid_transport(running_interposer):
+    async def run():
+        async with running_interposer() as (_, upstream, tui, controls):
+            request = {
+                "id": 1,
+                "method": "thread/start",
+                "params": {
+                    "ephemeral": True,
+                    "config": {
+                        "mcp_servers": {
+                            "ug-smart-router-statusline": {"enabled": False},
+                            "other": {"enabled": False},
+                        }
+                    },
+                },
+            }
+            tui.incoming.put_nowait(request)
+            sent = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            servers = sent["params"]["config"]["mcp_servers"]
+            expected = codex_interposer.codex_statusline.launch_config(controls)["mcp_servers"][
+                "ug-smart-router-statusline"
+            ]
+            assert servers["ug-smart-router-statusline"] == {**expected, "enabled": False}
+            assert servers["other"] == {"enabled": False}
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("savings,stall", [(False, None), (True, "controls"), (True, "accounting")])
 @pytest.mark.parametrize("native_raw", [False, True])
 def test_native_usage_opt_in_and_forwarding_survive_stalled_accounting(
