@@ -7,7 +7,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 
-from tests.integration.utils.evidence import FileTask, read_jsonl
+from tests.integration.utils.evidence import FileTask, answers_task, read_jsonl
 from tests.integration.utils.model_discovery import claude_discovery_model_id
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from tests.integration.utils.request_recorder import (
@@ -119,7 +119,7 @@ def message_text(content):
 
 def _answer_matches(task, answer):
     """task.value=None accepts any nonempty final answer."""
-    return bool(answer.strip()) and (task.value is None or task.value in answer)
+    return bool(answer.strip()) and (task.value is None or answers_task(task.value, answer))
 
 
 @dataclass

@@ -23,8 +23,9 @@ def test_ug_configure_claude_databricks(live_session, workspace, desktop_cli_pro
 
     Expected: without managed config, a provider, a model location, or a discovery
     flag, Claude caches system.ai models from the gateway and shows a discovered
-    model in its real picker. It returns a file value through the real gateway,
-    exits normally, and can reopen the configuration ug created.
+    model in its real picker. Its real turn completes with a file value through
+    the gateway, or with the shared gateway policy-block acceptance. Either way it
+    exits normally and can reopen the configuration ug created.
     The generated auth helper uses ug and prints only the supplied bearer.
     Optional AI Tools are disabled; the selected agent version is kept pinned.
     The Desktop profile preserves the hosted Haiku routing ID and labels it Claude Haiku 4.5.

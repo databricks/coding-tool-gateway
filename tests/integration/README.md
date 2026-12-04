@@ -636,6 +636,9 @@ The Windows inference-only journey explicitly completes sandbox setup and the sa
 post-restart readiness check as the skill journey before sending its first prompt.
 Both inference cases wait for the rendered draft, click Send, and require the user prompt in
 the native rollout before the answer wait. Failed answer waits also retain rollout evidence.
+An answer wait that fails because the gateway served a service-policy block is accepted
+when the rollout records that refusal, in place of the token, its completed turn, and the
+skill journey's MCP receipts.
 Each module also runs `test_ug_codex_desktop_*_skill_calls_mcp`. It reuses the same
 CI OAuth bearer as the inference cases, saving it in an isolated CLI token profile through
 `databricks configure --host <workspace> --profile codex-desktop-ci` with redacted stdin.
@@ -1215,6 +1218,13 @@ parsing, session paths, and child-session detection. `utils/evidence.py` dispatc
 through them without changing existing journey commands or completion assertions.
 Claude child answers include sidechain `SubagentHandback` messages, which newer
 Claude versions use instead of final text blocks; parent handbacks remain excluded.
+
+Task evidence accepts a gateway service-policy block as a completed turn: the
+gateway serves such a block as HTTP 200 with a synthetic refusal, so the turn ends
+without the task's value. `utils/evidence.py` accepts that refusal in place of the
+value or its model and tool evidence for every agent, while a terminal HTTP error,
+a wrong non-block answer, or no completed turn still fails. Tests that intentionally
+assert a refusal, rejection, or error status keep their exact assertions.
 
 ## Run a specific combination
 

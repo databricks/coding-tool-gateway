@@ -9,8 +9,8 @@ from utils.codex_desktop import (
     assert_desktop_skill_mcp_session,
     configure_databricks_token_profile,
     finish_windows_readiness_check,
+    wait_for_desktop_turn,
     wait_for_skill_answer,
-    wait_for_submitted_prompt,
     wait_for_windows_sandbox,
     wait_for_windows_setup,
     write_search_skill,
@@ -19,7 +19,6 @@ from utils.evidence import (
     agent_sessions,
     assert_completed_task_model,
     assistant_answers,
-    completed_task_models,
     fresh_id,
 )
 from utils.managed import use_managed_config_fixture
@@ -89,16 +88,12 @@ def test_ug_codex_desktop_windows_completes_a_gateway_turn(live_session, workspa
         app.wait_for("ControlType.Edit", prompt)
         finish_windows_readiness_check(app)
         app.click("ControlType.Button", "Send")
-        try:
-            wait_for_submitted_prompt(session, prompt)
-            app.wait_for("ControlType.Text", marker, ANSWER_TIMEOUT)
-        finally:
-            session.record("agent-sessions.json", agent_sessions(session, "codex"))
-        # The answer can render before the rollout records the completed turn; keep the app open.
-        deadline = time.monotonic() + 60
-        while not completed_task_models(session, "codex", marker):
-            assert time.monotonic() < deadline, "The app never recorded the completed turn"
-            time.sleep(1)
+        blocked = wait_for_desktop_turn(
+            session,
+            prompt,
+            lambda: app.wait_for("ControlType.Text", marker, ANSWER_TIMEOUT),
+            marker,
+        )
 
     sessions = agent_sessions(session, "codex").values()
     origins = [
@@ -108,8 +103,9 @@ def test_ug_codex_desktop_windows_completes_a_gateway_turn(live_session, workspa
         if record.get("type") == "session_meta"
     ]
     assert origins == [("Codex Desktop", "Databricks")], origins
-    answers = [answer for records in sessions for answer in assistant_answers("codex", records)]
-    assert [answer.strip() for answer in answers] == [marker], answers
+    if not blocked:
+        answers = [answer for records in sessions for answer in assistant_answers("codex", records)]
+        assert [answer.strip() for answer in answers] == [marker], answers
     assert_completed_task_model(session, "codex", marker, MANAGED_CODEX_MODEL)
 
 
@@ -171,14 +167,15 @@ def test_ug_codex_desktop_windows_skill_calls_mcp(live_session, workspace):
             app.wait_for("ControlType.Edit", prompt)
             finish_windows_readiness_check(app)
             app.click("ControlType.Button", "Send")
-            wait_for_submitted_prompt(session, prompt)
-            wait_for_skill_answer(
-                app, query, marker, "ControlType.Text", "ControlType.Button", ANSWER_TIMEOUT
+            blocked = wait_for_desktop_turn(
+                session,
+                prompt,
+                lambda: wait_for_skill_answer(
+                    app, query, marker, "ControlType.Text", "ControlType.Button", ANSWER_TIMEOUT
+                ),
+                marker,
             )
         finally:
             session.record("agent-sessions.json", agent_sessions(session, "codex"))
-        deadline = time.monotonic() + 60
-        while not completed_task_models(session, "codex", marker):
-            assert time.monotonic() < deadline, "The app never recorded the completed skill turn"
-            time.sleep(1)
-        assert_desktop_skill_mcp_session(session, query, marker, MANAGED_CODEX_MODEL)
+        if not blocked:
+            assert_desktop_skill_mcp_session(session, query, marker, MANAGED_CODEX_MODEL)

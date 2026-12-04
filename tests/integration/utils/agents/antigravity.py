@@ -179,9 +179,16 @@ def gateway_authenticated(session) -> bool:
     )
 
 
-def answer_contains(session, value: str) -> bool:
-    """Whether a finished agent response in Antigravity's own store contains ``value``."""
-    needle = value.encode()
+def answer_matches(session, predicate) -> bool:
+    """Whether a finished agent response in Antigravity's own store satisfies ``predicate``."""
+
+    def matches(payload: bytes) -> bool:
+        return predicate(payload.decode("utf-8", errors="replace"))
+
+    return _finished_responses(session, matches)
+
+
+def _finished_responses(session, predicate) -> bool:
     for path in (session.home / STATE_DIRECTORY / "conversations").glob("*.db"):
         connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
@@ -193,6 +200,6 @@ def answer_contains(session, value: str) -> bool:
             continue
         finally:
             connection.close()
-        if any(isinstance(payload, bytes) and needle in payload for (payload,) in rows):
+        if any(isinstance(payload, bytes) and predicate(payload) for (payload,) in rows):
             return True
     return False

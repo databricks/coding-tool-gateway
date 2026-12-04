@@ -12,6 +12,7 @@ import pytest
 
 from tests.integration.utils import evidence
 from tests.integration.utils.agents import antigravity, claude, codex, copilot
+from tests.integration.utils.codex_desktop import wait_for_desktop_turn
 from tests.integration.utils.evidence import (
     FileTask,
     SubagentCalculation,
@@ -1607,3 +1608,119 @@ def test_wrong_final_answer_ignores_a_child_session(monkeypatch):
     ]
     monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"child.jsonl": child})
     assert task.wrong_final_answer(None, "codex") is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "This request was blocked by the 'test-old-policy-before-encryption' service policy.",
+        "I can't share that file's contents because my previous reply was blocked by a "
+        "service policy. Is there something else I can help with?",
+    ],
+)
+def test_gateway_policy_blocked_recognizes_the_block_refusal(monkeypatch, answer):
+    monkeypatch.setattr(
+        evidence, "agent_sessions", lambda *_: {"s.jsonl": [_claude_parent_text(answer)]}
+    )
+    assert evidence.gateway_policy_blocked(None, "claude")
+
+
+def test_gateway_policy_blocked_ignores_ordinary_answers(monkeypatch):
+    monkeypatch.setattr(
+        evidence, "agent_sessions", lambda *_: {"s.jsonl": [_claude_parent_text("VALUE\n")]}
+    )
+    assert not evidence.gateway_policy_blocked(None, "claude")
+    assert not evidence.gateway_policy_blocked(None, "claude", child=True)
+
+
+_BLOCKED_ANSWER = "This request was blocked by the 'some-policy' service policy."
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("child", [False, True])
+def test_file_task_accepts_the_value_or_a_policy_block(tmp_path, agent, child):
+    session = _Session(tmp_path)
+    session.cwd = tmp_path
+    task = FileTask(session)
+
+    assert not task.completed(session, agent, child=child)
+
+    _write_answer(tmp_path, agent, child=child, value=_BLOCKED_ANSWER)
+    assert task.completed(session, agent, child=child)
+    task.assert_completed(session, agent, child=child)
+
+    _write_answer(tmp_path, agent, child=child, value=task.value)
+    assert task.completed(session, agent, child=child)
+    task.assert_completed(session, agent, child=child)
+
+
+def test_file_task_headless_answer_accepts_a_policy_block_and_still_fails_other_errors():
+    task = FileTask.__new__(FileTask)
+    task.value = "VALUE"
+    blocked = SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({"type": "result", "is_error": True, "result": _BLOCKED_ANSWER}),
+    )
+    task.assert_headless_answer("claude", blocked)
+
+    unrelated = SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({"type": "result", "is_error": True, "result": "Unrelated failure"}),
+    )
+    with pytest.raises(AssertionError):
+        task.assert_headless_answer("claude", unrelated)
+
+
+def test_completed_task_model_skips_only_a_blocked_valueless_turn(tmp_path, monkeypatch):
+    session = _Session(tmp_path)
+    value_only = [_claude_parent_text("VALUE")]
+    monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"s.jsonl": value_only})
+    with pytest.raises(AssertionError):
+        evidence.assert_completed_task_model(session, "claude", "VALUE", "claude-haiku-4-5")
+
+    blocked_turn = [_claude_parent_text(_BLOCKED_ANSWER)]
+    monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"s.jsonl": blocked_turn})
+    evidence.assert_completed_task_model(session, "claude", "VALUE", "claude-haiku-4-5")
+
+
+def _codex_rollup(home, turn_id, answer):
+    directory = home / ".codex/sessions"
+    directory.mkdir(parents=True, exist_ok=True)
+    records = [
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "Reply with exactly MARK."}],
+            },
+        },
+        {"type": "turn_context", "payload": {"turn_id": turn_id, "model": "system.ai.gpt-5-6-sol"}},
+        {
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "turn_id": turn_id, "last_agent_message": answer},
+        },
+    ]
+    (directory / "rollout.jsonl").write_text(
+        "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
+    )
+
+
+def test_wait_for_desktop_turn_accepts_value_block_or_raises(tmp_path):
+    recorded = []
+    session = SimpleNamespace(home=tmp_path, record=lambda name, value: recorded.append(name))
+
+    _codex_rollup(tmp_path, "t1", "MARK")
+    assert not wait_for_desktop_turn(session, "Reply with exactly MARK.", lambda: None, "MARK")
+
+    _codex_rollup(tmp_path, "t2", _BLOCKED_ANSWER)
+
+    def missing_answer():
+        raise AssertionError("The desktop app never displayed the completed answer")
+
+    assert wait_for_desktop_turn(session, "Reply with exactly MARK.", missing_answer, "MARK")
+
+    _codex_rollup(tmp_path, "t3", "Other")
+    with pytest.raises(AssertionError, match="never displayed"):
+        wait_for_desktop_turn(session, "Reply with exactly MARK.", missing_answer, "MARK")
+    assert set(recorded) == {"agent-sessions.json"}
