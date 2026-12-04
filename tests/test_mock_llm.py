@@ -1335,8 +1335,44 @@ def test_wave7_async_subagent_handback_and_clean_file_output():
     out_cm = json.loads(r_cm_spawn.body)["output"]
     assert out_cm[0]["type"] == "custom_tool_call"
     assert out_cm[0]["name"] == "exec"
-    assert "tools.spawn_agent" in out_cm[0]["input"]
-    assert "tools.wait_agent" in out_cm[0]["input"]
+    assert "findTool(tools, 'spawn_agent')" in out_cm[0]["input"]
+    assert "findTool(tools, 'wait_agent')" in out_cm[0]["input"]
+
+    # 4b. Codex <subagent_notification> + literal ug_f5214d=2 child reply
+    r_sub_notif = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-6-sol",
+                "stream": False,
+                "input": [
+                    {
+                        "role": "user",
+                        "content": '<subagent_notification>{"agent_id":"a1","status":{"completed":"ug_f5214d=2"}}</subagent_notification>',
+                    }
+                ],
+            }
+        ).encode(),
+    )
+    assert "ug_f5214d=2" in r_sub_notif.body.decode()
+
+    r_lit_child = engine.handle(
+        "openai_responses",
+        "/ai-gateway/codex/v1/responses",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.gpt-6-sol",
+                "stream": False,
+                "input": [
+                    {"role": "user", "content": 'Calculate 1+1 and reply exactly "ug_f5214d=2".'}
+                ],
+            }
+        ).encode(),
+    )
+    assert "ug_f5214d=2" in r_lit_child.body.decode()
 
     r_sr_off = engine.handle(
         "openai_responses",
@@ -1388,3 +1424,99 @@ def test_wave7_async_subagent_handback_and_clean_file_output():
         ).encode(),
     )
     assert r_only.body and "mk_abc123" in r_only.body.decode()
+
+    # 5. Claude 2.1.290 SubagentHandback wrapping + all-digit file content preservation
+    r_hb_call = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.claude-haiku-5-5",
+                "stream": False,
+                "tools": [
+                    {
+                        "name": "SubagentHandback",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"report": {"type": "string"}},
+                        },
+                    }
+                ],
+                "messages": [
+                    {"role": "user", "content": "Read input-digits.txt using a tool."},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "r1",
+                                "name": "Read",
+                                "input": {"file_path": "input-digits.txt"},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "r1",
+                                "content": "     1→482130\n     2→\n",
+                            }
+                        ],
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    hb_content = json.loads(r_hb_call.body)["content"]
+    assert hb_content[0]["type"] == "tool_use"
+    assert hb_content[0]["name"] == "SubagentHandback"
+    assert hb_content[0]["input"] == {"report": "482130"}
+
+    r_hb_done = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "system.ai.claude-haiku-5-5",
+                "stream": False,
+                "tools": [
+                    {
+                        "name": "SubagentHandback",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"report": {"type": "string"}},
+                        },
+                    }
+                ],
+                "messages": [
+                    {"role": "user", "content": "Read input-digits.txt using a tool."},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "hb1",
+                                "name": "SubagentHandback",
+                                "input": {"report": "482130"},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "hb1",
+                                "content": "Report delivered.",
+                            }
+                        ],
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    assert json.loads(r_hb_done.body)["content"][0]["text"] == "482130"

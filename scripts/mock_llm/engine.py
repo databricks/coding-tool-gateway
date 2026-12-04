@@ -182,7 +182,25 @@ def _strip_system_reminders(text: str) -> str:
 
 
 def _extract_async_subagent_handback(text: str) -> str | None:
-    """Extract a background subagent's final answer from Claude <agent-message> / <task-notification>."""
+    """Extract a background subagent's final answer from Claude/Codex async notifications."""
+    if "<subagent_notification>" in text:
+        m = re.search(
+            r"<subagent_notification>(.*?)</subagent_notification>", text, flags=re.DOTALL
+        )
+        if m:
+            raw = m.group(1).strip()
+            try:
+                obj = json.loads(raw)
+                if isinstance(obj, dict):
+                    status = obj.get("status")
+                    if isinstance(status, dict) and isinstance(status.get("completed"), str):
+                        return status["completed"].strip()
+                    for key in ("result", "output", "message", "summary"):
+                        if isinstance(obj.get(key), str) and obj[key].strip():
+                            return obj[key].strip()
+            except json.JSONDecodeError:
+                if raw:
+                    return raw
     if "<agent-message" not in text and "<task-notification>" not in text:
         return None
     report_match = re.search(
@@ -826,7 +844,7 @@ def _clean_file_tool_output(raw: str) -> str:
     lines = text.splitlines()
     cleaned_lines: list[str] = []
     for line in lines:
-        if re.fullmatch(r"\s*\d+(?:→|\t|\|\s?)?\s*", line):
+        if re.fullmatch(r"\s*\d+(?:→|\t|\|\s?)\s*", line):
             continue
         cleaned = re.sub(r"^\s*\d+(?:→|\t|\|\s?)", "", line)
         cleaned_lines.append(cleaned)
@@ -1169,9 +1187,9 @@ def plan_action(ctx: TurnContext) -> Action:
         return Action(text="48213", rule="cowork_digits")
 
     # ------------------------------------------------------------------
-    # 2. Subagent CHILD arithmetic reply (e.g. ug_<id>=<n>)
+    # 2. Subagent CHILD arithmetic reply (e.g. ug_<id>=<n> or ug_<id>=2)
     # ------------------------------------------------------------------
-    subagent_reply_pat = re.search(r"(ug_[A-Za-z0-9_-]+)\s*=\s*<[^>]+>", all_user)
+    subagent_reply_pat = re.search(r'(ug_[A-Za-z0-9_-]+)\s*=\s*([^\s"\'.?!]+)', all_user)
     is_parent_spawn_request = bool(
         re.search(
             r"(?i)(spawn\s+(?:exactly\s+one\s+)?subagent|do\s+not\s+calculate\s+it\s+yourself|delegate(?:\s+this\s+task)?\s+to\s+(?:a|one|exactly\s+one)\s+.*subagent|do\s+not\s+read\s+the\s+file\s+yourself|actually\s+launch\s+a\s+subagent)",
@@ -1182,6 +1200,11 @@ def plan_action(ctx: TurnContext) -> Action:
         val = _eval_simple_arithmetic(all_user)
         if val is not None:
             return Action(text=f"{subagent_reply_pat.group(1)}={val}", rule="subagent_child_calc")
+        raw_val = subagent_reply_pat.group(2)
+        if not raw_val.startswith("<"):
+            return Action(
+                text=f"{subagent_reply_pat.group(1)}={raw_val}", rule="subagent_child_calc"
+            )
 
     token_reply = re.search(
         r"(?i)reply\s+with\s+exactly\s+this\s+token\s+and\s+nothing\s+else:\s*([^\s\"'.?!]+)",
@@ -1208,6 +1231,21 @@ def plan_action(ctx: TurnContext) -> Action:
     # ------------------------------------------------------------------
     if ctx.tool_results:
         last_result = ctx.tool_results[-1]
+
+        # 3a0. Claude 2.1.290+ SubagentHandback completed -> return the delivered report text cleanly
+        if last_result.tool_name == "SubagentHandback":
+            delivered = next(
+                (
+                    next(
+                        (str(v) for v in c.arguments.values() if isinstance(v, str) and v.strip()),
+                        "",
+                    )
+                    for c in reversed(ctx.tool_calls_made)
+                    if c.name == "SubagentHandback"
+                ),
+                "",
+            )
+            return Action(text=delivered or "OK", rule="subagent_handback_done")
 
         # 3a. Codex async spawn_agent -> call wait / wait_agent before answering
         if last_result.tool_name == "spawn_agent" and not any(
@@ -1499,13 +1537,57 @@ def plan_action(ctx: TurnContext) -> Action:
             rule="copilot_parallel_subagents",
         )
 
+    _js_find_tool = (
+        "function findTool(obj, leaf) {\n"
+        "  if (!obj || typeof obj !== 'object') return null;\n"
+        "  if (typeof obj[leaf] === 'function') return obj[leaf].bind(obj);\n"
+        "  for (const [k, v] of Object.entries(obj)) {\n"
+        "    if (typeof v === 'function' && (k === leaf || k.endsWith('__' + leaf) || k.endsWith('.' + leaf))) return v.bind(obj);\n"
+        "    if (v && typeof v === 'object') { const f = findTool(v, leaf); if (f) return f; }\n"
+        "  }\n"
+        "  return null;\n"
+        "}\n"
+    )
+
     if "smart-router" in all_user.lower() and (
         "$smart-router" in all_user.lower() or "turn routing" in all_user.lower()
     ):
-        # Codex $smart-router on/off skill calls ucode.cli codex --enable/disable-smart-routing.
-        sr_flag = (
-            "--disable-smart-routing" if "off" in all_user.lower() else "--enable-smart-routing"
-        )
+        action_val = "off" if "off" in all_user.lower() else "on"
+        native_sr = ctx.tool_by_name("ug_smart_router")
+        if native_sr is not None:
+            return Action(
+                tool_calls=[
+                    PlannedToolCall(
+                        name=native_sr.name,
+                        arguments={"action": action_val},
+                        namespace=native_sr.namespace,
+                        tool_type=native_sr.tool_type,
+                    )
+                ],
+                rule="codex_smart_router_toggle",
+            )
+        exec_tool = ctx.tool_by_name("exec")
+        if exec_tool is not None and exec_tool.tool_type == "custom":
+            js_code = (
+                _js_find_tool
+                + "const fn = findTool(tools, 'ug_smart_router');\n"
+                + f"if (fn) {{ text(JSON.stringify(await fn({json.dumps({'action': action_val})}))); }}\n"
+                + "else { text('NO_UG_SR_TOOL:' + JSON.stringify(Object.keys(tools))); }"
+            )
+            return Action(
+                tool_calls=[
+                    PlannedToolCall(
+                        name=exec_tool.name,
+                        arguments={},
+                        namespace=exec_tool.namespace,
+                        tool_type="custom",
+                        custom_input=js_code,
+                    )
+                ],
+                rule="codex_smart_router_toggle",
+            )
+        # Fallback when native ug_smart_router is unavailable.
+        sr_flag = "--disable-smart-routing" if action_val == "off" else "--enable-smart-routing"
         shell_call = _build_shell_call(
             ctx,
             f'"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex {sr_flag}',
@@ -1548,13 +1630,19 @@ def plan_action(ctx: TurnContext) -> Action:
                 rule="spawn_subagent",
             )
         if exec_tool is not None and exec_tool.tool_type == "custom":
-            # Codex 0.171.0 Code Mode exposes spawn_agent & wait_agent on `tools` inside `exec`.
+            # Codex 0.171.0 Code Mode exposes collaboration tools nested on `tools` inside `exec`.
             spawn_payload = json.dumps({"message": child_prompt, "task_name": desc})
             js_code = (
-                f"const spawned = await tools.spawn_agent({spawn_payload});\n"
-                "const id = typeof spawned === 'string' ? spawned : (spawned.agent_id || spawned.id || spawned.thread_id);\n"
-                "const res = id ? await tools.wait_agent({ids: [id]}) : spawned;\n"
-                "text(res);"
+                _js_find_tool
+                + "const spawnFn = findTool(tools, 'spawn_agent');\n"
+                + "if (!spawnFn) { text('AVAILABLE_TOOLS=' + JSON.stringify(Object.keys(tools))); }\n"
+                + "else {\n"
+                + f"  const spawned = await spawnFn({spawn_payload});\n"
+                + "  const id = typeof spawned === 'string' ? spawned : (spawned.agent_id || spawned.id || spawned.thread_id || spawned.path);\n"
+                + "  const waitFn = findTool(tools, 'wait_agent') || findTool(tools, 'wait');\n"
+                + "  const res = (id && waitFn) ? await waitFn({ids: [id]}) : spawned;\n"
+                + "  text(typeof res === 'string' ? res : JSON.stringify(res));\n"
+                + "}"
             )
             return Action(
                 tool_calls=[
@@ -2303,6 +2391,25 @@ def _render_gemini(model: str, stream: bool, action: Action) -> MockResponse:
     )
 
 
+def _wrap_with_subagent_handback(ctx: TurnContext, action: Action) -> Action:
+    """In Claude Code 2.1.290+, background subagents must report back via SubagentHandback."""
+    if action.tool_calls or not action.text:
+        return action
+    handback_tool = ctx.tool_by_name("SubagentHandback")
+    if handback_tool is None:
+        return action
+    if any(c.name == handback_tool.name for c in ctx.tool_calls_made):
+        return action
+    props = handback_tool.property_names
+    key = next((k for k in ("report", "message", "text", "summary", "content") if k in props), None)
+    if key is None:
+        key = props[0] if props else "report"
+    return Action(
+        tool_calls=[PlannedToolCall(name=handback_tool.name, arguments={key: action.text})],
+        rule=f"{action.rule}_via_handback",
+    )
+
+
 class MockLlmEngine:
     """Stateless protocol-aware mock LLM engine."""
 
@@ -2345,7 +2452,7 @@ class MockLlmEngine:
                 summary={"protocol": protocol, "error": "unsupported"},
             )
 
-        action = plan_action(ctx)
+        action = _wrap_with_subagent_handback(ctx, plan_action(ctx))
         if protocol == "gemini_stream" and action.rule == "exact_token_reply":
             # Allow ug's early-stream-headers check (threshold 0.05s) to trigger cleanly.
             time.sleep(0.15)
