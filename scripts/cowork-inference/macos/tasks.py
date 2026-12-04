@@ -380,7 +380,7 @@ def run_task(desktop, task, report, deadline=None):
     started = time.monotonic()
     if deadline is None:
         deadline = started + 300
-    next_log = started
+    next_log = started + 30
     condition = {
         "capability": task["capability"],
         "followup": task.get("followup", False),
@@ -584,14 +584,15 @@ def capture_desktop_logs(desktop, started):
         ]
     )
     for path in paths:
+        # Optional logs may vanish or be unreadable; evidence write failures must still surface.
         try:
             if path.stat().st_mtime < started:
                 continue
             data = path.read_bytes()[-DESKTOP_LOG_TAIL_BYTES:]
-            name = "-".join(path.relative_to(Path.home()).parts)
-            desktop.save(f"desktop-log-{name}", data.decode("utf-8", errors="replace"))
         except OSError:
             continue
+        name = "-".join(path.relative_to(Path.home()).parts)
+        desktop.save(f"desktop-log-{name}", data.decode("utf-8", errors="replace"))
 
 
 def capture_routing_activity(desktop, result):

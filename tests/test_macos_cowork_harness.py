@@ -1106,6 +1106,14 @@ def test_toggle_command_failure_keeps_phase_evidence(harness, tasks, monkeypatch
     assert phase["error"] == "Claude process is unavailable [REDACTED]"
 
 
+def test_wait_diagnostics_keep_clean_embedded_json_unchanged(harness):
+    clean = '[["AXTextArea","Write your prompt to Claude"]]'
+    assert harness.probe.redact_json_value({"ui": clean, "count": "3"}) == {
+        "ui": clean,
+        "count": "3",
+    }
+
+
 def test_wait_diagnostics_redact_ui_and_console(harness, capsys):
     snapshot = json.dumps(
         [["AXTextArea", "Authorization: Bearer\nfake-value", "Bearer quoted-value", "test-bearer"]]
@@ -1598,6 +1606,18 @@ def test_macos_mcp_task_saves_recent_desktop_logs(tasks, tmp_path):
         "desktop-log-.ucode-mcp-proxy-session-transport.log": "current trace",
         "desktop-log-.ucode-mcp-proxy-session-transport.log.1": "previous trace",
     }
+
+
+def test_macos_desktop_log_save_failure_is_not_swallowed(tasks, tmp_path):
+    logs = tmp_path / "Library/Logs/Claude-3p"
+    logs.mkdir(parents=True)
+    (logs / "main.log").write_text("recent")
+
+    def save(name, text):
+        raise OSError("No space left on device")
+
+    with pytest.raises(OSError, match="No space left"):
+        tasks.capture_desktop_logs(SimpleNamespace(save=save), started=1)
 
 
 @pytest.mark.parametrize("source", ["bearer", "bearer_command"])

@@ -72,7 +72,11 @@ def redact_json_value(value):
             decoded = json.loads(value)
         except (ValueError, RecursionError):
             return redact(value)
-        return json.dumps(redact_json_value(decoded))
+        if not isinstance(decoded, (dict, list)):
+            return redact(value)
+        redacted = redact_json_value(decoded)
+        # Keep clean embedded JSON byte-for-byte; only re-encode when redaction changed it.
+        return value if redacted == decoded else json.dumps(redacted)
     return value
 
 
