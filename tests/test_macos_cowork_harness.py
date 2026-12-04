@@ -2273,7 +2273,7 @@ def test_followup_prompt_paste_preserves_spaces_and_punctuation(tasks, monkeypat
     desktop = SimpleNamespace(
         TEMP=Path("/runtime"),
         ui=lambda *args: "123" if args == ("pid",) else "",
-        wait_for=lambda *args, **kwargs: None,
+        wait_for_followup_prompt=lambda: None,
     )
     tasks.type_followup(desktop, prompt)
     assert pasted == [prompt]

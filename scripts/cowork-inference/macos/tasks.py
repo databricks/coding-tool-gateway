@@ -222,7 +222,10 @@ def type_followup(desktop, text):
 
 
 def pointer_click(desktop, role, label):
-    desktop.wait_for(label, enabled=True)
+    if role == "AXTextArea" and label == "Write your prompt to Claude":
+        desktop.wait_for_followup_prompt()
+    else:
+        desktop.wait_for(label, enabled=True)
     result = process.run(
         [
             str(desktop.TEMP / "desktop-pointer"),
