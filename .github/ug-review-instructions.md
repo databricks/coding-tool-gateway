@@ -30,9 +30,10 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    mix up. Do not demand comments for self-explanatory code.
    Reuse constants for shared metric names, operation names, and version pins when they already
    exist. Flag new duplicated contract strings that can drift, not every one-off literal.
-   Keep imports at module top level; when that creates a cycle, move the shared symbol into a
-   lower shared module instead of adding local imports. When one module writes a helper command
-   string and another dispatches it, define the command name once and share it.
+   Keep imports at module top level unless deferral is deliberate (startup latency, optional or
+   heavy SDKs); when a cycle forces a local import, move the shared symbol into a lower shared
+   module. When one module writes a helper command string and another dispatches it, define the
+   command name once and share it.
 3. **Require realistic, valuable evidence.** Ask whether every test adds distinct value and
    suggest removing redundant or low-signal cases. Check that
    externally observable configure, launch, authentication, command-forwarding, recovery, and
@@ -69,12 +70,14 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    as explicit IDs, preserving usable picker names and defaults after expansion. For cloud/region
    detection, include Arclets when affected; do not assume one VM environment covers them.
    Request only relevant cases missing from existing coverage, not a new exhaustive matrix.
-   Match fallback or retry behavior to the specific server error message, not only the status or
-   error code, so unrelated failures keep existing behavior. For short-lived compatibility
-   workarounds, ask for the expiry rationale instead of a new cache. For changed configuration
-   defaults or routing presets, ask which value is deployed today and which the rollout ramps to.
-   Optional helper-file or state writes must warn and let the launch continue; catch the
-   wrapper's raised errors, not only `OSError`.
+   Match fallback or retry behavior to the specific server failure: prefer a stable backend
+   error code or reason, and match message text only when no stable code exists, so unrelated
+   failures keep existing behavior. For short-lived compatibility workarounds, ask for the
+   expiry rationale instead of a new cache. For changed configuration defaults or routing
+   presets, ask which value is deployed today and which the rollout ramps to. Optional
+   helper-file or state writes must warn and let the launch continue; catch the helper's
+   raised wrapper errors (for example, `atomic_write_json`'s `RuntimeError`), not only
+   `OSError`.
 5. **Follow the complete stateful user journey.** Reason about repeated runs and transitions:
    workspace A to B, personal to managed configuration, one agent to another, configure to
    launch to revert, success to partial failure, and enabled to disabled. Unity Gateway must
