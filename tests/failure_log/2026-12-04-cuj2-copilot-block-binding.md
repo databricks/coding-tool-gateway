@@ -1,7 +1,7 @@
 - date: 2026-12-04
 - test: `tests/e2e_cuj/test_cuj2_mps_mcp.py::TestCuj2CopilotInference::test_cuj_copilot_inference`
 - kind: test bug
-- PR: pending
+- PR: #2113
 
 [CI job](https://github.com/databricks/unity-gateway/actions/runs/47416624695/job/145334219908)
 at `7e554787c313cd44b7d71883e2f1bc8c44b8f68e` failed both attempts after Copilot
