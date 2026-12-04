@@ -628,7 +628,7 @@ def write_tool_config(
     if _explicit_configure and not relayed and not provider and not parent_schema:
         # Prepare managed settings from the model list, independently of the user's login.
         models = (static_models or []) + ([chosen_model] if chosen_model else [])
-        relay_compatible = bool(relay_model_services(state, models, configuring=False))
+        relay_compatible = bool(models and relay_model_services(state, models, configuring=False))
 
     if not machine_wide_only():
         _remove_legacy_ucode_profile()
