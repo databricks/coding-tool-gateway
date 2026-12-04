@@ -39,7 +39,6 @@ from tests.conftest import (
     install_reauth_recovery_cli,
     loopback_json_server,
     metric_observations,
-    write_fake_executable,
 )
 from ucode import agents, tls
 from ucode.agents import copilot as copilot_agent
@@ -1623,9 +1622,6 @@ class TestSubcommandRouting:
         # The profile a `--client-id` configure derives for this workspace and client.
         custom = f"ug-oauth-{urlsplit(workspace).hostname}-isaac"
         log = install_profile_token_cli(monkeypatch, tmp_path, custom)
-        # configure_tool shells out to the agent CLI (settings + MCP registration); the fake
-        # satisfies its version probe and registrations without a real Claude Code install.
-        write_fake_executable(tmp_path, "claude", 'print("2.0.0 (Claude Code)")\n')
         real_save_state(
             {
                 "workspace": workspace,
@@ -1658,6 +1654,10 @@ class TestSubcommandRouting:
 
         with (
             patch("ucode.cli.ensure_bootstrap_dependencies"),
+            # configure_tool registers the web-search MCP server through the `claude` CLI; a
+            # registration stub keeps the launch hermetic on runners without Claude Code.
+            patch("ucode.agents.claude.add_claude_mcp_server"),
+            patch("ucode.agents.claude.remove_claude_mcp_server", return_value=False),
             patch("ucode.cli.launch_agent"),
         ):
             result = runner.invoke(
