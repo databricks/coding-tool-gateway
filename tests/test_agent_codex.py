@@ -3615,6 +3615,11 @@ class TestCodexReadManagedMcpUrls:
         managed_cfg.write_text(
             '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/from-managed"\n'
         )
+        monkeypatch.setattr(
+            codex,
+            "published_agent_config_marker",
+            lambda: {"agents": {"codex": {"mcp_servers": ["gh", "ws"]}}},
+        )
         monkeypatch.setattr(codex, "codex_system_config_path", lambda: sys_cfg)
         monkeypatch.setattr(
             codex, "codex_managed_config_path", lambda: tmp_path / "requirements.toml"
@@ -3634,8 +3639,13 @@ class TestCodexReadManagedMcpUrls:
     def test_unrelated_admin_mcp_in_system_config_is_excluded(self, tmp_path, monkeypatch):
         sys_cfg = tmp_path / "config.toml"
         sys_cfg.write_text(
-            '[mcp_servers.jira]\nurl = "https://jira.example.com/mcp"\n'
+            '[mcp_servers.admin-genie]\nurl = "https://w/api/2.0/mcp/genie/123"\n'
             '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/system.ai.github"\n'
+        )
+        monkeypatch.setattr(
+            codex,
+            "published_agent_config_marker",
+            lambda: {"agents": {"codex": {"mcp_servers": ["gh"]}}},
         )
         monkeypatch.setattr(codex, "codex_system_config_path", lambda: sys_cfg)
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
@@ -3643,7 +3653,11 @@ class TestCodexReadManagedMcpUrls:
             "gh": "https://w/ai-gateway/mcp-services/system.ai.github"
         }
 
-        sys_cfg.write_text('[mcp_servers.jira]\nurl = "https://jira.example.com/mcp"\n')
+        monkeypatch.setattr(
+            codex,
+            "published_agent_config_marker",
+            lambda: {"agents": {"codex": {"paths": [str(sys_cfg)]}}},
+        )
         assert codex.read_managed_mcp_urls() == {}
         assert codex.managed_mcp_entries_present() is False
 
@@ -3660,6 +3674,11 @@ class TestCodexReadManagedMcpUrls:
             '[mcp_servers.gh]\nurl = "https://w/ai-gateway/mcp-services/x"\n'
             '[mcp_servers.gh.http_headers]\nX-Databricks-Workspace-Id = "111"\n'
         )
+        monkeypatch.setattr(
+            codex,
+            "published_agent_config_marker",
+            lambda: {"agents": {"codex": {"mcp_servers": ["gh"]}}},
+        )
         monkeypatch.setattr(codex, "codex_system_config_path", lambda: sys_cfg)
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_cfg)
         assert codex.read_managed_mcp_urls("https://w?w=222") == {}
@@ -3670,6 +3689,11 @@ class TestCodexReadManagedMcpUrls:
     def test_malformed_system_config_toml_fails_strict_presence_check(self, tmp_path, monkeypatch):
         sys_cfg = tmp_path / "config.toml"
         sys_cfg.write_text("not valid = = toml")
+        monkeypatch.setattr(
+            codex,
+            "published_agent_config_marker",
+            lambda: {"agents": {"codex": {"mcp_servers": ["gh"]}}},
+        )
         monkeypatch.setattr(codex, "codex_system_config_path", lambda: sys_cfg)
         with pytest.raises(RuntimeError, match="invalid TOML"):
             codex.managed_mcp_entries_present()

@@ -63,7 +63,6 @@ from ucode.custom_oauth import (
     launch_token,
 )
 from ucode.databricks import (
-    AIGW_MCP_SERVICES_SEGMENT,
     CodexCatalogSource,
     CodexMpsModelCatalogUnavailable,
     _fetch_codex_model_catalog,
@@ -96,6 +95,7 @@ from ucode.managed_files import (
     managed_write_session,
     managed_writes_allowed,
     mark_managed_file_verified,
+    published_agent_config_marker,
     published_agent_config_used,
     read_managed_file,
     reconcile_managed_file,
@@ -1642,15 +1642,13 @@ def _codex_mcp_machine_paths() -> list[Path]:
     return paths
 
 
-def _is_ug_system_mcp_entry(entry: object) -> bool:
-    """Whether a ``[mcp_servers.<name>]`` table in system ``config.toml`` is a UG-managed server."""
-    if not isinstance(entry, dict):
-        return False
-    args = entry.get("args")
-    if isinstance(args, list) and "mcp-proxy" in args and "--url" in args:
-        return True
-    url = entry.get("url")
-    return isinstance(url, str) and (AIGW_MCP_SERVICES_SEGMENT in url or "/api/2.0/mcp/" in url)
+def _system_config_ug_mcp_names() -> set[str]:
+    """Codex MCP server names recorded by the managed run in its marker file."""
+    marker = published_agent_config_marker()
+    if not isinstance(marker, dict):
+        return set()
+    raw = (((marker.get("agents") or {}).get("codex") or {}).get("mcp_servers")) or []
+    return {name for name in raw if isinstance(name, str)}
 
 
 def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
@@ -1659,9 +1657,12 @@ def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
     Read-only, for ``ug mcp list`` and first-launch reconciliation. Native HTTP entries carry a
     ``url`` field; proxy entries carry the gateway URL in their ``--url`` argument."""
     system_path = codex_system_config_path()
+    ug_system_names = _system_config_ug_mcp_names()
     urls: dict[str, str] = {}
     seen: set[str] = set()
     for path in reversed(_codex_mcp_machine_paths()):
+        if path == system_path and not ug_system_names:
+            continue
         try:
             text = read_managed_file(path)
             doc = _parse_managed_config(text) if text else {}
@@ -1673,8 +1674,9 @@ def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
         for name, entry in servers.items():
             if name in seen:
                 continue
-            if path == system_path and not _is_ug_system_mcp_entry(entry):
+            if path == system_path and name not in ug_system_names:
                 continue
+            # Record before the workspace filter so a managed_config entry for another workspace still shadows config.toml.
             seen.add(name)
             if workspace is not None and (
                 not isinstance(entry, dict) or not mcp_entry_matches_workspace(entry, workspace)
@@ -1694,8 +1696,11 @@ def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
 def managed_mcp_entries_present() -> bool:
     """Check machine MCP entries strictly before clearing a known launch conflict."""
     system_path = codex_system_config_path()
+    ug_system_names = _system_config_ug_mcp_names()
     present = False
     for path in _codex_mcp_machine_paths():
+        if path == system_path and not ug_system_names:
+            continue
         text = read_managed_file(path)
         doc = _parse_managed_config(text) if text else {}
         servers = doc.get(MANAGED_MCP_CONFIG_KEY)
@@ -1704,7 +1709,7 @@ def managed_mcp_entries_present() -> bool:
         if not isinstance(servers, dict):
             raise RuntimeError(f"Invalid Codex managed MCP settings at {path}")
         if path == system_path:
-            if any(_is_ug_system_mcp_entry(entry) for entry in servers.values()):
+            if any(name in ug_system_names for name in servers):
                 present = True
         elif servers:
             present = True

@@ -95,9 +95,7 @@ def test_managed_fixture_codex_global_mcp_in_system_config(live_session, workspa
     assert sudo, "The --global managed MCP journey needs sudo."
     system_cfg_path = Path(CODEX_SYSTEM_CONFIG_PATH)
     marker_path = Path("/etc/unitygateway/agents-state.json")
-    if system_cfg_path.exists():
-        existing = tomllib.loads(system_cfg_path.read_text(encoding="utf-8"))
-        assert "system-ai-github" not in (existing.get("mcp_servers") or {}), existing
+    assert not system_cfg_path.exists(), f"{system_cfg_path} must not exist before the journey"
     assert not marker_path.exists(), f"{marker_path} must not exist before the journey"
 
     use_managed_config_fixture(session, "codex_mcp")

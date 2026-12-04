@@ -123,6 +123,7 @@ class AgentPlan:
     # The admin's keys in each file, and what happened to each.
     reports: list[tuple[Path, ownership.Composed]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    mcp_servers: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -837,7 +838,9 @@ def plan_agents(
                     "replace your own OTEL export settings."
                 )
         else:
-            requirements, settings = build_codex(manifest, workspace, mcp_entries.get("codex"))
+            codex_mcp = mcp_entries.get("codex") or {}
+            plan.mcp_servers = sorted(codex_mcp)
+            requirements, settings = build_codex(manifest, workspace, codex_mcp)
             is_windows = managed_files.current_os() is managed_files.OS.WINDOWS
             req_path = (
                 managed_files.windows_codex_managed_settings_path()
@@ -1121,7 +1124,10 @@ def _next_state(workspace: str, plans: list[AgentPlan], previous: dict | None) -
     agents = dict((previous or {}).get("agents") or {})
     for plan in plans:
         if plan.outcome == "written":
-            agents[plan.agent] = {"paths": [str(path) for path in _written_paths(plan)]}
+            info: dict[str, object] = {"paths": [str(path) for path in _written_paths(plan)]}
+            if plan.mcp_servers:
+                info["mcp_servers"] = list(plan.mcp_servers)
+            agents[plan.agent] = info
         else:
             agents.pop(plan.agent, None)
     return {

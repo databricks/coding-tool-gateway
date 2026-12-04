@@ -430,11 +430,16 @@ class TestCodexFiles:
                 "system-ai-github": http_entry,
             },
         }
+        assert machine._next_state(WS, [plan], None)["agents"]["codex"]["mcp_servers"] == [
+            "system-ai-github",
+            "system-ai-web_search",
+        ]
 
         [empty_plan] = machine.plan_agents(manifest, WS, ["codex"], {"codex": {}}, None)
         empty_text = empty_plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH]
         assert empty_text is not None
         assert tomllib.loads(empty_text) == {"model": "system.ai.gpt-6-1-sol"}
+        assert "mcp_servers" not in machine._next_state(WS, [empty_plan], None)["agents"]["codex"]
 
     def test_plan_strips_nulls_and_writes_toml(self, tmp_path):
         manifest = _manifest(

@@ -4736,6 +4736,13 @@ class TestReconcileManagedMcpServers:
             setup_calls=[],
         )
         monkeypatch.setattr(mcp, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(
+            mcp.codex,
+            "published_agent_config_marker",
+            lambda: {
+                "agents": {"codex": {"mcp_servers": ["system-ai-github", "system-ai-web_search"]}}
+            },
+        )
         monkeypatch.setattr(mcp.codex, "codex_system_config_path", lambda: sys_cfg)
         monkeypatch.setattr(mcp.codex, "codex_managed_config_path", lambda: None)
 
