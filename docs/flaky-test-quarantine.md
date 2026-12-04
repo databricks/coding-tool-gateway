@@ -51,7 +51,7 @@ the integration lanes without one. There the download fails open, so every test 
 The hourly `schedule` run writes an empty list, so quarantined tests still run on `main` and
 produce real results in every suite's JUnit (for example the `unit-shard-<OS>-<n>` artifacts). A quarantined test that
 fails there turns that scheduled run red like any other failure; the automation reads these results
-to decide when to un-quarantine. Push, pull_request and merge_group runs apply the skips.
+to decide when to un-quarantine. PR, merge-group and manual runs apply the skips.
 
 ## Manual edits
 

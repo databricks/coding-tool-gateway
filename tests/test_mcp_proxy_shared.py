@@ -29,6 +29,13 @@ import pytest
 
 from ucode import mcp_proxy, mcp_proxy_daemon, mcp_proxy_runtime
 
+GATEWAY_SIGN_IN_URL = "https://component.example/mcp-service-login?name=main.default.exa&o=1"
+GATEWAY_SIGN_IN_MESSAGE = (
+    "You're not signed in to the MCP service 'main.default.exa'. "
+    f"Sign in at {GATEWAY_SIGN_IN_URL}, then retry your request."
+)
+GATEWAY_DENIAL_MESSAGE = "The connection for MCP service 'main.default.exa' no longer exists."
+
 
 class _Client:
     def __init__(
@@ -168,8 +175,37 @@ def peer():
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             method = request.get("method", "")
+            if self.path.endswith("/connection-deleted") and method != "initialize":
+                # The gateway's authorization denial: in-band for requests, HTTP 403 for
+                # notifications, which may not carry a 200 body.
+                denial = {"code": -32007, "message": GATEWAY_DENIAL_MESSAGE}
+                if "id" in request:
+                    self.reply(200, {"jsonrpc": "2.0", "id": request["id"], "error": denial})
+                else:
+                    self.reply(403, {"jsonrpc": "2.0", "id": None, "error": denial})
+                return
             if "id" not in request:
                 self.reply(202)
+                return
+            if self.path.endswith("/needs-sign-in"):
+                # The gateway's answer when the caller has no credential for the service's
+                # connection: an RFC 9728 challenge plus a JSON-RPC body naming the sign-in page.
+                body = {
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "error": {"code": -32006, "message": GATEWAY_SIGN_IN_MESSAGE},
+                }
+                encoded = json.dumps(body).encode()
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.send_header(
+                    "WWW-Authenticate",
+                    'Bearer resource_metadata="https://component.example/.well-known/'
+                    'oauth-protected-resource/ai-gateway/mcp-services/main.default.exa"',
+                )
+                self.end_headers()
+                self.wfile.write(encoded)
                 return
             session = self.headers.get("Mcp-Session-Id")
             if method == "initialize":
@@ -788,6 +824,43 @@ def test_backend_disconnect_reports_reconnect(reset):
                 finally:
                     # Unblock the relay's reader before closing its fd on Windows.
                     os.close(write_fd)
+
+
+def test_gateway_sign_in_challenge_reaches_the_agent(clients, peer):
+    client = clients(peer[0] + "/needs-sign-in")
+    client.send(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "component", "version": "1"},
+            },
+        }
+    )
+    reply = client.receive()
+    assert reply["id"] == 1
+    assert reply["error"]["code"] == -32006
+    assert GATEWAY_SIGN_IN_URL in reply["error"]["message"]
+    client.close()
+    assert client.process.returncode == 0, client.process.stderr.read()
+    # The session that saw the challenge must not take the shared backend down with it.
+    other = clients(peer[0] + "/mcp")
+    other.initialize()
+    assert other.call("still-serving")["value"] == "still-serving"
+
+
+def test_gateway_denial_of_a_notification_keeps_the_session(clients, peer):
+    client = clients(peer[0] + "/connection-deleted")
+    client.initialize()
+    client.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    reply = client.receive()
+    assert reply["id"] == 2
+    assert reply["error"] == {"code": -32007, "message": GATEWAY_DENIAL_MESSAGE}
+    client.close()
+    assert client.process.returncode == 0, client.process.stderr.read()
 
 
 def test_backend_crash_fails_session_and_next_agent_restarts(clients, peer, tmp_path):

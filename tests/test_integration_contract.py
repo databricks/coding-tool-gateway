@@ -487,7 +487,7 @@ def test_opencode_dependency_caches_save_only_from_trusted_main(caller):
     }[caller]
     save = source.split("name: Save public OpenCode npm downloads\n", 1)[1]
     condition = save.split("if: ", 1)[1].splitlines()[0]
-    assert "github.event_name == 'push'" in condition
+    assert "github.event_name == 'schedule'" in condition
     assert "github.ref == 'refs/heads/main'" in condition
     assert "||" not in condition
     if caller != "launch":
@@ -4393,7 +4393,7 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
         assert "actions/cache/restore@" in step
     for name in ("Save pinned Claude CLI", "Save desktop runtime dependencies"):
         step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
-        assert "github.event_name == 'push'" in step
+        assert "github.event_name == 'schedule'" in step
         assert "github.ref == 'refs/heads/main'" in step
         assert "inputs.ref == ''" in step
         assert "actions/cache/save@" in step
@@ -4426,7 +4426,7 @@ def test_macos_cowork_setup_reuses_exact_trusted_caches():
     assert "key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0" in job
     assert "${{ runner.tool_cache }}/node/22.19.0" in job
     node_save = job.split("      - name: Save pinned Node\n", 1)[1].split("      - name: ", 1)[0]
-    assert "github.event_name == 'push'" in node_save
+    assert "github.event_name == 'schedule'" in node_save
     assert "github.ref == 'refs/heads/main'" in node_save
     assert "inputs.ref == ''" in node_save
     assert job.count("pip install --disable-pip-version-check uv==0.13.5") == 1
@@ -4454,7 +4454,7 @@ def test_macos_cowork_setup_reuses_exact_trusted_caches():
     app_save = job.split("      - name: Save verified Claude app\n", 1)[1].split(
         "      - name: ", 1
     )[0]
-    assert "github.event_name == 'push'" in app_save
+    assert "github.event_name == 'schedule'" in app_save
     assert "github.ref == 'refs/heads/main'" in app_save
     assert "inputs.ref == ''" in app_save
     assert "env.CLAUDE_DESKTOP_MACOS_SHA256" in app_save
@@ -4537,7 +4537,7 @@ def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
         cache_id = "staging-runtime-cache" if "runtime" in name else "staging-cli-cache"
         condition = step.split("        if: ", 1)[1].split("\n", 1)[0]
         assert condition == (
-            "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' "
+            "${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' "
             "&& inputs.ref == '' && steps." + cache_id + ".outputs.cache-hit != 'true' }}"
         )
     # Restore and save must share one key and one path, or main saves a cache PRs never
@@ -4620,6 +4620,14 @@ def test_staging_cowork_onboards_each_leg_without_repeating_inference():
     assert "Test-CoworkVmReady" in full_inference
     assert "if ($report.responseAsserted -and $report.vmReady) { break }" in full_inference
     assert "if (-not $report.vmReady) { throw" in full_inference
+
+
+def test_macos_cowork_evidence_upload_runs_after_probe_failure():
+    upload = _integration_jobs()["cowork-inference-macos"].split(
+        "      - name: Upload Cowork inference evidence\n", 1
+    )[1]
+    assert "if: always()" in upload.split("      - *budget-check", 1)[0]
+    assert "path: ${{ runner.temp }}/macos-cowork-evidence/" in upload
 
 
 def test_cowork_tasks_enable_expected_response_model_checks():

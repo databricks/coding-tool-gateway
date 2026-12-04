@@ -1,17 +1,20 @@
 """``ug configure --global`` on a workspace that publishes an agent configuration.
 
 A managed run is ``ug configure --global`` on a workspace that publishes a Unity Gateway Agent
-Configuration (UGAC). It runs as root, often from an MDM policy, a provisioning script, or a fleet
-tool. The run reads the UGAC and rebuilds every listed agent's machine-wide files from scratch. Each file layers the
-admin's native fields under what UG requires; ``build_<agent>`` defines the files for one agent,
-and ``MANAGED_AGENTS`` lists the agents supported so far.
+Configuration (UGAC). It runs as root on Linux and macOS, or as Administrator/SYSTEM on Windows,
+often from an MDM policy, a provisioning script, or a fleet tool. The run reads the UGAC and
+rebuilds every listed agent's machine-wide files from scratch. Each file layers the admin's native
+fields under what UG requires; ``build_<agent>`` defines the files for one agent, and
+``MANAGED_AGENTS`` lists the agents supported so far.
 
-How UG treats each key comes from the agent's ownership table in :mod:`ucode.ownership`. The files hold no
-per-user values: the sign-in helper runs as whichever developer starts the agent, and discovered
-models stay per user. The run also saves the UGAC copy per-user runs read
-(``/etc/unitygateway/managed-settings.json``) and the marker file
-(``/etc/unitygateway/agents-state.json``). With the marker present, every other ``ug`` run leaves
-the machine-wide files alone.
+How UG treats each key comes from the agent's ownership table in :mod:`ucode.ownership`. The files
+hold no per-user values: the sign-in helper runs as whichever developer starts the agent, and
+discovered models stay per user. The run also saves the UGAC copy per-user runs read
+(``/etc/unitygateway/managed-settings.json`` on Linux/macOS,
+``%ProgramData%\\UnityGateway\\managed-settings.json`` on Windows) and the marker file
+(``/etc/unitygateway/agents-state.json`` on Linux/macOS,
+``%ProgramData%\\UnityGateway\\agents-state.json`` on Windows). With the marker present, every
+other ``ug`` run leaves the machine-wide files alone.
 """
 
 from __future__ import annotations
@@ -64,7 +67,7 @@ from ucode.managed_resolve import (
     native_config_section as _native,
 )
 from ucode.managed_setup import claude_family_candidates, validate_manifest
-from ucode.os_compatibility import subprocess_cross_os
+from ucode.os_compatibility import subprocess_cross_os, system_cross_os
 from ucode.telemetry import agent_version, ug_version
 from ucode.ui import console, normalize_workspace_url, print_note, print_success, print_warning
 from ucode.workspace import activate, pin, resolve_workspace, split_workspace_key
@@ -120,6 +123,7 @@ class AgentPlan:
     # The admin's keys in each file, and what happened to each.
     reports: list[tuple[Path, ownership.Composed]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    mcp_servers: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -314,6 +318,7 @@ def build_codex(
     parent_schema: str | None = None,
     custom_oauth: codex_agent.CustomOAuthConfig | None = None,
     include_provider: bool = True,
+    include_mcp_servers: bool = True,
 ) -> tuple[ownership.Composed, ownership.Composed]:
     table = ownership.load_table("codex")
     entry = _agent_entry(manifest, "codex")
@@ -342,10 +347,15 @@ def build_codex(
         ug_table_names={("mcp_servers",): req_mcp_names},
     )
     default_model = managed_default_model(manifest, "codex")
+    config_ug_values: dict = {}
+    if default_model:
+        config_ug_values["model"] = default_model
+    if include_mcp_servers and mcp_entries:
+        config_ug_values["mcp_servers"] = dict(mcp_entries)
     settings = ownership.compose(
         table.section("config"),
         native=_native(entry, "codex", "config"),
-        ug_values={"model": default_model} if default_model else {},
+        ug_values=config_ug_values,
         features=features,
         ug_table_names={("mcp_servers",): mcp_names},
     )
@@ -397,6 +407,7 @@ def _compose_codex_native(
         parent_schema=state.get("parent_schema"),
         custom_oauth=state.get("custom_oauth"),
         include_provider=include_provider,
+        include_mcp_servers=False,
     )
     composed = {"requirements": requirements, "config": settings}
     for name in sections:
@@ -410,12 +421,8 @@ def _compose_codex_native(
 
 
 def codex_windows_requirements_passthrough(state: dict) -> managed_files.SettingsPassthrough:
-    """Native ``codex.requirements`` keys to layer into Windows's single ``requirements.toml``.
-
-    Windows Codex has no machine-wide ``config.toml`` layer, and ``_reconcile_managed_config``
-    already owns ``model_provider`` and ``model_providers.Databricks`` via ``MANAGED_KEYS``; this
-    returns only the admin requirement keys (and merged ``[mcp_servers]`` allowlist) so one
-    elevated write handles the whole file.
+    """Admin ``codex.requirements`` keys (and merged ``[mcp_servers]`` allowlist) to layer into
+    Windows's ``requirements.toml`` alongside the provider keys ``_reconcile_managed_config`` owns.
     """
     requirements_doc, _ = _compose_codex_native(
         state, sections=("requirements",), include_provider=False
@@ -449,28 +456,42 @@ def _recorded_user_config_entries(raw: object) -> list[tuple[list[str], object]]
     return entries
 
 
-def reconcile_codex_windows_user_config(state: dict) -> bool:
-    """Apply ``codex.config`` defaults into ``~/.codex/config.toml`` on Windows.
+def _windows_managed_run_owns_codex_config(marker: dict | None) -> bool:
+    cfg_path = managed_files.windows_codex_system_config_path()
+    codex_paths = managed_files.published_agent_config_agent_state(marker, "codex").get("paths")
+    if not isinstance(codex_paths, list):
+        return False
+    return any(isinstance(raw, str) and Path(raw) == cfg_path for raw in codex_paths)
 
-    Codex has no machine-wide ``config.toml`` layer on Windows. Writing admin defaults into the
-    user's ``~/.codex/config.toml`` lets them apply across bare ``codex``, Codex Desktop, and the
-    IDE extension while preserving any keys the user already configured or later edited.
+
+def reconcile_codex_windows_user_config(state: dict) -> bool:
+    """Apply ``codex.config`` defaults into ``~/.codex/config.toml`` on Windows during ordinary
+    ``ug configure`` (or under an older managed run that wrote only ``requirements.toml``), and
+    prune previously recorded entries once a managed run owns
+    ``%ProgramData%\\OpenAI\\Codex\\config.toml``.
     """
+    marker = managed_files.published_agent_config_marker()
+    published = marker is not None
     if (
         managed_files.current_os() is not managed_files.OS.WINDOWS
-        or managed_files.managed_settings_skipped()
+        or (not published and managed_files.managed_settings_skipped())
         or managed_files.machine_wide_only()
         or is_dry_run()
     ):
         return False
-    _, config_doc = _compose_codex_native(state, sections=("config",), include_provider=False)
-    for key in _strip_nulls(config_doc):
-        print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
-    _prune_empty_dicts(config_doc)
-    plan = managed_files.plan_settings_passthrough(config_doc, reserved_paths=[])
     previous_entries = _recorded_user_config_entries(
         state.get(CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY)
     )
+    if _windows_managed_run_owns_codex_config(marker):
+        if not previous_entries:
+            return False
+        plan = managed_files.SettingsPassthrough(leaves=[], ignored=[])
+    else:
+        _, config_doc = _compose_codex_native(state, sections=("config",), include_provider=False)
+        for key in _strip_nulls(config_doc):
+            print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
+        _prune_empty_dicts(config_doc)
+        plan = managed_files.plan_settings_passthrough(config_doc, reserved_paths=[])
     if not plan.leaves and not previous_entries:
         return False
     try:
@@ -725,6 +746,11 @@ def agent_paths(agent: str) -> list[Path]:
     if agent == "claude":
         path = claude_agent.managed_settings_path()
         return [path] if path is not None else []
+    if managed_files.current_os() is managed_files.OS.WINDOWS:
+        return [
+            managed_files.windows_codex_managed_settings_path(),
+            managed_files.windows_codex_system_config_path(),
+        ]
     return [managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH, managed_files.CODEX_SYSTEM_CONFIG_PATH]
 
 
@@ -812,23 +838,43 @@ def plan_agents(
                     "replace your own OTEL export settings."
                 )
         else:
-            requirements, settings = build_codex(manifest, workspace, mcp_entries.get("codex"))
-            for composed, path in (
-                (requirements, managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH),
-                (settings, managed_files.CODEX_SYSTEM_CONFIG_PATH),
-            ):
+            codex_mcp = mcp_entries.get("codex") or {}
+            plan.mcp_servers = sorted(codex_mcp)
+            requirements, settings = build_codex(manifest, workspace, codex_mcp)
+            is_windows = managed_files.current_os() is managed_files.OS.WINDOWS
+            req_path = (
+                managed_files.windows_codex_managed_settings_path()
+                if is_windows
+                else managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+            )
+            cfg_path = (
+                managed_files.windows_codex_system_config_path()
+                if is_windows
+                else managed_files.CODEX_SYSTEM_CONFIG_PATH
+            )
+            for composed, path in ((requirements, req_path), (settings, cfg_path)):
                 for dotted in _strip_nulls(composed.doc):
                     composed.items.append(
                         ownership.ReportItem(ownership.SKIPPED, dotted, "TOML has no null value.")
                     )
                 plan.files[path] = dump_codex(composed.doc)
                 plan.reports.append((path, composed))
-            previous_paths = set(
-                (((previous_state or {}).get("agents") or {}).get("codex") or {}).get("paths") or []
-            )
-            plan.files.update(
-                _codex_catalog_files(manifest, previous_paths, plan.warnings, workspace, get_token)
-            )
+            if is_windows:
+                if _codex_static_models(manifest):
+                    plan.warnings.append(
+                        "Codex on Windows has no machine-wide model catalog layer, so the static "
+                        "model list isn't enforced for bare `codex`; `ug codex` still applies it."
+                    )
+            else:
+                previous_paths = set(
+                    (((previous_state or {}).get("agents") or {}).get("codex") or {}).get("paths")
+                    or []
+                )
+                plan.files.update(
+                    _codex_catalog_files(
+                        manifest, previous_paths, plan.warnings, workspace, get_token
+                    )
+                )
             version_warning = _codex_version_warning()
             if version_warning:
                 plan.warnings.append(version_warning)
@@ -874,7 +920,9 @@ def parse_agents(raw: str | None) -> list[str]:
 
 
 def has_machine_privileges() -> bool:
-    """Whether this run can write root-owned files without a password prompt."""
+    """Whether this run can write machine-wide files without a password prompt."""
+    if managed_files.current_os() is managed_files.OS.WINDOWS:
+        return system_cross_os.is_admin()
     if _running_as_root():
         return True
     try:
@@ -887,12 +935,20 @@ def has_machine_privileges() -> bool:
 
 
 def check_privileges() -> None:
-    """Fail with exit 3 when this run can't write root-owned files.
+    """Fail with exit 3 when this run can't write machine-wide files.
 
-    An unattended run, such as an MDM policy, needs root or a working ``sudo -n``. A terminal may
-    approve a sudo prompt instead."""
+    An unattended run, such as an MDM policy, needs root or a working ``sudo -n`` on Linux and
+    macOS, or an elevated (Administrator/SYSTEM) process on Windows. A POSIX terminal may approve
+    a sudo prompt instead.
+    """
     if has_machine_privileges() or _sudo_may_prompt():
         return
+    if managed_files.current_os() is managed_files.OS.WINDOWS:
+        raise ManagedRunError(
+            EXIT_PRIVILEGES,
+            "`ug configure --global` writes machine-wide files. Run it from an elevated "
+            "terminal (Run as administrator) or as SYSTEM from your MDM policy.",
+        )
     raise ManagedRunError(
         EXIT_PRIVILEGES,
         "`ug configure --global` writes machine-wide files. Run it as root, for example from "
@@ -919,7 +975,7 @@ def resolve_host(workspace: str) -> tuple[str, str]:
 def load_draft(path: str) -> dict:
     """A draft agent configuration for ``--from-file``, in the format ``ug export`` writes."""
     try:
-        raw = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+        raw = json.loads(Path(path).expanduser().read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ManagedRunError(EXIT_USAGE, f"Could not read --from-file {path}: {exc}") from exc
     if not isinstance(raw, dict):
@@ -957,11 +1013,16 @@ def fetch_published(host: str, token: str) -> dict | None:
 
 
 def no_config_error(host: str) -> ManagedRunError:
+    how = (
+        "from an elevated terminal (Run as administrator)"
+        if managed_files.current_os() is managed_files.OS.WINDOWS
+        else "as root"
+    )
     return ManagedRunError(
         EXIT_NO_CONFIG,
         f"{host} publishes no coding agent configuration, or coding agent configs are turned off. "
         "This machine's settings are managed from it, so nothing was written. To remove Unity "
-        "Gateway's settings from this machine, run `ug revert` as root.",
+        f"Gateway's settings from this machine, run `ug revert` {how}.",
     )
 
 
@@ -1063,7 +1124,10 @@ def _next_state(workspace: str, plans: list[AgentPlan], previous: dict | None) -
     agents = dict((previous or {}).get("agents") or {})
     for plan in plans:
         if plan.outcome == "written":
-            agents[plan.agent] = {"paths": [str(path) for path in _written_paths(plan)]}
+            info: dict[str, object] = {"paths": [str(path) for path in _written_paths(plan)]}
+            if plan.mcp_servers:
+                info["mcp_servers"] = list(plan.mcp_servers)
+            agents[plan.agent] = info
         else:
             agents.pop(plan.agent, None)
     return {
@@ -1250,8 +1314,8 @@ def revert_machine() -> list[str]:
     """Remove every machine-wide file a managed run wrote, the saved agent configuration, and the
     marker file. Returns the removed paths.
 
-    Needs root, ``sudo -n``, or a terminal that can approve sudo; raises :class:`ManagedRunError` with
-    exit 3 otherwise.
+    Needs root, ``sudo -n``, or a terminal that can approve sudo on Linux and macOS, or an elevated
+    Administrator/SYSTEM process on Windows; raises :class:`ManagedRunError` with exit 3 otherwise.
     """
     state = published_agent_config_marker()
     if state is None:

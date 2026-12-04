@@ -1721,17 +1721,17 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
     [([], True), (["resume"], False), (["--model", "gpt-pinned"], False)],
     ids=["fresh", "resume", "pinned-model"],
 )
-@pytest.mark.parametrize("explicit_version", [False, True])
+@pytest.mark.parametrize("version", [None, "subagent_auto_v0", "subagent_auto_savings_v0"])
 def test_codex_session_routing_under_the_auto_version(
-    tmp_path, monkeypatch, tool_args, picker, explicit_version
+    tmp_path, monkeypatch, tool_args, picker, version
 ):
-    """Under subagent_auto_v0 (the default or selected), a fresh Codex launch gets the Auto
+    """Under an Auto version (the default or selected), a fresh Codex launch gets the Auto
     picker; a resumed or model-pinned one skips it but keeps subagent routing on."""
     from ucode.smart_routing import codex_interposer, config, session_env
 
     monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
-    if explicit_version:
-        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_AUTO_V0)
+    if version:
+        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
     monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")
     monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
     monkeypatch.setattr(v2, "launch_token", lambda *a, **k: "token")

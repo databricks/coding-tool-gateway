@@ -201,7 +201,7 @@ from ucode.mcp import (
     revert_mcp_configs,
 )
 from ucode.mcp import managed_mcp_servers as load_managed_mcp_servers
-from ucode.os_compatibility import subprocess_cross_os
+from ucode.os_compatibility import subprocess_cross_os, system_cross_os
 from ucode.os_compatibility.browser_cross_os import open_in_browser
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.skills_download import (
@@ -2234,19 +2234,27 @@ def _print_managed_revert_result(display: str, result: str, path: Path | None) -
 
 
 def _revert_published_agent_config() -> str | None:
-    """Remove a managed run's machine-wide files when this revert runs as root, for example from an
-    MDM policy. Returns the outcome to print, or None when no published agent configuration was used."""
+    """Remove a managed run's machine-wide files when this revert runs as root (Linux/macOS) or
+    Administrator/SYSTEM (Windows), for example from an MDM policy. Returns the outcome to print,
+    or None when no published agent configuration was used."""
     if not published_agent_config_used():
         return None
     from ucode import published_agent_config
 
-    # Only root removes them. `sudo -n` also succeeds for a developer with passwordless or
-    # recently used sudo, whose own revert must leave the organization's files.
-    if not _running_as_root():
+    # Only root (Linux/macOS) or an elevated Administrator/SYSTEM process (Windows) removes them.
+    # `sudo -n` also succeeds for a developer with passwordless or recently used sudo, whose own
+    # revert must leave the organization's files.
+    elevated = system_cross_os.is_admin() if current_os() is OS.WINDOWS else _running_as_root()
+    if not elevated:
+        how = (
+            "`ug revert` from an elevated terminal (Run as administrator)"
+            if current_os() is OS.WINDOWS
+            else "`sudo ug revert`"
+        )
         print_note(
             "This machine's machine-wide settings come from a published agent configuration, so "
             "`ug revert` leaves them. It still reverts your own settings. An administrator can "
-            "remove them with `sudo ug revert`."
+            f"remove them with {how}."
         )
         return "managed, left as is"
     try:
@@ -3314,7 +3322,7 @@ def copilot_seat_runtime_cmd(
 def cowork_smart_routing_cmd(
     action: Annotated[str, typer.Argument(help="on, off, or status for the configured workspace.")],
 ) -> None:
-    """Enable or disable Claude-only subagent Smart Routing in Claude Desktop Cowork."""
+    """Enable or disable subagent Smart Routing in Claude Desktop Cowork."""
     from ucode.agents.desktop import cowork, cowork_routing
 
     if action not in {"on", "off", "status"}:
@@ -6576,20 +6584,20 @@ def _configure_global_from_agent_config(
     """A managed run: ``ug configure --global`` on a workspace that publishes an agent configuration.
 
     Rebuilds each supported agent's machine-wide files from the configuration and the ownership
-    tables (see :mod:`ucode.published_agent_config`), provisions Claude Desktop on macOS, and exits
-    with the documented code. When no published agent configuration was used on this machine yet,
-    it returns without doing anything if the workspace publishes no configuration or isn't known,
-    so the caller's merge runs as before.
+    tables (see :mod:`ucode.published_agent_config`), provisions Claude Desktop on macOS and
+    Windows, and exits with the documented code. When no published agent configuration was used on
+    this machine yet, it returns without doing anything if the workspace publishes no configuration
+    or isn't known, so the caller's merge runs as before.
     """
     from ucode import published_agent_config
     from ucode.agents.desktop.setup import configure_claude_desktop, revert_claude_desktop_mdm
 
     try:
-        if current_os() not in (OS.LINUX, OS.MACOS):
+        if current_os() not in MANAGED_FILES_SUPPORTED_OSES:
             if from_file is not None:
                 raise published_agent_config.ManagedRunError(
                     published_agent_config.EXIT_USAGE,
-                    "--from-file previews macOS and Linux files only.",
+                    "--from-file previews Linux, macOS, and Windows files only.",
                 )
             return
         try:

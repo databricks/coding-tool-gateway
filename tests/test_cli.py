@@ -115,6 +115,11 @@ def test_state_write_mock_does_not_leak_to_cowork_controls():
 def no_gateway_catalog_fetch(monkeypatch):
     """Keep plain Claude launches off real auth and the network; an empty catalog falls back."""
     monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(
+        agents.claude,
+        "fetch_anthropic_gateway_models",
+        lambda *_args, **_kwargs: ([{"id": "test-model"}], None),
+    )
     # The launch's speculation fetches on a background thread; stub it too so no test
     # shells out to a real `databricks auth token` from there.
     monkeypatch.setattr(
@@ -808,16 +813,16 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("launch_env", "expected_version"),
         [
-            ({}, smart_routing_config.SUBAGENT_AUTO_V0),
-            ({"ENABLE_SMART_ROUTING_V2": "1"}, smart_routing_config.SUBAGENT_AUTO_V0),
-            ({"ENABLE_SMART_ROUTING_V2": "0"}, smart_routing_config.SUBAGENT_AUTO_V0),
+            ({}, smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0),
+            ({"ENABLE_SMART_ROUTING_V2": "1"}, smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0),
+            ({"ENABLE_SMART_ROUTING_V2": "0"}, smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0),
             (
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_AUTO_V0,
+                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
             ),
             (
                 {"SMART_ROUTER_CONFIG_VERSION": "unknown_version"},
-                smart_routing_config.SUBAGENT_AUTO_V0,
+                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
             ),
             *(
                 ({"SMART_ROUTER_CONFIG_VERSION": version}, version)
@@ -1141,29 +1146,29 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("launch_args", "launch_env", "expected_version", "routed_tools"),
         [
-            ([], {}, smart_routing_config.SUBAGENT_AUTO_V0, {"claude", "codex"}),
+            ([], {}, smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0, {"claude", "codex"}),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_AUTO_V0,
+                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_AUTO_V0,
+                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
-                smart_routing_config.SUBAGENT_AUTO_V0,
+                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_AUTO_V0,
+                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
                 {"claude", "codex"},
             ),
             (
@@ -1191,7 +1196,7 @@ class TestSubcommandRouting:
             (
                 ["--enable-smart-routing"],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_AUTO_V0,
+                smart_routing_config.SUBAGENT_AUTO_SAVINGS_V0,
                 {"claude", "codex"},
             ),
             (["--disable-smart-routing"], {}, None, set()),
@@ -1240,7 +1245,7 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("version", "legacy_flag", "enabled", "disabled"),
         [
-            # No known version: managed routing applies the default, subagent_auto_v0 (Auto).
+            # No known version: managed routing applies the default, subagent_auto_savings_v0 (Auto with savings).
             (None, "1", True, False),
             ("", "1", True, False),
             ("unknown_v99", "1", True, False),
@@ -3286,19 +3291,9 @@ class TestMcpSubcommands:
         mock_sync.assert_called_once_with()
 
 
+@pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestAuthTokenCommand:
     """`ucode auth-token` is the cross-platform apiKeyHelper (#116)."""
-
-    @pytest.fixture(autouse=True)
-    def _isolated_bearer(self):
-        # The --use-pat path writes DATABRICKS_BEARER directly; restore it so
-        # writes by code under test don't leak into other tests.
-        original = os.environ.pop("DATABRICKS_BEARER", None)
-        yield
-        if original is None:
-            os.environ.pop("DATABRICKS_BEARER", None)
-        else:
-            os.environ["DATABRICKS_BEARER"] = original
 
     @pytest.mark.parametrize("selector", [None, "unsupported_v99"])
     @pytest.mark.parametrize("browser_login", [False, True])
@@ -8176,6 +8171,7 @@ class TestConfigureScopeFlags:
             stack.enter_context(
                 patch("ucode.agents.codex.codex_managed_config_path", return_value=None)
             )
+            stack.enter_context(patch("ucode.cli.install_databricks_cli"))
             stack.enter_context(patch("ucode.cli.install_tool_binary", return_value=True))
             stack.enter_context(patch("ucode.cli.save_state"))
             stack.enter_context(
@@ -8569,24 +8565,12 @@ class TestConfigureScopeFlags:
         assert managed_files.config_scope() == "global"
 
 
+@pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestConfigureSharedStateUsePat:
     """--use-pat reads the profile's PAT from ~/.databrickscfg, exports it as
     DATABRICKS_BEARER, persists the mode, and never opens a browser."""
 
     WS = "https://example.databricks.com"
-
-    @pytest.fixture(autouse=True)
-    def _isolated_bearer(self):
-        # configure_shared_state writes DATABRICKS_BEARER directly; restore it
-        # since monkeypatch can't track writes made by code under test.
-        import os as os_mod
-
-        original = os_mod.environ.pop("DATABRICKS_BEARER", None)
-        yield
-        if original is None:
-            os_mod.environ.pop("DATABRICKS_BEARER", None)
-        else:
-            os_mod.environ["DATABRICKS_BEARER"] = original
 
     @staticmethod
     def _stub_deps(monkeypatch, *, pat_token, existing_state=None):
