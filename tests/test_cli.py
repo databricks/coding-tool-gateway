@@ -5574,6 +5574,14 @@ class TestAutoConfigureOnFirstRun:
         monkeypatch.setattr(managed_files, "_privileged_replace", Path.write_text)
         monkeypatch.setattr(managed_files, "_sudo_replace", Path.write_text)
         monkeypatch.setattr(codex, "_launch_token", lambda *_: "token")
+        # These launch tests must not require an installed Codex or live catalog metadata.
+        monkeypatch.setattr(
+            codex,
+            "prepare_codex_catalog",
+            lambda _binary, names, **_kwargs: {
+                "models": [{"slug": name, "visibility": "list"} for name in names]
+            },
+        )
         monkeypatch.delenv("CODEX_ACCESS_TOKEN", raising=False)
         with _launch_policy_patches(None) as calls:
             calls["state"]["available_tools"] = ["claude"]
