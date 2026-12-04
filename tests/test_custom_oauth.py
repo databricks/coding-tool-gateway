@@ -239,6 +239,45 @@ class TestCustomClientToken:
         )
         assert len(metric_observations(metrics_recorder, metrics.DATABRICKS_LOGIN_DURATION_MS)) == 1
 
+    def test_native_mcp_token_failure_records_recovery(self, metrics_recorder, capsys):
+        from tests.test_published_agent_config import _manifest, _raw_config
+        from ucode import published_agent_config
+
+        self.browser.side_effect = ValueError("sensitive server response")
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "codex": {
+                        "requirements": {
+                            "mcp_servers": {"admin": {"identity": {"url": "https://a.example.com"}}}
+                        }
+                    }
+                }
+            )
+        )
+        manifest["mcp_servers"] = {"server_list": ["system.ai.ug"]}
+        state = {
+            "workspace": WS,
+            "codex_native_config_manifest": manifest,
+            "custom_oauth": {
+                "client_id": "custom-client",
+                "redirect_url": "http://localhost:8020",
+                "scopes": list(TEST_SCOPES),
+            },
+        }
+        requirements, _ = published_agent_config._compose_codex_native(state)
+        assert "admin" in requirements["mcp_servers"]
+        assert "Could not resolve managed Codex MCP servers" in capsys.readouterr().out
+        [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+        assert error["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
+        assert error["continued_with_fallback"] is True
+        assert error["error_code"] == "authentication_failed"
+        assert (
+            len(metric_observations(metrics_recorder, metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS))
+            == 1
+        )
+        assert len(metric_observations(metrics_recorder, metrics.DATABRICKS_LOGIN_DURATION_MS)) == 1
+
     @pytest.mark.parametrize("scopes", [["offline_access"], ["catalog.catalogs:read"]])
     def test_api_scopes_are_required(self, scopes):
         with pytest.raises(RuntimeError, match="OAuth scopes|API OAuth scope"):

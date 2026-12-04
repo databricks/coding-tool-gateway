@@ -217,3 +217,74 @@ def test_cli_failure_recovers_then_auth_token_fails(metrics_recorder, monkeypatc
         ("auth-token", False),
     ]
     assert all(e["error_code"] == "authentication_failed" for e in errors)
+
+
+def test_cowork_warmup_recovers_token_failure(metrics_recorder, missing_token, monkeypatch):
+    from ucode.agents.desktop import cowork_hooks
+
+    monkeypatch.setattr(cowork_hooks, "_probe_all", lambda *args: pytest.fail("unexpected probe"))
+    assert (
+        cowork_hooks._warm(
+            {"server": "https://example.com"}, HOST, PROFILE, use_pat=False, timeout=1
+        )
+        == {}
+    )
+    [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+    assert (error["operation"], error["continued_with_fallback"]) == (
+        metrics.DATABRICKS_TOKEN_FETCH_OPERATION,
+        True,
+    )
+    assert error["error_code"] == "authentication_failed"
+    assert (
+        len(metric_observations(metrics_recorder, metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS)) == 1
+    )
+
+
+def test_web_search_token_failure_is_terminal_for_tool(
+    metrics_recorder, missing_token, monkeypatch
+):
+    from ucode import mcp_web_search
+
+    monkeypatch.setenv("DATABRICKS_HOST", HOST)
+    monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", PROFILE)
+    monkeypatch.setenv("UCODE_WEB_SEARCH_MODEL", "test-model")
+    result = mcp_web_search._handle_tools_call({"query": "hello"})
+    assert result["isError"] is True
+    assert "Failed to acquire Databricks token" in result["content"][0]["text"]
+    [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+    assert (error["operation"], error["continued_with_fallback"]) == (
+        metrics.DATABRICKS_TOKEN_FETCH_OPERATION,
+        False,
+    )
+    assert error["error_code"] == "authentication_failed"
+
+
+def test_native_mcp_cli_token_failure_recovers(metrics_recorder, missing_token):
+    from tests.test_published_agent_config import _manifest, _raw_config
+    from ucode import published_agent_config
+
+    manifest = _manifest(
+        _raw_config(
+            codex_config={
+                "codex": {
+                    "requirements": {
+                        "mcp_servers": {"admin": {"identity": {"url": "https://a.example.com"}}}
+                    }
+                }
+            }
+        )
+    )
+    manifest["mcp_servers"] = {"server_list": ["system.ai.ug"]}
+    requirements, _ = published_agent_config._compose_codex_native(
+        {
+            **missing_token,
+            "codex_native_config_manifest": manifest,
+        }
+    )
+    assert "admin" in requirements["mcp_servers"]
+    [(_, error)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+    assert (error["operation"], error["continued_with_fallback"]) == (
+        metrics.DATABRICKS_TOKEN_FETCH_OPERATION,
+        True,
+    )
+    assert error["error_code"] == "authentication_failed"

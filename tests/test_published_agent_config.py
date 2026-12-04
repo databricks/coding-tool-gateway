@@ -1967,6 +1967,23 @@ class TestOrdinaryCodexNativeConfig:
         assert req["model_provider"] == "Databricks"
         assert req["allowed_sandbox_modes"] == ["read-only"]
 
+    def test_mcp_resolution_error_is_not_token_failure(self, monkeypatch, metrics_recorder):
+        from tests.conftest import metric_observations
+        from ucode import custom_oauth, mcp, metrics
+
+        monkeypatch.setattr(custom_oauth, "launch_token", lambda *args: "token")
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("MCP resolution failed")
+
+        monkeypatch.setattr(mcp, "resolve_machine_mcp_entries", fail)
+        state = self.state(
+            requirements={"mcp_servers": {"admin": {"identity": {"url": "https://a.example.com"}}}}
+        )
+        state["codex_native_config_manifest"]["mcp_servers"] = {"server_list": ["system.ai.ug"]}
+        machine.reconcile_codex_native_config(state)
+        assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
+
     def test_resolve_machine_mcp_entries_reuses_token_for_native_oauth_check(self, monkeypatch):
         from ucode import mcp as mcp_mod
 
