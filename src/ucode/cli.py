@@ -2005,7 +2005,8 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
         if state.get("use_pat"):
             apply_pat_environment(state)
         with spinner("Refreshing live workspace models..."):
-            token = get_databricks_token(workspace, profile)
+            with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
+                token = get_databricks_token(workspace, profile)
             claude_models, codex_models, gemini_models, oss_models, shared_reason = (
                 discover_model_services(workspace, token)
             )
@@ -2064,7 +2065,8 @@ def _live_status_managed_state(state: dict, cached: dict | None) -> tuple[dict |
         if state.get("use_pat"):
             apply_pat_environment(state)
         with spinner("Refreshing live managed configuration..."):
-            token = get_databricks_token(workspace, profile)
+            with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
+                token = get_databricks_token(workspace, profile)
             raw, reason = get_managed_config(workspace, token)
     except RuntimeError as exc:
         print_warning(f"Live managed configuration failed ({exc}); showing cached configuration.")
@@ -4441,10 +4443,11 @@ def _fetch_budget_recommendation(state: dict, managed: dict | None) -> dict | No
     recommendation = None
     with spinner("Checking your budget..."):
         try:
-            recommendation, reason = get_model_recommendation(
-                state["workspace"],
-                get_databricks_token(state["workspace"], state.get("profile")),
-            )
+            with metrics.recovering(
+                metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError, OSError
+            ):
+                token = get_databricks_token(state["workspace"], state.get("profile"))
+            recommendation, reason = get_model_recommendation(state["workspace"], token)
         except (RuntimeError, OSError) as exc:
             # A token that lapsed since the config refresh — or a Databricks CLI that isn't
             # installed or reachable — must not block the launch; the config's default_model stands.

@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple, cast
 
 import ucode.config_io as config_io
+from ucode import metrics
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
 from ucode.databricks import (
     fetch_managed_coding_agent_configs,
@@ -1120,7 +1121,8 @@ def refresh_managed_config(
                 _reject_incompatible_spec_on_cached_read(host, state.get("profile"))
             return cached
     try:
-        token = get_databricks_token(host, state.get("profile"))
+        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
+            token = get_databricks_token(host, state.get("profile"))
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
@@ -1230,7 +1232,8 @@ def _can_install_policy(explicit_configure: bool) -> bool:
 def _reject_incompatible_spec_on_cached_read(host: str, profile: str | None) -> None:
     """Check a cached explicit configure against the current spec without installing policy."""
     try:
-        token = get_databricks_token(host, profile)
+        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
+            token = get_databricks_token(host, profile)
     except RuntimeError:
         return  # An unavailable read keeps the existing cached-policy fallback.
     _, reason = get_managed_config(host, token)
@@ -1255,7 +1258,8 @@ def _refresh_user_cache(
                 _reject_incompatible_spec_on_cached_read(host, state.get("profile"))
             return cached
     try:
-        token = get_databricks_token(host, state.get("profile"))
+        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
+            token = get_databricks_token(host, state.get("profile"))
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)

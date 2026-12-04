@@ -1,5 +1,3 @@
-"""Recovered authentication errors remain distinct from terminal failures."""
-
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest

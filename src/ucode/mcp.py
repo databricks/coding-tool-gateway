@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 import questionary
 from rich.table import Table
 
+from ucode import metrics
 from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, kilo, opencode
 from ucode.config_io import read_json_safe, read_toml_safe
 from ucode.constants import MCP_CLEANUP_SCOPES, MCP_USER_SCOPE
@@ -367,7 +368,8 @@ def _native_oauth_http_entry(
         return oauth_client if login_required.get(url, False) else None
     if token is None:
         try:
-            token = get_databricks_token(workspace, profile)
+            with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
+                token = get_databricks_token(workspace, profile)
         except RuntimeError:
             return None
     if not mcp_service_needs_connection_login(workspace, token, connection):
@@ -392,7 +394,8 @@ def _managed_connection_login_requirements(
     if not connections:
         return {}
     try:
-        token = get_databricks_token(workspace, profile)
+        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
+            token = get_databricks_token(workspace, profile)
     except RuntimeError:
         return {}
 

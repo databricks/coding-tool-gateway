@@ -607,7 +607,8 @@ def refresh_downloaded_skills_on_launch(state: dict) -> None:
                 continued_with_fallback=True,
             ):
                 print_note("Checking Unity Catalog for downloaded skill updates...")
-                token = get_databricks_token(workspace, state.get("profile"))
+                with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, Exception):
+                    token = get_databricks_token(workspace, state.get("profile"))
                 deadline = time.monotonic() + SKILL_UPDATE_BUDGET_SECONDS
                 pairs = _refs_needing_refresh(workspace, token, present, deadline)
                 updated = _update_stale_skills(workspace, token, pairs, deadline)

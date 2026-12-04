@@ -79,6 +79,8 @@ Recording is enabled only by `UG_ENABLE_METRICS_EXPORT=1` and defaults off.
   `continued_with_fallback=True` when execution recovers. Use the existing `phase` label
   (`startup`, `command`, or `agent_session`) to distinguish errors. Preserve the original
   result or exception; telemetry must never rerun an operation or change its exit status.
+  If an inner operation reports before its caller catches an exception, wrap that operation
+  in `metrics.recovering(operation, *exceptions)` using the caller's caught exception types.
 - Define new metric-name constants in `metrics/__init__.py` and register them in
   `DURATION_METRICS` or `COUNTER_METRICS`; add labels to the typed
   label allowlists. String values must be bounded identifiers; never record tokens, URLs,

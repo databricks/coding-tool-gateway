@@ -16,6 +16,7 @@ import anyio
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from ucode import metrics
 from ucode.databricks import ensure_pat_bearer, get_databricks_token
 from ucode.mcp_proxy import (
     CONNECTION_AUTH_REQUIRED_ERROR_CODE,
@@ -157,7 +158,8 @@ def _warm(
         return {}
     try:
         # One refresh here saves every proxy from racing to refresh the same token.
-        token = get_databricks_token(workspace, profile)
+        with metrics.recovering(metrics.DATABRICKS_TOKEN_FETCH_OPERATION, RuntimeError):
+            token = get_databricks_token(workspace, profile)
     except RuntimeError:
         return {}
     return anyio.run(_probe_all, servers, token, timeout)
