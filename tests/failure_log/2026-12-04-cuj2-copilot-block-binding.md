@@ -34,3 +34,10 @@ block-binding/extra-input markers, and the next same-context payload removes onl
 `thinking.block_binding`. The parser previously required a JSON-encoded message object.
 It now accepts the plain-text envelope for Copilot too, retaining exact error-text and
 full retry-payload checks. Fresh live confirmation of this parser correction is pending.
+
+The next [live run](https://github.com/databricks/unity-gateway/actions/runs/47432318435/job/145389330833)
+confirms the plain message contains additional wording: exact-message equality is false,
+while the known validation path/class and exact block-binding-only retry delta remain.
+Match that specific path followed by the extra-input validation phrase in the same
+clause, allowing surrounding context and whitespace. Keep full retry-payload identity,
+known option, successful response and task/model checks mandatory.

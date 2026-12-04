@@ -735,7 +735,11 @@ def served_inference_request(recorder, requests, request, agent):
             agent == "copilot"
             and thinking_type == "adaptive"
             and thinking.get("block_binding") == {"prefix_mismatch_behavior": "drop_block"}
-            and error_message == "thinking.adaptive.block_binding: Extra inputs are not permitted"
+            and isinstance(error_message, str)
+            and re.search(
+                r"\bthinking\.adaptive\.block_binding(?:\s*:\s*|\s+)Extra inputs are not permitted\b",
+                error_message,
+            )
         ):
             # Copilot 1.0.91 removes this unsupported Bedrock field before retrying.
             expected_retry = {

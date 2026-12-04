@@ -661,12 +661,19 @@ def test_served_inference_request_keeps_successful_first_attempt(thinking_displa
     assert served_inference_request(recorder, requests, requests[0], agent) is requests[0]
 
 
-@pytest.mark.parametrize("error_envelope", ["json_message", "plain_message"])
+@pytest.mark.parametrize(
+    "error_envelope",
+    ["json_message", "plain_message", "contextual_plain_message", "multiline_plain_message"],
+)
 @pytest.mark.parametrize(
     "failure",
     [
         None,
         "unrelated_error",
+        "unrelated_validation_class",
+        "different_binding_field",
+        "unrelated_clause",
+        "wrong_error_code",
         "missing_retry",
         "failed_retry",
         "empty_retry",
@@ -696,6 +703,10 @@ def test_copilot_block_binding_recovery(thinking_display_exchange, failure, erro
     message = "thinking.adaptive.block_binding: Extra inputs are not permitted"
     if error_envelope == "json_message":
         message = json.dumps({"message": message})
+    elif error_envelope == "contextual_plain_message":
+        message = f"Validation error: {message} (request rejected)"
+    elif error_envelope == "multiline_plain_message":
+        message = "Validation error\n" + message.replace(": ", "\n  ")
     responses[0].body = json.dumps(
         {
             "error_code": "BAD_REQUEST",
@@ -704,7 +715,20 @@ def test_copilot_block_binding_recovery(thinking_display_exchange, failure, erro
     ).encode()
     agent = COPILOT
     if failure == "unrelated_error":
-        responses[0].body = responses[0].body.replace(b"block_binding:", b"unrelated:")
+        responses[0].body = responses[0].body.replace(b"block_binding", b"unrelated")
+    elif failure == "unrelated_validation_class":
+        responses[0].body = responses[0].body.replace(
+            b"Extra inputs are not permitted", b"Invalid value"
+        )
+    elif failure == "different_binding_field":
+        responses[0].body = responses[0].body.replace(b"block_binding", b"block_binding_other")
+    elif failure == "unrelated_clause":
+        responses[0].body = responses[0].body.replace(
+            b"Extra inputs are not permitted",
+            b"Invalid value; other_field: Extra inputs are not permitted",
+        )
+    elif failure == "wrong_error_code":
+        responses[0].body = responses[0].body.replace(b"BAD_REQUEST", b"OTHER_ERROR")
     elif failure == "missing_retry":
         requests.pop()
     elif failure == "failed_retry":
