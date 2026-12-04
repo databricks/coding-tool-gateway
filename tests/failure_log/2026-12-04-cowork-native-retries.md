@@ -1,9 +1,9 @@
 - date: 2026-12-04
 - test: `Cowork desktop tasks · macOS · Anthropic relay MPS · mcp`
 - kind: provider response / adapter defect
-- PR: #2083
+- PR: #2085
 
-The linked PR identifies the observed run, not a proven product regression:
+Observed on PR2083, not a proven product regression:
 https://github.com/databricks/unity-gateway/actions/runs/47275609611/job/144849030726
 completed configure, inference and connector setup. The native search then received
 an HTTP200 MCP error: Barnacle reverse-proxy connection refused (os error111).
