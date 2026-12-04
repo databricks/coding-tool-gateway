@@ -242,6 +242,31 @@ test('the automatic inspection cannot exceed two model steps or leak into a late
   expect(state.modelSteps).toBe(3);
 });
 
+for (const phase of ['queued', 'active'] as const) {
+  test(`observation failure keeps a ${phase} inspection bounded`, async ($, on) => {
+    const { state, clock } = setup(on);
+    await start($);
+    await clock.advance(5000);
+    if (phase === 'active') {
+      await inspection($, state.prompts[0]);
+      await step($);
+      await step($);
+    }
+    state.failList = true;
+    await clock.advance(1000);
+    if (phase === 'queued') await inspection($, state.prompts[0]);
+    const before = state.modelSteps;
+    expect(await step($)).toEqual([]);
+    expect(await step($)).toEqual([]);
+    expect(state.modelSteps).toBe(before);
+    expect(state.aborted).toEqual(['inspection']);
+    await $.turn.complete({ answer: '', isAborted: true });
+    await $.turn.start({ turnId: 'normal', text: 'new work' });
+    await step($);
+    expect(state.modelSteps).toBe(before + 1);
+  });
+}
+
 test('an intervening attachment preserves the authenticated inspection limit', async ($, on) => {
   const { state, clock } = setup(on);
   await start($);
@@ -269,6 +294,9 @@ for (const cutoff of ['step budget', 'wall clock'] as const) {
     else await clock.advance(60_000);
     expect(state.aborted).toEqual(['inspection']);
     expect(state.modelSteps).toBe(2);
+    expect(await step($)).toEqual([]);
+    expect(state.modelSteps).toBe(2);
+    expect(state.aborted).toEqual(['inspection']);
     const ceiling = env[CEILING];
     expect(Number(ceiling)).toBeGreaterThan(0);
     await $.turn.complete({ answer: '', isAborted: true });
@@ -354,6 +382,7 @@ test('a caller cancellation still stops supervision', async ($, on) => {
 
 for (const [name, origin] of [
   ['copied by a person', { kind: 'person' }],
+  ['sent by another plugin', { kind: 'plugin', name: 'other-plugin' }],
   ['without an origin', null],
 ] as const) {
   test(`inspection text ${name} never acquires the automatic turn limit`, async ($, on) => {

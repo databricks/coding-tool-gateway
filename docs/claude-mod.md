@@ -11,27 +11,22 @@ It applies to the existing launch-scoped mod, including after routing is turned 
 Interactive sessions and launches with an explicit
 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` keep their existing behavior, including zero.
 
-The mod tracks child output and tool activity locally. A quiet Bash call with an
-explicit timeout can finish within that timeout plus ten seconds for delivery.
-Other quiet operations use the inactivity window. A child waiting on descendants
-is covered by their activity. A running ancestor retains its own output and tool
-deadline even when a descendant stalls. On inactivity, the mod queues at most one inspection
-in the same parent conversation per invocation. It permits two parent model steps and
-60 seconds for that inspection, within the caller's existing permissions and budget.
-Completion notifications continue normally. A completion racing with an already
-queued inspection may cause one redundant check; no periodic model checks are added.
+The mod tracks child output and tool activity locally, extending the finite native
+wait limit while work progresses. Quiet Bash calls keep their explicit timeout
+plus ten seconds for delivery; other quiet operations use the inactivity window.
+A child waiting on descendants is covered by their activity. Each running branch
+keeps its own deadline, so a stalled branch does not stop a healthy sibling.
 
-The native wait ceiling stays finite, never below its ten-minute default, and
-extends to the latest justified child deadline plus 60 seconds. A stalled branch cannot make the native
-watchdog kill a healthy sibling. If observation fails, the last finite limit stays
-in place. Reaching an inspection's limit keeps tracking healthy children without
-another inspection. Overlapping step and clock limits request one abort and block
-further inspection steps until completion. A caller cancellation stops supervision and retains the last
-finite native limit.
-Clear, resume and exit cancel the timer and restore the original setting
-unless another writer changed it. This pilot does not change native result/exit-code
-semantics or establish whether an arbitrary quiet remote job is healthy; callers
-should still set their normal cost and execution limits.
+On inactivity, the mod requests one inspection in the parent conversation, limited
+to two model steps and 60 seconds within the caller's permissions and budget.
+Completion notifications still deliver results. The inspection can be the final
+answer if no later completion arrives; it does not prove that quiet work succeeded.
+No periodic model checks are added. A failed observation or abort stops supervision
+and blocks further inspection steps, leaving the last finite native limit in place.
+
+The native wait limit never falls below its ten-minute default. Clear, resume and
+exit restore the original setting unless another writer changed it. Keep the
+caller's normal cost and execution limits.
 
 Auto requires `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0` at launch. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.

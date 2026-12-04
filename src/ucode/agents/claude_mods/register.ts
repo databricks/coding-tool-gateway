@@ -50,19 +50,21 @@ const GRACE_MS = 60_000;
 const MAX_INSPECTION_STEPS = 2;
 const NATIVE_DEFAULT_CEILING_MS = 600_000;
 
-async function* trackBackgroundStep<T extends { kind: string }, R>(
-  $: EngineInterface, state: WaitState, request: { agentId?: string; turnId: string; index: number }, stream: AsyncGenerator<T, R>,
-): AsyncGenerator<T, R> {
-  if (!state.active) return yield* stream;
+type BackgroundStepStream = ReturnType<EngineInterface['turn']['step']>;
+
+async function* trackBackgroundStep(
+  $: EngineInterface, state: WaitState, request: { agentId?: string; turnId: string; index: number }, stream: BackgroundStepStream,
+): BackgroundStepStream {
+  if (!state.active && !state.inspection) return yield* stream;
   const id = request.agentId;
   state.progress(id);
   try {
-    if (!id && state.inspection && (state.stoppingInspection || ++state.inspection.steps > MAX_INSPECTION_STEPS)) {
+    if (!id && state.inspection && (!state.active || state.stoppingInspection || ++state.inspection.steps > MAX_INSPECTION_STEPS)) {
       try { await stopInspection($, state); }
-      catch { state.reset(); }
+      catch { state.stopObserving(); }
       // An absent result makes native skip this hook and forward the request.
       // Finish the cancelled step explicitly without consuming its model stream.
-      return { turnId: request.turnId, index: request.index, answer: '', toolUses: [] } as R;
+      return { turnId: request.turnId, index: request.index, answer: '', toolUses: [] };
     }
     while (true) {
       const result = await stream.next();
@@ -70,7 +72,7 @@ async function* trackBackgroundStep<T extends { kind: string }, R>(
       if (['text', 'thinking', 'tool', 'input'].includes(result.value.kind)) state.progress(id);
       yield result.value;
     }
-  } finally { await stream.return(undefined as R); }
+  } finally { await stream.return({ turnId: request.turnId, index: request.index, answer: '', toolUses: [] }); }
 }
 
 async function startBackgroundWait($: EngineInterface, state: WaitState, interactive: boolean): Promise<void> {
@@ -95,7 +97,7 @@ async function startBackgroundWait($: EngineInterface, state: WaitState, interac
     try { await (state.tickDone = tick($, state, epoch)); }
     catch {
       // The last written value is finite even if the plugin or its APIs fail.
-      state.reset();
+      state.stopObserving();
       $.ui.log('Background supervision stopped; the native wait limit still applies.');
     } finally { state.ticking = false; state.tickDone = undefined; }
   });
@@ -106,7 +108,7 @@ async function tick($: EngineInterface, state: WaitState, epoch: number): Promis
   const agents = await $.agent.list();
   if (epoch !== state.epoch) return;
   if (await $.env.get('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS') !== state.writtenCeiling) {
-    state.reset(); // A later caller/plugin setting takes precedence too.
+    state.stopObserving(); // A later caller/plugin setting takes precedence too.
     return;
   }
   if (epoch !== state.epoch) return;
@@ -155,11 +157,11 @@ async function tick($: EngineInterface, state: WaitState, epoch: number): Promis
 }
 
 async function completeBackgroundWait($: EngineInterface, state: WaitState, agentId: string | undefined, aborted: boolean): Promise<void> {
-  if (!state.active) return;
   if (agentId) { state.progress(agentId); return; }
   const stoppedInspection = state.stoppingInspection;
   state.stoppingInspection = false;
   state.inspection = undefined;
+  if (!state.active) return;
   if (aborted && !stoppedInspection) { state.reset(); return; }
   const epoch = state.epoch;
   const now = await $.clock.now();
@@ -173,8 +175,9 @@ async function stopInspection($: EngineInterface, state: WaitState): Promise<voi
   // Claim the abort before awaiting it, and retain ownership until turn.complete:
   // the step and clock limits may overlap while native completion is pending.
   state.stoppingInspection = true;
-  try { await $.turn.abort({ turnId: state.inspection.turnId }); }
-  catch (error) { state.stoppingInspection = false; throw error; }
+  // A failed abort still consumes this attempt; suppress later steps until the
+  // turn completes instead of repeatedly calling a failing host operation.
+  await $.turn.abort({ turnId: state.inspection.turnId });
 }
 
 async function endBackgroundWait($: EngineInterface, state: WaitState): Promise<void> {

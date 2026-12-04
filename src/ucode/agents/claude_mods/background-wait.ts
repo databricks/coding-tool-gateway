@@ -34,7 +34,7 @@ export class WaitState {
     if (this.active && id) this.activity.add(id);
   }
 
-  reset(): void {
+  stopObserving(): void {
     this.timer?.cancel();
     this.timer = undefined;
     this.epoch++;
@@ -42,6 +42,10 @@ export class WaitState {
     this.children.clear();
     this.activity.clear();
     this.idleSince = undefined;
+  }
+
+  reset(): void {
+    this.stopObserving();
     this.inspection = undefined;
     this.inspectionText = undefined;
     this.inspectionAdmitted = false;
@@ -53,7 +57,7 @@ export class WaitState {
 
 export function registerBackgroundWait(on: On, state: WaitState): void {
   on('session.append', { door: 'prompt' }, ($, e, next) => {
-    if (state.active && !e.agentId) {
+    if ((state.active || state.inspectionText) && !e.agentId) {
       const content = e.message.content;
       const text = Array.isArray(content) ? content.filter(b => b.type === 'text').map(b => b.text).join('\n') : '';
       // Native wraps plugin prompts before turn.start. Bind the inspection to
@@ -74,7 +78,7 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
         const now = await $.clock.now();
         if (epoch === state.epoch) state.child(id, now).tools.set(key, now + e.timeout + TOOL_DELIVERY_MS);
       }
-    } catch { state.reset(); }
+    } catch { state.stopObserving(); }
     try { return await next(e); }
     finally {
       if (epoch === state.epoch && id) {
@@ -84,16 +88,19 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
     }
   });
   on('turn.start', async ($, e, next) => {
-    if (!e.agentId && state.active) {
+    if (!e.agentId && (state.active || state.inspectionText || state.inspection)) {
       state.idleSince = undefined;
       state.stoppingInspection = false;
       try {
         state.inspection = state.inspectionAdmitted && state.inspectionText && e.text?.includes(state.inspectionText)
-          ? { turnId: e.turnId, started: await $.clock.now(), steps: 0 }
+          ? { turnId: e.turnId, started: state.inspectionAt ?? 0, steps: 0 }
           : undefined;
         state.inspectionAdmitted = false;
-        if (state.inspection) state.inspectionText = undefined;
-      } catch { state.reset(); }
+        if (state.inspection) {
+          state.inspectionText = undefined;
+          state.inspection.started = await $.clock.now();
+        }
+      } catch { state.stopObserving(); }
     }
     return next(e);
   });
