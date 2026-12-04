@@ -331,7 +331,9 @@ malformed tool inputs, paths, and IDs without crashing or accepting invalid evid
 Navigation checks cover both Cowork and Claude task layouts, sidebar auto-opening,
 and failure when any required task control is missing.
 Those component tests control native boundaries and use an isolated subprocess for
-termination checks; they do not replace the native desktop inference jobs.
+termination checks; they do not replace the native desktop inference jobs. Cleanup checks
+cover denied signals for vanished/zombie-only groups, rejection of live members, and
+fail-closed process inspection without changing a failed probe into a pass.
 
 The native Windows Cowork job runs inference, a selected-folder file read, and local
 plugin skill execution sequentially. After successful inference, its skill case runs

@@ -714,6 +714,8 @@ def test_cleanup_errors_still_remove_credentials_and_keep_logs(
     harness, monkeypatch, invalid_group, launch_error
 ):
     def open_terminal(args, **kwargs):
+        if args[0] == "/bin/ps":
+            return subprocess.CompletedProcess(args, 0, stdout="12345 S\n")
         private = Path(args[-1]).parent
         (private / "pid.txt").write_text("1" if invalid_group else "12345")
         (private / "status.txt").write_text("0")
@@ -742,6 +744,93 @@ def test_cleanup_errors_still_remove_credentials_and_keep_logs(
     if launch_error:
         assert "Original probe failure" in text
     assert (evidence / "native.log").read_text() == "Authorization: Bearer [REDACTED]"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
+@pytest.mark.parametrize(
+    ("snapshot", "exit_code"),
+    [("54321 S\n", 0), ("12345 Z\n12345 Z+\n", 0), ("12345 Z\n", 1)],
+)
+def test_terminal_denied_signal_preserves_exited_probe_status(
+    harness, monkeypatch, snapshot, exit_code
+):
+    def native_boundary(args, **kwargs):
+        if args[0] == "/bin/ps":
+            assert args == ["/bin/ps", "-axo", "pgid=,stat="]
+            assert kwargs["check"] and kwargs["timeout"] == 10
+            return subprocess.CompletedProcess(args, 0, stdout=snapshot)
+        private = Path(args[-1]).parent
+        (private / "pid.txt").write_text("12345")
+        (private / "status.txt").write_text(str(exit_code))
+        return subprocess.CompletedProcess(args, 0)
+
+    def denied_signal(group, sig):
+        assert group == 12345 and sig == signal.SIGTERM
+        raise PermissionError("Cannot signal")
+
+    # Terminal and the macOS signal/inspection boundaries are controlled; cleanup stays real.
+    monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=native_boundary))
+    monkeypatch.setattr(harness.terminal.os, "killpg", denied_signal)
+    assert harness.terminal.run_terminal() == exit_code
+    assert not list(harness.root.glob("macos-probe-*"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
+@pytest.mark.parametrize("inspection", ["empty", "malformed", "exit", "timeout"])
+def test_denied_group_inspection_fails_closed(harness, monkeypatch, inspection):
+    private = harness.root / "private"
+    private.mkdir()
+    (private / "pid.txt").write_text("12345")
+    (private / "status.txt").write_text("0")
+
+    def inspect_group(args, **kwargs):
+        if inspection == "timeout":
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        if inspection == "exit":
+            raise subprocess.CalledProcessError(1, args)
+        return subprocess.CompletedProcess(
+            args, 0, stdout="" if inspection == "empty" else "malformed"
+        )
+
+    def denied_signal(*args):
+        raise PermissionError("Cannot signal")
+
+    # Exercise the real cleanup while controlling the platform-only permission failure.
+    monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=inspect_group))
+    monkeypatch.setattr(harness.terminal.os, "killpg", denied_signal)
+    errors = harness.terminal.cleanup(private, "")
+    assert len(errors) == 1
+    assert "Cannot inspect probe process group 12345 after SIGTERM denied" in errors[0]
+    assert not private.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
+def test_denied_signal_checks_real_process_group_liveness(harness, monkeypatch):
+    private = harness.root / "private"
+    private.mkdir()
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    (private / "pid.txt").write_text(str(child.pid))
+    (private / "status.txt").write_text("0")
+
+    def denied_signal(*args):
+        raise PermissionError("Cannot signal")
+
+    # Only the permission denial is simulated; ps inspects a real isolated process group.
+    monkeypatch.setattr(harness.terminal.os, "killpg", denied_signal)
+    try:
+        with pytest.raises(RuntimeError, match="denied for live probe process group"):
+            harness.terminal.stop_process_group(private)
+        child.terminate()
+        child.wait(timeout=5)
+        harness.terminal.stop_process_group(private)
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
