@@ -156,6 +156,7 @@ MINIMUM_SMART_ROUTING_CODEX_VERSION = (0, 171, 0)
 MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT = "0.171.0"
 # Codex 0.172.0 first reads `[otel] headers_helper` from requirements.toml.
 MINIMUM_OTEL_HEADERS_HELPER_CODEX_VERSION = (0, 172, 0)
+MINIMUM_OTEL_HEADERS_HELPER_CODEX_VERSION_TEXT = "0.172.0"
 # Codex 0.134.0 introduced per-profile config files; older releases use the legacy layout.
 LEGACY_LAYOUT_CODEX_VERSION = (0, 134, 0)
 LEGACY_LAYOUT_CODEX_VERSION_TEXT = "0.134.0"

@@ -522,20 +522,35 @@ class TestCodexOtelHeadersHelper:
         }
 
     @pytest.mark.parametrize(
-        ("kwargs", "version"),
+        ("kwargs", "version", "found"),
         [
-            ({"tracing": False}, "0.172.0"),
-            ({"native": False}, "0.172.0"),
-            ({}, "0.171.9"),
-            ({}, "0.172.0-alpha.1"),
-            ({}, ""),
+            ({}, "0.171.9", "found 0.171.9"),
+            ({}, "0.172.0-alpha.1", "found 0.172.0-alpha.1"),
+            ({}, "unknown", "could not determine"),
         ],
-        ids=["no-tracing", "no-native-block", "old-codex", "prerelease", "unknown-version"],
+        ids=["old-codex", "prerelease", "unknown-version"],
     )
-    def test_any_condition_false_writes_no_otel(self, monkeypatch, kwargs, version):
+    def test_unsupported_codex_writes_no_otel_and_warns(
+        self, monkeypatch, capsys, kwargs, version, found
+    ):
         monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: version)
         requirements, _ = machine.build_codex(self.manifest(**kwargs), WS)
         assert "otel" not in requirements.doc
+        out = " ".join(capsys.readouterr().out.split())
+        assert "needs Codex 0.172.0 or newer" in out
+        assert found in out
+        assert "ug configure" in out
+
+    @pytest.mark.parametrize(
+        "kwargs", [{"tracing": False}, {"native": False}], ids=["no-tracing", "no-native-block"]
+    )
+    def test_missing_tracing_or_native_block_writes_no_otel_and_stays_quiet(
+        self, monkeypatch, capsys, kwargs
+    ):
+        monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: "0.171.9")
+        requirements, _ = machine.build_codex(self.manifest(**kwargs), WS)
+        assert "otel" not in requirements.doc
+        assert capsys.readouterr().out == ""
 
     def test_missing_helper_writes_no_otel_and_warns(self, monkeypatch, capsys):
         monkeypatch.setattr(machine, "otel_headers_binary", lambda: None)
