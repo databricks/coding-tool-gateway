@@ -21,6 +21,12 @@ def _money(amount: Decimal) -> str:
     return f"{'-' if amount < 0 else ''}${abs(amount):,.{places}f}"
 
 
+def _codex_usage_path(config: dict, session: str) -> Path:
+    return Path(config["usage_directory"]) / (
+        hashlib.sha256(session.encode()).hexdigest() + ".json"
+    )
+
+
 def _request_table(document: dict, price_cache: Path | None) -> list[str]:
     requests = document.get("requests")
     if not document:
@@ -34,19 +40,16 @@ def _request_table(document: dict, price_cache: Path | None) -> list[str]:
         if not isinstance(request, dict) or not isinstance(request.get("entry"), dict):
             continue
         entry = request["entry"]
-        served, baseline = entry.get("served"), entry.get("baseline")
         costs = (
             savings.price_usage_entry(document, entry, prices)
             if prices and document.get("incomplete_usage") is not True
             else None
         )
-        if costs:
-            baseline = costs.baseline_model
         rows.append(
             (
                 session_log.format_age(request.get("at"), now),
-                session_log.format_model(served),
-                session_log.format_model(baseline),
+                session_log.format_model(entry.get("served")),
+                session_log.format_model(costs.baseline_model if costs else entry.get("baseline")),
                 _money(costs.baseline_cost) if costs else "—",
                 _money(costs.actual) if costs else "—",
                 _money(costs.baseline_cost - costs.actual) if costs else "—",
@@ -72,10 +75,7 @@ def _codex_scope(session: str, usage_path: Path) -> bool | None:
     try:
         controls = session_env_path()
         config = json.loads(codex_savings.config_path(controls).read_text())
-        expected = Path(config["usage_directory"]) / (
-            hashlib.sha256(session.encode()).hexdigest() + ".json"
-        )
-        if expected.resolve() != usage_path.resolve():
+        if _codex_usage_path(config, session).resolve() != usage_path.resolve():
             return None
         status = json.loads(codex_savings.footer_path(controls).read_text())
         if not isinstance(status, dict):
@@ -109,14 +109,12 @@ def render_usage(
     if harness == AGENT_CODEX and usage_path is None:
         try:
             config = json.loads(codex_savings.config_path(session_env_path()).read_text())
-            usage_path = Path(config["usage_directory"]) / (
-                hashlib.sha256(session.encode()).hexdigest() + ".json"
-            )
+            usage_path = _codex_usage_path(config, session)
             price_cache = Path(config["price_cache"])
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
             reason = "Savings collection is not configured for this launch."
     if usage_path is None:
-        reason = reason or "Savings collection is not configured for this launch."
+        reason = "Savings collection is not configured for this launch."
     else:
         try:
             document = json.loads(usage_path.read_text(encoding="utf-8"))

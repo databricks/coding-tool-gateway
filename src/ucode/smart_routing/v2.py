@@ -1294,6 +1294,7 @@ def launch_claude(
             price_cache = pricing.price_cache_path(
                 launch_dir, state_workspace_key(state) or workspace
             )
+            usage_dir = savings.usage_directory(APP_DIR, state_workspace_key(state) or workspace)
             route_command = routing_hook_argv(routing_state, ROUTE_SUBAGENT_MOD_EVENT)
             launch_source = {**resolve_environment(agent=AGENT_CLAUDE), **env}
             mod_options = {
@@ -1308,11 +1309,7 @@ def launch_claude(
                     *(
                         [
                             "--usage-dir",
-                            str(
-                                savings.usage_directory(
-                                    APP_DIR, state_workspace_key(state) or workspace
-                                )
-                            ),
+                            str(usage_dir),
                             "--price-cache",
                             str(price_cache),
                         ]
@@ -1321,7 +1318,7 @@ def launch_claude(
                     ),
                 ],
                 **_claude_savings_launch_options(
-                    savings.usage_directory(APP_DIR, state_workspace_key(state) or workspace),
+                    usage_dir,
                     price_cache=price_cache,
                     baseline_session_start=route_first_prompt,
                 ),
