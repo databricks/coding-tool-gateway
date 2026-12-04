@@ -1049,6 +1049,7 @@ def launch_claude(
     model_name: Callable[[str], str],
     default_model: str | None = None,
     relayed: bool = False,
+    discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
     from ucode.agents.args import has_explicit_model_arg
@@ -1070,13 +1071,13 @@ def launch_claude(
     if picker_catalog is None:
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-        catalog = list_anthropic_model_catalog(
+        catalog = discovery_catalog or list_anthropic_model_catalog(
             workspace, token, provider=state.get("_claude_launch_provider")
         )
     else:
         catalog = picker_catalog
     if not catalog.model_ids:
-        raise RuntimeError(
+        raise ClaudeRoutingSetupError(
             catalog.error_msg or "Anthropic models endpoint returned no Claude models"
         )
     model_ids = catalog.model_ids

@@ -233,6 +233,7 @@ def test_caller_mcp_config_and_prompt_arguments_survive(search_config, style):
 def test_launch_paths_receive_external_override(search_config, monkeypatch, routing):
     calls = []
     # External boundaries are captured; config reading and argument composition stay real.
+    monkeypatch.setattr(claude, "_refresh_gateway_models_cache", lambda state: None)
     monkeypatch.setattr(claude, "get_databricks_token", lambda *a, **kw: "fixture")
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
     monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())

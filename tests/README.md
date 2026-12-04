@@ -105,6 +105,8 @@ Timeout diagnostics preserve pending session identity and failed same-session to
 component checks cover deadline preservation, structured UI redaction, Terminal log forwarding,
 and successful toggles when an optional Desktop log is unreadable.
 
+`test_agent_claude.py` and `test_databricks.py` cover Claude gateway cache refresh scope, client-identity header exclusion, a bounded stalled request, invalid UTF-8 recovery, and refresh-specific telemetry. Routed launch tests verify the refreshed catalog is reused. These component checks do not measure a live launch.
+
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks
 verify subscription credential precedence, user-scope exclusion, MCP forwarding,
@@ -1674,7 +1676,16 @@ Bedrock integration journey still supplies live Windows/Claude coverage.
 These are actual argv/configuration assertions, not native classifier acceptance
 coverage.
 `test_databricks.py` checks bounded Anthropic catalog requests with `limit=1000`, including
-scoped routing headers and model display metadata. It also verifies that Windows CLI install
+scoped routing headers, model display metadata, skipped malformed entries, and rejection of an
+incomplete catalog after 100 pages.
+`TestGatewayModelsCache` in `test_agent_claude.py` checks atomic replacement, a preserved cache
+with a warning and launch on fetch failure, blocked launch on cache write failure, relayed port
+reconciliation, custom OAuth with unrelated saved metadata, and discovery
+that routing enables before setup or an unrouted setup-error fallback, for direct and relayed
+launches. Cache refresh follows proxy setup and precedes the native relayed fast path as well.
+`test_cli.py` isolates the launch catalog HTTP boundary while exercising native model arguments.
+The gateway fetch uses its own Claude catalog refresh duration metric. These checks do not measure
+live startup latency. `test_databricks.py` also verifies that Windows CLI install
 and upgrade use WinGet and report an actionable error when WinGet is unavailable. Windows
 PATH refresh regressions prime a cached missing CLI, then verify that existing WinGet aliases
 and persisted user PATH entries are discovered without reinstalling, including repeated bootstrap.
@@ -1977,6 +1988,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_launcher_sessions_prompt_at_most_once` (CUJ8) | Three launcher sessions: a second writer applies a launcher's OS-managed field set on drift, then a real smart-routed `ug claude` TUI with the launcher's args and env opens `/model` and runs a task | At most two privileged writes in the first session and none after; no ug password notice after the first session, warnings, or errors; writer's picker shown; every writer field unchanged except ug-owned ones; no discovered defaults in either settings file; orchestrator on; inference served on the writer's Haiku default; `ug revert` restores the writer's file exactly |
 | `test_unmanaged_claude_preserves_preexisting_family_defaults` | Seed Claude's OS-managed family defaults, then configure against one real workspace verified to have no managed config | Every pre-existing Claude family default remains unchanged in the OS-managed settings file |
 | `test_managed_fixture_claude_model_lifecycle`, `test_managed_fixture_codex_model_lifecycle` | Configure across no config -> static A -> static B -> MPS -> no config (stub-injected, `null` for no-config; MPS via a real provider service) | Each agent's model files reconcile to each static config (removed models pruned); switching to an MPS and a workspace with no managed config clears ug's static picker/catalog so no stale list is enforced |
+| `test_case_01_managed_claude_uses_admin_discovery_after_configure` | Restart managed Claude in the same home | Cache timestamp advances past restart time and the real model picker reopens; no inference |
 | `test_ug_installed_wheel_exposes_help_and_version` | Invoke freshly installed console command | Package version matches; public help works |
 | `test_ug_status_in_fresh_home_is_unconfigured` | Request status before configure | Unconfigured status |
 | `test_ug_auth_without_configuration_explains_how_to_configure` | Request auth before configure | Actionable setup error and nonzero exit |
