@@ -5573,6 +5573,7 @@ class TestAutoConfigureOnFirstRun:
         monkeypatch.setattr(managed_files, "managed_files_supported", lambda: True)
         monkeypatch.setattr(managed_files, "_privileged_replace", Path.write_text)
         monkeypatch.setattr(managed_files, "_sudo_replace", Path.write_text)
+        monkeypatch.setattr(managed_files, "_windows_replace", Path.write_text)
         monkeypatch.setattr(codex, "_launch_token", lambda *_: "token")
         # These launch tests must not require an installed Codex or live catalog metadata.
         monkeypatch.setattr(
