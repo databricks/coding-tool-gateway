@@ -2644,7 +2644,9 @@ or cross-session resume, and suppression after failed saves or clear. During pen
 requests the compact amount is hidden while reader acknowledgements continue; the
 fallback banner retains the last completed estimate. Background steps starting before
 or after the parent finishes refresh the cost line without another prompt, including
-successive steps. OFF/ON requires a new introduction and reader acknowledgement even
+successive steps and main-thread side requests after the turn ends. The changed
+amount is checked after those background completions. OFF/ON requires a new
+introduction and reader acknowledgement even
 when the previous receipt has not expired. Recovery from a missing estimate shows the
 full banner until a fresh reader acknowledgement permits collapse. Redraws reuse the cached reader
 state without filesystem reads. Ordinary tool-loop steps save and price once at the turn

@@ -710,7 +710,6 @@ export function register(on: On, options: PluginOptions): void {
         // Keep selection history while accounting is off. A request may override its
         // model without changing the user's selection for later main/child work.
         if (state) {
-          if (agent === null) state.turnCompleted = false;
           // Restored accounting does not change the model native resumes a child on.
           routed ||= agent !== null && state.routedAgents.has(agent);
           // OFF responses are excluded from totals but must not erase routing identity.
@@ -1743,6 +1742,7 @@ async function savingsPromptSubmit($: EngineInterface, e: any, auto?: AutoPicker
     await ready($);
     const state = sessionUsage;
     if (!savingsSessionActive || !state?.canPersist) return;
+    // Only a new user turn ends the idle period; native main-thread side requests do not.
     state.turnCompleted = false;
     if (state.firstPromptSeen) return;
     // Capture selection history while OFF too, before the PTY router handles this prompt.

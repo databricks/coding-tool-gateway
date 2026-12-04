@@ -80,7 +80,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
   const { incompleteUsage = false, pendingSteps = 0, legacyBaseline = false, legacyChild = false, legacySession = false, usageFile, invalidSavedUsage } = fixture;
   const state = {
     controls: {} as Record<string, string>, failWrites: false, writes: 0, prices: 0,
-    usage: null as any, sessionId: 'session', usageReads: 0, receiptReads: 0,
+    usage: null as any, sessionId: 'session', usageReads: 0, receiptReads: 0, amount: '$0.18',
     denySavingsWrites: false, failControls: false, denyEnvironmentRead: false,
     denySavingsRead: false, denySessionPathRead: false, denySubagentRead: false,
     denyRoutingWrites: false, denyStatuslineWrites: false,
@@ -188,7 +188,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     state.prices += 1;
     if (state.priceBarrier) await state.priceBarrier;
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      savings: state.showEstimate && usage.entries.length && !usage.pending_steps ? { saved: state.saved, amount: '$0.18', percent: '60%' } : null,
+      savings: state.showEstimate && usage.entries.length && !usage.pending_steps ? { saved: state.saved, amount: state.amount, percent: '60%' } : null,
       valid_for_ms: state.validForMs,
     }) } };
   }
@@ -318,6 +318,7 @@ for (const failure of ['removed', 'stale', 'future']) {
     await clock.advance(1000);
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
     if (failure === 'removed') files.delete(costLineOptions.savings_statusline_receipt);
+    if (failure === 'stale') files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now() - 60000));
     if (failure === 'future') files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now() + 60000));
     await clock.advance(6000);
     expect(JSON.stringify(await row.drawn())).toContain('$0.18');
@@ -410,15 +411,22 @@ for (const timing of ['foreground', 'before completion', 'after completion']) {
     expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).pending).toBe(false);
     if (child) {
       state.stepBarrier = null;
+      // Native can make a main-thread side request after the user's turn is complete.
+      await $.turn.step({ turnId: 'post-turn-side-request', index: 0, messageCount: 2,
+        model: state.selectedModel,
+      }).next();
+      await clock.advance(1);
+      state.amount = '$0.27';
       await $.turn.step({ turnId: 'long-request', index: 1, messageCount: 2,
         model: state.routeModel, agentId: child.agentId,
       }).next();
       await clock.advance(1);
       expect(state.usage.entries.find((entry: any) => entry.agent === child.agentId).usage.output_tokens).toBe(2);
       expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).pending).toBe(false);
+      expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).amount).toBe('$0.27');
     }
     await clock.advance(6000);
-    expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+    expect(JSON.stringify(await row.drawn())).toContain(child ? '$0.27' : '$0.18');
   });
 }
 
