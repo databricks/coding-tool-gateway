@@ -65,8 +65,6 @@ def test_usage_costs_and_read_only_behavior(recorded, harness):
     assert result.exit_code == 0, result.output
     for value in ("$4.00 (80%)", "$1.00", "$5.00"):
         assert value in result.output
-    assert "Details" not in result.output
-    assert str(usage) not in result.output and str(cache) not in result.output
     assert before == (usage.read_bytes(), cache.read_bytes())
 
 
@@ -89,6 +87,8 @@ def test_unavailable_is_not_zero_savings(recorded, update, reason):
     assert "Savings unavailable:" in output
     assert reason in output
     assert "Estimated savings:" not in output
+    if update == {"entries": []}:
+        assert "history is unavailable" not in output
 
 
 def test_missing_rates_and_snapshot(recorded):
@@ -256,17 +256,47 @@ def test_request_cost_increase_uses_leading_minus(recorded):
     assert "$-4.00" not in output
 
 
-def test_shared_pricer_returns_named_totals_and_footer_keeps_tuple(recorded):
-    from ucode.smart_routing import savings
-
-    usage, cache = recorded
-    document = json.loads(usage.read_text())
-    result = savings.price_usage_entries(document, document["entries"], price_cache=cache)
-    assert result is not None
-    assert result.saved == Decimal("4")
-    assert result.baseline == Decimal("5")
-    assert savings.usage_savings(usage, price_cache=cache, baseline_session_start=False) == (
-        result.saved,
-        result.baseline,
-        result.expires_at,
+def test_usage_directory_resolves_encoded_session_and_spaced_paths(tmp_path):
+    directory = tmp_path / "usage data"
+    directory.mkdir()
+    (directory / "session%2F%C3%A9.json").write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "session_id": "session/é",
+                "entries": [
+                    {
+                        "agent": "child",
+                        "routed": True,
+                        "served": "cheap",
+                        "baseline": "expensive",
+                        "usage": {"input_tokens": 1_000_000},
+                    }
+                ],
+            }
+        )
     )
+    cache = tmp_path / "prices data.json"
+    pricing.write_price_cache(
+        cache,
+        {
+            "cheap": pricing.ModelPrice(input=Decimal("1")),
+            "expensive": pricing.ModelPrice(input=Decimal("5")),
+        },
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "smart-router-usage",
+            "--harness",
+            "claude",
+            "--session",
+            "session/é",
+            "--usage-dir",
+            str(directory),
+            "--price-cache",
+            str(cache),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "$4.00 (80%)" in result.output

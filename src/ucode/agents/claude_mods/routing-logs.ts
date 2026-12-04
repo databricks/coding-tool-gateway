@@ -3,8 +3,6 @@ import { parseRoutingExplanation, type RoutingExplanation } from './subagent-rou
 
 export const ROUTING_LOGS_PANE = 'smart-router-logs';
 export const LOGS_COMMAND_TIMEOUT_MS = 10000;
-const USAGE_FAILURE_TEXT =
-  'Could not read Smart Router usage. Retry or restart through an updated Unity Gateway.';
 export const ROUTE_VALIDATION_ROW = 'Failed to enable smart routing. Press enter for details.';
 export const ROUTE_VALIDATION_FAILED_ROW = 'Failed to validate smart routing. Press enter for details.';
 export const ROUTE_VALIDATION_ON_ROW = 'Warning: unsupported model list. Press enter for details.';
@@ -393,20 +391,6 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
   });
 
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
-    if (e.args.trim() === 'usage') {
-      if (!launchedEnabled && !auto) return { text: 'Smart Router was not enabled for this session.' };
-      try {
-        const command = options.usageCommand;
-        if (!Array.isArray(command) || !command.length || !command.every(arg => typeof arg === 'string' && arg.length)) throw new Error('Invalid usage command');
-        const session = await $.session.id();
-        const args = [...command, '--session', session];
-        const result = await $.process.run(args, { timeoutMs: LOGS_COMMAND_TIMEOUT_MS });
-        if (result.exitCode !== 0 || result.isStdoutTruncated || !result.stdout) return { text: USAGE_FAILURE_TEXT };
-        return { text: result.stdout };
-      } catch {
-        return { text: USAGE_FAILURE_TEXT };
-      }
-    }
     if (e.args.trim() !== 'logs') return next(e);
     if (!launchedEnabled) return { text: 'Smart Router was not enabled for this session.' };
     detailRequest++;

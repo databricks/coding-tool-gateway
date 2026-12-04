@@ -915,7 +915,10 @@ def test_native_request_history_is_distinct_from_aggregated_totals(events):
     events.complete()
     events.display()
     output = render_usage(
-        "codex", "root", usage_path=events.account._path("root"), price_cache=events.prices
+        "codex",
+        "root",
+        usage_path=next(events.account.directory.glob("*.json")),
+        price_cache=events.prices,
     )
     assert "Actual estimated cost: $22.00" in output
     rows = [line for line in output.splitlines() if MAIN in line and "$11.00" in line]
@@ -930,13 +933,14 @@ def test_native_request_history_is_bounded_without_losing_totals(events):
         events.response(response=str(i))
     events.complete()
     events.display()
-    document = json.loads(events.account._path("root").read_text())
-    assert len(document["requests"]) == 200
-    assert document["requests"][0]["request_id"] == "1"
-    assert document["request_history_complete"] is False
     output = render_usage(
-        "codex", "root", usage_path=events.account._path("root"), price_cache=events.prices
+        "codex",
+        "root",
+        usage_path=next(events.account.directory.glob("*.json")),
+        price_cache=events.prices,
     )
+    rows = [line for line in output.splitlines() if "just now" in line]
+    assert len(rows) == 200
     assert "Actual estimated cost: $2,211.00" in output
     assert "Some older requests are not shown" in output
 
@@ -948,7 +952,7 @@ def test_usage_scope_does_not_apply_another_sessions_status(events, monkeypatch)
     events.spawn()
     events.child_turn()
     events.display()
-    path = events.account._path("root")
+    path = next(events.account.directory.glob("*.json"))
     events.open(root="other")
     events.display()
     report = render_usage("codex", "root", usage_path=path, price_cache=events.prices)
@@ -968,6 +972,9 @@ def test_usage_scope_requires_live_collector_status(events, monkeypatch):
     status["scope_expires_at"] = 0
     footer.write_text(json.dumps(status))
     report = render_usage(
-        "codex", "root", usage_path=events.account._path("root"), price_cache=events.prices
+        "codex",
+        "root",
+        usage_path=next(events.account.directory.glob("*.json")),
+        price_cache=events.prices,
     )
     assert "Scope cannot be verified" in report

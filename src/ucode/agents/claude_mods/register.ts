@@ -1362,6 +1362,21 @@ export function register(on: On, options: PluginOptions): void {
   registerRoutingLogs(on, options, launchedEnabled, Boolean(auto), Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
   // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
+    if (e.args.trim() === 'usage') {
+      if (!launchedEnabled && !auto) return { text: 'Smart Router was not enabled for this session.' };
+      try {
+        const command = options.usageCommand;
+        if (!Array.isArray(command) || !command.length || !command.every(arg => typeof arg === 'string' && arg.length)) throw new Error('Invalid usage command');
+        // Read the latest completed work, not the snapshot from the last idle save.
+        await flush($);
+        const session = await $.session.id();
+        const result = await $.process.run([...command, '--session', session], { timeoutMs: LOGS_COMMAND_TIMEOUT_MS });
+        if (result.exitCode !== 0 || result.isStdoutTruncated || !result.stdout) return { text: USAGE_FAILURE_TEXT };
+        return { text: result.stdout };
+      } catch {
+        return { text: USAGE_FAILURE_TEXT };
+      }
+    }
     const command = parseSmartRouterCommand(e.args);
     if (auto) return { text: 'Choose Auto in /model to enable Smart Routing, or choose a model to turn it off. Use /model auto to customize the main agent model.' };
     if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
@@ -1438,6 +1453,8 @@ const USAGE_VERSION = 2;
 // Match the idle snapshot cleanup in smart_routing/savings.py.
 const USAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const REQUEST_HISTORY_LIMIT = 200;
+const USAGE_FAILURE_TEXT =
+  'Could not read Smart Router usage. Retry or restart through an updated Unity Gateway.';
 const PRICER_TIMEOUT_MS = 20_000;
 const USAGE_SAVE_TIMEOUT_MS = 5_000;
 const TOKEN_KEYS = [
@@ -1593,6 +1610,11 @@ function validTokenUsage(usage: any): boolean {
       || CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(split[key]), 0) <= usage.cache_creation_input_tokens);
 }
 
+function validEntry(item: any): boolean {
+  if (!str(item?.agent) || !str(item?.baseline) || !str(item?.served) || !validTokenUsage(item?.usage)) return false;
+  return !['routed', 'before_user_switch'].some(key => item[key] !== undefined && typeof item[key] !== 'boolean');
+}
+
 function validSavedUsage(saved: any): boolean {
   if (!saved || ![1, USAGE_VERSION].includes(saved.version) || !Array.isArray(saved.entries)) return false;
   if (saved.pending_steps !== undefined
@@ -1605,11 +1627,7 @@ function validSavedUsage(saved: any): boolean {
     saved[key] != null && str(saved[key]) === null)) return false;
   if (['first_prompt_seen', 'user_switched', 'incomplete_usage'].some(key =>
     saved[key] !== undefined && typeof saved[key] !== 'boolean')) return false;
-  return saved.entries.every((item: any) => {
-    const usage = item?.usage;
-    if (!str(item?.agent) || !str(item?.baseline) || !str(item?.served) || !validTokenUsage(usage)) return false;
-    return !['routed', 'before_user_switch'].some(key => item[key] !== undefined && typeof item[key] !== 'boolean');
-  });
+  return saved.entries.every(validEntry);
 }
 
 async function loadUsage($: any, state: SessionUsage): Promise<void> {
@@ -1634,9 +1652,7 @@ async function loadUsage($: any, state: SessionUsage): Promise<void> {
     state.canPersist = true;
     state.requestHistoryComplete = saved.request_history_complete === true || saved.entries.length === 0;
     if (Array.isArray(saved.requests)) {
-      const kept = saved.requests.filter((item: any) => str(item?.entry?.agent)
-        && str(item?.entry?.baseline) && str(item?.entry?.served)
-        && validTokenUsage(item.entry.usage)
+      const kept = saved.requests.filter((item: any) => validEntry(item?.entry)
         && (item.at === undefined || (typeof item.at === 'number' && Number.isFinite(item.at))));
       if (kept.length !== saved.requests.length) state.requestHistoryComplete = false;
       state.requests = kept;

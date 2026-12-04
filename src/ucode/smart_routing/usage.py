@@ -32,7 +32,11 @@ def _request_table(document: dict, price_cache: Path | None) -> list[str]:
     if not document:
         return []
     if not isinstance(requests, list) or not requests:
-        return ["Per-request history is unavailable for this snapshot; older totals are preserved."]
+        if document.get("entries"):
+            return [
+                "Per-request history is unavailable for this snapshot; older totals are preserved."
+            ]
+        return []
     prices = pricing.read_price_cache_with_expiry(price_cache) if price_cache is not None else None
     rows = []
     now = time.time()
