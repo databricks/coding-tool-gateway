@@ -1081,7 +1081,9 @@ def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
     transcript.parent.mkdir(parents=True)
     transcript.write_text(json.dumps({"message": {"role": "user", "content": task["prompt"]}}))
     desktop = SimpleNamespace(
-        ui=lambda *args, **kwargs: json.dumps([["AXWebArea", "Invoice - Claude"]]),
+        ui=lambda *args, **kwargs: json.dumps(
+            [["AXWebArea", "Invoice - Claude", "", "", "", "1", "0"]]
+        ),
         wait_for=lambda *args, **kwargs: "[]",
         save=harness.probe.save,
         record_wait=harness.probe.record_wait,
@@ -1101,6 +1103,25 @@ def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
     assert "Cowork wait:" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("snapshot", ["not-json", '[[] , ["AXWebArea"]]'])
+def test_task_page_capture_keeps_existing_context_on_invalid_snapshot(
+    harness, tasks, monkeypatch, snapshot
+):
+    # Malformed native Accessibility output must not erase a previously observed task.
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=snapshot)
+        ),
+    )
+    report = {"taskPage": "Invoice - Claude"}
+    tasks.capture_task_page(harness.probe, report)
+    assert report["taskPage"] == "Invoice - Claude"
+    if snapshot == "not-json":
+        assert report["taskPageCaptureError"]
+
+
 @pytest.mark.parametrize(
     "pages",
     [
@@ -1118,7 +1139,9 @@ def test_toggle_command_failure_keeps_phase_evidence(harness, tasks, monkeypatch
     original = harness.probe.EVIDENCE
     report = {"session": {"transcript": str(harness.root / "parent.jsonl")}}
     monkeypatch.setattr(
-        harness.probe, "ui", lambda *args: json.dumps([["AXWebArea", page] for page in pages])
+        harness.probe,
+        "ui",
+        lambda *args: json.dumps([["AXWebArea", page, "", "", "", "1", "0"] for page in pages]),
     )
     tasks.capture_task_page(harness.probe, report)
     (original / "response-ui.json").write_text(json.dumps([["AXWebArea", "New task - Claude"]]))
@@ -2565,7 +2588,7 @@ def test_followup_keeps_the_completed_task_after_desktop_returns_home(
                     ["AXWebArea", selected, "", "", "", "1", "0"],
                     ["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"],
                     *(
-                        [["AXButton", "File reading subagent task", "", "", "", "1", "0"]]
+                        [["AXButton", "", "", "", "File reading subagent task", "1", "0"]]
                         * (
                             recent_count
                             if sidebar_open and (not recent_delay or snapshots > 2)

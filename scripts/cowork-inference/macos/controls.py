@@ -1,5 +1,7 @@
 import json
 
+NEW_TASK_PAGE = "New task - Claude"
+
 
 def matches_labels(snapshot, labels, *, require_all=False, enabled=False, role=None):
     if isinstance(labels, str):

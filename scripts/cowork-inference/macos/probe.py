@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from controls import first_label_with_prefix, matches_labels, model_option_label
+from controls import NEW_TASK_PAGE, first_label_with_prefix, matches_labels, model_option_label
 from diagnostics import redact
 from terminal import PROBE_TIMEOUT_SECONDS
 
@@ -134,7 +134,7 @@ def open_cowork():
     save("navigation-ui.json", navigation)
     if matches_labels(navigation, "Cowork", enabled=True):
         ui("click", "Cowork")
-    wait_for("New task - Claude", role="AXWebArea")
+    wait_for(NEW_TASK_PAGE, role="AXWebArea")
     return wait_for(("Scheduled", "Write your prompt to Claude", "Start task"), require_all=True)
 
 
@@ -461,7 +461,7 @@ def main(private, capability="inference"):
             if capability == "routing-on":
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
-            wait_for("New task - Claude", role="AXWebArea")
+            wait_for(NEW_TASK_PAGE, role="AXWebArea")
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")
             print("Start task requested", flush=True)

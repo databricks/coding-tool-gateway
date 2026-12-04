@@ -11,7 +11,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from controls import matches_labels
+from controls import NEW_TASK_PAGE, matches_labels
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
@@ -211,7 +211,7 @@ end run"""
 
 def type_followup(desktop, text, *, task_page):
     task_label = task_page.removesuffix(" - Claude")
-    snapshot = desktop.wait_for((task_page, task_label, "New task - Claude", "Show sidebar"))
+    snapshot = desktop.wait_for((task_page, task_label, NEW_TASK_PAGE, "Show sidebar"))
     on_task = matches_labels(snapshot, task_page, role="AXWebArea")
     if not on_task:
         if matches_labels(snapshot, "Show sidebar", enabled=True, role="AXButton"):
@@ -220,7 +220,7 @@ def type_followup(desktop, text, *, task_page):
         candidates = [
             row
             for row in json.loads(snapshot)
-            if len(row) == 7 and row[0] == "AXButton" and row[-2] == "1" and task_label in row[1:4]
+            if len(row) == 7 and row[0] == "AXButton" and row[-2] == "1" and task_label in row[1:5]
         ]
         if len(candidates) != 1:
             raise RuntimeError("Could not uniquely identify the original Cowork task")
@@ -384,13 +384,17 @@ def runtime_task(task, root):
 def capture_task_page(desktop, report):
     try:
         snapshot = desktop.ui("snapshot")
-    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        rows = json.loads(snapshot)
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         report["taskPageCaptureError"] = str(exc)
         return
     pages = {
         row[1]
-        for row in json.loads(snapshot)
-        if row[0] == "AXWebArea" and row[1].endswith(" - Claude") and row[1] != "New task - Claude"
+        for row in rows
+        if len(row) == 7
+        and row[0] == "AXWebArea"
+        and row[1].endswith(" - Claude")
+        and row[1] != NEW_TASK_PAGE
     }
     if len(pages) == 1:
         report["taskPage"] = pages.pop()
@@ -404,7 +408,7 @@ def run_task(desktop, task, report, deadline=None):
     if task.get("followup"):
         type_followup(desktop, task["prompt"], task_page=task["taskPage"])
     else:
-        desktop.wait_for("New task - Claude", role="AXWebArea")
+        desktop.wait_for(NEW_TASK_PAGE, role="AXWebArea")
         desktop.ui("type", "Write your prompt to Claude", task["prompt"])
     if deadline is not None and time.monotonic() >= deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
@@ -427,7 +431,12 @@ def run_task(desktop, task, report, deadline=None):
     result = {"status": "pending"}
     captured_decisions = set()
     while time.monotonic() < deadline:
-        if task["capability"] == "routing" and not task.get("followup"):
+        if (
+            task["capability"] == "routing"
+            and task["routingEnabled"]
+            and not task.get("followup")
+            and "taskPage" not in report
+        ):
             capture_task_page(desktop, report)
         if task["capability"] == "mcp":
             approve_tool_permission(desktop, report)
