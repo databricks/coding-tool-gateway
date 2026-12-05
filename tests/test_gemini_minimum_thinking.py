@@ -1,8 +1,12 @@
 """Coverage for thinking settings in Gemini launch tests."""
 
 import json
+import subprocess
+from pathlib import Path
 
+from tests import test_e2e
 from tests.test_e2e import _configure_gemini_test_thinking
+from ucode.agents import gemini
 
 
 def test_launch_thinking_defaults_to_low_with_older_model_overrides(tmp_path):
@@ -38,19 +42,40 @@ def test_launch_thinking_defaults_to_low_with_older_model_overrides(tmp_path):
     ]
 
 
-def test_unknown_model_uses_low_default(tmp_path):
-    path = tmp_path / "settings.json"
-    path.write_text("{}", encoding="utf-8")
-    _configure_gemini_test_thinking(path)
+def test_unknown_model_launch_uses_low_default(tmp_path, monkeypatch):
+    model = "custom.schema.future-gemini"
+    workspace = "https://example.invalid"
+    calls = []
+    monkeypatch.setattr(test_e2e, "_require_binary", lambda binary: None)
+    monkeypatch.setattr(gemini, "too_new_version", lambda: None)
 
-    overrides = json.loads(path.read_text(encoding="utf-8"))["modelConfigs"]["customOverrides"]
-    default = next(rule for rule in overrides if rule["match"] == {"overrideScope": "core"})
-    assert (
-        default["modelConfig"]["generateContentConfig"]["thinkingConfig"]["thinkingLevel"] == "LOW"
+    # Unit workers need not have the native CLI; its interpretation is checked separately.
+    def run(cmd, *, env, timeout):
+        settings_path = Path(env["GEMINI_CLI_HOME"]) / ".gemini" / "settings.json"
+        overrides = json.loads(settings_path.read_text(encoding="utf-8"))["modelConfigs"][
+            "customOverrides"
+        ]
+        default = next(rule for rule in overrides if rule["match"] == {"overrideScope": "core"})
+        assert (
+            default["modelConfig"]["generateContentConfig"]["thinkingConfig"]["thinkingLevel"]
+            == "LOW"
+        )
+        assert not any(rule["match"].get("model") == model for rule in overrides)
+        assert env["GEMINI_MODEL"] == model
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(test_e2e, "_run_agent", run)
+    test_e2e.TestGeminiLaunch().test_launch_gemini_per_model(
+        model,
+        tmp_path,
+        monkeypatch,
+        {"workspace": workspace},
+        workspace,
+        "synthetic-token",
+        "1234567890abcdef12345678",
     )
-    assert not any(
-        rule["match"].get("model") == "custom.schema.future-gemini" for rule in overrides
-    )
+    assert len(calls) == 1
 
 
 def test_launch_thinking_creates_model_config_when_absent(tmp_path):
