@@ -36,7 +36,10 @@ re-enabling it on Intel macOS / Desktop 7.37095.0 in
 [run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577),
 with no inference for either logs command.
 That live run used the earlier boxed-text presentation; current Markdown rendering
-has component/native-host coverage and awaits a fresh Desktop UI run.
+has component/native-host coverage and awaits a fresh Desktop UI run. macOS command checks
+decode HTML entities before comparing transcript output with visible model names. Component
+regressions cover context hints, underscores and ampersands in both native transcript formats,
+while still rejecting wrong model output and inference during local commands.
 The after-off reader journey checks that long multiline assignments use the same
 bounded preview in list and detail views. JSON detail coverage across Claude Code,
 Codex and Cowork verifies that history stores only the preview, digest and length,
@@ -53,8 +56,8 @@ Native extension tests exercise local commands, immutable main-turn/child attrib
 resumed children. A real native process with controlled upstream responses checks actual
 Messages request bodies across on/off/on, including first-request attribution. These are
 protocol checks, not live workspace or Desktop UI proof. The macOS routing-on journey also
-exercises local off/on commands in the same Desktop task, with separate hidden-file tasks
-and checkpointed transcript/decision assertions; live results must be checked per run.
+exercises local off/on commands in the same Desktop task, with checkpointed delegated
+inference and transcript/decision assertions; live results must be checked per run.
 
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
@@ -82,7 +85,7 @@ The oracle waits up to 30 seconds for native cards to render and saves fresh sna
 Configure component fixtures resolve their MCP executable independently of the caller's PATH.
 The macOS probe requires each selected model in a routed activity label, accepting
 the shortened model name without `system.ai.` and requiring no reason. This is additional to
-strict child-model, hidden-file and disabled-control assertions. Native display
+child-model, completion and disabled-control assertions. Native display
 validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
 [run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
 Desktop 7.37095.0 / agent 2.1.331 on Intel macOS 15.7.9 passed model-only labels
@@ -115,18 +118,22 @@ one whose transcript records an API error, does not invalidate a completed route
 Missing outcomes, invalid decisions and completed-child model mismatches still fail.
 Pending-session checks retain child transcripts and history for timeout capture. macOS
 component checks cover partial/BOM transcripts and preservation of the original task error.
-Windows model-label matching and ambiguity cases run in the existing PowerShell preparation check.
-These component tests do not establish native execution.
-Windows Desktop and the macOS hosted-model file leg run one routing-on then routing-off
-journey with hidden-file tasks requiring actual classifier decisions, completed child Read
-calls and model identity. Desktop restarts between phases; each keeps its own evidence.
+The Windows PowerShell preparation check covers model-label ambiguity and verifies that both
+routing modes use the shared prompt without a file or expected value. These component tests do not
+establish native execution. Windows Desktop and the macOS hosted-model file leg run one routing-on
+then routing-off journey with delegated inference, correlated classifier decisions and child model
+identity; no reply value or file Read is required. Desktop restarts between phases; each keeps its
+own evidence.
 The macOS task harness uses installed CLI controls and retains parent/child transcripts
 and decision logs; component checks cover preparation failures and evidence isolation.
 The macOS probe logs wait conditions and elapsed time to CI, retains the last observation
 in `wait-state.json`, and captures recent Desktop logs for routing as well as MCP failures.
 Timeout diagnostics preserve pending session identity and failed same-session toggle phases;
-component checks cover deadline preservation, structured UI redaction, Terminal log forwarding,
-and successful toggles when an optional Desktop log is unreadable.
+window lookup failure artifacts retain a bounded operation, timestamp and AX status without
+control text. Component checks cover capture failures and privacy, deadline preservation,
+structured UI redaction, Terminal log forwarding, and unreadable optional Desktop logs. A native
+empty-window capture passed in [CI](https://github.com/databricks/unity-gateway/actions/runs/47527098577);
+native AX-error capture remains unverified.
 Sidebar component checks cover AX invalid-element after expansion for onboarding and
 new-task navigation, requiring the enabled Hide sidebar button without replaying the
 press. Wrong-role/disabled postconditions and unrelated AX errors remain fatal;
