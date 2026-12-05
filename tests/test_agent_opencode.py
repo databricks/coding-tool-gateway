@@ -675,11 +675,11 @@ class TestWriteUserMcpServers:
         assert doc["mcp"]["svc"]["command"] == ["ug", "mcp-proxy", "u"]
 
 
-class TestGeminiThinkingCap:
-    """Every Gemini model in the launch config must run at low/minimal thinking."""
+class TestLowestThinkingCap:
+    """Every model in the OpenCode launch config must run at its lowest thinking level."""
 
-    def test_caps_gemini_models_and_leaves_others(self, tmp_path):
-        from tests.test_e2e import _configure_opencode_gemini_thinking
+    def test_caps_every_provider_and_skips_rejecting_models(self, tmp_path):
+        from tests.test_e2e import _configure_opencode_thinking
 
         path = tmp_path / "opencode.json"
         path.write_text(
@@ -690,35 +690,51 @@ class TestGeminiThinkingCap:
                             "models": {
                                 "system.ai.gemini-4-argon": {},
                                 "system.ai.gemini-3-5-flash": {"limit": {"context": 1}},
-                                "system.ai.gemini-3-1-flash-lite": {},
+                                "system.ai.gemini-3-6-flash-image": {},
                             }
                         },
-                        "databricks-anthropic": {"models": {"claude-sonnet": {}}},
+                        "databricks-anthropic": {
+                            "models": {
+                                "claude-sonnet": {"options": {"toolStreaming": False}},
+                            }
+                        },
+                        "databricks-oss": {
+                            "models": {
+                                "system.ai.gpt-5-4": {},
+                                "system.ai.kimi-k2-7-code": {},
+                            }
+                        },
                     }
                 }
             )
         )
 
-        _configure_opencode_gemini_thinking(path)
+        _configure_opencode_thinking(path)
 
         doc = json.loads(path.read_text())
-        google = doc["provider"]["databricks-google"]["models"]
+        providers = doc["provider"]
+        google = providers["databricks-google"]["models"]
         assert google["system.ai.gemini-4-argon"]["options"]["thinkingConfig"] == {
             "thinkingLevel": "low"
         }
         assert google["system.ai.gemini-3-5-flash"]["options"]["thinkingConfig"] == {
             "thinkingLevel": "minimal"
         }
-        assert google["system.ai.gemini-3-1-flash-lite"]["options"]["thinkingConfig"] == {
-            "thinkingLevel": "minimal"
-        }
-        # Unrelated settings and non-Gemini providers stay untouched.
+        # Image-only Gemini endpoints reject thinkingLevel, so the field is skipped.
+        assert "options" not in google["system.ai.gemini-3-6-flash-image"]
+        anthropic = providers["databricks-anthropic"]["models"]["claude-sonnet"]
+        assert anthropic["options"]["thinking"] == {"type": "enabled", "budgetTokens": 1024}
+        assert anthropic["options"]["toolStreaming"] is False
+        oss = providers["databricks-oss"]["models"]
+        assert oss["system.ai.gpt-5-4"]["options"]["reasoningEffort"] == "minimal"
+        # Non-reasoning OSS models reject reasoningEffort, so the field is skipped.
+        assert "options" not in oss["system.ai.kimi-k2-7-code"]
+        # Unrelated settings stay untouched.
         assert google["system.ai.gemini-3-5-flash"]["limit"] == {"context": 1}
-        assert "options" not in doc["provider"]["databricks-anthropic"]["models"]["claude-sonnet"]
 
     def test_launch_tests_apply_the_cap(self):
-        # Contract: a new OpenCode launch path that runs Gemini models must call the
-        # thinking cap, or CI times out again on long-thinking models.
+        # Contract: a new OpenCode launch path must call the thinking cap, or CI
+        # times out again on long-thinking models.
         source = (Path(__file__).parent / "test_e2e.py").read_text(encoding="utf-8")
         launch_body = source.split("def test_launch_opencode_per_model(", 1)[1].split(
             "    def ", 1
@@ -730,6 +746,6 @@ class TestGeminiThinkingCap:
             ("test_launch_opencode_per_model", launch_body),
             ("the OpenCode token-recovery launch", recovery_body),
         ):
-            assert "_configure_opencode_gemini_thinking(" in body, (
-                f"{name} must cap Gemini thinking before running the agent"
+            assert "_configure_opencode_thinking(" in body, (
+                f"{name} must set the lowest thinking level before running the agent"
             )

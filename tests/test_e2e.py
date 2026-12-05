@@ -14,6 +14,7 @@ import atexit
 import dataclasses
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -783,27 +784,41 @@ def _configure_gemini_test_thinking(settings_path: Path) -> None:
     settings_path.write_text(json.dumps(settings), encoding="utf-8")
 
 
-# OpenCode hardcodes `thinkingLevel: "high"` for reasoning-capable gemini-3+ models on
-# @ai-sdk/google, which pushed gemini-4-argon past the launch timeout. The per-model
-# `options` are per-call providerOptions and override that default.
+# OpenCode hardcodes long thinking for reasoning models: `thinkingLevel: "high"` for
+# gemini-3+ on @ai-sdk/google, `reasoningEffort: "medium"` for gpt-5 ids. That pushed
+# gemini-4-argon past the launch timeout. Per-model `options` are per-call providerOptions
+# and override those defaults (verified against the pinned binary with a capturing
+# endpoint). Each managed provider gets the lowest level its wire format supports.
 _GEMINI_MINIMAL_MODELS = frozenset(
     {"system.ai.gemini-3-5-flash", "system.ai.gemini-3-1-flash-lite"}
 )
+# OSS models OpenCode treats as reasoning-capable (its own gpt-5 default) plus the same
+# reasoning families; other OSS models get no reasoning field, matching OpenCode's default.
+_OSS_REASONING_PATTERN = re.compile(r"(gpt-[56]|o[34]|codex)", re.IGNORECASE)
 
 
-def _configure_opencode_gemini_thinking(config_path: Path) -> None:
-    """Cap thinking for every managed Gemini model in the written OpenCode config.
+def _configure_opencode_thinking(config_path: Path) -> None:
+    """Set the lowest thinking level for every managed OpenCode model in its config.
 
-    LOW everywhere; MINIMAL for the models the gateway accepts it for (see
-    `_configure_gemini_test_thinking`).
+    Gemini gets `thinkingLevel` (MINIMAL only where the gateway accepts it, see
+    `_configure_gemini_test_thinking`), Claude gets Anthropic's minimum thinking budget,
+    and reasoning-capable OSS models get `reasoningEffort: minimal`. Image-only Gemini
+    endpoints and non-reasoning OSS models reject these fields, so they are skipped.
     """
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    models = config.get("provider", {}).get("databricks-google", {}).get("models", {})
-    for model_id, entry in models.items():
-        if "gemini" not in model_id.lower():
+    providers = config.get("provider", {})
+    for model_id, entry in providers.get("databricks-google", {}).get("models", {}).items():
+        if model_id.lower().endswith("-image"):
             continue
         thinking = entry.setdefault("options", {}).setdefault("thinkingConfig", {})
         thinking["thinkingLevel"] = "minimal" if model_id in _GEMINI_MINIMAL_MODELS else "low"
+    for entry in providers.get("databricks-anthropic", {}).get("models", {}).values():
+        thinking = entry.setdefault("options", {}).setdefault("thinking", {})
+        thinking.update({"type": "enabled", "budgetTokens": 1024})
+    for model_id, entry in providers.get("databricks-oss", {}).get("models", {}).items():
+        if not _OSS_REASONING_PATTERN.search(model_id):
+            continue
+        entry.setdefault("options", {})["reasoningEffort"] = "minimal"
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
 
@@ -952,7 +967,7 @@ class TestOpencodeLaunch:
                 token=e2e_token,
             )
 
-        _configure_opencode_gemini_thinking(config_path)
+        _configure_opencode_thinking(config_path)
         cmd = opencode.validate_cmd("opencode")
         print(f"[opencode-per-model] -> {provider}/{model}", flush=True)
         t0 = time.monotonic()
@@ -1061,7 +1076,7 @@ class TestOpencodeLaunch:
             model,
             token=rejected_token,
         )
-        _configure_opencode_gemini_thinking(opencode.OPENCODE_CONFIG_PATH)
+        _configure_opencode_thinking(opencode.OPENCODE_CONFIG_PATH)
 
         env = opencode.build_runtime_env(rejected_token)
         # CI authenticates this way; the helper subprocess inherits it and

@@ -247,6 +247,13 @@ models also use LOW and fail the launch test if they reject it. `test_gemini_min
 checks the settings and preservation of unrelated values. These component checks do not exercise
 live agent or gateway inference.
 
+`TestOpencodeLaunch` sets the lowest thinking level on every managed model before it runs the
+agent: `thinkingLevel` LOW/MINIMAL for Gemini (MINIMAL only where the gateway accepts it), a
+1024-token Anthropic thinking budget for Claude, and `reasoningEffort: minimal` for
+reasoning-capable OSS models. Image-only Gemini endpoints and non-reasoning OSS models reject
+these fields, so they are skipped. `TestLowestThinkingCap` in `test_agent_opencode.py` checks
+the per-provider caps and the skips, and that both OpenCode launch paths apply them.
+
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
 protocol errors, and two real stdio providers using Python's `-P` flag.
