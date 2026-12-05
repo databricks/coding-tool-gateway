@@ -624,6 +624,8 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
     before = session_evidence["read_records"](transcript)
     type_followup(desktop, f"/smart-router {action}", task_page=task_page)
     desktop.save(f"{name}-before-ui.json", desktop.ui("snapshot"))
+    vm_restarts = getattr(desktop, "vm_restarts", lambda: 0)
+    restart_count = vm_restarts()
     pointer_click(desktop, "AXButton", "Send message")
     deadline = time.monotonic() + 60
     record("submitted")
@@ -638,12 +640,31 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
             record("observed")
             break
         time.sleep(1)
-    snapshot = desktop.ui("snapshot")
-    desktop.save(f"{name}-ui.json", snapshot)
     output = session_evidence["command_output"](command, action) if command else ""
     output = html.unescape(output)
     if command is None or any(value not in output for value in expected):
         raise RuntimeError(f"Native /smart-router {action} did not complete locally")
+    if any(row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows):
+        raise RuntimeError("Smart Router command unexpectedly invoked inference")
+    recovered_window = False
+
+    def snapshot_command():
+        nonlocal recovered_window
+        try:
+            return desktop.ui("snapshot")
+        except RuntimeError as exc:
+            if (
+                claude_unavailable_details(str(exc)) is None
+                or not task_page
+                or recovered_window
+                or vm_restarts() <= restart_count
+            ):
+                raise
+            recovered_window = True
+            return open_task_page(desktop, task_page)
+
+    snapshot = snapshot_command()
+    desktop.save(f"{name}-ui.json", snapshot)
     visibility_deadline = time.monotonic() + 15
     while True:
         visible = "\n".join(
@@ -657,10 +678,8 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
         if time.monotonic() >= visibility_deadline:
             raise RuntimeError(f"Desktop did not display /smart-router {action} output")
         time.sleep(1)
-        snapshot = desktop.ui("snapshot")
+        snapshot = snapshot_command()
         desktop.save(f"{name}-ui.json", snapshot)
-    if any(row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows):
-        raise RuntimeError("Smart Router command unexpectedly invoked inference")
 
 
 def run_session_toggles(desktop, task, report):

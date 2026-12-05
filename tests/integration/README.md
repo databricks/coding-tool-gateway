@@ -3093,3 +3093,8 @@ no native credential-export support is required. Lifecycle and native-settings/p
 checks are component-level only; schema relay configuration retains unrelated requirements.
 Component checks also cover token, discovery and validation failures preserving an installed
 Desktop relay and its authentication settings, followed by a successful configure retry.
+
+macOS Cowork local-command component cases cover window loss after a validated receipt during
+a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
+reopen is bounded to once without command replay; invalid output, inference, unrelated errors
+and repeated loss still fail. Native macOS verification is outstanding.
