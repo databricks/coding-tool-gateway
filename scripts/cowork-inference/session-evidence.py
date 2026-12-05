@@ -168,6 +168,22 @@ def response_model_identity(model):
     return {"glm-5-3-flash-on-sp-v1": "glm-5-3-flash"}.get(model, model)
 
 
+def routed_model_identity(model):
+    """Compare an offered gateway alias with what the child's transcript reports.
+
+    Aliases decode to their gateway id; a hosted model's outer context hint is not
+    part of its name, and non-Claude backends may report a deployment spelling.
+    Custom-service brackets stay inside the decoded name, matching the product
+    decoder.
+    """
+    from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
+
+    model = unwrap_anthropic_gateway_model(model, hosted_only=False)
+    if model.startswith("system.ai."):
+        model = model.removesuffix("[1m]").removesuffix("[200k]")
+    return response_model_identity(model)
+
+
 def evaluate(records, task):
     paths = posixpath if task.get("platform") == "macos" else ntpath
     messages = [
@@ -412,7 +428,16 @@ def evaluate_routing(records, children, decisions, task):
             receipt.get("resolvedModel"),
         )
         assistant = model_replies(row.get("message", {}) for row in rows)
-        if not assistant or any(message.get("model") != expected_model for message in assistant):
+        # Only an offered alias is normalized; a plain model id must match exactly.
+        offered_alias = expected_model.startswith("anthropic-aigw-")
+        if not assistant or any(
+            (message.get("model") != expected_model)
+            if not offered_alias
+            else (
+                routed_model_identity(message.get("model")) != routed_model_identity(expected_model)
+            )
+            for message in assistant
+        ):
             return {**failure, "error": "Child transcript differs from resolved model"}
         if not completed_reply(assistant):
             return {**failure, "error": "Child has no completed non-empty assistant reply"}

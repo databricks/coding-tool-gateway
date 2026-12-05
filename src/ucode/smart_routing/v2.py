@@ -56,7 +56,6 @@ from ucode.databricks import (
     fetch_endpoint_rates,
     list_anthropic_model_catalog,
     list_anthropic_models,
-    map_claude_family_models,
     maybe_add_gpt_1m_suffix,
 )
 from ucode.launcher import exec_or_spawn
@@ -793,11 +792,9 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
 
 
 def _claude_route_options(model_ids: list[str]) -> list[tuple[str, str]]:
-    models = _canonical_claude_models(model_ids)
-    if len(models) > routing.MAX_ROUTE_OPTIONS:
-        preferred = map_claude_family_models(models).values()
-        models = list(dict.fromkeys([*preferred, *models]))[: routing.MAX_ROUTE_OPTIONS]
-    return routing.route_options_for(models, "claude")
+    return routing.route_options_for(
+        routing.capped_route_models(_canonical_claude_models(model_ids)), "claude"
+    )
 
 
 def _request_claude_routing_decision(

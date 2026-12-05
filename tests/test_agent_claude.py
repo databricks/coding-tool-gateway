@@ -1837,10 +1837,7 @@ class TestWriteToolConfigManagedSettings:
         state = {"workspace": WS, "claude_static_models": ["system.ai.claude-sonnet-4-6"]}
         ordinary_version = "subagent_orch_v0_claude_only"
         auto_version = "subagent_auto_v0_claude_only"
-        # Managed routing with no known version configures DEFAULT_ENABLED_VERSION (Auto).
-        configure_auto = configure_version in (auto_version, "subagent_auto_v0") or (
-            managed_routing and configure_version in (None, "", "unknown_v99")
-        )
+        configure_auto = configure_version in (auto_version, "subagent_auto_v0")
         monkeypatch.setenv("ENABLE_SMART_ROUTER_AUTO_MODE", "1")
         if configure_version is None:
             monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
@@ -1917,10 +1914,6 @@ class TestWriteToolConfigManagedSettings:
                 finally:
                     v2.restore_smart_routing_env(previous)
         settings = json.loads(path.read_text())
-        if disable == "without_version" and managed_routing:
-            # No known version: managed routing configures the default Auto version.
-            assert picker_is_configured(settings)
-            return
         assert not picker_is_configured(settings)
         assert settings["modelPicker"]["replaceBuiltInOptions"] is True
         assert not any(is_auto_model(row["model"]) for row in settings["modelPicker"]["options"])
@@ -3754,6 +3747,20 @@ class TestRegisterWebSearchMcp:
         assert result is False
         captured = capsys.readouterr()
         assert "web_search" in captured.out.lower() or "web search" in captured.out.lower()
+
+    def test_add_failure_warning_shows_bracketed_cli_output(self, monkeypatch, capsys):
+        # The agent CLI's own output reaches a Rich-rendered warning; bracketed text such as a
+        # closing tag must be shown, not parsed as markup (which raises or drops it).
+        monkeypatch.setattr(claude, "remove_claude_mcp_server", lambda name, scope: False)
+
+        def fail(args, **kwargs):
+            raise subprocess.CalledProcessError(
+                1, args, output="", stderr="Error: invalid entry [/x] in [server config]"
+            )
+
+        monkeypatch.setattr(claude.subprocess, "run", fail)
+        assert claude._register_web_search_mcp(WS, "m") is False
+        assert "invalid entry [/x] in [server config]" in " ".join(capsys.readouterr().out.split())
 
     def test_add_success_returns_true(self, monkeypatch):
         monkeypatch.setattr(claude, "remove_claude_mcp_server", lambda name, scope: False)
@@ -6405,9 +6412,9 @@ class TestAutoConfigurationCleanup:
     @pytest.mark.parametrize(
         ("version", "managed", "expected"),
         [
-            (None, True, True),
-            ("", True, True),
-            ("unknown", True, True),
+            (None, True, False),
+            ("", True, False),
+            ("unknown", True, False),
             ("subagent_orch_v0", True, False),
             ("subagent_only_v0", True, False),
             ("subagent_auto_v0_claude_only", True, True),
@@ -6419,7 +6426,7 @@ class TestAutoConfigurationCleanup:
         self, monkeypatch, version, managed, expected
     ):
         """Configure sees the version a managed-smart-routing launch applies, so the default
-        Auto version is configured unless the environment names another known version."""
+        preset keeps Auto off unless an Auto version is explicitly selected."""
         if version is not None:
             monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
         manifest = {"enabled_agents": {"claude": {"smart_routing_enabled": managed}}}
@@ -6432,7 +6439,7 @@ class TestAutoConfigurationCleanup:
         assert config.with_default_version({})["SMART_ROUTER_CONFIG_VERSION"] == (
             config.DEFAULT_ENABLED_VERSION
         )
-        assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_AUTO_SAVINGS_V0
+        assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL
         explicit = {"SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_V0}
         assert config.with_default_version(explicit) == explicit
 
