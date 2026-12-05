@@ -36,7 +36,10 @@ re-enabling it on Intel macOS / Desktop 7.37095.0 in
 [run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577),
 with no inference for either logs command.
 That live run used the earlier boxed-text presentation; current Markdown rendering
-has component/native-host coverage and awaits a fresh Desktop UI run.
+has component/native-host coverage and awaits a fresh Desktop UI run. macOS command checks
+decode HTML entities before comparing transcript output with visible model names. Component
+regressions cover context hints, underscores and ampersands in both native transcript formats,
+while still rejecting wrong model output and inference during local commands.
 The after-off reader journey checks that long multiline assignments use the same
 bounded preview in list and detail views. JSON detail coverage across Claude Code,
 Codex and Cowork verifies that history stores only the preview, digest and length,
@@ -137,6 +140,10 @@ control text. Component checks cover capture failures and privacy, deadline pres
 structured UI redaction, Terminal log forwarding, and unreadable optional Desktop logs. A native
 empty-window capture passed in [CI](https://github.com/databricks/unity-gateway/actions/runs/47527098577);
 native AX-error capture remains unverified.
+Sidebar component checks cover AX invalid-element after expansion for onboarding and
+new-task navigation, requiring the enabled Hide sidebar button without replaying the
+press. Wrong-role/disabled postconditions and unrelated AX errors remain fatal;
+these controlled AX-boundary tests do not establish a native macOS recovery.
 
 `test_agent_claude.py` and `test_databricks.py` cover Claude gateway cache refresh scope, client-identity header exclusion, a bounded stalled request, invalid UTF-8 recovery, and refresh-specific telemetry. Routed launch tests verify the refreshed catalog is reused. These component checks do not measure a live launch.
 
@@ -231,8 +238,12 @@ checks the smoke probe's working-directory isolation with a real child process.
 `test_claude_launch_diagnostics.py` checks that the Claude smoke probe adds a fresh case tag,
 retains valid inherited tags, and ignores malformed values. `test_gemini_auth_diagnostics.py`
 checks that Gemini auth-recovery attempts send fresh case tags on the direct gateway probe
-and include the same tag in timeout and HTTP-failure reports. These component checks do not
-exercise live agent or gateway inference.
+and include the same tag in timeout and HTTP-failure reports. `TestGeminiLaunch` configures
+LOW thinking by default in its isolated home, with MINIMAL overrides for `system.ai` 3.5 Flash
+and 3.1 Flash-Lite. The gateway rejects MINIMAL for 3.6 Flash, so that model uses LOW. Unknown
+models also use LOW and fail the launch test if they reject it. `test_gemini_minimum_thinking.py`
+checks the settings and preservation of unrelated values. These component checks do not exercise
+live agent or gateway inference.
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
@@ -499,8 +510,10 @@ default, relay-only token forwarding, explicit expected-model forwarding through
 and rejection of wrong/partial/unfinished responses. Forwarding checks cover present and absent
 model expectations and exclude unrelated secrets. Navigation coverage includes the
 Cowork tab, the task screen under Claude, sidebar auto-opening, and refusal to proceed
-without Scheduled, the prompt field, and Start task together. Failure-path component tests cover
-launch, cleanup, and evidence-write errors, signal-handler restoration, temporary credential
+without Scheduled, the prompt field, and Start task together. A completed task's routing-live
+or response snapshot can recover once after a recorded VM reinstall without replay; pending tasks and
+unrelated UI failures still fail. Failure-path component tests cover launch, cleanup, and
+evidence-write errors, signal-handler restoration, temporary credential
 removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capture errors,
 and graceful timeout termination of a real isolated subprocess. Denied process-group signals
 are tolerated only after bounded inspection finds no live members; live groups, failed

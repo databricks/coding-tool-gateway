@@ -32,7 +32,10 @@ with zero model turns. This journey passed on Intel macOS / Desktop 7.37095.0 in
 including visible logs while off and after re-enabling routing.
 That run used boxed text. Current Markdown tables and detail fields have reader/native-host
 coverage, including rendering recorded Markdown/math punctuation literally and omitting internal validation diagnostics;
-fresh Desktop UI verification of the new presentation is pending.
+fresh Desktop UI verification of the new presentation is pending. macOS local-command checks
+decode HTML entities in the Markdown transcript before comparing visible text. Component
+regressions cover escaped context hints and model punctuation in both native transcript formats,
+including rejection of wrong models and unexpected inference; they are not live Desktop tests.
 Component coverage verifies bounded prompt previews in Cowork list and detail views,
 with the same preview-only history and JSON details as Claude Code and Codex.
 
@@ -109,6 +112,10 @@ Window lookup errors also retain bounded operation, timestamp and AX status meta
 text. A native empty-window event was captured in [CI](https://github.com/databricks/unity-gateway/actions/runs/47527098577);
 native AX-error capture remains unverified. Upload remains `if: always()`; these diagnostics do
 not retry tasks or extend deadlines.
+The shared macOS UI helper accepts a stale Show sidebar AXPress (`-25202`) only when
+an enabled Hide sidebar button proves expansion, without replaying the press. Both
+onboarding and new-task component checks cover this transition and fatal negative
+controls; native recovery remains unverified.
 Folder selection handles the recent-folder menu with the existing macOS pointer driver,
 selecting an exact matching path or opening the native dialog for another folder.
 Native on/off verification passed
@@ -358,7 +365,9 @@ Malformed UTF-8 in diagnostic transcript copies does not lose the result report;
 session capture errors remain separate. Shared transcript-parser component tests reject
 malformed tool inputs, paths, and IDs without crashing or accepting invalid evidence.
 Navigation checks cover both Cowork and Claude task layouts, sidebar auto-opening,
-and failure when any required task control is missing.
+and failure when any required task control is missing. Completed task routing-live and response
+snapshots recover once after a recorded VM reinstall without resubmitting; pending tasks and unrelated UI
+errors remain failures.
 Those component tests control native boundaries and use an isolated subprocess for
 termination checks; they do not replace the native desktop inference jobs. Cleanup checks
 cover denied signals for vanished/zombie-only groups, rejection of live members, and
