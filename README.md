@@ -223,8 +223,9 @@ source fails before anything is saved. A managed config that enables agents name
 and rejects both flags.
 
 By default, `ug configure` writes both the per-user settings and the machine-wide Claude Code and
-Codex managed settings with sudo, with or without a terminal: run headless as root (or with
-passwordless sudo), since a write that can't be authorized fails the command.
+Codex managed settings. On Linux and macOS it uses `sudo`, with or without a terminal: run headless
+as root (or with passwordless `sudo`), since a write that can't be authorized fails the command. On
+Windows it writes directly and requires an elevated (Run as administrator) process.
 `ug configure` (without `--global`) also applies published agent native settings pass-through
 (`agent_native_config`). When Claude Code sets `agent_native_config.claude_code.managed_settings`,
 it takes over completely and ignores legacy `agent_native_settings`. On Linux and macOS, Codex
@@ -238,42 +239,48 @@ removes them. Machines already provisioned with `--global` continue to use their
 an administrator updates those machines with `--global`.
 `--global` writes only the machine-wide managed settings and leaves every per-user setting alone:
 `~/.claude/ucode-settings.json`, `~/.codex/ucode.config.toml` and `~/.codex/config.toml`, user MCP
-servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code and Codex
-(0.134.0 or newer) have machine-wide CLI settings; macOS also supports Desktop MDM provisioning.
+servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code has
+machine-wide CLI settings, and Codex has them from 0.134.0 on; macOS and Windows also support
+Desktop MDM provisioning.
 Other CLI agents are skipped with a note, so a run that names only them does nothing. It fails for `--mcp`, `--enable-databricks-ai-tools`, a subscription
 relay, and `UG_SKIP_OS_SETTINGS`. It also fails when `ug` or its Python is in a user's home folder
 (checked through symlinks), since every user's agents run them: install ug in a shared location
 first, as `scripts/mdm/macos-provision.sh` does with `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`, and
-`UV_PYTHON_INSTALL_DIR`. Workspace MCP servers that only user settings can hold, the
-web_search MCP server, and a static Codex model list are skipped with a warning. ug still saves its
-own state in `~/.ucode` and your Databricks login. Only that run is limited: each user's first
-launch writes their per-user settings as usual.
-`--user` skips them, like `UG_SKIP_OS_SETTINGS`, and needs no sudo; use it when you launch through
-`ug`. `UG_SKIP_OS_SETTINGS=1` neither writes nor checks the OS-managed files: ug trusts whatever is
-there and the agents apply their native precedence. Configure fails while a managed file for the agent exists, since managed settings take
-precedence; later launches use whatever files are present.
+`UV_PYTHON_INSTALL_DIR`. Workspace MCP servers that only user settings can hold and a static Codex
+model list without a managed catalog are skipped with a warning (the `web_search` MCP server is
+skipped with a note). ug still saves its own state in `~/.ucode` and your Databricks login. Only that run is limited: each
+user's first launch writes their per-user settings as usual.
+`--user` skips OS-managed files, like `UG_SKIP_OS_SETTINGS`, and needs no sudo or administrator
+rights; use it when you launch through `ug`. Unless an installed published-config marker is already
+present on the machine, `--user` fails while a managed file for the agent exists (since managed
+settings take precedence) or for a workspace that publishes a managed config (which must be
+installed machine-wide: run `ug configure` without `--user`, or ask your administrator to run
+`ug configure --global`). Later launches use whatever files are present. `UG_SKIP_OS_SETTINGS=1`
+neither writes nor checks the OS-managed files: ug trusts whatever is there and the agents apply
+their native precedence.
 The choice is saved for launches after a successful configure; `ug configure` without `--user`
 and `ug revert` return to the default, which writes both.
-`--user` also fails for a workspace that publishes a managed config, which must be installed
-machine-wide: run `ug configure` without `--user`, or ask your administrator to run
-`ug configure --global`.
 
 For Claude Desktop, default `ug configure` and `--user` both write only the user's
 3P JSON profile, generated marketplace, and native Cowork registration/cache. They leave
 root files untouched. Explicit `--global` skips those user-level Desktop writers; machine
-policy and plugin provisioning use the macOS MDM path. CLI-agent scope handling is
+policy and plugin provisioning use the macOS and Windows MDM paths. CLI-agent scope handling is
 unchanged. If Desktop has not initialized a Cowork account directory, ordinary configure
 skips plugin setup until that directory exists. See
 [Desktop plugin installation](docs/claude-desktop.md#cowork-workspace-skills-and-mcp-servers).
 
-For macOS MDM deployment, run `ug configure --agents claude --global --workspace <url>`
-with a preinstalled shared runtime. Machine writes request sudo when needed. This publishes Desktop's managed plist with
-connectors/tool search and an organization plugin containing skills/hooks. Desktop loads
-the plugin directly; no LaunchAgent or per-user marketplace refresh is installed.
-It leaves Desktop's user profile and marketplace source unchanged. Windows and Linux skip
-Desktop under `--global`.
+For macOS and Windows MDM deployment, run `ug configure --agents claude --global --workspace <url>`
+with a preinstalled shared runtime (on macOS, machine writes request `sudo` when needed; on
+Windows, run from an elevated terminal or SYSTEM deployment script). On macOS this publishes
+Desktop's managed plist with connectors/tool search and an organization plugin containing
+skills/hooks; on Windows it publishes policy under `HKLM\SOFTWARE\Policies\Claude` and an
+organization plugin under `%ProgramFiles%\Claude\org-plugins\ug` (workspace-skill delivery on
+Windows is deferred). Desktop loads the plugin directly; no LaunchAgent or per-user marketplace
+refresh is installed. It leaves Desktop's user profile and marketplace source unchanged. Linux
+skips Desktop under `--global`.
 Desktop provisioning failures warn without failing CLI setup. Ordinary `ug revert` attempts
-user and MDM cleanup, requesting sudo for machine files when needed.
+user and MDM cleanup, requesting `sudo` on macOS or requiring an elevated process on Windows for
+machine files when needed.
 Provisioning credentials stay separate from users' Desktop authentication.
 See [MDM prerequisites, deployment, and validation](docs/claude-desktop-mdm.md).
 

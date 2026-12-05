@@ -189,6 +189,91 @@ def harness(monkeypatch, tmp_path):
     return SimpleNamespace(**modules, root=tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("operation", "error", "ax_status", "recorded_operation"),
+    [
+        ("pid", "Claude window is unavailable (AX error -25204)", -25204, "pid"),
+        ("snapshot", "Claude window is unavailable", 0, "snapshot"),
+        ("private-operation", "Claude window is unavailable", 0, "other"),
+    ],
+)
+def test_accessibility_window_failure_retains_bounded_metadata(
+    harness, monkeypatch, operation, error, ax_status, recorded_operation
+):
+    # Native Accessibility is unavailable; keep the real failure-to-artifact path.
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(args, 1, stderr=error)
+        ),
+    )
+    with pytest.raises(RuntimeError, match="Claude window is unavailable"):
+        harness.probe.ui(operation, "private-label", "private-prompt", wait_until_enabled=False)
+    path = harness.probe.EVIDENCE / "accessibility-failures.jsonl"
+    text = path.read_text()
+    event = json.loads(text)
+    assert event["operation"] == recorded_operation
+    assert event["ax_status"] == ax_status
+    assert event["at"]
+    assert "private" not in text
+
+
+def test_accessibility_capture_failure_preserves_original_error(harness, monkeypatch):
+    monkeypatch.setattr(harness.probe, "EVIDENCE", harness.root / "missing")
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(
+                args, 1, stderr="Claude window is unavailable (AX error -25204)"
+            )
+        ),
+    )
+    with pytest.raises(RuntimeError) as failure:
+        harness.probe.ui("pid")
+    assert str(failure.value) == "Claude window is unavailable (AX error -25204)"
+
+
+def test_accessibility_capture_stays_bounded(harness, monkeypatch):
+    path = harness.probe.EVIDENCE / "accessibility-failures.jsonl"
+    path.write_text("x" * 16_384)
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(
+                args, 1, stderr="Claude window is unavailable"
+            )
+        ),
+    )
+    with pytest.raises(RuntimeError, match="Claude window is unavailable"):
+        harness.probe.ui("snapshot")
+    assert path.stat().st_size == 16_384
+
+
+def test_accessibility_capture_does_not_swallow_probe_stop(harness, monkeypatch):
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(
+                args, 1, stderr="Claude window is unavailable"
+            )
+        ),
+    )
+    original_open = Path.open
+
+    def open_with_stop(path, *args, **kwargs):
+        if path.name == "accessibility-failures.jsonl":
+            raise harness.probe.ProbeStopped("probe stopped")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_with_stop)
+    with pytest.raises(harness.probe.ProbeStopped, match="probe stopped"):
+        harness.probe.ui("snapshot")
+
+
 def test_configure_reads_profile_from_current_home(harness, monkeypatch):
     monkeypatch.setattr(harness.probe.Path, "home", lambda: harness.root)
     monkeypatch.setattr(harness.probe, "MCP_SERVICE", "")
@@ -223,6 +308,7 @@ def test_configure_reads_profile_from_current_home(harness, monkeypatch):
         ("sidebar-cowork", None),
         ("sidebar-claude", None),
         ("sidebar-auto-opens", None),
+        ("sidebar-invalid-element", None),
         ("claude-tab", "Scheduled"),
         ("claude-tab", "Write your prompt to Claude"),
         ("claude-tab", "Start task"),
@@ -233,6 +319,7 @@ def test_cowork_navigation_requires_complete_task_screen(
     harness, monkeypatch, layout, missing_control
 ):
     task_rows = [
+        ["AXButton", "", "Hide sidebar", "", "", "1", "0"],
         ["AXWebArea", "New task - Claude", "", "", "", "1", "0"],
         ["AXRadioButton", "", "Claude", "1", "", "1", "0"],
         ["AXButton", "Scheduled", "", "", "", "1", "0"],
@@ -261,6 +348,10 @@ def test_cowork_navigation_requires_complete_task_screen(
                 return subprocess.CompletedProcess(
                     args, 1, stderr="Control unavailable: Show sidebar"
                 )
+            if layout == "sidebar-invalid-element":
+                return subprocess.CompletedProcess(
+                    args, 1, stderr="AXPress failed for Show sidebar: -25202"
+                )
         elif operation == "click" and labels == ["Cowork"]:
             snapshot = task_snapshot
         else:
@@ -282,6 +373,103 @@ def test_cowork_navigation_requires_complete_task_screen(
         assert now == 0
         navigation = (harness.root / "macos-cowork-evidence/navigation-ui.json").read_text()
         assert matches_labels(navigation, ("Cowork", "Scheduled"), enabled=True)
+
+
+@pytest.mark.parametrize(
+    ("label", "status", "role", "enabled", "expected_error"),
+    [
+        ("Show sidebar", -25202, "AXButton", "1", None),
+        ("Show sidebar", -25202, "AXButton", "0", "AXPress failed for Show sidebar: -25202"),
+        ("Show sidebar", -25202, "AXStaticText", "1", "AXPress failed for Show sidebar: -25202"),
+        ("Show sidebar", -25204, "AXButton", "1", "AXPress failed for Show sidebar: -25204"),
+        ("Start task", -25202, "AXButton", "1", "AXPress failed for Start task: -25202"),
+    ],
+)
+def test_stale_sidebar_press_requires_enabled_postcondition_without_replay(
+    harness, monkeypatch, label, status, role, enabled, expected_error
+):
+    now = 0
+    presses = []
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def native_ui(args, **kwargs):
+        if args[1] == "snapshot":
+            return subprocess.CompletedProcess(
+                args, 0, stdout=json.dumps([[role, "", "Hide sidebar", "", "", enabled, "0"]])
+            )
+        presses.append(args[1:])
+        return subprocess.CompletedProcess(args, 1, stderr=f"AXPress failed for {label}: {status}")
+
+    # Only the native AX boundary is controlled; the shared UI and bounded wait stay real.
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_ui))
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    )
+    if expected_error:
+        with pytest.raises(RuntimeError, match=expected_error):
+            harness.probe.ui("click", label, wait_until_enabled=False, timeout=3)
+    else:
+        harness.probe.ui("click", label, wait_until_enabled=False, timeout=3)
+    assert presses == [["click", label]]
+    assert now == (3 if label == "Show sidebar" and status == -25202 and expected_error else 0)
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_stale_sidebar_verification_spawn_failure_preserves_error(harness, monkeypatch, stopped):
+    error = "AXPress failed for Show sidebar: -25202"
+    failure = harness.probe.ProbeStopped("probe stopped") if stopped else OSError("cannot spawn")
+    presses = []
+
+    def native_ui(args, **kwargs):
+        if args[1] == "snapshot":
+            raise failure
+        presses.append(args[1:])
+        return subprocess.CompletedProcess(args, 1, stderr=error)
+
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_ui))
+    with pytest.raises(type(failure) if stopped else RuntimeError) as raised:
+        harness.probe.ui("click", "Show sidebar", wait_until_enabled=False)
+    if stopped:
+        assert raised.value is failure
+    else:
+        assert str(raised.value) == error
+        assert raised.value.__cause__ is failure
+    assert presses == [["click", "Show sidebar"]]
+
+
+def test_new_task_recovers_a_stale_sidebar_press_without_replaying_it(harness, tasks, monkeypatch):
+    snapshot = json.dumps([["AXButton", "", "Show sidebar", "", "", "1", "0"]])
+    task_snapshot = json.dumps(
+        [
+            ["AXButton", "", "Hide sidebar", "", "", "1", "0"],
+            ["AXButton", "New", "", "", "", "1", "0"],
+            ["AXButton", "Scheduled", "", "", "", "1", "0"],
+            ["AXWebArea", "New task - Claude", "", "", "", "1", "0"],
+            ["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"],
+            ["AXButton", "", "Start task", "", "", "0", "0"],
+        ]
+    )
+    presses = []
+
+    def native_ui(args, **kwargs):
+        nonlocal snapshot
+        if args[1] == "snapshot":
+            return subprocess.CompletedProcess(args, 0, stdout=snapshot)
+        presses.append(args[2])
+        if args[2] == "Show sidebar":
+            snapshot = task_snapshot
+            return subprocess.CompletedProcess(
+                args, 1, stderr="AXPress failed for Show sidebar: -25202"
+            )
+        assert args[2] == "New"
+        return subprocess.CompletedProcess(args, 0, stdout="clicked")
+
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_ui))
+    assert tasks.new_task(harness.probe) == task_snapshot
+    assert presses == ["Show sidebar", "New"]
 
 
 @pytest.mark.parametrize("recovers", [True, False])
@@ -1013,7 +1201,7 @@ def tasks(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("returncode", [0, 1])
-def test_routing_task_uses_cli_controls_and_a_hidden_file(
+def test_routing_task_uses_cli_controls_without_a_file(
     harness, tasks, monkeypatch, enabled, returncode
 ):
     profile = harness.root / harness.probe.DESKTOP_PROFILE
@@ -1022,7 +1210,7 @@ def test_routing_task_uses_cli_controls_and_a_hidden_file(
     profile.write_text(json.dumps({"inferenceModels": [{"name": model} for model in models]}))
     mode = "on" if enabled else "off"
 
-    # The native CLI installation is external; task preparation and its file stay real.
+    # The native CLI installation is external; task preparation stays real.
     def configure(args, **kwargs):
         assert args == [str(Path(sys.executable).parent / "ug"), "cowork-smart-routing", mode]
         return subprocess.run(
@@ -1040,8 +1228,9 @@ def test_routing_task_uses_cli_controls_and_a_hidden_file(
     assert task["routingEnabled"] is enabled
     assert task["candidates"] == models
     assert task["parentModel"] == harness.probe.MODEL
-    assert Path(task["expectedFile"]).read_text() == task["expected"]
-    assert task["expected"] not in task["prompt"]
+    assert task["prompt"] == tasks.FIXTURE["prompts"]["routing"]
+    assert not {"folder", "expectedFile", "expected"} & task.keys()
+    assert not (harness.root / "Documents/CoworkProbe").exists()
     assert (harness.probe.EVIDENCE / "routing-configure.txt").read_text() == "[REDACTED]"
 
 
@@ -1106,8 +1295,10 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
         save=harness.probe.save,
         record_wait=harness.probe.record_wait,
     )
-    # Folder interaction is covered separately; run the real evidence and activity parsers.
-    monkeypatch.setattr(tasks, "select_folder", lambda *args: None)
+    # Routing does not need a folder; run the real evidence and activity parsers.
+    monkeypatch.setattr(
+        tasks, "select_folder", lambda *args: pytest.fail("unexpected folder selection")
+    )
     with pytest.raises(RuntimeError, match="No completed native delegation receipt"):
         tasks.run_task(desktop, task, {})
     assert (harness.probe.EVIDENCE / "session.jsonl").read_text() == text
@@ -1115,6 +1306,92 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
         "No native agent activity labels"
         in (harness.probe.EVIDENCE / "agent-activity-error.txt").read_text()
     )
+
+
+@pytest.mark.parametrize(
+    ("restart", "failures", "error", "status", "task_page", "recovers"),
+    [
+        ("during", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
+        ("during", (3,), "Claude process is unavailable", "passed", "Invoice - Claude", True),
+        ("submit", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
+        ("prior", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", False),
+        ("none", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", False),
+        ("none", (3,), "Claude process is unavailable", "passed", "Invoice - Claude", False),
+        ("during", (2,), "Claude window is unavailable", "pending", "Invoice - Claude", False),
+        ("during", (2,), "Accessibility permission denied", "passed", "Invoice - Claude", False),
+        ("during", (2,), "Claude window is unavailable", "passed", None, False),
+        ("during", (2, 3), "Claude window is unavailable", "passed", "Invoice - Claude", False),
+    ],
+)
+def test_completed_followup_recovers_a_snapshot_only_after_vm_restart(
+    harness, tasks, monkeypatch, restart, failures, error, status, task_page, recovers
+):
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text("{}\n")
+    router = harness.root / "router"
+    router.mkdir()
+    (router / "cowork-session.jsonl").write_text("{}\n")
+    page = "Invoice - Claude"
+    snapshot = json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
+    submitted = []
+    snapshots = []
+    display_checks = []
+    restart_count = [0]
+
+    def ui(operation, *args, **kwargs):
+        assert operation == "snapshot"
+        snapshots.append(operation)
+        if len(snapshots) in failures:
+            if restart == "during":
+                restart_count[0] = 1
+            raise RuntimeError(error)
+        return snapshot
+
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=ui,
+        wait_for=lambda *args, **kwargs: snapshot,
+        vm_restarts=lambda: restart_count[0],
+        save=harness.probe.save,
+    )
+    task = {
+        "capability": "routing",
+        "routingEnabled": True,
+        "followup": True,
+        "taskPage": task_page,
+        "prompt": "read once",
+        "routerLogDirectory": str(router),
+    }
+
+    def type_followup(*args, **kwargs):
+        if restart == "prior":
+            restart_count[0] = 1
+
+    def pointer_click(*args, **kwargs):
+        submitted.append(args[2])
+        if restart == "submit":
+            restart_count[0] = 1
+
+    monkeypatch.setattr(tasks, "type_followup", type_followup)
+    monkeypatch.setattr(tasks, "pointer_click", pointer_click)
+    monkeypatch.setattr(tasks, "runtime_task", lambda *args: object())
+    monkeypatch.setattr(
+        tasks, "inspect_sessions", lambda *args: {"status": status, "transcript": str(transcript)}
+    )
+    monkeypatch.setattr(tasks, "capture_routing_activity", lambda *args: None)
+    monkeypatch.setattr(tasks, "assert_routing_display", lambda *args: display_checks.append(True))
+    report = {}
+    if recovers:
+        tasks.run_task(desktop, task, report)
+        assert report["passed"] and report["responseAsserted"]
+        assert report["routingDisplayVerified"]
+        assert display_checks == [True]
+        assert (desktop.EVIDENCE / "routing-live-1-ui.json").read_text() == snapshot
+    else:
+        with pytest.raises(RuntimeError, match=error):
+            tasks.run_task(desktop, task, report)
+        assert not report.get("passed", False)
+    assert submitted == ["Send message"]
 
 
 def test_task_timing_artifact_retains_correlated_failure_without_private_content(
@@ -1329,6 +1606,66 @@ def test_session_command_timing_is_correlated_without_recording_arguments(
     assert [event["boundary"] for event in events] == ["start", "submitted", "observed", "finish"]
     assert all(event["phase"] == phase and event["session_id"] == session_id for event in events)
     assert "private-id" not in text
+
+
+@pytest.mark.parametrize("native_format", ["system", "assistant"])
+@pytest.mark.parametrize("defect", [None, "wrong-model", "inference"])
+@pytest.mark.parametrize(
+    ("model", "escaped"),
+    [
+        (
+            "anthropic-aigw-115121115116101109.097105.103112116045054045049045115111108[1m]",
+            "anthropic-aigw-115121115116101109.097105.103112116045054045049045115111108&#91;1m&#93;",
+        ),
+        ("team.models.my_model", "team.models.my&#95;model"),
+        ("model&variant", "model&amp;variant"),
+    ],
+)
+def test_session_command_checks_rendered_markdown_without_accepting_wrong_output(
+    harness, tasks, monkeypatch, native_format, defect, model, escaped
+):
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text("")
+    action = "logs --id abcd1234"
+    selected = "different-model" if defect == "wrong-model" else escaped
+    output = f"### Routing decision abcd1234\n\n| Selected | {selected} |"
+    command = {"commandRun": {"command": "ug:smart-router", "args": action}}
+    if native_format == "system":
+        command.update(
+            type="system",
+            subtype="local_command",
+            content=f"<local-command-stdout>{output}</local-command-stdout>",
+        )
+    else:
+        command.update(type="assistant", message={"model": "<synthetic>", "content": output})
+    records = [command]
+    if defect == "inference":
+        records.append({"type": "assistant", "message": {"model": "real-model"}})
+
+    # Native input is unavailable here; keep transcript parsing and both output checks real.
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        tasks,
+        "pointer_click",
+        lambda *args: transcript.write_text("\n".join(map(json.dumps, records)) + "\n"),
+    )
+    desktop = SimpleNamespace(
+        ui=lambda *args: json.dumps(
+            [["AXStaticText", f"Routing decision abcd1234 {model}", "", "", ""]]
+        ),
+        save=harness.probe.save,
+    )
+    expected = ["Routing decision abcd1234", model]
+    if defect:
+        error = (
+            "did not complete locally"
+            if defect == "wrong-model"
+            else "unexpectedly invoked inference"
+        )
+        with pytest.raises(RuntimeError, match=error):
+            tasks.run_session_command(desktop, transcript, action, expected, task_page="page")
+    else:
+        tasks.run_session_command(desktop, transcript, action, expected, task_page="page")
 
 
 @pytest.mark.parametrize(("kind", "delay"), [("task", 301), ("command", 61)])
@@ -1612,15 +1949,19 @@ def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks,
 
     monkeypatch.setattr(Path, "read_bytes", read_log)
     monkeypatch.setattr(tasks, "run_session_command", lambda *args, **kwargs: None)
-    monkeypatch.setattr(tasks, "run_task", lambda desktop, task, report: report.update(passed=True))
+    followups = []
+
+    def run_task(desktop, task, report):
+        followups.append(task)
+        report.update(passed=True)
+
+    monkeypatch.setattr(tasks, "run_task", run_task)
     transcript = harness.root / "parent.jsonl"
     transcript.write_text(json.dumps({"uuid": "checkpoint"}) + "\n")
-    expected_file = harness.root / "input.txt"
     task = {
         "capability": "routing",
         "startedAfter": "2020-01-01T00:00:00+00:00",
-        "prompt": "read file",
-        "expectedFile": str(expected_file),
+        "prompt": "Ask a child to say hello",
         "routerLogDirectory": str(harness.root),
     }
     report = {
@@ -1632,6 +1973,8 @@ def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks,
     }
     tasks.run_session_toggles(harness.probe, task, report)
     assert all(phase["passed"] for phase in report["togglePhases"])
+    assert [phase["routingEnabled"] for phase in followups] == [False, True]
+    assert all(not {"expected", "expectedFile", "folder"} & phase.keys() for phase in followups)
     assert (
         harness.probe.EVIDENCE / "session-off/desktop-log-Library-Logs-Claude-3p-b.log"
     ).read_text() == "available"
