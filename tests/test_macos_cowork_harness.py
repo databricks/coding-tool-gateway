@@ -1120,16 +1120,16 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
 @pytest.mark.parametrize(
     ("restart", "failures", "error", "status", "task_page", "recovers"),
     [
-        (True, (2,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
-        (True, (3,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
-        (True, (2,), "Claude process is unavailable", "passed", "Invoice - Claude", True),
-        (True, (3,), "Claude process is unavailable", "passed", "Invoice - Claude", True),
-        (False, (2,), "Claude window is unavailable", "passed", "Invoice - Claude", False),
-        (False, (3,), "Claude process is unavailable", "passed", "Invoice - Claude", False),
-        (True, (2,), "Claude window is unavailable", "pending", "Invoice - Claude", False),
-        (True, (2,), "Accessibility permission denied", "passed", "Invoice - Claude", False),
-        (True, (2,), "Claude window is unavailable", "passed", None, False),
-        (True, (2, 3), "Claude window is unavailable", "passed", "Invoice - Claude", False),
+        ("during", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
+        ("during", (3,), "Claude process is unavailable", "passed", "Invoice - Claude", True),
+        ("submit", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
+        ("prior", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", False),
+        ("none", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", False),
+        ("none", (3,), "Claude process is unavailable", "passed", "Invoice - Claude", False),
+        ("during", (2,), "Claude window is unavailable", "pending", "Invoice - Claude", False),
+        ("during", (2,), "Accessibility permission denied", "passed", "Invoice - Claude", False),
+        ("during", (2,), "Claude window is unavailable", "passed", None, False),
+        ("during", (2, 3), "Claude window is unavailable", "passed", "Invoice - Claude", False),
     ],
 )
 def test_completed_followup_recovers_a_snapshot_only_after_vm_restart(
@@ -1151,7 +1151,8 @@ def test_completed_followup_recovers_a_snapshot_only_after_vm_restart(
         assert operation == "snapshot"
         snapshots.append(operation)
         if len(snapshots) in failures:
-            restart_count[0] = int(restart)
+            if restart == "during":
+                restart_count[0] = 1
             raise RuntimeError(error)
         return snapshot
 
@@ -1170,8 +1171,18 @@ def test_completed_followup_recovers_a_snapshot_only_after_vm_restart(
         "prompt": "read once",
         "routerLogDirectory": str(router),
     }
-    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
-    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: submitted.append(args[2]))
+
+    def type_followup(*args, **kwargs):
+        if restart == "prior":
+            restart_count[0] = 1
+
+    def pointer_click(*args, **kwargs):
+        submitted.append(args[2])
+        if restart == "submit":
+            restart_count[0] = 1
+
+    monkeypatch.setattr(tasks, "type_followup", type_followup)
+    monkeypatch.setattr(tasks, "pointer_click", pointer_click)
     monkeypatch.setattr(tasks, "runtime_task", lambda *args: object())
     monkeypatch.setattr(
         tasks, "inspect_sessions", lambda *args: {"status": status, "transcript": str(transcript)}

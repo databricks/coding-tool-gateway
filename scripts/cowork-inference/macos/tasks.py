@@ -509,8 +509,6 @@ def run_task(desktop, task, report, deadline=None):
 
 
 def _run_task(desktop, task, report, deadline, record):
-    vm_restarts = getattr(desktop, "vm_restarts", lambda: 0)
-    restart_count = vm_restarts()
     if task["capability"] in {"file", "routing"} and not task.get("followup"):
         select_folder(desktop, task)
         report["folderSelected"] = True
@@ -523,6 +521,11 @@ def _run_task(desktop, task, report, deadline, record):
         raise RuntimeError("Cowork task deadline expired before submission")
     if task.get("followup"):
         desktop.save("prompt-before-send-ui.json", desktop.ui("snapshot"))
+    vm_restarts = getattr(desktop, "vm_restarts", lambda: 0)
+    restart_count = vm_restarts()
+    if deadline is not None and time.monotonic() >= deadline:
+        raise RuntimeError("Cowork task deadline expired before submission")
+    if task.get("followup"):
         pointer_click(desktop, "AXButton", "Send message")
     else:
         desktop.ui("click", "Start task")
