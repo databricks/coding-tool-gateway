@@ -1,3 +1,4 @@
+import html
 import json
 import os
 import re
@@ -616,6 +617,7 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
     snapshot = desktop.ui("snapshot")
     desktop.save(f"{name}-ui.json", snapshot)
     output = session_evidence["command_output"](command, action) if command else ""
+    output = html.unescape(output)
     if command is None or any(value not in output for value in expected):
         raise RuntimeError(f"Native /smart-router {action} did not complete locally")
     visibility_deadline = time.monotonic() + 15
