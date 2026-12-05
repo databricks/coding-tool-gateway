@@ -165,7 +165,9 @@ launch flag, and terminal config isolation. Native checks must verify badge colo
 and ON/OFF text; OFF stays visible, matching Claude's persistent hint. See the
 [footer validation steps](../../docs/codex-smart-router-statusline.md). A native
 footer or resource read alone does not establish gateway inference or routed-child
-coverage. Windows native footer rendering remains untested.
+coverage. The TUI harness recognizes both the older prompt layout and Codex 0.174.0's
+input divider, while still requiring the model/directory footer before sending input.
+Windows native footer rendering remains untested.
 
 Component checks preserve routing feature overrides when the remote TUI forwards
 its footer configuration to the app-server. Live validation must still confirm a
