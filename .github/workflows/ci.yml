@@ -711,6 +711,7 @@ jobs:
       - env:
           UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
           UG_CI_PI_VERSION: ${{ steps.agent-cli.outputs.pi-version }}
+          UG_GEMINI_THINKING_COMPARISON_DIR: ${{ runner.temp }}/gemini-thinking-comparison
         run: |
           if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
             export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
@@ -740,6 +741,15 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/e2e-shard-report.json
+      - name: Upload Gemini thinking comparison
+        if: ${{ always() && matrix.group == 'gemini' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gemini-thinking-comparison-${{ matrix.os }}
+          path: ${{ runner.temp }}/gemini-thinking-comparison/*.json
+          if-no-files-found: warn
+          retention-days: 3
       - name: Upload Pi launch diagnostics
         if: ${{ always() && matrix.group == 'pi' }}
         continue-on-error: true
