@@ -60,3 +60,9 @@ An intact draft does not prove the selected model survived a restart. New-task p
 uses the existing recovered preparation to restore the expected model before acknowledging
 the event and submitting. An uncertain native Allow result fails closed immediately, even
 if the dialog remains or reappears; permission delivery is never replayed to infer success.
+
+Inference preserves all of the original bounded native snapshot-read retries, including
+generic unmarked RuntimeErrors; context and recovery-navigation failures remain terminal.
+A reopen episode uses the existing 120-second VM grace capped by its original owner deadline,
+without renewal for new markers. This supports the observed 61-second relaunch while bounding
+a permanently unavailable desktop and retaining its native error as the failure cause.

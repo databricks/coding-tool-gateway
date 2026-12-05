@@ -3835,8 +3835,7 @@ def _exercise_lifecycle_command(harness, tasks, monkeypatch, stage, defect=None)
                 fail("send")
         else:
             assert args[0] == "/usr/bin/osascript"
-            assert 'keystroke "a" using {command down}' in args[2]
-            assert "key code 51" in args[2]
+            assert args[-2:] == ["text", text]
             state["input"] = text[:4] if not state["faulted"] or defect == "partial-input" else text
             fail("input")
             if defect != "partial-input":
@@ -4130,7 +4129,9 @@ def test_initial_navigation_and_model_selection_restart_before_input(
     assert "vm-navigation-restart" in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
 
 
-@pytest.mark.parametrize("interruption", ["restart", "unmarked-timeout", "unmarked-unavailable"])
+@pytest.mark.parametrize(
+    "interruption", ["restart", "unmarked-timeout", "unmarked-unavailable", "unmarked-generic"]
+)
 def test_inference_recovers_known_task_without_repeating_start(
     harness, tasks, monkeypatch, interruption
 ):
@@ -4154,6 +4155,8 @@ def test_inference_recovers_known_task_without_repeating_start(
                 state["markers"] = 1
             elif interruption == "unmarked-timeout":
                 raise subprocess.TimeoutExpired("snapshot", 45)
+            elif interruption == "unmarked-generic":
+                raise RuntimeError("desktop-ui snapshot failed with AX status")
             raise RuntimeError("Claude window is unavailable")
         return completed
 
@@ -4766,19 +4769,40 @@ def test_restart_checkpoint_survives_log_rotation_without_reusing_old_marker(
     assert not recovery.new_restart()
 
 
-def test_restart_between_lifecycle_stages_is_not_lost_or_consumed_twice(harness, tasks):
+def test_restart_between_lifecycle_stages_is_not_lost_or_consumed_twice(
+    harness, tasks, monkeypatch
+):
     state = {"markers": 0}
-    desktop = SimpleNamespace(
-        vm_recovery_ledger={"markers": 0, "checkpoint": None}, vm_restarts=lambda: state["markers"]
+    desktop = harness.probe
+    monkeypatch.setattr(desktop.sys, "platform", "darwin")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(
+        desktop,
+        "signal",
+        SimpleNamespace(
+            SIGTERM=signal.SIGTERM,
+            SIGALRM=signal.SIGALRM,
+            SIG_IGN=signal.SIG_IGN,
+            signal=lambda *args: None,
+            alarm=lambda *args: None,
+        ),
     )
-    navigation = tasks.VmRestartRecovery(desktop)
+    monkeypatch.setattr(desktop, "vm_restarts", lambda: state["markers"])
+    monkeypatch.setattr(desktop, "vm_restart_checkpoint", lambda: None)
+    monkeypatch.setattr(
+        desktop,
+        "configure",
+        lambda: (_ for _ in ()).throw(RuntimeError("Native setup unavailable")),
+    )
+    private = harness.root / "private"
+    private.mkdir()
+    assert desktop.main(private) == 1
+    tasks.VmRestartRecovery(desktop)
     state["markers"] = 1
     preparation = tasks.VmRestartRecovery(desktop)
     assert preparation.new_restart()
     preparation.consume_restart(RuntimeError("Claude window is unavailable"))
-    command = tasks.VmRestartRecovery(desktop)
-    assert not command.new_restart()
-    assert navigation.markers == 0
+    assert not tasks.VmRestartRecovery(desktop).new_restart()
 
 
 def test_open_task_page_reuses_the_matching_snapshot(tasks):
@@ -5373,3 +5397,45 @@ def test_command_recovery_does_not_renew_a_started_render_window(harness, tasks,
         reopen_seconds=61,
         reopen_visible=False,
     )
+
+
+@pytest.mark.parametrize("owner_seconds", [30, 900])
+@pytest.mark.parametrize("new_markers", [False, True])
+def test_reopen_episode_uses_existing_vm_grace_without_renewal(
+    harness, tasks, monkeypatch, owner_seconds, new_markers
+):
+    state = {"markers": 0, "now": 0.0, "waits": 0}
+    seen_budgets = []
+
+    def unavailable(*args, **kwargs):
+        state["waits"] += 1
+        seen_budgets.append(desktop.ui_deadline)
+        state["now"] += min(30, desktop.ui_deadline - state["now"])
+        if new_markers:
+            state["markers"] += 1
+        raise RuntimeError("Claude window is unavailable")
+
+    monkeypatch.setattr(
+        tasks,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: state["now"],
+            sleep=lambda seconds: state.__setitem__("now", state["now"] + seconds),
+        ),
+    )
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        wait_for=unavailable,
+        VM_RESTART_GRACE_SECONDS=harness.probe.VM_RESTART_GRACE_SECONDS,
+        vm_restarts=lambda: state["markers"],
+    )
+    recovery = tasks.VmRestartRecovery(
+        desktop, deadline=owner_seconds, page="Original task - Claude"
+    )
+    state["markers"] = 1
+    with pytest.raises(RuntimeError, match="operation deadline") as failure:
+        recovery.reopen(RuntimeError("Claude window is unavailable"))
+    assert "Claude window is unavailable" in str(failure.value.__cause__)
+    assert state["now"] == min(owner_seconds, harness.probe.VM_RESTART_GRACE_SECONDS)
+    assert set(seen_budgets) == {state["now"]}
+    assert recovery.deadline == owner_seconds

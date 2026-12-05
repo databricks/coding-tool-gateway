@@ -601,12 +601,14 @@ class VmRestartRecovery:
         self.folder_grant = None
 
     @contextmanager
-    def budget(self):
+    def budget(self, deadline=None):
         previous = getattr(self.desktop, "ui_deadline", None)
         previous_recovery = getattr(self.desktop, "ui_recovery", None)
         self.desktop.ui_recovery = self
         self.desktop.ui_deadline = min(
-            previous if previous is not None else self.deadline, self.deadline
+            previous if previous is not None else self.deadline,
+            self.deadline,
+            deadline if deadline is not None else self.deadline,
         )
         try:
             yield
@@ -673,18 +675,25 @@ class VmRestartRecovery:
         if not self.page:
             raise error
         self.consume_restart(error)
+        episode_deadline = min(
+            self.deadline,
+            time.monotonic() + getattr(self.desktop, "VM_RESTART_GRACE_SECONDS", 120),
+        )
         while True:
-            if time.monotonic() >= self.deadline:
-                raise RuntimeError("VM restart recovery exceeded the operation deadline")
+            if time.monotonic() >= episode_deadline:
+                raise RuntimeError("VM restart recovery exceeded the operation deadline") from error
             try:
-                with phase_timing(self.desktop, "vm-recovery"), self.budget():
+                with phase_timing(self.desktop, "vm-recovery"), self.budget(episode_deadline):
                     snapshot = open_task_page(self.desktop, self.page)
-                    if time.monotonic() >= self.deadline:
-                        raise RuntimeError("VM restart recovery exceeded the operation deadline")
+                    if time.monotonic() >= episode_deadline:
+                        raise RuntimeError(
+                            "VM restart recovery exceeded the operation deadline"
+                        ) from error
             except (RuntimeError, subprocess.TimeoutExpired) as nested:
                 if not self.navigation_transient(nested):
                     raise
-                remaining = self.deadline - time.monotonic()
+                error = nested
+                remaining = episode_deadline - time.monotonic()
                 if remaining <= 0:
                     raise RuntimeError(
                         "VM restart recovery exceeded the operation deadline"
@@ -697,10 +706,15 @@ class VmRestartRecovery:
             self.recoveries += 1
             return snapshot
 
-    def snapshot(self):
+    def snapshot(self, *, retry_unmarked_reads=False):
         try:
             with self.budget():
-                snapshot = self.desktop.ui("snapshot")
+                try:
+                    snapshot = self.desktop.ui("snapshot")
+                except (RuntimeError, subprocess.TimeoutExpired):
+                    if retry_unmarked_reads and not self.new_restart():
+                        return None
+                    raise
                 if time.monotonic() >= self.deadline:
                     raise RuntimeError("UI observation deadline expired")
                 if self.page and not matches_labels(snapshot, self.page, role="AXWebArea"):
@@ -792,15 +806,9 @@ def wait_for_inference(desktop, report, recovery):
         checkpoint = recovery.restart_state() if recovery.page is None else None
         if not recovery.page and recovery.new_restart(checkpoint):
             raise RuntimeError("Original inference task page was not identified before the restart")
-        try:
-            snapshot = recovery.snapshot()
-        except (RuntimeError, subprocess.TimeoutExpired) as error:
-            if recovery.new_restart() or not (
-                isinstance(error, subprocess.TimeoutExpired)
-                or claude_unavailable_details(str(error)) is not None
-            ):
-                raise
-            # Observation can settle without authorizing navigation or another Start.
+        snapshot = recovery.snapshot(retry_unmarked_reads=True)
+        if snapshot is None:
+            # Only a direct read failed; context/navigation failures still propagate.
             time.sleep(min(2, max(0, recovery.deadline - time.monotonic())))
             continue
         if recovery.page is None:
@@ -998,6 +1006,8 @@ def _run_task(desktop, task, report, deadline, record):
                         "session.jsonl",
                         Path(result["transcript"]).read_text(encoding="utf-8", errors="replace"),
                     )
+                except ProbeStopped:
+                    raise
                 except OSError as error:
                     report["sessionCaptureError"] = str(error)
             raise RuntimeError("Original task page was not identified before the restart")

@@ -338,7 +338,8 @@ macOS restart handling follows the operation's delivery boundary:
 Shared recovery tracks marker checkpoints across log rotation and consumes each new reinstall
 marker once across the capability lifecycle. It clamps nested waits and native
 transport to the owning deadline. Once a fresh marker authorizes reopening, classified transient
-read/navigation failures may settle within that same deadline. A new episode after successful
+read/navigation failures may settle within the existing 120-second VM grace, capped by that
+same owner deadline. The episode allowance is fixed and is not renewed by later markers. A new episode after successful
 restoration needs a fresh marker; another distinct restart during reopening is tracked too. `phase-timing.jsonl` records fixed
 `vm-recovery`, `vm-navigation-restart` and `submission-uncertain` events without input text.
 Task results also report the number of successful UI reopens. Command receipt polling keeps its
