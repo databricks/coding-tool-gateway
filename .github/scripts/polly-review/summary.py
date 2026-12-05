@@ -159,7 +159,7 @@ def compose_review(review: str, stats: dict) -> str:
     prose = "\n".join(
         line for line in sections["Tests"].splitlines() if not line.lstrip().startswith("|")
     )
-    named_parent = re.search(r"(?<![\w/])test_[A-Za-z0-9_]+(?![\w])", prose)
+    named_parent = re.search(r"(?<![\w/.])test_[A-Za-z0-9_]+(?![\w.])", prose)
 
     # A quoted case may have explanatory text; plain labels may group cases.
     def is_case_only(row: str) -> bool:
@@ -174,16 +174,13 @@ def compose_review(review: str, stats: dict) -> str:
             identifier = label
             # A support-row description may contain prose slashes such as queue/thread.
             case = re.search(r"`(test_[A-Za-z0-9_]+)`", label)
-            paths = re.findall(r"(?<![\w./])(?:[\w.-]+/)+[\w.-]+", label)
-            if (
-                named_cases
-                and paths
-                and (case is None or case.group(1) in named_cases)
-                and all(
-                    not re.search(r"(?:^|/)tests?(?:/|$)|\.[A-Za-z0-9]+$", path) for path in paths
-                )
-            ):
-                identifier = next(iter(named_cases))
+            paths = re.findall(r"(?<![\w.])/?(?:[\w.-]+/)+[\w.-]+", label)
+            assessed_case = named_cases and (case is None or case.group(1) in named_cases)
+            only_prose_slashes = paths and not any(
+                re.search(r"(?:^|/)tests?(?:/|$)|\.[A-Za-z0-9]+$", path) for path in paths
+            )
+            if assessed_case and only_prose_slashes:
+                return True
         if re.fullmatch(r"\[[^\[\]]+\]", identifier):
             return named_parent is not None
         outside_parameters = re.sub(r"\[[^\]]*\]", "", identifier)
