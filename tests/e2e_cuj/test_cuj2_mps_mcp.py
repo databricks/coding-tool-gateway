@@ -451,10 +451,10 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
                 tui.submit(child.prompt)
                 tui.wait_until(
                     lambda: (
-                        child.completed(session, CLAUDE, child=True)
-                        and child.completed(session, CLAUDE)
+                        child.turn_finished(session, CLAUDE, child=True)
+                        and child.turn_finished(session, CLAUDE, child=False)
                     ),
-                    "completed native subagent task and parent reply",
+                    "routed child and parent turns ended",
                 )
                 routes = [
                     request

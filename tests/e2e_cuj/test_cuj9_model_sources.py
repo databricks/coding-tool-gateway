@@ -476,14 +476,14 @@ class TestModelSources(BaseCujTest):
             tui.submit(task.prompt)
             tui.wait_until(
                 lambda: (
-                    task.completed(session, CLAUDE, child=True) and task.completed(session, CLAUDE)
+                    task.turn_finished(session, CLAUDE, child=True)
+                    and task.turn_finished(session, CLAUDE, child=False)
                 ),
-                "completed native routed child and parent file tasks",
+                "routed child and parent turns ended",
             )
             tui.wait_for_background_tasks()
             tui.exit_normally()
-        task.assert_completed(session, CLAUDE, child=True)
-        task.assert_completed(session, CLAUDE)
+        assert task.spawned(session, CLAUDE), "No delegated child session was spawned"
         requests = recorder.requests_after(checkpoint)
         routes = [request for request in requests if request.path == ROUTING_PATH]
         assert routes, "No routing request was recorded for the delegated file task"

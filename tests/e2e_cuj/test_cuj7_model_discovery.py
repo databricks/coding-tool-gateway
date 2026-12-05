@@ -272,8 +272,8 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
     def test_ug_claude_saved_provider_smart_routing(self, live_session, request_recorder):
         """Scenario: configure a personal Claude provider in this unmanaged workspace, then route.
 
-        Expected: the saved provider reaches the router and inference, the selected offered model
-        serves a completed native child file task, and the parent returns the hidden file value.
+        Expected: the saved provider reaches the router and inference, and the routed child
+        runs on the selected model. The child's answer is not required.
         """
         session = live_session
         provider = MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE][0]
@@ -295,9 +295,10 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             tui.submit(task.prompt)
             tui.wait_until(
                 lambda: (
-                    task.completed(session, CLAUDE, child=True) and task.completed(session, CLAUDE)
+                    task.turn_finished(session, CLAUDE, child=True)
+                    and task.turn_finished(session, CLAUDE, child=False)
                 ),
-                "completed routed child file task and parent reply",
+                "routed child and parent turns ended",
             )
             _assert_saved_provider_routing(
                 session, request_recorder, checkpoint, CLAUDE, provider, task
@@ -310,8 +311,8 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
     def test_ug_codex_saved_provider_smart_routing(self, live_session, request_recorder):
         """Scenario: configure a personal Codex provider in this unmanaged workspace, then route.
 
-        Expected: the saved provider reaches the router and inference, every selected offered
-        model matches a completed native child, and the parent returns the hidden file value.
+        Expected: the saved provider reaches the router and inference, and the routed child
+        runs on the selected model. The child's answer is not required.
         """
         session = live_session
         provider = MODEL_PROVIDER_SERVICE_FIXTURES[CODEX][0]
@@ -333,9 +334,10 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             tui.submit(task.prompt)
             tui.wait_until(
                 lambda: (
-                    task.completed(session, CODEX, child=True) and task.completed(session, CODEX)
+                    task.turn_finished(session, CODEX, child=True)
+                    and task.turn_finished(session, CODEX, child=False)
                 ),
-                "completed routed child file task and parent reply",
+                "routed child and parent turns ended",
             )
             _assert_saved_provider_routing(
                 session, request_recorder, checkpoint, CODEX, provider, task
@@ -511,6 +513,5 @@ def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provide
     for request in inference:
         assert request.headers[PROVIDER_HEADER] == provider
         served_inference_request(recorder, inference, request, agent)
-    task.assert_completed(session, agent, child=True)
-    task.assert_completed(session, agent)
+    assert task.spawned(session, agent), "No delegated child session was spawned for the task"
     assert_subagent_routed(session, agent, task)

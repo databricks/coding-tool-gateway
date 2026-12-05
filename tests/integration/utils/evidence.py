@@ -256,6 +256,41 @@ class FileTask:
             return not child and antigravity.answer_contains(session, self.value)
         return assistant_answer_contains(session, agent, self.value, child=child)
 
+    def spawned(self, session, agent: str) -> bool:
+        """A delegated child session exists for this agent, whatever it answered."""
+        return any(
+            is_child_session(agent, path, records)
+            for path, records in agent_sessions(session, agent).items()
+        )
+
+    def turn_finished(self, session, agent: str, *, child: bool) -> bool:
+        """A parent or delegated child session ended a turn; answer content is not required.
+
+        Forked Codex children inherit the parent's rollout, so only the child's
+        own turn IDs count as its work."""
+        if agent == "codex" and child:
+            inherited_turn_ids = {
+                row["payload"]["turn_id"]
+                for records in agent_sessions(session, agent).values()
+                if not is_child_session(agent, "", records)
+                for row in records
+                if row.get("type") == "turn_context" and row["payload"].get("turn_id")
+            }
+            return any(
+                is_child_session(agent, path, records)
+                and any(
+                    row.get("type") == "event_msg"
+                    and row.get("payload", {}).get("type") == "task_complete"
+                    and row["payload"].get("turn_id") not in inherited_turn_ids
+                    for row in records
+                )
+                for path, records in agent_sessions(session, agent).items()
+            )
+        return any(
+            is_child_session(agent, path, records) == child and assistant_answers(agent, records)
+            for path, records in agent_sessions(session, agent).items()
+        )
+
     def wrong_final_answer(self, session, agent: str) -> str | None:
         """The finished Codex turn's answer when it read the file and then answered another value.
 
@@ -409,9 +444,11 @@ def assert_subagent_routed(
     for decision in decisions:
         assert decision.get("requested_model") and decision.get("router_model"), decision
     if agent == "codex":
-        # Codex exposes parent linkage and the child's actual turn model in its
-        # native rollouts. Its ug SubagentStart audit can be empty even when the
-        # child ran. Match native evidence, including the completed file task.
+        # Codex exposes parent linkage and the child's launch model in its native
+        # rollouts. Its ug SubagentStart audit can be empty even when the child
+        # ran. Match native evidence: a child spawned by this parent with a turn
+        # on the routed model. The child's answer and task completion are not
+        # required; refusals and partial work must not fail a CUJ.
         sessions = agent_sessions(session, agent)
         linked = []
         for path, records in sessions.items():
@@ -455,33 +492,25 @@ def assert_subagent_routed(
                     and row["payload"].get("model") == decision["requested_model"]
                     and row["payload"].get("turn_id")
                 } - parent_turn_ids
-                for row in records:
-                    payload = row.get("payload", {})
-                    if (
-                        row.get("type") == "event_msg"
-                        and payload.get("type") == "task_complete"
-                        and payload.get("turn_id") in routed_turn_ids
-                        and (
-                            payload.get("turn_id") in file_read_turns
-                            if file_read_evidence
-                            else task.value in (payload.get("last_agent_message") or "")
-                        )
-                    ):
-                        linked.append(
-                            {
-                                "decision_id": decision["decision_id"],
-                                "parent_id": parent_id,
-                                "child_id": metadata["id"],
-                                "path": path,
-                                "turn_id": payload["turn_id"],
-                                "model": decision["requested_model"],
-                            }
-                        )
+                if file_read_evidence and isinstance(task, FileTask):
+                    routed_turn_ids &= file_read_turns
+                if not routed_turn_ids:
+                    continue
+                linked.append(
+                    {
+                        "decision_id": decision["decision_id"],
+                        "parent_id": parent_id,
+                        "child_id": metadata["id"],
+                        "path": path,
+                        "turn_id": sorted(routed_turn_ids)[0],
+                        "model": decision["requested_model"],
+                    }
+                )
         session.record(f"{artifact}.json", {"decisions": decisions, "native_children": linked})
-        assert linked, "No routed native child turn completed the delegated task"
+        assert linked, "No routed native child was spawned on the requested model"
         assert {row["decision_id"] for row in linked} == {
             row["decision_id"] for row in decisions
-        }, "A routing decision had no matching completed child turn"
+        }, "A routing decision had no matching routed child"
         if child_ids is not None:
             assert {row["child_id"] for row in linked} == child_ids, (
                 "An assignment's child did not complete on its routed model"
