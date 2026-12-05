@@ -1721,11 +1721,11 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
     [([], True), (["resume"], False), (["--model", "gpt-pinned"], False)],
     ids=["fresh", "resume", "pinned-model"],
 )
-@pytest.mark.parametrize("version", [None, "subagent_auto_v0", "subagent_auto_savings_v0"])
+@pytest.mark.parametrize("version", ["subagent_auto_v0", "subagent_auto_savings_v0"])
 def test_codex_session_routing_under_the_auto_version(
     tmp_path, monkeypatch, tool_args, picker, version
 ):
-    """Under an Auto version (the default or selected), a fresh Codex launch gets the Auto
+    """Under an explicit Auto version, a fresh Codex launch gets the Auto
     picker; a resumed or model-pinned one skips it but keeps subagent routing on."""
     from ucode.smart_routing import codex_interposer, config, session_env
 
@@ -1759,7 +1759,6 @@ def test_codex_session_routing_under_the_auto_version(
     monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
     monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
     with config.version_scope():
-        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", config.SUBAGENT_AUTO_SAVINGS_V0)
         config.apply_enabled_version(agent="codex")
         assert config.auto_mode_enabled()
         try:

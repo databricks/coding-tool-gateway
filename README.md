@@ -706,7 +706,7 @@ is supplied by routed UG launches; a saved alias outside that flow maps to its
 configured real model without enabling routing.
 The Auto flow hides the old `/smart-router` command. The Smart Router band and
 footer show ON in Auto and OFF after an ordinary model selection.
-Codex uses the same default version; its Auto picker is described below.
+Codex supports the same explicit Auto versions; its Auto picker is described below.
 
 Fresh launches using the Auto version start in Auto with the managed default model. With an Auto version, `--model`, `--resume` and `--continue` start on the pinned or
 saved model instead of Auto (Codex skips its Auto picker but keeps subagent routing on), and
