@@ -392,10 +392,8 @@ def test_automatic_selection_uses_verified_override(search_config, monkeypatch):
     assert _exchange(entry)[1]["result"]["tools"] == []
 
 
-@pytest.mark.parametrize(
-    ("scope", "provider"),
-    [("alias", "external"), ("strict", AUTOMATIC_PROVIDER), ("project", "external")],
-)
+@pytest.mark.parametrize("provider", ["external", AUTOMATIC_PROVIDER])
+@pytest.mark.parametrize("scope", ["alias", "strict", "project"])
 def test_user_owned_search_helpers_remain_available(search_config, monkeypatch, scope, provider):
     monkeypatch.setenv(PROVIDER_ENV, provider)
     # Users may copy a generated helper into their own registration. Its marker
