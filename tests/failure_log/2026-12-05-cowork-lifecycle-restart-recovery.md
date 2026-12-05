@@ -35,3 +35,7 @@ The initial folder-state read retains the existing bounded observation wait: an 
 Accessibility timeout retries only that read under the owner deadline, without repeating Allow.
 Wrong-folder coverage traverses usable native picker controls and rejects an unexpected
 full path before any permission grant or task input.
+
+MCP permission polling also preserves its original read-error boundary: generic unmarked
+Accessibility read errors retry on the next bounded task poll, while failures restoring a
+known task after a confirmed restart propagate. No permission action is replayed by recovery.

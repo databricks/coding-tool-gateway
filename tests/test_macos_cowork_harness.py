@@ -5136,3 +5136,84 @@ def test_preflight_acknowledges_only_the_checkpoint_actually_verified(harness, t
             snapshot_name="draft.json",
         )
     assert recovery.markers == 0 and recovery.new_restart()
+
+
+@pytest.mark.parametrize("read_error", ["generic", "timeout"])
+def test_mcp_permission_read_retries_without_replaying_allow_or_renewing_deadline(
+    harness, tasks, monkeypatch, read_error
+):
+    state = {"starts": 0, "allows": 0, "reads": 0, "now": 0.0}
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text("{}\n")
+    budgets = []
+
+    def ui(action, *args, **kwargs):
+        budgets.append(desktop.ui_deadline)
+        if action == "click":
+            if args[0] == "Start task":
+                state["starts"] += 1
+            else:
+                assert args[0] == "Allow once"
+                state["allows"] += 1
+        if action == "snapshot" and state["starts"]:
+            state["reads"] += 1
+            if state["reads"] == 2:
+                state["now"] += 2
+                if read_error == "timeout":
+                    raise subprocess.TimeoutExpired("snapshot", 2)
+                raise RuntimeError("desktop-ui snapshot failed with transient AX status")
+        page = "Original task - Claude" if state["starts"] else "New task - Claude"
+        rows = [["AXWebArea", page, "", "", "", "1", "0"]]
+        if state["starts"] and not state["allows"]:
+            rows.append(["AXButton", "Allow once", "", "", "", "1", "0"])
+        return json.dumps(rows)
+
+    monkeypatch.setattr(
+        tasks,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: state["now"],
+            sleep=lambda seconds: state.__setitem__("now", state["now"] + seconds),
+        ),
+    )
+    monkeypatch.setattr(tasks, "runtime_task", lambda task, root: task)
+    monkeypatch.setattr(
+        tasks,
+        "inspect_sessions",
+        lambda *args: {
+            "status": "passed" if state["allows"] else "pending",
+            "transcript": str(transcript),
+        },
+    )
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=ui,
+        wait_for=lambda *args, **kwargs: "[]",
+        vm_restarts=lambda: 0,
+        save=harness.probe.save,
+    )
+    report = {}
+    tasks.run_task(desktop, {"capability": "mcp", "prompt": "private draft"}, report, deadline=10)
+    assert report["passed"] and report["toolPermission"] == "Allow once"
+    assert state["starts"] == state["allows"] == 1
+    assert state["now"] == 5 and set(budgets) == {10}
+
+
+def test_mcp_permission_restart_navigation_failure_is_not_swallowed(harness, tasks):
+    state = {"markers": 0}
+
+    def ui(*args, **kwargs):
+        state["markers"] = 1
+        raise RuntimeError("Claude window is unavailable")
+
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=ui,
+        wait_for=lambda *args, **kwargs: (_ for _ in ()).throw(
+            RuntimeError("Original task is ambiguous")
+        ),
+        vm_restarts=lambda: state["markers"],
+    )
+    recovery = tasks.VmRestartRecovery(desktop, page="Original task - Claude")
+    with recovery.budget(), pytest.raises(RuntimeError, match="Original task is ambiguous"):
+        tasks.approve_tool_permission(desktop, {}, recovery)

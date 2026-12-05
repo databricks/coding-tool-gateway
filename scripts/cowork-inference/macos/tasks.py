@@ -499,17 +499,15 @@ def prepare_mcp_task(task, desktop):
 
 def approve_tool_permission(desktop, report, recovery=None):
     try:
-        snapshot = recovery.snapshot() if recovery else desktop.ui("snapshot")
+        snapshot = desktop.ui("snapshot")
     except (RuntimeError, subprocess.TimeoutExpired) as error:
-        if recovery and (
-            recovery.new_restart()
-            or not (
-                isinstance(error, subprocess.TimeoutExpired)
-                or claude_unavailable_details(str(error)) is not None
-            )
-        ):
-            raise
-        return  # Accessibility snapshots can time out; the next poll retries.
+        if not recovery or not recovery.transient(error):
+            return  # Only this read failed; the task's next bounded poll observes again.
+        snapshot = recovery.reopen(error)
+    if recovery and recovery.context_changed(snapshot):
+        snapshot = recovery.reopen(
+            RestartedTaskPage("MCP permission page changed after a VM restart")
+        )
     for label in TOOL_PERMISSION_LABELS:
         if matches_labels(snapshot, label, enabled=True):
             try:
