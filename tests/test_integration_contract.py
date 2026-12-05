@@ -4650,9 +4650,11 @@ def test_all_cowork_desktop_lanes_install_update_policy_before_launch():
     windows = (root / "scripts/cowork-inference/install-desktop.ps1").read_text()
     macos = (root / "scripts/cowork-inference/macos/install-desktop.sh").read_text()
     assert windows.index("update-policy.py") < windows.index("Add-AppxPackage -Path")
-    assert "if ($LASTEXITCODE -ne 0)" in windows
+    policy_call = windows[windows.index("update-policy.py") :]
+    assert policy_call.splitlines()[1].strip().startswith("if ($LASTEXITCODE -ne 0)")
     assert 'GITHUB_ACTIONS="$GITHUB_ACTIONS"' in macos
-    assert "update-policy.py" in macos
+    cache_end = macos.index("\nfi\n", macos.index("COWORK_VERIFIED_APP_CACHE_HIT"))
+    assert cache_end < macos.index("update-policy.py")
     covered = set()
     for name, job in _integration_jobs().items():
         if "scripts/cowork-inference/test-inference.ps1" in job:
