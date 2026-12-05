@@ -513,6 +513,13 @@ def test_capture_does_not_wait_for_a_detached_child_holding_output(
     assert capture_server.first_request_with_path_prefix("/wanted") is not None
 
 
+def _header(req: _CapturedRequest, name: str) -> str | None:
+    for key, value in req.headers.items():
+        if key.casefold() == name.casefold():
+            return value
+    return None
+
+
 def _no_request_msg(server: _CaptureServer, result: subprocess.CompletedProcess | None) -> str:
     if result is None:
         stdout, stderr = server.timeout_output or ("", "")
@@ -538,3 +545,308 @@ def _no_request_msg(server: _CaptureServer, result: subprocess.CompletedProcess 
 # ---------------------------------------------------------------------------
 # Per-agent tests
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# ug-journey tests: real `ug` CLI subprocesses against a local fake workspace.
+#
+# These replaced the monkeypatched per-agent header tests: no monkeypatch, no
+# in-process patching. State and agent homes are isolated through the child
+# process's real environment (HOME/CODEX_HOME redirects), the same way the
+# integration suite drives an installed binary. Each test asserts what an
+# operator could observe: the requests ug actually puts on the wire.
+# ---------------------------------------------------------------------------
+
+
+def _ug_binary() -> str:
+    """The `ug` console script beside the running interpreter, as CI's venv provides."""
+    binary = Path(sys.executable).with_name("ug")
+    if not binary.is_file():
+        pytest.skip("`ug` console script is not installed next to the test interpreter")
+    return str(binary)
+
+
+def _journey_env(home: Path, **extra: str) -> dict[str, str]:
+    """A child environment with an isolated home and no inherited launch headers."""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key != "UG_HEADERS" and key != "UCODE_MANAGED_CONFIG_STUB"
+    }
+    env.update(
+        HOME=str(home),
+        DATABRICKS_BEARER="test-key-not-real",
+        UG_SKIP_OS_SETTINGS="1",
+        NO_COLOR="1",
+    )
+    env.update(extra)
+    return env
+
+
+class _FakeWorkspaceServer:
+    """Local HTTP server standing in for a workspace host.
+
+    ``routes`` maps a path substring to the list of canned replies served in
+    order (the last one repeats): ``(status, body, extra headers)``. Records
+    ``(arrival time, path, headers)`` for every request so tests can assert on
+    retries, pagination and selector headers.
+    """
+
+    def __init__(self, routes: dict[str, list[tuple[int, bytes, dict[str, str]]]]):
+        self.routes = {key: list(value) for key, value in routes.items()}
+        self.records: list[tuple[float, str, dict[str, str]]] = []
+        self.condition = threading.Condition()
+        routes_ref, records = self.routes, self.records
+        condition = self.condition
+
+        class Handler(BaseHTTPRequestHandler):
+            def _reply(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                status, body, extra = 200, b"{}", {}
+                for key, replies in routes_ref.items():
+                    if key in self.path:
+                        status, body, extra = replies.pop(0) if len(replies) > 1 else replies[0]
+                        break
+                self.send_response(status)
+                for name, value in extra.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                with condition:
+                    records.append((time.monotonic(), self.path, dict(self.headers.items())))
+                    condition.notify_all()
+
+            do_GET = _reply
+            do_POST = _reply
+
+            def log_message(self, *args):
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self._server.server_address[1]}"
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+    def requests_to(self, path_substring: str) -> list[tuple[float, str, dict[str, str]]]:
+        return [record for record in self.records if path_substring in record[1]]
+
+    def wait_for(self, count: int, path_substring: str, timeout: float = 90.0) -> None:
+        """Block until ``count`` requests hit ``path_substring`` or the timeout passes."""
+        with self.condition:
+            self.condition.wait_for(
+                lambda: len(self.requests_to(path_substring)) >= count, timeout=timeout
+            )
+
+
+class TestUgLaunchHeaders:
+    def test_launch_headers_reach_the_wire_and_the_inherited_coding_agent_is_dropped(
+        self, tmp_path, capture_server
+    ):
+        """A `ug codex` launch forwards valid UG_HEADERS lines only.
+
+        The inherited coding-agent header names whatever launched ug, not this
+        launch's agent, so it must be dropped (case-insensitively) before the
+        request goes out; invalid header names and control-character values are
+        skipped rather than poisoning the request.
+        """
+        _require_binary("codex")
+        home = tmp_path / "home"
+        home.mkdir()
+        env = _journey_env(
+            home,
+            CODEX_HOME=str(home / ".codex"),
+            UG_HEADERS=(
+                "Databricks-Custom-Coding-Agent: parent-session\n"
+                "databricks-custom-coding-agent: parent-variant\n"
+                "X-Ug-Launch-Header: launch-value\n"
+                "Bad Header\tName: invalid\n"
+                "X-Ug-Launch-Header: bad\x7fvalue\n"
+            ),
+        )
+        result = _run_until_first_request(
+            [_ug_binary(), "codex", "--workspace", capture_server.base_url, "--skip-preflight"],
+            env,
+            capture_server,
+            "/api/ai-gateway/v2/coding-agent-configs",
+        )
+
+        req = capture_server.first_request_with_path_prefix(
+            "/api/ai-gateway/v2/coding-agent-configs"
+        )
+        assert req is not None, _no_request_msg(capture_server, result)
+        assert _header(req, "X-Ug-Launch-Header") == "launch-value"
+        # The inherited coding agent never reaches the gateway, whatever its casing.
+        assert _header(req, "databricks-custom-coding-agent") is None
+        # Invalid names and control-character values never make it onto the wire.
+        for name in req.headers:
+            assert " " not in name and "\t" not in name, f"invalid header name sent: {name!r}"
+
+
+class TestManagedCodexCatalogRetry:
+    def test_rate_limited_schema_catalog_fetch_is_retried_and_honors_retry_after(self, tmp_path):
+        """A workspace rate-limiting schema model discovery is retried, paced by Retry-After.
+
+        The managed config's `system.ai.*` wildcard expands through the Codex
+        model catalog endpoint, the one discovery call with a retry budget; a
+        429 with `Retry-After: 3` must produce a second attempt about three
+        seconds later, not give up and not fall back to workspace discovery.
+        """
+        _require_binary("codex")
+        server = _FakeWorkspaceServer(
+            {
+                "/ai-gateway/codex/v1/models": [
+                    (
+                        429,
+                        json.dumps({"error": "too many requests"}).encode(),
+                        {"Retry-After": "3"},
+                    ),
+                    (200, json.dumps({"models": [{"slug": "gpt-x"}]}).encode(), {}),
+                ],
+                "model-services": [(200, b'{"model_services": []}', {})],
+            }
+        )
+        try:
+            home = tmp_path / "home"
+            home.mkdir()
+            stub = tmp_path / "managed-stub.json"
+            stub.write_text(
+                json.dumps(
+                    {
+                        "spec_version": 1,
+                        "default_agent": "CODING_AGENT_CODEX",
+                        "enabled_agents": [
+                            {
+                                "agent": "CODING_AGENT_CODEX",
+                                "config": {
+                                    "models": {"sources": ["system.ai.*"]},
+                                    "default_models": {"default_model": "gpt-x"},
+                                },
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = _journey_env(home, UCODE_MANAGED_CONFIG_STUB=str(stub))
+            process = subprocess.Popen(
+                [
+                    _ug_binary(),
+                    "configure",
+                    "--agents",
+                    "codex",
+                    "--skip-upgrade",
+                    "--workspace",
+                    server.base_url,
+                ],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            try:
+                output, _ = process.communicate(timeout=120)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                output, _ = process.communicate()
+                pytest.fail(f"`ug configure` did not finish against the fake workspace:\n{output}")
+
+            attempts = server.requests_to("/ai-gateway/codex/v1/models")
+            assert len(attempts) >= 2, (
+                "the 429 was not retried; ug gave up on the schema model catalog after one "
+                f"attempt.\nug configure output:\n{output}"
+            )
+            gap = attempts[1][0] - attempts[0][0]
+            assert gap >= 2.0, (
+                f"the retry fired after only {gap:.2f}s; the server's Retry-After: 3 was "
+                f"ignored.\nug configure output:\n{output}"
+            )
+            assert "Could not expand managed model source" not in output, output
+        finally:
+            server.stop()
+
+
+class TestAppsPagination:
+    def test_apps_listing_walks_every_page_and_selects_the_workspace(self, tmp_path):
+        """`ug mcp add` with an app selector reads the whole apps listing, page by page.
+
+        On a multi-workspace host the listing goes over HTTP with the workspace
+        selector headers, and a `next_page_token` must produce the follow-up
+        request — an app published on a later page stays selectable.
+        """
+        _require_binary("codex")
+        server = _FakeWorkspaceServer(
+            {
+                "/.well-known/databricks-config": [(200, b'{"host_type": "unified"}', {})],
+                "/api/2.0/apps": [
+                    (
+                        200,
+                        json.dumps(
+                            {
+                                "apps": [{"name": "mcp-app-one", "url": "http://127.0.0.1:9/app"}],
+                                "next_page_token": "page-2",
+                            }
+                        ).encode(),
+                        {},
+                    ),
+                    (
+                        200,
+                        json.dumps(
+                            {"apps": [{"name": "mcp-app-two", "url": "http://127.0.0.1:9/app"}]}
+                        ).encode(),
+                        {},
+                    ),
+                ],
+            }
+        )
+        try:
+            home = tmp_path / "home"
+            home.mkdir()
+            env = _journey_env(home)
+            result = subprocess.run(
+                [
+                    _ug_binary(),
+                    "mcp",
+                    "add",
+                    "--names",
+                    "app:mcp-app-two",
+                    "--agents",
+                    "codex",
+                    "--workspace",
+                    f"{server.base_url}?w=123",
+                ],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            output = result.stdout + result.stderr
+            attempts = server.requests_to("/api/2.0/apps")
+            assert len(attempts) == 2, (
+                f"expected the apps listing to request both pages, saw {len(attempts)} "
+                f"request(s): {[a[1] for a in attempts]}\nug mcp add output:\n{output}"
+            )
+            assert "page_token=page-2" in attempts[1][1], (
+                f"the second page was requested without the continuation token: {attempts[1][1]}"
+            )
+            for _, _, headers in attempts:
+                folded = {name.casefold(): value for name, value in headers.items()}
+                assert folded.get("x-databricks-workspace-id") == "123", (
+                    f"the apps listing went out without the workspace selector headers: {headers}"
+                )
+                assert folded.get("x-databricks-org-id") == "123", headers
+            assert "not in the discovered app list" not in output, output
+            assert result.returncode == 0, output
+        finally:
+            server.stop()
