@@ -66,7 +66,6 @@ def clean_environment(home: Path) -> dict[str, str]:
         "http_proxy",
         "no_proxy",
         "UG_TLS_TRUST_STORE",
-        "PYTHONPATH",
         # Public package downloads can be shared without inheriting npm auth or settings.
         "NPM_CONFIG_CACHE",
         "UG_MOCK_LLM_URL",
@@ -81,6 +80,11 @@ def clean_environment(home: Path) -> dict[str, str]:
         "UG_MOCK_CA_SPKI",
     )
     env = {key: os.environ[key] for key in keep if key in os.environ}
+    if os.environ.get("UG_MOCK_BLOCK_OUTBOUND", "").strip() == "1":
+        _repo_root = Path(__file__).resolve().parents[3]
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(_repo_root / "scripts/mock_llm/offline_site"), str(_repo_root)]
+        )
     env.update(
         {
             "HOME": str(home),
