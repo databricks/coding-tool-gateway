@@ -30,6 +30,11 @@ DESKTOP_PROFILE = Path(
 )
 MODEL_LABEL_SUFFIXES = ("", " Extended", " Low", " Medium", " High", " Max")
 EXIT_BUSY_TIMEOUT_SECONDS = 90
+# Hosted macOS runners cannot boot Cowork's VM. When its guest connection times out, Desktop
+# reinstalls the workspace and relaunches itself after up to a minute of VM shutdown.
+VM_LOG = Path("Library/Logs/Claude-3p/cowork_vm_node.log")
+VM_RESTART_MARKER = "[VM:start] Auto-reinstalling workspace after startup failure"
+VM_RESTART_GRACE_SECONDS = 120
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
 )
@@ -93,7 +98,19 @@ def record_wait(condition, started, observation):
     print("Cowork wait: " + json.dumps(state)[:1000], flush=True)
 
 
+def vm_restarts():
+    try:
+        return (Path.home() / VM_LOG).read_text(errors="replace").count(VM_RESTART_MARKER)
+    except OSError:
+        return 0
+
+
+# Probe-wide, so a restart that starts between two waits still extends the next one.
+handled_vm_restarts = vm_restarts()
+
+
 def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
+    global handled_vm_restarts
     started = time.monotonic()
     deadline = started + timeout
     next_log = started + 30
@@ -112,6 +129,20 @@ def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
+        count = vm_restarts()
+        restarted = count > handled_vm_restarts
+        # A rotated log lowers the count; rebase so the next marker still registers.
+        handled_vm_restarts = count
+        if restarted:
+            grace = VM_RESTART_GRACE_SECONDS
+            # One grace period per wait, even if Desktop keeps failing VM startup.
+            extended = min(time.monotonic() + grace, started + timeout + grace)
+            if extended > deadline:
+                deadline = extended
+                print(
+                    "Cowork wait extended: Desktop is relaunching after a VM startup failure",
+                    flush=True,
+                )
         if time.monotonic() >= next_log:
             record_wait(condition, started, last)
             next_log = time.monotonic() + 30
