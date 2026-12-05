@@ -1633,6 +1633,8 @@ def _configure_workspace_command(
     # explicitly signals the non-interactive flow, which stays on Databricks.
     offer_provider = tool is None and selected_tools is None
 
+    if machine_wide_only() and tool == AGENT_COPILOT:
+        tool, selected_tools = None, [AGENT_COPILOT]
     workspace_entries = workspaces or [_prompt_for_configuration(tool)]
     previous_workspace = state_workspace_key(load_state())
 
@@ -1672,6 +1674,12 @@ def _configure_workspace_command(
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
         refuse_user_scope_over_managed_files(managed_tools)
+        if (
+            machine_wide_only()
+            and AGENT_COPILOT in managed_tools
+            and (selected_tools is None or AGENT_COPILOT in selected_tools)
+        ):
+            _configure_copilot_machine_wide(managed)
         managed_tools = _machine_wide_tools(managed_tools)
         if not managed_tools:
             # The workspace enables only agents with per-user settings: nothing to write.
@@ -1774,6 +1782,12 @@ def _configure_workspace_command(
         _fail_machine_wide_run(failed_tools)
         return 0
 
+    if machine_wide_only() and selected_tools is not None and AGENT_COPILOT in selected_tools:
+        # Named explicitly with no agent configuration: install its CLI for every user.
+        _configure_copilot_machine_wide(None)
+        selected_tools = [tool_name for tool_name in selected_tools if tool_name != AGENT_COPILOT]
+        if not selected_tools:
+            return 0
     available_on_workspace: list[str] = []
     tools_to_check = selected_tools or (
         list(MACHINE_WIDE_TOOLS) if machine_wide_only() else list(TOOL_SPECS)
@@ -6742,13 +6756,22 @@ def _configure_global_from_agent_config(
             raise published_agent_config.ManagedRunError(
                 published_agent_config.EXIT_USAGE, "Use either --agent or --agents, not both."
             )
+        # Without --agents, Copilot follows the configuration like Claude Code and Codex.
+        copilot_named = _copilot_named(agent, agents)
+        copilot_selected = copilot_named is not False
         agent, agents = _drop_per_user_agents(agent, agents)
-        if agent is None and agents == "":
+        if copilot_named:
+            agent, agents = _without_copilot(agent, agents)
+        if agent is None and agents == "" and not copilot_named:
             # Every requested agent has only per-user settings: nothing to write but the mark.
             if not dry_run:
                 save_requested_mdm_os()
             raise typer.Exit(published_agent_config.EXIT_OK)
-        selected = published_agent_config.parse_agents(agents if agents is not None else agent)
+        selected = (
+            []
+            if agent is None and agents == ""
+            else published_agent_config.parse_agents(agents if agents is not None else agent)
+        )
         if not dry_run:
             published_agent_config.check_privileges()
         try:
@@ -6785,6 +6808,8 @@ def _configure_global_from_agent_config(
             profile=profile,
             token=token,
         )
+        if from_file is None and copilot_selected and AGENT_COPILOT in enabled:
+            _configure_copilot_machine_wide(normalize_managed_config(raw))
         if not dry_run:
             save_requested_mdm_os()
         if from_file is None and "claude" in selected:
@@ -6812,6 +6837,51 @@ def _configure_global_from_agent_config(
 
 # Only these agents have machine-wide settings; every other agent is configured per user.
 MACHINE_WIDE_TOOLS = ("claude", "codex")
+COPILOT_PER_USER_SETUP = "UG_SKIP_OS_SETTINGS=1 ug configure --agent copilot"
+
+
+def _copilot_named(agent: str | None, agents: str | None) -> bool | None:
+    """Whether ``--agent``/``--agents`` names GitHub Copilot; None when neither was given."""
+    if agent is None and agents is None:
+        return None
+    names = [agent] if agent is not None else (agents or "").split(",")
+    return any(TOOL_ALIASES.get(name.strip().lower()) == AGENT_COPILOT for name in names)
+
+
+def _configure_copilot_machine_wide(managed: dict | None) -> None:
+    """``ug configure --global`` for GitHub Copilot, which has no machine-wide settings.
+
+    Installs the Copilot CLI where every user can run it (npm's shared prefix is root-owned, so a
+    standard user's first ``ug copilot`` couldn't), and writes none of its settings: each user's
+    first launch sets it up. VS Code and the GitHub Copilot app can only be set up per user, so the
+    run warns when they are installed and the workspace uses them, without failing."""
+    if is_dry_run():
+        print_note("Dry run: GitHub Copilot isn't changed.")
+        return
+    try:
+        installed = install_tool_binary(AGENT_COPILOT, strict=False)
+    except RuntimeError as exc:
+        print_warning(str(exc))
+        installed = False
+    from ucode.agents import vscode
+    from ucode.agents.desktop.setup import copilot_app_installed
+
+    per_user = []
+    entry = ((managed or {}).get("enabled_agents") or {}).get(AGENT_COPILOT)
+    vscode_enabled = entry.get("vscode_integration_enabled") if isinstance(entry, dict) else None
+    if vscode_enabled is not False and vscode.find_code() is not None:
+        per_user.append("VS Code")
+    if copilot_app_installed():
+        per_user.append("the GitHub Copilot app")
+    status = "CLI installed" if installed else "CLI not installed (see warnings above)"
+    if per_user:
+        surfaces = " and ".join(per_user)
+        print_warning(
+            f"GitHub Copilot in {surfaces} can only be set up per user, so `ug configure --global` "
+            f"skipped it. Each developer runs `{COPILOT_PER_USER_SETUP}` once."
+        )
+        status += f"; {surfaces} need per-user setup (`{COPILOT_PER_USER_SETUP}`)"
+    console.print(f"[bold]GitHub Copilot:[/bold] {status}")
 
 
 def _check_machine_wide_only_request(
@@ -6874,7 +6944,11 @@ def _require_shared_installation() -> None:
 
 # Agents ug configures only through per-user settings, by any name `--agent`/`--agents` accept.
 _PER_USER_AGENT_NAMES = {
-    *(name for name, tool in TOOL_ALIASES.items() if tool not in MACHINE_WIDE_TOOLS),
+    *(
+        name
+        for name, tool in TOOL_ALIASES.items()
+        if tool not in MACHINE_WIDE_TOOLS and tool != AGENT_COPILOT
+    ),
     "cursor",
     "vscode",
 }
@@ -6907,10 +6981,25 @@ def _drop_per_user_agents(agent: str | None, agents: str | None) -> tuple[str | 
     return None, ",".join(kept)
 
 
+def _without_copilot(agent: str | None, agents: str | None) -> tuple[str | None, str | None]:
+    """The ``(agent, agents)`` request without GitHub Copilot; ``(None, "")`` when nothing remains."""
+    names = [agent] if agent is not None else (agents or "").split(",")
+    kept = [
+        name
+        for name in names
+        if name.strip() and TOOL_ALIASES.get(name.strip().lower()) != AGENT_COPILOT
+    ]
+    if agent is not None:
+        return (agent, None) if kept else (None, "")
+    return None, ",".join(kept)
+
+
 def _machine_wide_tools(tools: list[str]) -> list[str]:
-    """``tools`` without the per-user-only agents during ``ug configure --global``."""
+    """``tools`` without the per-user-only agents during ``ug configure --global``. GitHub Copilot
+    is left out silently: :func:`_configure_copilot_machine_wide` handles it."""
     if not machine_wide_only():
         return tools
+    tools = [tool for tool in tools if tool != AGENT_COPILOT]
     skipped = [tool for tool in tools if tool not in MACHINE_WIDE_TOOLS]
     if skipped:
         names = ", ".join(TOOL_SPECS[tool]["display"] for tool in skipped)

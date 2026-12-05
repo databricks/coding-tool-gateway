@@ -460,6 +460,14 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(
         copilot_mod, "LEGACY_MCP_BACKUP_PATH", state_dir / "copilot-ucode-mcp-config.backup.json"
     )
+    # Configure and launch write Copilot's env file and back it up; never the developer's copy.
+    copilot_env = tmp_path / ".copilot" / "ucode.env"
+    copilot_backup = state_dir / "copilot-ucode-env.backup"
+    monkeypatch.setattr(copilot_mod, "COPILOT_CONFIG_DIR", tmp_path / ".copilot")
+    monkeypatch.setattr(copilot_mod, "COPILOT_ENV_PATH", copilot_env)
+    monkeypatch.setattr(copilot_mod, "COPILOT_BACKUP_PATH", copilot_backup)
+    monkeypatch.setitem(copilot_mod.SPEC, "config_path", copilot_env)
+    monkeypatch.setitem(copilot_mod.SPEC, "backup_path", copilot_backup)
     monkeypatch.delenv("COPILOT_HOME", raising=False)
 
     def reject_privileged_write(path, _desired_text):
