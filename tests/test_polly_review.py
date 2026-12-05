@@ -293,7 +293,14 @@ def test_compose_accepts_parameter_ids_and_unlabelled_support_row(parent):
 
 
 @pytest.mark.parametrize(
-    "prose", ["", "See test_helpers.py for setup.", "See `test_a.py` for setup."]
+    "prose",
+    [
+        "",
+        "See test_helpers.py for setup.",
+        "See `test_a.py` for setup.",
+        "test_coverage unchanged.",
+        "Cases belong to test_helpers/fixtures.py.",
+    ],
 )
 def test_compose_rejects_parameter_ids_without_a_named_parent(prose):
     review = REVIEW.replace("`tests/test_a.py`\n", f"`tests/test_a.py`\n{prose}\n").replace(
@@ -326,12 +333,28 @@ def test_compose_rejects_support_row_without_an_assessed_case():
 
 
 @pytest.mark.parametrize(
-    "path", ["tests/other.py", "/tmp/tests/other.py queue/thread", "integration/test_flow"]
+    "path",
+    [
+        "tests/other.py",
+        "/tmp/tests/other.py queue/thread",
+        "integration/test_flow",
+        "/tmp/checks queue/thread",
+        "./integration/checks queue/thread",
+    ],
 )
 def test_compose_rejects_other_test_path_with_test_reference(path):
     review = REVIEW.replace(
         "### Scope",
         f"| {path} with `test_one` | output | unit | keep | wrong file |\n\n### Scope",
+    )
+    with pytest.raises(ValueError, match="unassessed test files"):
+        summary.compose_review(review, STATS)
+
+
+def test_compose_rejects_unassessed_case_in_support_row():
+    review = REVIEW.replace(
+        "### Scope",
+        "| queue/thread in `test_one` and `test_missing` | output | unit | keep | support |\n\n### Scope",
     )
     with pytest.raises(ValueError, match="unassessed test files"):
         summary.compose_review(review, STATS)
