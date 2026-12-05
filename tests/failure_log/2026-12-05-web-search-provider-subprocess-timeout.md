@@ -3,4 +3,4 @@
 - kind: test bug
 - PR: #2140
 
-The ownership matrix timed out waiting for a CLI subprocess on Windows in [run 47503192376](https://github.com/databricks/unity-gateway/actions/runs/47503192376/job/145621652793). The matrix now exercises the same CLI and JSON-RPC server in process; separate tests retain subprocess coverage of the generated command and concurrent helpers. The original timeout's underlying process stall was not established.
+The ownership matrix timed out waiting for a CLI subprocess on Windows in [run 47503192376](https://github.com/databricks/unity-gateway/actions/runs/47503192376/job/145621652793). It was removed; focused in-process checks retain ownership and suppression coverage, while installation and gateway tests exercise standalone subprocesses. Concurrent helpers with different providers are no longer covered. The original process stall was not established.
