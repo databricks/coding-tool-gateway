@@ -753,7 +753,9 @@ class _McpBridge:
                             pass
                         else:
                             version = initialized.model_dump(by_alias=True)["protocolVersion"]
-                            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", version):
+                            if isinstance(version, str) and re.fullmatch(
+                                r"[0-9]{4}-[0-9]{2}-[0-9]{2}", version
+                            ):
                                 self.protocol_version = version
                     if self.connection_login.connection is not None:
                         message = self._with_tool_list_changes(message, original)

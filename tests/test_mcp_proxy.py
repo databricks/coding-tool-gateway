@@ -2240,7 +2240,9 @@ def test_bridge_preserves_negotiated_protocol_on_http_requests():
     anyio.run(scenario)
 
 
-@pytest.mark.parametrize("version", [None, "2025-03-26\r\nX-Injected: yes"])
+@pytest.mark.parametrize(
+    "version", [None, 123, "２０２５-０３-２６", "2025-03-26\r\nX-Injected: yes"]
+)
 def test_bridge_does_not_invent_or_forward_an_invalid_protocol_header(version):
     async def scenario():
         bridge = mcp_proxy._McpBridge(mcp_proxy._ConnectionLogin(URL, WS, None))

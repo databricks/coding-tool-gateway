@@ -13,7 +13,8 @@ messages; the raw stdio bridge has no SDK ClientSession. The bridge now records
 validated initialize results and forwards their version as transport metadata.
 A regression runs the real bridge and SDK HTTP transport against MockTransport,
 checks the server-negotiated header and preserved metadata, and verifies missing
-or invalid versions do not become headers. The regression failed before the fix
+or invalid versions do not become headers, including numeric values accepted by
+SDK 1.x and Unicode digits that cannot form an ASCII HTTP header. The regression failed before the fix
 and passed with SDK 2.1.1 and the failure's exact SDK 2.3.0. The real HTTP
 negotiation check also passed with SDK 1.28.0 (the supported minimum) and 1.30.0;
 malformed-result controls exercise the bridge separately from the SDK transport.
