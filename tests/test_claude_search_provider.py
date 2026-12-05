@@ -14,9 +14,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from typer.testing import CliRunner
 
-from tests.web_search_diagnostics import run_exchange
 from ucode.agents import LaunchOptions, claude
+from ucode.cli import app
 from ucode.config_io import write_json_file
 from ucode.mcp_web_search import AUTOMATIC_PROVIDER, MANAGED_ENTRY_FLAG, PROVIDER_ENV
 from ucode.state import load_state, save_state
@@ -55,7 +56,7 @@ def _override(args):
     return json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["web_search"]
 
 
-def _exchange(entry, *, provider="external", call=False):
+def _exchange(entry, *, provider="external", call=False, in_process=False):
     requests = [{"id": 1, "method": "initialize"}, {"id": 2, "method": "tools/list"}]
     if call:
         requests.append(
@@ -65,17 +66,32 @@ def _exchange(entry, *, provider="external", call=False):
                 "params": {"name": "web_search", "arguments": {"query": "q"}},
             }
         )
-    result = run_exchange(
-        [entry["command"], *entry["args"]],
-        input="".join(json.dumps({"jsonrpc": "2.0", **req}) + "\n" for req in requests),
-        env={
-            **os.environ,
-            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
-            PROVIDER_ENV: provider,
-            **entry.get("env", {}),
-        },
-        timeout=15,
-    )
+    payload = "".join(json.dumps({"jsonrpc": "2.0", **req}) + "\n" for req in requests)
+    if in_process:
+        assert entry["command"] == sys.executable
+        assert entry["args"][:2] == ["-m", "ucode.cli"]
+        result = CliRunner().invoke(
+            app,
+            entry["args"][2:],
+            input=payload,
+            env={PROVIDER_ENV: provider, **entry.get("env", {})},
+        )
+        assert result.exit_code == 0, result.output
+    else:
+        result = subprocess.run(
+            [entry["command"], *entry["args"]],
+            input=payload,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+                PROVIDER_ENV: provider,
+                **entry.get("env", {}),
+            },
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
+        )
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
@@ -417,7 +433,7 @@ def test_stale_shared_state_preserves_new_registration_and_falls_back(
 def test_automatic_selection_uses_verified_override(search_config, monkeypatch):
     monkeypatch.setenv(PROVIDER_ENV, AUTOMATIC_PROVIDER)
     entry = _override(claude._external_web_search_args(search_config.state, []))
-    assert _exchange(entry)[1]["result"]["tools"] == []
+    assert _exchange(entry, in_process=True)[1]["result"]["tools"] == []
 
 
 @pytest.mark.parametrize("provider", ["external", AUTOMATIC_PROVIDER])
@@ -453,10 +469,15 @@ def test_only_verified_override_suppresses_marked_helpers(
 
     launch_args = claude._external_web_search_args(search_config.state, args)
     if scope == "alias":
-        assert _exchange(_override(launch_args), provider=provider)[1]["result"]["tools"] == []
+        assert (
+            _exchange(_override(launch_args), provider=provider, in_process=True)[1]["result"][
+                "tools"
+            ]
+            == []
+        )
     else:
         assert launch_args == args
-    response = _exchange(caller_entry, provider=provider)
+    response = _exchange(caller_entry, provider=provider, in_process=True)
     assert response[1]["result"]["tools"][0]["name"] == "web_search"
     assert claude.claude_code_config_path().read_bytes() == before
 
