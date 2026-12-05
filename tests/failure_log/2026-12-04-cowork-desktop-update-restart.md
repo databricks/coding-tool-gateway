@@ -16,5 +16,7 @@ before any Desktop launch. This preserves the pinned build across all existing b
 file, skill, MCP and routing lanes on macOS and Windows, including staging and cache hits.
 Other policy values are preserved and readback failures stop installation. Native identity,
 completion, model, tool and routing assertions remain. No task is replayed or relaunched.
-Component checks cover policy writes/preservation/error handling; native update suppression
-still requires live verification on both platforms.
+Component checks cover policy writes/preservation/error handling, including failed atomic
+replacement without changing the existing plist. In [run 47450786025](https://github.com/databricks/unity-gateway/actions/runs/47450786025),
+native macOS and Windows logs confirmed `Auto-updates disabled by enterprise policy`.
+The macOS verified installed-app cache-hit path still needs native verification.

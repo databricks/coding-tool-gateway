@@ -59,8 +59,10 @@ Claude Desktop's shared macOS and Windows CI installers disable automatic update
 the documented managed policy before any launch, preserving other policy values and
 requiring successful readback. This covers every existing baseline/file/skill/MCP/routing
 lane, including staging and cache hits. Component checks exercise policy writes and failure
-handling; workflow contracts check setup before launch. Native update suppression has not
-yet been verified on macOS or Windows for this change.
+handling; workflow contracts check setup before launch. In [run 47450786025](https://github.com/databricks/unity-gateway/actions/runs/47450786025),
+native macOS and Windows logs confirmed `Auto-updates disabled by enterprise policy`.
+The run used cached archives/MSIX; the macOS verified installed-app cache-hit path
+has ordering coverage but still needs native verification.
 
 Cowork native stream display has component coverage for independent child labels,
 parent-context fallback after a confirmed child launch, local display traces,

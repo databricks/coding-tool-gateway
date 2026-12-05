@@ -3,6 +3,7 @@
 import os
 import plistlib
 import sys
+import tempfile
 from pathlib import Path
 
 MACOS_POLICY = Path("/Library/Managed Preferences/com.anthropic.claudefordesktop.plist")
@@ -15,7 +16,15 @@ def disable_macos_updates(path):
         raise ValueError("Claude Desktop managed preferences must be a dictionary")
     policy["disableAutoUpdates"] = True
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(plistlib.dumps(policy))
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(plistlib.dumps(policy))
+            os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
     if plistlib.loads(path.read_bytes()).get("disableAutoUpdates") is not True:
         raise RuntimeError("Claude Desktop update policy was not retained")
 

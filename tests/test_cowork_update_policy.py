@@ -29,6 +29,26 @@ def test_macos_update_policy_does_not_replace_malformed_preferences(tmp_path, or
     assert path.read_bytes() == original
 
 
+def test_macos_update_policy_preserves_original_when_replacement_fails(tmp_path, monkeypatch):
+    path = tmp_path / "managed/desktop.plist"
+    path.parent.mkdir()
+    original = plistlib.dumps({"other": "preserved"})
+    path.write_bytes(original)
+    path.chmod(0o640)
+    original_mode = path.stat().st_mode
+
+    def denied(*args):
+        raise PermissionError("replacement denied")
+
+    # Filesystem replacement is the external boundary; serialization and temporary-file cleanup stay real.
+    monkeypatch.setattr(policy["disable_macos_updates"].__globals__["os"], "replace", denied)
+    with pytest.raises(PermissionError, match="replacement denied"):
+        policy["disable_macos_updates"](path)
+    assert path.read_bytes() == original
+    assert path.stat().st_mode == original_mode
+    assert list(path.parent.iterdir()) == [path]
+
+
 @pytest.mark.parametrize("retained", [True, False])
 def test_windows_update_policy_preserves_unrelated_values_and_checks_readback(
     monkeypatch, retained
