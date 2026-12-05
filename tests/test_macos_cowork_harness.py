@@ -4769,6 +4769,7 @@ def test_restart_checkpoint_survives_log_rotation_without_reusing_old_marker(
     assert not recovery.new_restart()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals and permissions")
 def test_restart_between_lifecycle_stages_is_not_lost_or_consumed_twice(
     harness, tasks, monkeypatch
 ):
