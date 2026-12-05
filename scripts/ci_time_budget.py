@@ -10,6 +10,17 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
+def exclude_vm_warmup(elapsed, report_path):
+    try:
+        report = json.loads(report_path.read_text())
+    except FileNotFoundError:
+        report = {}
+    wait = report.get("vmWarmupWaitSeconds", 0)
+    if type(wait) not in (int, float) or not math.isfinite(wait) or not 0 <= wait <= elapsed:
+        raise ValueError("Invalid VM warm-up wait duration")
+    return elapsed - wait
+
+
 def main() -> int:
     if sys.argv[1:2] == ["--start"]:
         print(time.monotonic())
@@ -21,19 +32,9 @@ def main() -> int:
         if len(sys.argv) > 3:
             if len(sys.argv) != 5 or sys.argv[3] != "--vm-warmup-report":
                 raise ValueError("Invalid CI budget clock arguments")
-            try:
-                report = json.loads(Path(sys.argv[4]).read_text())
-            except FileNotFoundError:
-                report = {}
-            wait = report.get("vmWarmupWaitSeconds", 0)
-            if (
-                type(wait) not in (int, float)
-                or not math.isfinite(wait)
-                or not 0 <= wait <= elapsed
-            ):
-                raise ValueError("Invalid VM warm-up wait duration")
-            elapsed -= wait
-            print(f"VM warm-up wait excluded from test-work budget: {wait:g}s")
+            total = elapsed
+            elapsed = exclude_vm_warmup(elapsed, Path(sys.argv[4]))
+            print(f"VM warm-up wait excluded from test-work budget: {total - elapsed:g}s")
         elapsed += float(os.environ.get("BUDGET_RUN_SECONDS", "0"))
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
             output.write(f"BUDGET_RUN_SECONDS={elapsed}\n")

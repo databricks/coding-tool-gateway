@@ -492,7 +492,8 @@ onboarding and the skill task's account directory stay on the same runner; each 
 separate evidence and retains its source's blocking time budget. The baseline keeps Desktop
 open until current-launch VM readiness, so cold guest setup finishes before the later tasks.
 Its post-response VM wait is excluded from the test-work budget; inference remains measured.
-Component checks cover stale and rotated VM logs, timeout, and budget accounting. Contract coverage in
+Component checks cover stale and rotated VM logs and budget accounting; the warm-up wait,
+timeout, and failure-to-artifact path are not locally tested. Contract coverage in
 `test_integration_contract.py` checks the capability matrix and inference prerequisite;
 these local contracts do not establish a live macOS pass. Apple Silicon, Code-tab, MCP
 services other than `system.ai.web_search`, and file writes remain uncovered.

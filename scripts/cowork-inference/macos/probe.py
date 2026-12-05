@@ -18,9 +18,9 @@ from ucode.os_compatibility import subprocess_cross_os as process
 desktop_model_id = runpy.run_path(
     str(Path(__file__).parents[3] / "tests/integration/utils/model_discovery.py")
 )["claude_desktop_model_id"]
-connector_readiness = runpy.run_path(str(Path(__file__).parents[1] / "connector-readiness.py"))
-log_checkpoint = connector_readiness["log_checkpoint"]
-log_since_checkpoint = connector_readiness["log_since_checkpoint"]
+vm_readiness = runpy.run_path(str(Path(__file__).parents[1] / "vm-readiness.py"))
+log_checkpoint = vm_readiness["log_checkpoint"]
+vm_ready = vm_readiness["vm_ready"]
 
 MODEL = os.environ.get("UG_COWORK_MODEL") or "system.ai.claude-haiku-4-5"
 PROVIDER = os.environ.get("UG_COWORK_PROVIDER", "")
@@ -35,10 +35,9 @@ DESKTOP_PROFILE = Path(
 )
 MODEL_LABEL_SUFFIXES = ("", " Extended", " Low", " Medium", " High", " Max")
 EXIT_BUSY_TIMEOUT_SECONDS = 90
-# Hosted macOS runners cannot boot Cowork's VM. When its guest connection times out, Desktop
-# reinstalls the workspace and relaunches itself after up to a minute of VM shutdown.
+# A VM startup failure can make Desktop reinstall its workspace and relaunch.
 VM_LOG = Path("Library/Logs/Claude-3p/cowork_vm_node.log")
-VM_RESTART_MARKER = "[VM:start] Auto-reinstalling workspace after startup failure"
+VM_RESTART_MARKER = vm_readiness["VM_RESTART_MARKER"]
 VM_RESTART_GRACE_SECONDS = 120
 VM_WARMUP_TIMEOUT_SECONDS = 300
 PROMPT = (
@@ -129,32 +128,6 @@ def vm_restarts():
         return (Path.home() / VM_LOG).read_text(errors="replace").count(VM_RESTART_MARKER)
     except OSError:
         return 0
-
-
-def vm_ready(log, offset, prefix_hash, since):
-    data, _ = log_since_checkpoint(log, offset, prefix_hash)
-    ready = None
-    for line in data.decode("utf-8", errors="replace").splitlines():
-        try:
-            at = datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S")
-        except ValueError:
-            continue
-        if at <= since:
-            continue
-        message = line[20:]
-        if message.startswith(
-            ("[info] [VM:start] Beginning startup", "[info] [VM:shutdown] App quit")
-        ):
-            ready = None
-        elif message.startswith(
-            ("[error] [VM:start] Startup failed", f"[info] {VM_RESTART_MARKER}")
-        ):
-            ready = None
-        elif message.startswith("[info] [VM:start] Startup complete"):
-            ready = "startup complete"
-        elif message.startswith("[info] [startVM] VM already connected"):
-            ready = "already connected"
-    return ready
 
 
 def wait_for_vm_ready(log, offset, prefix_hash, since, deadline):
