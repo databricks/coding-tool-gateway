@@ -2966,13 +2966,58 @@ def test_bearer_retries_503_then_succeeds(monkeypatch, capsys):
     assert len(calls) == 2 and output.out == "fresh-token\n" and not output.err
 
 
-def test_desktop_pat_create_never_retries_ambiguous_failure(monkeypatch, tmp_path):
+@pytest.mark.parametrize("resolver_error", ["EAI_NONAME", "EAI_AGAIN"])
+@pytest.mark.parametrize("failures", [1, 3])
+def test_desktop_pat_create_retries_only_dns_before_writing_state(
+    monkeypatch, tmp_path, resolver_error, failures
+):
     pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
-    calls = []
+    calls, waits = [], []
+    config, state = tmp_path / "config", tmp_path / "state"
+    failure = pat["urllib"].error.URLError(
+        pat["socket"].gaierror(getattr(pat["socket"], resolver_error), "lookup failed")
+    )
 
     def request(path, payload, **kwargs):
         calls.append(path)
-        raise pat["urllib"].error.URLError("response dropped")
+        assert not config.exists() and not state.exists()
+        if len(calls) <= failures:
+            raise failure
+        return {"token_info": {"token_id": "id"}, "token_value": "test-token"}
+
+    # The workspace API is external; creation retries and credential-file writes stay real.
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example")
+    monkeypatch.setitem(pat["create"].__globals__, "call", request)
+    monkeypatch.setattr(pat["time"], "sleep", waits.append)
+    if failures == 3:
+        with pytest.raises(pat["urllib"].error.URLError) as raised:
+            pat["create"](config, "desktop-ci", state)
+        assert raised.value is failure
+        assert not config.exists() and not state.exists()
+    else:
+        pat["create"](config, "desktop-ci", state)
+        assert state.read_text() == "id"
+        assert "token = test-token" in config.read_text()
+    assert len(calls) == min(failures + 1, 3)
+    assert waits == ([2] if failures == 1 else [2, 4])
+
+
+@pytest.mark.parametrize("reason", ["dropped", "timeout", "tls", "http503"])
+def test_desktop_pat_create_never_retries_ambiguous_failure(monkeypatch, tmp_path, reason):
+    pat = runpy.run_path(str(SCRIPTS.parent / "desktop-pat.py"))
+    calls = []
+    failure = {
+        "dropped": pat["urllib"].error.URLError("response dropped"),
+        "timeout": pat["urllib"].error.URLError(TimeoutError("timed out")),
+        "tls": pat["urllib"].error.URLError(ssl.SSLEOFError("EOF")),
+        "http503": pat["urllib"].error.HTTPError(
+            "https://workspace.example", 503, "failed", {}, None
+        ),
+    }[reason]
+
+    def request(path, payload, **kwargs):
+        calls.append(path)
+        raise failure
 
     monkeypatch.setitem(pat["create"].__globals__, "call", request)
     with pytest.raises(pat["urllib"].error.URLError):

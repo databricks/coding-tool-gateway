@@ -152,7 +152,9 @@ After inference, three fresh Cowork tasks run through the same native UI:
    `ug-ci-cowork-desktop`), writes it to the `desktop-ci` profile in `~/.databrickscfg`, and
    `ug configure` runs with `--use-pat`. An always-run step revokes the PAT. Only its token id
    is kept outside the profile, the job masks it in logs, and evidence redaction covers its value
-   and any `dapi…` token.
+   and any `dapi…` token. PAT creation permits three DNS-resolution attempts with short
+   backoff; HTTP failures, response loss, timeouts and TLS failures are not retried because
+   creation may already have succeeded. Persistent DNS failures still fail setup.
 
 `session-evidence.py` reads the native Desktop transcript belonging to the submitted
 prompt and requires an assistant `end_turn`. File and skill checks also require a successful

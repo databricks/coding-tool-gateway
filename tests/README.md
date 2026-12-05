@@ -124,6 +124,9 @@ establish native execution. Windows Desktop and the macOS hosted-model file leg 
 then routing-off journey with delegated inference, correlated classifier decisions and child model
 identity; no reply value or file Read is required. Desktop restarts between phases; each keeps its
 own evidence.
+Desktop PAT component checks cover DNS-only creation retries, bounded exhaustion without
+credential-file writes, and fail-fast HTTP, timeout, TLS and dropped-response failures.
+These use a controlled workspace boundary, not a live resolver outage.
 The macOS task harness uses installed CLI controls and retains parent/child transcripts
 and decision logs; component checks cover preparation failures and evidence isolation.
 The macOS probe logs wait conditions and elapsed time to CI, retains the last observation

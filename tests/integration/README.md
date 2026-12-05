@@ -374,7 +374,9 @@ even if the file case fails. The native macOS job runs three parallel legs per m
 source: inference followed by exactly one of file, skill, or MCP web search. Inference
 completes first-launch onboarding on each runner and creates the account directory
 needed by the skill task. Each leg keeps signed Desktop verification, isolated evidence,
-PAT revocation, and the existing blocking source budget. Workflow contracts are local
+PAT revocation, and the existing blocking source budget. PAT creation retries only DNS
+resolution failures, at most three attempts; ambiguous request/response failures remain
+fatal. Component checks cover recovery/exhaustion, not a live resolver outage. Workflow contracts are local
 checks, not live macOS validation.
 The file/skill assertions require real native tool results and completed answers;
 UC skill downloads remain uncovered. All capability checks remain blocking. The job

@@ -37,6 +37,7 @@ _is_transient_transport = _load_transport_classifier()
 
 LIFETIME_SECONDS = 2 * 60 * 60
 COMMENT = "ug-ci-cowork-desktop"
+CREATE_DNS_ATTEMPTS = 3
 REVOKE_ATTEMPTS = 3
 REVOKE_TOTAL_TIMEOUT = 45.0
 REVOKE_ATTEMPT_TIMEOUT = 10.0
@@ -64,9 +65,17 @@ def call(path, payload, *, deadline=None):
 
 
 def create(config, profile, state):
-    created = call(
-        "/api/2.0/token/create", {"lifetime_seconds": LIFETIME_SECONDS, "comment": COMMENT}
-    )
+    for attempt in range(1, CREATE_DNS_ATTEMPTS + 1):
+        try:
+            created = call(
+                "/api/2.0/token/create", {"lifetime_seconds": LIFETIME_SECONDS, "comment": COMMENT}
+            )
+            break
+        except urllib.error.URLError as error:
+            # DNS failure precedes the request; other failures may already have minted a token.
+            if not isinstance(error.reason, socket.gaierror) or attempt == CREATE_DNS_ATTEMPTS:
+                raise
+            time.sleep(2 * attempt)
     state.write_text(created["token_info"]["token_id"])
     workspace = os.environ["UCODE_TEST_WORKSPACE"].rstrip("/")
     config.write_text(
