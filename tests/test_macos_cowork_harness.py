@@ -3919,7 +3919,10 @@ def test_recovery_consumes_each_restart_marker_once_with_fixed_deadline(
 
 
 @pytest.mark.parametrize("capability", ["skill", "mcp", "routing"])
-@pytest.mark.parametrize("fault", ["submission", "pending", "response"])
+@pytest.mark.parametrize(
+    "fault",
+    ["submission", "identity", "identity-error", "identity-response", "pending", "response"],
+)
 def test_task_restart_keeps_original_execution(harness, tasks, monkeypatch, capability, fault):
     page = "Invoice - Claude"
     transcript = harness.root / "session.jsonl"
@@ -3947,6 +3950,21 @@ def test_task_restart_keeps_original_execution(harness, tasks, monkeypatch, capa
             state["submitted"] += 1
             if fault == "submission":
                 fail_once()
+        if operation == "snapshot" and state["submitted"] and fault == "identity-response":
+            if state["polls"] < 2:
+                return json.dumps([["AXWebArea", "New task - Claude", "", "", "", "1", "0"]])
+            state.update(markers=1, faulted=True)
+            return json.dumps([["AXWebArea", "Older task - Claude", "", "", "", "1", "0"]])
+        if (
+            operation == "snapshot"
+            and state["submitted"]
+            and fault in {"identity", "identity-error"}
+            and not state["faulted"]
+        ):
+            state.update(markers=1, faulted=True)
+            if fault == "identity-error":
+                raise RuntimeError("Claude window is unavailable")
+            return json.dumps([["AXWebArea", "Older task - Claude", "", "", "", "1", "0"]])
         if operation == "snapshot" and state["lost_window"]:
             state["lost_window"] = False
             raise RuntimeError("Claude window is unavailable")
@@ -3995,10 +4013,16 @@ def test_task_restart_keeps_original_execution(harness, tasks, monkeypatch, capa
         monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
         monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: ui("click"))
     report = {}
-    if fault == "submission" and capability != "routing":
+    if (
+        fault in {"identity", "identity-error", "identity-response"}
+        or fault == "submission"
+        and capability != "routing"
+    ):
         with pytest.raises(RuntimeError, match="not identified"):
             tasks.run_task(desktop, task, report, deadline=50)
         assert state["submitted"] == 1 and state["polls"] == 2
+        assert "taskPage" not in report and not report.get("passed")
+        assert not (harness.probe.EVIDENCE / "task-page-ui.json").exists()
         return
     tasks.run_task(desktop, task, report, deadline=50)
     assert state["submitted"] == 1 and report["passed"]
@@ -4956,8 +4980,9 @@ def test_initial_onboarding_waits_for_delayed_continue_even_after_restart(
     assert report["initialModel"] == "expected model"
 
 
+@pytest.mark.parametrize("start_error", [True, False])
 def test_inference_uncertain_start_does_not_adopt_unproven_old_response(
-    harness, tasks, monkeypatch
+    harness, tasks, monkeypatch, start_error
 ):
     state = {"markers": 0, "starts": 0}
     old_response = json.dumps(
@@ -4971,8 +4996,12 @@ def test_inference_uncertain_start_does_not_adopt_unproven_old_response(
     def ui(operation, *args, **kwargs):
         if operation == "click":
             assert args[0] == "Start task"
-            state.update(markers=1, starts=state["starts"] + 1)
-            raise RuntimeError("Claude window is unavailable")
+            state["starts"] += 1
+            if start_error:
+                state["markers"] = 1
+                raise RuntimeError("Claude window is unavailable")
+        if operation == "snapshot":
+            state["markers"] = 1
         return old_response
 
     # Native input preparation has separate full-value/context regression coverage.
@@ -4984,11 +5013,14 @@ def test_inference_uncertain_start_does_not_adopt_unproven_old_response(
         vm_restarts=lambda: state["markers"],
     )
     report = {}
-    with pytest.raises(RuntimeError, match="not identified before uncertain Start delivery"):
+    with pytest.raises(RuntimeError, match="not identified before"):
         tasks.run_inference(desktop, report, "expected model")
     assert state["starts"] == 1 and "taskPage" not in report
-    events = (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
-    assert "submission-uncertain" in events and desktop.PROMPT not in events
+    timing = harness.probe.EVIDENCE / "phase-timing.jsonl"
+    events = timing.read_text() if timing.exists() else ""
+    assert ("submission-uncertain" in events) == start_error
+    assert desktop.PROMPT not in events
+    assert not (harness.probe.EVIDENCE / "task-page-ui.json").exists()
 
 
 @pytest.mark.parametrize(

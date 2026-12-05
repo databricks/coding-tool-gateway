@@ -350,6 +350,8 @@ checkpoint actually verified. Markers arriving during or after verification rema
 Unmarked native inference snapshot timeouts can settle through read-only polls within the
 original deadline, without navigation or another Start.
 
+The first task-page identity is published only when its snapshot spans a stable restart
+checkpoint. A restart during that read cannot promote an older conversation to the original task.
 Missing/ambiguous original pages, unverifiable input, absent or invalid completion evidence,
 unrelated errors and exhausted deadlines fail. A fresh Start whose window disappears before
 its task page was identified cannot be safely mapped back to a conversation: its original

@@ -44,3 +44,8 @@ Command output recovery retains its original fixed probe allowance after the loc
 a 15-second render-poll window cannot cap a recorded roughly one-minute VM relaunch. The
 render window begins after the initial ready snapshot and is not renewed by later recovery.
 Fake-clock cases cover 61-second reopening, fixed outer-budget expiry and no render renewal.
+
+First task-page adoption also requires a stable restart checkpoint across the snapshot. A
+marker arriving during an early or final first-identity read leaves the page unidentified;
+original nonce-backed task evidence can still be inspected, but the UI assertion fails.
+Successful Start cannot accept an older matching inference response after this identity race.

@@ -530,9 +530,13 @@ def runtime_task(task, root):
     return {**task, "expectedFile": str(copies[0])} if copies else None
 
 
-def capture_task_page(desktop, report, *, snapshot=None):
+def capture_task_page(desktop, report, *, snapshot=None, recovery=None, checkpoint=None):
     if "taskPage" in report and snapshot is None:
         return
+    if recovery:
+        checkpoint = recovery.restart_state() if checkpoint is None else checkpoint
+        if recovery.new_restart(checkpoint):
+            raise RestartedTaskPage("Original task page was not identified before the restart")
     try:
         if snapshot is None:
             snapshot = desktop.ui("snapshot")
@@ -548,6 +552,8 @@ def capture_task_page(desktop, report, *, snapshot=None):
         and row[1].endswith(" - Claude")
         and row[1] != NEW_TASK_PAGE
     }
+    if recovery and recovery.restart_state() != checkpoint:
+        raise RestartedTaskPage("Original task page was not identified before the restart")
     if len(pages) == 1:
         report["taskPage"] = pages.pop()
         desktop.save("task-page-ui.json", snapshot)
@@ -764,7 +770,8 @@ def run_inference(desktop, report, model_label):
 
 def wait_for_inference(desktop, report, recovery):
     while time.monotonic() < recovery.deadline:
-        if not recovery.page and recovery.new_restart():
+        checkpoint = recovery.restart_state() if recovery.page is None else None
+        if not recovery.page and recovery.new_restart(checkpoint):
             raise RuntimeError("Original inference task page was not identified before the restart")
         try:
             snapshot = recovery.snapshot()
@@ -778,7 +785,9 @@ def wait_for_inference(desktop, report, recovery):
             time.sleep(min(2, max(0, recovery.deadline - time.monotonic())))
             continue
         if recovery.page is None:
-            capture_task_page(desktop, report, snapshot=snapshot)
+            capture_task_page(
+                desktop, report, snapshot=snapshot, recovery=recovery, checkpoint=checkpoint
+            )
             recovery.page = report.get("taskPage")
         if matches_labels(
             snapshot, ("Claude responded: 48213", "Claude finished the response"), require_all=True
@@ -933,8 +942,15 @@ def _run_task(desktop, task, report, deadline, record):
             if not context_unidentified and (
                 capture_page or (not task.get("followup") and not recovery.page)
             ):
-                capture_task_page(desktop, report)
+                try:
+                    capture_task_page(
+                        desktop, report, recovery=recovery if not recovery.page else None
+                    )
+                except RestartedTaskPage as error:
+                    report["taskPageCaptureError"] = str(error)
+                    context_unidentified = True
                 recovery.page = report.get("taskPage") or recovery.page
+            context_unidentified |= not recovery.page and recovery.new_restart()
             if task["capability"] == "mcp" and not context_unidentified:
                 approve_tool_permission(desktop, report, recovery)
         runtime = runtime_task(task, Path(tempfile.gettempdir()) / "claude-hostloop-plugins")
@@ -969,10 +985,16 @@ def _run_task(desktop, task, report, deadline, record):
             raise RuntimeError(result["error"])
         if context_unidentified:
             raise RuntimeError("Original task page was not identified before the restart")
+        checkpoint = recovery.restart_state()
         snapshot = recovery.snapshot()
         desktop.save("response-ui.json", snapshot)
-        if capture_page:
-            capture_task_page(desktop, report, snapshot=snapshot)
+        if not recovery.page or (
+            capture_page and not recovery.new_restart() and recovery.restart_state() == checkpoint
+        ):
+            capture_task_page(
+                desktop, report, snapshot=snapshot, recovery=recovery, checkpoint=checkpoint
+            )
+            recovery.page = report.get("taskPage")
         if task["capability"] == "routing" and task["routingEnabled"]:
             capture_routing_activity(desktop, result, recovery)
             assert_routing_display(desktop, result, recovery)
