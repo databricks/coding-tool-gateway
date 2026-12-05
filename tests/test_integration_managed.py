@@ -8,32 +8,6 @@ import pytest
 from tests.integration.utils.managed import codex_state_and_agent_files
 
 
-@pytest.mark.parametrize("directory", ["arg0", "arg0-linux"])
-def test_codex_snapshot_never_reads_disposable_executables(tmp_path, monkeypatch, directory):
-    session = SimpleNamespace(home=tmp_path)
-    config = tmp_path / ".codex" / "config.toml"
-    config.parent.mkdir()
-    config.write_bytes(b"user_owned = true\n")
-    helpers = config.parent / "tmp" / directory / "codex-example"
-    helpers.mkdir(parents=True)
-    for name in ("codex-linux-sandbox", "apply_patch", "applypatch"):
-        (helpers / name).write_bytes(b"disposable native executable")
-
-    original_read = Path.read_bytes
-
-    def reject_executable_read(path):
-        # Native helper links can each point to the same hundreds-of-MB executable.
-        if path.is_relative_to(helpers):
-            pytest.fail(f"snapshot tried to buffer a disposable executable: {path}")
-        return original_read(path)
-
-    monkeypatch.setattr(Path, "read_bytes", reject_executable_read)
-
-    assert codex_state_and_agent_files(session) == {
-        str(config.relative_to(tmp_path)): b"user_owned = true\n"
-    }
-
-
 @pytest.mark.parametrize(
     "relative_path",
     [

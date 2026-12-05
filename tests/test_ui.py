@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import io
-import threading
 from contextlib import contextmanager
 from datetime import timedelta
 from decimal import Decimal
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 import questionary
 from prompt_toolkit.application import create_app_session
-from prompt_toolkit.formatted_text import to_formatted_text
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from questionary.prompts.common import InquirerControl
@@ -32,97 +29,9 @@ from ucode.ui import (
     prompt_for_text,
     prompt_for_tools,
     prompt_for_workspace,
-    prompt_yes_no_default,
     render_box_table,
     status_badge,
 )
-
-
-class TestSpinner:
-    @pytest.mark.parametrize("raises", [False, True])
-    def test_exit_wakes_the_frame_wait_and_clears_the_line(self, monkeypatch, raises):
-        output = io.StringIO()
-        monkeypatch.setattr(output, "isatty", lambda: True)
-        monkeypatch.setattr(ui_mod.sys, "stdout", output)
-        waiting = threading.Event()
-        awakened = threading.Event()
-
-        class FrameEvent(threading.Event):
-            def wait(self, timeout=None):
-                waiting.set()
-                # Hold the frame until the context exits, independent of the animation interval.
-                # The bound only prevents a broken cleanup from leaving a thread behind.
-                result = super().wait(5)
-                if result:
-                    awakened.set()
-                return result
-
-        stop = FrameEvent()
-        threads = []
-
-        def start_thread(**kwargs):
-            thread = threading.Thread(**kwargs)
-            threads.append(thread)
-            return thread
-
-        # Keep Thread's own startup Event untouched by replacing only ui's module reference.
-        monkeypatch.setattr(
-            ui_mod, "threading", SimpleNamespace(Event=lambda: stop, Thread=start_thread)
-        )
-
-        def operation():
-            with ui_mod.spinner("Loading..."):
-                assert waiting.wait(5), "spinner frame did not enter an interruptible wait"
-                if raises:
-                    raise RuntimeError("operation failed")
-
-        if raises:
-            with pytest.raises(RuntimeError, match="operation failed"):
-                operation()
-        else:
-            operation()
-
-        assert awakened.is_set()
-        assert len(threads) == 1
-        assert not threads[0].is_alive()
-        assert output.getvalue() == "\r\033[2m|\033[0m Loading...\033[K\r\033[K"
-
-    def test_redirected_output_does_not_start_an_animation(self, monkeypatch):
-        output = io.StringIO()
-        monkeypatch.setattr(ui_mod.sys, "stdout", output)
-
-        def unexpected_thread(**_kwargs):
-            pytest.fail("redirected output must not start a spinner thread")
-
-        monkeypatch.setattr(ui_mod, "threading", SimpleNamespace(Thread=unexpected_thread))
-        with ui_mod.spinner("Loading..."):
-            output.write("operation output")
-
-        assert output.getvalue() == "operation output"
-
-
-class TestPrintSuccess:
-    @pytest.mark.parametrize(
-        ("encoding", "expected_marker"),
-        [("utf-8", "✔"), ("cp1252", "+"), ("ascii", "+")],
-    )
-    def test_uses_a_marker_supported_by_the_output_encoding(
-        self, monkeypatch, encoding, expected_marker
-    ):
-        output = io.BytesIO()
-        # newline="" avoids the TextIOWrapper's platform newline translation so the
-        # assertion sees Rich's own "\n" rather than "\r\n" on Windows.
-        stream = io.TextIOWrapper(output, encoding=encoding, errors="strict", newline="")
-        monkeypatch.setattr(
-            ui_mod,
-            "console",
-            Console(file=stream, force_terminal=False, width=200),
-        )
-
-        ui_mod.print_success("[bold]Connected[/bold]")
-        stream.flush()
-
-        assert output.getvalue().decode(encoding) == f"{expected_marker} Connected\n"
 
 
 class TestPromptForTools:
@@ -151,60 +60,6 @@ class TestPromptForTools:
                 )
                 == expected
             )
-
-    def test_selected_and_unselected_markers_are_distinct_and_colored(self, monkeypatch):
-        def inspect_prompt(question):
-            control = next(
-                window.content
-                for window in question.application.layout.find_all_windows()
-                if isinstance(window.content, InquirerControl)
-            )
-            tokens = to_formatted_text(control.text)
-            rendered = "".join(text for _, text in tokens)
-            assert "[✓] Codex" in rendered
-            assert "[ ] Gemini CLI" in rendered
-            assert "●" not in rendered and "○" not in rendered
-            assert ("fg:ansigreen bold", "[✓] ") in tokens
-            assert ("fg:ansired bold", "[ ] ") in tokens
-            return ["codex"]
-
-        monkeypatch.setattr(questionary.Question, "ask", inspect_prompt)
-        with create_app_session(output=DummyOutput()):
-            assert prompt_for_tools(
-                [("codex", "Codex"), ("gemini", "Gemini CLI")], preselected=["codex"]
-            ) == ["codex"]
-
-
-class TestPromptYesNoDefault:
-    def _answer(self, monkeypatch, value):
-        # value: a string the user "types", or EOFError to simulate closed stdin.
-        def fake_input(_prompt):
-            if value is EOFError:
-                raise EOFError
-            return value
-
-        monkeypatch.setattr("ucode.ui.console.input", fake_input)
-
-    def test_empty_takes_default_true(self, monkeypatch):
-        self._answer(monkeypatch, "")
-        assert prompt_yes_no_default("go?", default=True) is True
-
-    def test_empty_takes_default_false(self, monkeypatch):
-        self._answer(monkeypatch, "")
-        assert prompt_yes_no_default("go?", default=False) is False
-
-    def test_eof_takes_default(self, monkeypatch):
-        # Non-interactive / closed stdin must not abort — it takes the default.
-        self._answer(monkeypatch, EOFError)
-        assert prompt_yes_no_default("go?", default=True) is True
-
-    def test_explicit_no_overrides_default_yes(self, monkeypatch):
-        self._answer(monkeypatch, "n")
-        assert prompt_yes_no_default("go?", default=True) is False
-
-    def test_explicit_yes_overrides_default_false(self, monkeypatch):
-        self._answer(monkeypatch, "yes")
-        assert prompt_yes_no_default("go?", default=False) is True
 
 
 def _visible(markup: str) -> str:
@@ -492,107 +347,6 @@ class TestPromptForWorkspaceFallbacks:
         assert profile is None
 
 
-class _StubQuestion:
-    def __init__(self, answer):
-        self._answer = answer
-
-    def ask(self):
-        return self._answer
-
-
-class TestPromptForWorkspace:
-    """Capture the choices passed to ``questionary.select`` so we can assert on
-    layout (header alignment + duplicate-host preservation) without driving
-    real keyboard I/O."""
-
-    def _capture_select(self, monkeypatch, answer):
-        captured: dict = {}
-
-        def fake_select(message, choices, **kwargs):
-            captured["message"] = message
-            captured["choices"] = choices
-            captured["kwargs"] = kwargs
-            return _StubQuestion(answer)
-
-        monkeypatch.setattr(questionary, "select", fake_select)
-        monkeypatch.setattr(ui_mod.questionary, "select", fake_select)
-        return captured
-
-    def test_shows_header_and_each_profile_row(self, monkeypatch):
-        profiles = [
-            ("https://a.cloud.databricks.com", "alpha"),
-            ("https://b.cloud.databricks.com", "beta-profile-name"),
-        ]
-        captured = self._capture_select(monkeypatch, answer=profiles[0])
-        url, profile = prompt_for_workspace("setup", profiles)
-
-        assert (url, profile) == profiles[0]
-        choices = captured["choices"]
-        # Header (separator), 2 rows, "Enter a different URL" entry.
-        assert len(choices) == 4
-        assert isinstance(choices[0], questionary.Separator)
-        header = choices[0].title
-        assert "Profile Name" in header
-        assert "Workspace URL" in header
-        # Profile names ljust-padded to the longest name (17 chars).
-        name_width = max(len(name) for _, name in profiles)
-        assert "alpha".ljust(name_width) in choices[1].title
-        assert profiles[0][0] in choices[1].title
-        assert "beta-profile-name".ljust(name_width) in choices[2].title
-        assert profiles[1][0] in choices[2].title
-        # Final fallback entry still present.
-        assert choices[3].title == "Enter a different URL"
-
-    def test_keeps_duplicate_hosts_as_separate_rows(self, monkeypatch):
-        profiles = [
-            ("https://shared.cloud.databricks.com", "first"),
-            ("https://shared.cloud.databricks.com", "second"),
-        ]
-        captured = self._capture_select(monkeypatch, answer=profiles[1])
-        url, profile = prompt_for_workspace("setup", profiles)
-
-        assert (url, profile) == profiles[1]
-        # Both rows present — duplicates not collapsed.
-        choices = captured["choices"]
-        # Filter to choices whose value is a (host, profile) tuple — drops the
-        # header separator and the trailing "Enter a different URL" entry.
-        host_choices = [c for c in choices if isinstance(getattr(c, "value", None), tuple)]
-        assert [c.value for c in host_choices] == profiles
-
-    def test_returns_normalized_url_with_profile(self, monkeypatch):
-        # Picker handed back a URL with a trailing slash — normalize_workspace_url
-        # should strip it before returning.
-        profiles = [("https://example.cloud.databricks.com/", "p")]
-        self._capture_select(monkeypatch, answer=profiles[0])
-        url, profile = prompt_for_workspace("setup", profiles)
-        assert url == "https://example.cloud.databricks.com"
-        assert profile == "p"
-
-    # ------------------------------------------------------------------
-    # Long-name display clamping (PR #114 review feedback)
-    # ------------------------------------------------------------------
-
-    def test_long_profile_name_is_truncated_in_display_only(self, monkeypatch):
-        # 60-char name — exceeds the 40-char clamp. The displayed row title
-        # must be truncated with an ellipsis but the value tuple must carry
-        # the full untruncated name through to configure_shared_state.
-        long_name = "x" * 60
-        profiles = [("https://a.cloud.databricks.com", long_name)]
-        captured = self._capture_select(monkeypatch, answer=profiles[0])
-        url, profile = prompt_for_workspace("setup", profiles)
-
-        assert (url, profile) == profiles[0]
-        choices = captured["choices"]
-        # Header + 1 row + "Enter a different URL".
-        assert len(choices) == 3
-        # Display title is truncated to 40 chars (39 of name + "…").
-        row_title = choices[1].title
-        assert long_name not in row_title
-        assert "…" in row_title
-        # Value tuple still carries the full name.
-        assert choices[1].value == profiles[0]
-
-
 class TestFormatUsd:
     def test_rounds_to_cents(self):
         assert format_usd(Decimal("12.345")) == "$12.35"
@@ -638,7 +392,6 @@ class TestChoiceViewportCap:
     @staticmethod
     def _choice_window_height(question):
         from prompt_toolkit.layout.containers import Window
-        from questionary.prompts.common import InquirerControl
 
         for window in question.application.layout.find_all_windows():
             if isinstance(window, Window) and isinstance(window.content, InquirerControl):

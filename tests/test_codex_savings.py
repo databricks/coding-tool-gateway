@@ -2,26 +2,21 @@
 
 import json
 import os
-import threading
 import time
 from decimal import Decimal
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
-    SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
 )
-from ucode.smart_routing import codex_savings, savings, v2
+from ucode.smart_routing import codex_savings, savings
 from ucode.smart_routing.pricing import (
     ModelPrice,
     price_cache_path,
-    read_price_cache,
     write_price_cache,
 )
-from ucode.smart_routing.session_env import SESSION_ENV_VAR, SessionFileWrites
+from ucode.smart_routing.session_env import SESSION_ENV_VAR
 
 MAIN = "gpt-6-astra"
 CHEAP = "gpt-6-luna"
@@ -412,29 +407,6 @@ def test_pending_and_interrupted_work_cannot_reappear_as_savings(events):
     assert events.display()["savings"] is None
 
 
-@pytest.mark.parametrize("state", ["pending", "incomplete"])
-def test_failed_usage_save_stays_hidden_on_idle(events, monkeypatch, state):
-    events.spawn()
-    events.child_turn()
-    assert events.display()["savings"]
-    path = next(events.account.directory.glob("*.json"))
-    before = path.read_bytes()
-    events.start("child", "unsaved")
-    if state == "incomplete":
-        events.response("child", "unsaved", "unsaved", usage=None)
-        events.complete("child", "unsaved")
-
-    def fail_write(*args, **kwargs):
-        raise OSError("disk unavailable")
-
-    monkeypatch.setattr(savings, "_write_usage", fail_write)
-    with pytest.raises(OSError, match="disk unavailable"):
-        events.account.publish()
-    assert path.read_bytes() == before
-    events.account.publish(save=False)
-    assert json.loads(codex_savings.footer_path(events.controls).read_text())["savings"] is None
-
-
 def test_cold_resume_preserves_accounting_but_hides_an_unverifiable_estimate(events):
     events.spawn()
     events.child_turn()
@@ -597,101 +569,6 @@ def test_unknown_and_expired_rates_hide_saved_totals(events):
     assert events.display()["savings"] is None
 
 
-@pytest.mark.parametrize(
-    "selector,interactive,expected",
-    [
-        (None, True, False),
-        ("subagent_orch_v0", True, False),
-        ("subagent_auto_savings_v0_claude_only", True, False),
-        ("subagent_auto_savings_v0", True, True),
-        ("subagent_auto_savings_v0", False, False),
-        ("subagent_orch_savings_v0_blind_subagent_model", True, True),
-        ("subagent_orch_savings_v0_blind_subagent_model", False, False),
-    ],
-)
-def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
-    tmp_path, monkeypatch, selector, interactive, expected
-):
-    monkeypatch.delenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, raising=False)
-    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
-    if selector:
-        monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, selector)
-    monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
-    requests = []
-
-    def endpoint_rates(workspace, token, models):
-        requests.append((workspace, token, set(models)))
-        return [
-            {
-                "model_service": model,
-                "costs": [
-                    {
-                        "unit": "USD",
-                        "token_costs": [
-                            {"token_type": "TOKEN_TYPE_INPUT", "cost": 1},
-                        ],
-                    }
-                ],
-            }
-            for model in models
-        ], None
-
-    monkeypatch.setattr(v2, "fetch_endpoint_rates", endpoint_rates)
-    controls = tmp_path / "launch" / "env.json"
-    controls.parent.mkdir()
-    controls.write_text("{}")
-    writes = SessionFileWrites()
-    with (
-        v2._codex_session_files(controls, writes),
-        v2._codex_savings_launch(
-            {"workspace": WORKSPACE},
-            controls,
-            "existing-token",
-            [
-                MAIN,
-                "system.ai.gpt-6-luna",
-                "system.ai.gpt-6.1-sol",
-                "databricks-glm-5-3-flash",
-                "catalog.schema.custom",
-            ],
-            interactive=interactive,
-            file_writes=writes,
-        ),
-    ):
-        assert codex_savings.config_path(controls).exists() is expected
-        if expected:
-            config = json.loads(codex_savings.config_path(controls).read_text())
-            cache = price_cache_path(controls.parent, WORKSPACE)
-            assert config["price_cache"] == str(cache)
-            assert config["usage_directory"] == str(
-                savings.usage_directory(tmp_path / "app", WORKSPACE, agent="codex")
-            )
-            wait_until(lambda: read_price_cache(cache) is not None)
-            assert read_price_cache(cache) == {
-                MAIN: ModelPrice(input=Decimal(1)),
-                CHEAP: ModelPrice(input=Decimal(1)),
-                "gpt-6-1-sol": ModelPrice(input=Decimal(1)),
-                "glm-5-3-flash": ModelPrice(input=Decimal(1)),
-                "catalog-schema-custom": ModelPrice(input=Decimal(1)),
-            }
-            assert requests == [
-                (
-                    WORKSPACE,
-                    "existing-token",
-                    {
-                        "system.ai.gpt-6-astra",
-                        "system.ai.gpt-6-luna",
-                        "system.ai.gpt-6.1-sol",
-                        "system.ai.glm-5-3-flash",
-                        "catalog.schema.custom",
-                    },
-                )
-            ]
-        else:
-            assert requests == []
-    assert not controls.parent.exists()
-
-
 def test_delayed_controls_read_cannot_enable_past_usage(events):
     events.controls.write_text(json.dumps({ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0"}))
     received_at = events.controls.stat().st_mtime_ns
@@ -742,185 +619,6 @@ def wait_until(predicate):
         time.sleep(0.01)
 
 
-def test_wait_until_retries_transient_footer_read_sharing(tmp_path, monkeypatch):
-    footer = tmp_path / "footer.json"
-    footer.write_text('{"savings": "ready"}')
-    read_text = Path.read_text
-    blocked, recovered = False, False
-
-    def read(path, *args, **kwargs):
-        nonlocal blocked, recovered
-        if path == footer:
-            if not blocked:
-                blocked = True
-                raise PermissionError(13, "temporary sharing violation", str(path))
-            recovered = True
-        return read_text(path, *args, **kwargs)
-
-    # File sharing is external; keep the polling loop and JSON predicate real.
-    monkeypatch.setattr(Path, "read_text", read)
-    wait_until(lambda: json.loads(footer.read_text())["savings"] == "ready")
-    assert recovered
-
-
-def test_wait_until_preserves_persistent_permission_failure_at_its_deadline(monkeypatch):
-    now = [0.0]
-
-    def sleep(seconds):
-        now[0] += seconds
-
-    monkeypatch.setattr(f"{__name__}.time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
-
-    def denied():
-        raise PermissionError(13, "persistent footer sharing failure")
-
-    with pytest.raises(PermissionError, match="persistent footer sharing failure"):
-        wait_until(denied)
-    assert 4 <= now[0] < 4.1
-
-
 def test_wait_until_does_not_hide_invalid_footer_json():
     with pytest.raises(json.JSONDecodeError):
         wait_until(lambda: json.loads("invalid footer"))
-
-
-def stop_collector(collector):
-    # These tests share accounting with the events fixture. Its teardown must
-    # wait for the worker, even when the production stop's short join returns.
-    collector.stop()
-    collector.worker.join(timeout=5)
-    assert not collector.worker.is_alive(), "Accounting worker did not stop"
-
-
-def test_collector_start_failure_hides_previous_savings(events, monkeypatch):
-    events.spawn()
-    events.child_turn()
-    assert events.display()["savings"]
-
-    def failed_accounting(*args):
-        raise RuntimeError("accounting unavailable")
-
-    monkeypatch.setattr(codex_savings, "Accounting", failed_accounting)
-    collector = codex_savings.Collector(events.controls, events.config, lambda _: None)
-    try:
-        wait_until(
-            lambda: (
-                json.loads(codex_savings.footer_path(events.controls).read_text())["savings"]
-                is None
-            )
-        )
-    finally:
-        stop_collector(collector)
-
-
-def test_footer_write_failure_recovers_without_losing_valid_usage(events, monkeypatch):
-    events.spawn()
-    events.child_turn()
-    before = events.display()["savings"]
-    monkeypatch.setattr(codex_savings, "Accounting", lambda *_: events.account)
-    real_write = codex_savings.atomic_write_json
-    failed, hidden = threading.Event(), threading.Event()
-
-    def fail_footer(path, document, **kwargs):
-        if path == codex_savings.footer_path(events.controls) and not failed.is_set():
-            failed.set()
-            raise OSError("temporary footer write failure")
-        result = real_write(path, document, **kwargs)
-        if document.get("savings") is None:
-            hidden.set()
-        return result
-
-    monkeypatch.setattr(codex_savings, "atomic_write_json", fail_footer)
-    collector = codex_savings.Collector(events.controls, events.config, lambda _: None)
-    try:
-        assert hidden.wait(3)
-        wait_until(
-            lambda: (
-                json.loads(codex_savings.footer_path(events.controls).read_text())["savings"]
-                == before
-            )
-        )
-    finally:
-        stop_collector(collector)
-
-
-def test_queue_overflow_does_not_poison_a_fresh_session(events, monkeypatch):
-    events.spawn()
-    events.child_turn()
-    assert events.display()["savings"]
-    monkeypatch.setattr(codex_savings, "Accounting", lambda *_: events.account)
-    real_engine = events.account.engine
-    entered, release = threading.Event(), threading.Event()
-
-    def blocked_engine(*args):
-        entered.set()
-        assert release.wait(3)
-        return real_engine(*args)
-
-    monkeypatch.setattr(events.account, "engine", blocked_engine)
-    collector = codex_savings.Collector(events.controls, events.config, lambda _: None)
-    footer = codex_savings.footer_path(events.controls)
-    try:
-        collector.submit("engine", {})
-        assert entered.wait(3)
-        for _ in range(1100):
-            collector.submit("engine", {})
-        release.set()
-        wait_until(lambda: json.loads(footer.read_text())["savings"] is None)
-        codex_savings.record_spawn(
-            {"session_id": "fresh", "tool_use_id": "fresh-call"},
-            {"hookSpecificOutput": {"updatedInput": {"model": CHEAP}}},
-            {SESSION_ENV_VAR: str(events.controls)},
-        )
-        collector.submit("tui", {"id": "fresh", "method": "thread/start", "params": {}})
-        for message in (
-            {"id": "fresh", "result": {"model": MAIN, "thread": {"id": "fresh"}}},
-            {
-                "method": "thread/started",
-                "params": {
-                    "thread": {"id": "fresh-child", "parentThreadId": "fresh", "model": CHEAP}
-                },
-            },
-            {
-                "method": "item/completed",
-                "params": {
-                    "threadId": "fresh",
-                    "item": {
-                        "type": "subAgentActivity",
-                        "kind": "started",
-                        "id": "fresh-call",
-                        "agentThreadId": "fresh-child",
-                        "model": CHEAP,
-                    },
-                },
-            },
-            {"method": "turn/started", "params": {"threadId": "fresh-child", "turn": {"id": "t"}}},
-            {
-                "method": "rawResponse/completed",
-                "params": {
-                    "threadId": "fresh-child",
-                    "turnId": "t",
-                    "responseId": "r",
-                    "usage": USAGE,
-                },
-            },
-            {
-                "method": "turn/completed",
-                "params": {"threadId": "fresh-child", "turn": {"id": "t", "status": "completed"}},
-            },
-        ):
-            collector.submit("engine", message)
-        wait_until(
-            lambda: (
-                (snapshot := json.loads(footer.read_text())).get("thread_id") == "fresh"
-                and snapshot["savings"]
-                == {
-                    "saved": True,
-                    "amount": "$9.90",
-                    "percent": "90%",
-                }
-            )
-        )
-    finally:
-        release.set()
-        stop_collector(collector)

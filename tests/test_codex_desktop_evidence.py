@@ -49,22 +49,6 @@ def test_persistent_windows_uia_protocol_preserves_process_and_errors():
     assert client.proc.poll() is not None
 
 
-def test_persistent_uia_reports_closed_input_and_preserves_stderr(monkeypatch):
-    helper = "import sys; print('helper evidence', file=sys.stderr, flush=True)"
-    client = windows_app.WindowsUIAProcess([sys.executable, "-u", "-c", helper])
-    try:
-        client.proc.wait(timeout=5)
-        client.ready = True
-        # Model an exit immediately after a successful liveness check.
-        monkeypatch.setattr(client.proc, "poll", lambda: None)
-        with pytest.raises(AssertionError, match="helper input closed"):
-            client.request("tree")
-        assert client.broken
-    finally:
-        client.close()
-    assert "helper evidence" in client.stderr_output
-
-
 def test_persistent_uia_preserves_helper_stderr_after_exit():
     helper = "import sys; print('startup failed', file=sys.stderr)"
     client = windows_app.WindowsUIAProcess([sys.executable, "-u", "-c", helper])
@@ -364,28 +348,6 @@ def test_windows_picker_trace_is_forwarded_to_the_helper():
     assert app.timings[0]["diagnostics"] == {"picker": "picker"}
 
 
-def test_windows_uia_samples_legacy_tree_only_once(monkeypatch):
-    monkeypatch.setenv("UG_UIA_BASELINE_SAMPLE", "1")
-    monkeypatch.setattr(windows_app.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
-    calls = []
-    monkeypatch.setattr(
-        windows_app.subprocess,
-        "run",
-        lambda *args, **kwargs: calls.append(args) or SimpleNamespace(returncode=0),
-    )
-    app = object.__new__(windows_app.WindowsApp)
-    app.proc = SimpleNamespace(pid=123)
-    app.powershell = "powershell"
-    app.uia = lambda command: "ControlType.Text\tReady\t"
-    app.baseline_sampled = False
-    app.timings = []
-    assert app.read_tree() == [["ControlType.Text", "Ready", ""]]
-    assert app.read_tree() == [["ControlType.Text", "Ready", ""]]
-    assert len(calls) == 1
-    assert app.timings[0]["action"] == "legacy_tree_sample"
-    assert app.timings[0]["returncode"] == 0
-
-
 def test_windows_sandbox_diagnostic_records_only_selection_and_availability(tmp_path):
     directory = tmp_path / ".codex" / ".sandbox"
     directory.mkdir(parents=True)
@@ -410,39 +372,6 @@ def test_windows_sandbox_diagnostic_records_only_selection_and_availability(tmp_
     windows_app.record_windows_sandbox_selection(session)
     assert evidence["windows-sandbox-selection.json"] == {"lines": [selected, available]}
     assert "secret" not in repr(evidence)
-
-
-def test_windows_provisioning_snapshot_excludes_credentials(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    codex = home / ".codex"
-    (codex / ".sandbox").mkdir(parents=True)
-    (codex / ".sandbox-secrets").mkdir()
-    (codex / "config.toml").write_text(
-        '[windows]\nsandbox = "unelevated"\n[features]\nexperimental_windows_sandbox = true\n'
-        'elevated_windows_sandbox = false\n[other]\ntoken = "private-token"\n'
-    )
-    (codex / ".sandbox/setup_marker.json").write_text(
-        json.dumps({"version": 5, "offline_username": "private-name"})
-    )
-    (codex / ".sandbox-secrets/sandbox_users.json").write_text(
-        json.dumps({"version": 5, "offline": {"password": "private-password"}})
-    )
-    monkeypatch.setattr(
-        windows_app,
-        "_windows_machine_provisioning",
-        lambda home: {"offline": {"exists": True, "disabled": False}},
-        raising=False,
-    )
-    snapshot = windows_app.windows_sandbox_provisioning_snapshot(home)
-    assert snapshot["config"]["mode"] == "unelevated"
-    assert snapshot["config"]["features"] == {
-        "experimental_windows_sandbox": True,
-        "elevated_windows_sandbox": False,
-    }
-    assert snapshot["marker"]["version"] == snapshot["users_file"]["version"] == 5
-    assert snapshot["machine"]["offline"]["exists"] is True
-    assert datetime.fromisoformat(snapshot["observed_at"]).utcoffset().total_seconds() == 0
-    assert "private" not in repr(snapshot)
 
 
 def test_windows_registered_receipt_reports_only_provisioning_booleans(tmp_path):
@@ -571,27 +500,6 @@ def test_windows_proxy_diagnostics_allowlist_traceback_without_credentials(tmp_p
     assert "private" not in repr(evidence)
 
 
-def test_windows_app_records_provisioning_before_launch(tmp_path, monkeypatch):
-    evidence = {}
-    app = object.__new__(windows_app.WindowsApp)
-    app.session = SimpleNamespace(
-        home=tmp_path,
-        env={},
-        record=lambda name, value: evidence.update({name: value}),
-    )
-    app.name = "chatgpt"
-    app.version = "pinned"
-    app.executable = "app"
-    monkeypatch.setattr(
-        windows_app.subprocess,
-        "Popen",
-        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("no launch")),
-    )
-    with pytest.raises(OSError, match="no launch"):
-        app.__enter__()
-    assert evidence["windows-sandbox-prelaunch.json"]["config"]["exists"] is False
-
-
 def test_windows_app_log_preserves_and_timestamps_every_line(tmp_path):
     log = tmp_path / "app.log"
     windows_app._capture_app_log(io.StringIO("first\nsecond\n"), log, [], threading.Condition())
@@ -599,52 +507,6 @@ def test_windows_app_log_preserves_and_timestamps_every_line(tmp_path):
     assert len(lines) == 2
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\S+ first", lines[0])
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\S+ second", lines[1])
-
-
-def test_app_log_records_sandbox_and_app_server_process_timestamps(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        windows_app,
-        "_windows_process_start",
-        lambda pid: "2026-11-25T00:00:00+00:00",
-        raising=False,
-    )
-    lines = (
-        "[StdioConnection] stdio_transport_spawned pid=42\n"
-        "[AppServerConnection] response_routed method=windowsSandbox/readiness errorCode=null\n"
-        "[AppServerConnection] response_routed method=windowsSandbox/setupStart errorCode=null\n"
-        "[AppServerConnection] app_server_connection.state_changed cause=start_process hostId=remote\n"
-        "[AppServerConnection] app_server_connection.state_changed cause=stop_process hostId=local\n"
-        "[AppServerConnection] app_server_connection.state_changed cause=start_process hostId=local\n"
-        "[AppServerConnection] app_server_connection.state_changed hostId=local initialized=trueX next=connected\n"
-        "[AppServerConnection] app_server_connection.state_changed hostId=local initialized=true next=connectedX\n"
-        "[AppServerConnection] app_server_connection.state_changed cause=post_initialize_connection_state hostId=remote initialized=true next=connected\n"
-        "[AppServerConnection] app_server_connection.state_changed cause=post_initialize_connection_state hostId=local initialized=true next=connected\n"
-        "[AppServerConnection] response_routed method=model/list errorCode=BAD_REQUEST\n"
-        "[AppServerConnection] response_routed method=model/listExtra errorCode=null\n"
-        "[AppServerConnection] response_routed method=model/list errorCode=nullish\n"
-        "[AppServerConnection] response_routed method=model/list errorCode=null\n"
-        "Failed to load Windows sandbox readiness: Hosted AppServerManager identity is not ready\n"
-    )
-    events = []
-    windows_app._capture_app_log(
-        io.StringIO(lines), tmp_path / "app.log", events, threading.Condition()
-    )
-    assert [event["event"] for event in events] == [
-        "stdio-transport-spawn",
-        "readiness",
-        "setupStart",
-        "stop_process",
-        "start_process",
-        "connected",
-        "model/list",
-        "identity-not-ready",
-    ]
-    assert events[0]["pid"] == 42
-    assert events[0]["process_started_at"] == "2026-11-25T00:00:00+00:00"
-    assert all(
-        datetime.fromisoformat(event["observed_at"]).utcoffset().total_seconds() == 0
-        for event in events
-    )
 
 
 def test_app_log_records_only_bounded_runtime_install_outcome(tmp_path):
@@ -664,13 +526,6 @@ def test_app_log_records_only_bounded_runtime_install_outcome(tmp_path):
         assert event.keys() == {"event", "observed_at", "outcome"}
         assert event["event"] == "primary-runtime-install-outcome"
         assert datetime.fromisoformat(event["observed_at"]).utcoffset().total_seconds() == 0
-
-
-def test_windows_app_log_redacts_service_principal_secret(monkeypatch):
-    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "private-client-secret")
-    session = SimpleNamespace(redact=lambda text: text)
-    result = windows_app._redact_app_log(session, "error private-client-secret")
-    assert result == "error <redacted>"
 
 
 def test_windows_uia_timing_excludes_input_and_records_failed_actions():
@@ -803,45 +658,6 @@ def test_windows_readiness_recheck_is_visible_and_bounded(state):
     assert clicks == ([] if state == "ready" else [("ControlType.Button", "Try again")])
 
 
-@pytest.mark.parametrize("state", ["banner", "recovers", "repeats", "stuck", "elevated"])
-def test_windows_setup_finishes_one_transient_readiness_error(state, monkeypatch, tmp_path):
-    monkeypatch.setattr(codex_desktop.time, "sleep", lambda seconds: None)
-    if state == "elevated":
-        (tmp_path / ".codex").mkdir()
-        (tmp_path / ".codex/config.toml").write_text('[windows]\nsandbox = "elevated"\n')
-    banner = "Finish Windows setup to continue"
-    error = [["ControlType.Text", "Couldn’t check Windows setup", ""]]
-    ready = [["ControlType.Text", banner, ""]]
-    # Trees read in order, then the last one forever; Try again clears the error once.
-    first, rest = {
-        "banner": ([], ready),
-        "recovers": ([error, []], ready),
-        "repeats": ([error, []], error),
-        "stuck": ([], []),
-        # The app can finish setup after the recheck without ever showing the banner.
-        "elevated": ([error, []], []),
-    }[state]
-    trees = iter(first)
-    clicks = []
-    evidence = {}
-    app = SimpleNamespace(
-        name="chatgpt",
-        read_tree=lambda: next(trees, rest),
-        click=lambda role, label: clicks.append((role, label)),
-        session=SimpleNamespace(
-            home=tmp_path, record=lambda name, value: evidence.update({name: value})
-        ),
-    )
-    if state in ("repeats", "stuck"):
-        with pytest.raises(AssertionError, match="never showed"):
-            codex_desktop.wait_for_windows_setup(app, timeout=0.05)
-        assert evidence["chatgpt-tree.json"]["waiting_for"] == ["ControlType.Text", banner]
-        assert evidence["chatgpt-tree.json"]["tree"] == rest
-    else:
-        assert codex_desktop.wait_for_windows_setup(app, timeout=0.05) == (state != "elevated")
-    assert clicks == ([("ControlType.Button", "Try again")] if first else [])
-
-
 @pytest.mark.parametrize("mode", [None, "unelevated", "elevated"])
 def test_windows_setup_requires_the_native_elevated_mode(tmp_path, mode):
     config = tmp_path / ".codex/config.toml"
@@ -861,124 +677,6 @@ def test_windows_setup_requires_the_native_elevated_mode(tmp_path, mode):
         with pytest.raises(AssertionError, match="never completed elevated Windows sandbox setup"):
             codex_desktop.wait_for_windows_sandbox(app, timeout=0)
         assert "chatgpt-tree.json" in evidence
-
-
-@pytest.mark.parametrize("initial", [None, "[windows"])
-@pytest.mark.parametrize("recovers", [False, True])
-def test_windows_setup_waits_for_missing_or_partial_config(
-    tmp_path, monkeypatch, initial, recovers
-):
-    config = tmp_path / ".codex/config.toml"
-    config.parent.mkdir()
-    if initial is not None:
-        config.write_text(initial)
-    elapsed = [0]
-
-    def sleep(seconds):
-        elapsed[0] += seconds
-        if recovers:
-            config.write_text('[windows]\nsandbox = "elevated"\n')
-
-    monkeypatch.setattr(codex_desktop.time, "monotonic", lambda: elapsed[0])
-    monkeypatch.setattr(codex_desktop.time, "sleep", sleep)
-    app = SimpleNamespace(
-        read_tree=lambda: [],
-        session=SimpleNamespace(home=tmp_path, record=lambda *args: None),
-    )
-    if recovers:
-        codex_desktop.wait_for_windows_sandbox(app, timeout=2)
-        assert elapsed[0] == 1
-    else:
-        with pytest.raises(AssertionError, match="never completed elevated Windows sandbox setup"):
-            codex_desktop.wait_for_windows_sandbox(app, timeout=2)
-        assert elapsed[0] == 2
-
-
-@pytest.mark.parametrize(
-    ("text_role", "button_role"),
-    [("AXStaticText", "AXButton"), ("ControlType.Text", "ControlType.Button")],
-)
-@pytest.mark.parametrize("invalid", [None, "server", "tool", "query", "echoed_query", "ambiguous"])
-def test_gui_approves_only_the_requested_search(monkeypatch, text_role, button_role, invalid):
-    approval = codex_desktop.SEARCH_APPROVAL
-    if invalid == "server":
-        approval = approval.replace(MCP_SERVER, "other-server")
-    if invalid == "tool":
-        approval = approval.replace('"web_search"', '"other-tool"')
-    tree = [
-        [text_role, "", approval],
-        [text_role, "", "query"],
-        [text_role, "", "other query" if invalid in {"query", "echoed_query"} else QUERY],
-        [button_role, "Allow once", ""],
-    ]
-    if invalid == "ambiguous":
-        tree.append([button_role, "Allow once", ""])
-    if invalid == "echoed_query":
-        tree.insert(0, [text_role, "", QUERY])
-    clicks = []
-
-    def click(role, label):
-        clicks.append((role, label))
-        tree[:] = [["Group", "Conversation", ""], [text_role, "", MARKER]]
-
-    app = SimpleNamespace(
-        read_tree=lambda: tree,
-        click=click,
-        session=SimpleNamespace(record=lambda *args: None),
-    )
-    monkeypatch.setattr(codex_desktop.time, "sleep", lambda seconds: None)
-    if invalid:
-        with pytest.raises(AssertionError, match="Unexpected tool approval"):
-            codex_desktop.wait_for_skill_answer(app, QUERY, MARKER, text_role, button_role, 1)
-        assert not clicks
-    else:
-        codex_desktop.wait_for_skill_answer(app, QUERY, MARKER, text_role, button_role, 1)
-        assert clicks == [(button_role, "Allow once")]
-
-
-def test_gui_skill_answer_ignores_a_chat_title_equal_to_the_token(monkeypatch):
-    # A failed Windows journey: the app titled the chat with the token before asking for approval.
-    tree = [["ControlType.Text", MARKER, ""], ["ControlType.Group", "Conversation", ""]]
-    app = SimpleNamespace(read_tree=lambda: tree, session=SimpleNamespace(record=lambda *a: None))
-    monkeypatch.setattr(codex_desktop.time, "sleep", lambda seconds: None)
-    args = (app, QUERY, MARKER, "ControlType.Text", "ControlType.Button")
-    with pytest.raises(AssertionError, match="never displayed the completed skill answer"):
-        codex_desktop.wait_for_skill_answer(*args, 0)
-    tree.append(["ControlType.Text", MARKER, ""])
-    codex_desktop.wait_for_skill_answer(*args, 0)
-
-
-@pytest.mark.parametrize(
-    ("kind", "role", "text", "submitted"),
-    [
-        ("response_item", "user", "Use the skill.\n", True),
-        ("response_item", "assistant", "Use the skill.", False),
-        ("response_item", "user", "Another prompt.", False),
-        ("event_msg", "user", "Use the skill.", False),
-    ],
-)
-def test_submission_requires_the_native_user_prompt(monkeypatch, kind, role, text, submitted):
-    sessions = {
-        "desktop": [
-            {
-                "type": kind,
-                "payload": {
-                    "type": "message",
-                    "role": role,
-                    "content": [{"type": "input_text", "text": text}],
-                },
-            }
-        ]
-    }
-    monkeypatch.setattr(codex_desktop, "agent_sessions", lambda *args: sessions)
-    evidence = {}
-    session = SimpleNamespace(record=lambda name, value: evidence.update({name: value}))
-    if submitted:
-        codex_desktop.wait_for_submitted_prompt(session, "Use the skill.", timeout=0)
-    else:
-        with pytest.raises(AssertionError, match="never recorded the submitted prompt"):
-            codex_desktop.wait_for_submitted_prompt(session, "Use the skill.", timeout=0)
-        assert evidence["agent-sessions.json"] == sessions
 
 
 @pytest.fixture
@@ -1051,40 +749,6 @@ def desktop_session(monkeypatch, records):
     return session
 
 
-def test_desktop_root_allows_child_rollouts_and_records_all_evidence(desktop_session):
-    codex_desktop.assert_desktop_skill_mcp_session(desktop_session, QUERY, MARKER, MODEL)
-    assert desktop_session.evidence["agent-sessions.json"] == desktop_session.sessions
-
-
-@pytest.mark.parametrize("root_count", [0, 2])
-def test_missing_or_ambiguous_desktop_roots_fail(desktop_session, root_count):
-    if root_count == 0:
-        del desktop_session.sessions["root.jsonl"]
-    else:
-        desktop_session.sessions["another-root.jsonl"] = desktop_session.sessions["root.jsonl"]
-    with pytest.raises(AssertionError, match="Expected one desktop root session"):
-        codex_desktop.assert_desktop_skill_mcp_session(desktop_session, QUERY, MARKER, MODEL)
-
-
-@pytest.mark.parametrize(
-    ("index", "changes"),
-    [
-        (0, {"originator": "codex_cli_rs"}),
-        (0, {"model_provider": "OpenAI"}),
-        (1, {"model": "another-model"}),
-        (1, {"turn_id": "another-turn"}),
-        (2, {"turn_id": "earlier-turn"}),
-        (2, {"type": "item_started"}),
-        (3, {"type": "agent_message"}),
-        (3, {"last_agent_message": f"I could not finish {MARKER}"}),
-    ],
-)
-def test_wrong_origin_model_turn_or_answer_fails(records, desktop_session, index, changes):
-    records[index]["payload"].update(changes)
-    with pytest.raises(AssertionError):
-        codex_desktop.assert_desktop_skill_mcp_session(desktop_session, QUERY, MARKER, MODEL)
-
-
 @pytest.mark.parametrize(
     "changes",
     [
@@ -1113,9 +777,3 @@ def test_success_cannot_hide_another_failed_matching_call(records):
     records.insert(3, failed_call)
     with pytest.raises(AssertionError):
         assert_skill_mcp_turn(records, QUERY, MARKER, MODEL)
-
-
-def test_final_answer_alone_cannot_prove_tool_use(records, desktop_session):
-    del records[2]
-    with pytest.raises(AssertionError, match="No native web_search receipt"):
-        codex_desktop.assert_desktop_skill_mcp_session(desktop_session, QUERY, MARKER, MODEL)

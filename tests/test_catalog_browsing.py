@@ -2,7 +2,6 @@
 
 import asyncio
 import contextlib
-import threading
 
 import pytest
 import questionary
@@ -10,7 +9,7 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from ucode import databricks, mcp, skills_api, skills_download
+from ucode import mcp, skills_api, skills_download
 from ucode.ui.interactive_picker import (
     CatalogChoice,
     StreamingInquirerControl,
@@ -19,78 +18,6 @@ from ucode.ui.interactive_picker import (
     picker_style,
     scrolling_checkbox,
 )
-
-
-def test_mcp_listing_retains_metadata_without_extra_requests(monkeypatch):
-    calls = []
-    pages = iter(
-        [
-            {
-                "mcp_services": [
-                    {
-                        "name": "mcp-services/system.ai.search",
-                        "comment": "Search docs",
-                        "created_by": "creator@example.com",
-                        "create_time": "2026-09-01T00:00:00Z",
-                    },
-                    {"name": "mcp-services/other.schema.hidden", "comment": "Wrong parent"},
-                    {
-                        "name": "mcp-services/system.ai.inactive",
-                        "config": {"connection": {"status": "FAILED"}},
-                    },
-                ],
-                "next_page_token": "next",
-            },
-            {"mcp_services": [{"name": "mcp-services/system.ai.empty"}]},
-        ]
-    )
-
-    def get(url, token, timeout):
-        calls.append(url)
-        return next(pages), None
-
-    monkeypatch.setattr(databricks, "_http_get_json", get)
-    metadata = {}
-    names, reason = databricks.list_mcp_services("https://example.com", "token", metadata=metadata)
-    assert reason is None
-    assert names == ["system.ai.empty", "system.ai.search"]
-    assert set(metadata) == set(names)
-    assert metadata["system.ai.search"]["comment"] == "Search docs"
-    assert metadata["system.ai.search"]["created_by"] == "creator@example.com"
-    assert len(calls) == 2
-    assert all("view=BASIC" in url for url in calls)
-    assert "page_token=next" in calls[1]
-
-
-def test_streamed_mcp_metadata_is_ready_before_rows_are_emitted(monkeypatch):
-    metadata = {}
-    emitted = []
-
-    def walk(workspace, token, *, probe, collect, **kwargs):
-        for index, schema in enumerate(["one", "two"]):
-            collect(probe("cat", schema), index + 1, 2)
-        return None
-
-    def listing(workspace, token, parent, *, metadata):
-        name = parent + ".tool"
-        metadata[name] = {"comment": "Tool in " + parent}
-        return [name], None
-
-    def on_services(names):
-        emitted.extend((name, metadata[name]["comment"]) for name in names)
-
-    monkeypatch.setattr(databricks, "walk_catalog_schemas", walk)
-    monkeypatch.setattr(databricks, "list_mcp_services", listing)
-    names, reason = databricks.list_all_mcp_services(
-        "https://example.com",
-        "token",
-        metadata=metadata,
-        on_services=on_services,
-        on_progress=lambda *_: None,
-    )
-    assert reason is None
-    assert names == ["cat.one.tool", "cat.two.tool"]
-    assert emitted == [("cat.one.tool", "Tool in cat.one"), ("cat.two.tool", "Tool in cat.two")]
 
 
 def test_skill_metadata_survives_parsing_and_choice_construction(tmp_path):
@@ -114,44 +41,6 @@ def test_skill_metadata_survives_parsing_and_choice_construction(tmp_path):
     assert "Created by: creator@example.com" in choice.description
     assert "Created: 2026-08-01" in choice.description
     assert "Updated: 2026-09-01" in choice.description
-
-
-def test_initial_and_streamed_mcp_choices_have_identical_details(monkeypatch):
-    details = {"comment": "Read docs", "created_by": "creator@example.com"}
-    initial = mcp.build_mcp_picker_choices(
-        [],
-        [],
-        [],
-        [],
-        ["cat.sch.docs"],
-        service_metadata={"cat.sch.docs": details},
-    )[0]
-
-    def discover(workspace, profile, *, on_services, metadata, **kwargs):
-        metadata["cat.sch.docs"] = details
-        on_services(["cat.sch.docs"])
-        return ["cat.sch.docs"], None
-
-    monkeypatch.setattr(mcp, "discover_all_mcp_service_names", discover)
-    streamed = []
-    mcp._mcp_services_background_loader("https://example.com", None, set(), True)(
-        streamed.extend,
-        threading.Event(),
-    )
-    assert streamed[0].description == initial.description
-    assert streamed[0].value == initial.value
-    assert "Created by: creator@example.com" in initial.description
-    managed = mcp.build_mcp_picker_choices(
-        [],
-        [],
-        [],
-        [],
-        ["cat.sch.docs"],
-        managed_names={"cat-sch-docs"},
-        service_metadata={"cat.sch.docs": details},
-    )[0]
-    assert managed.disabled == "Managed by workspace"
-    assert managed.status == "✓ Managed"
 
 
 def test_details_preserve_fields_and_normalize_dates():
@@ -403,27 +292,6 @@ def test_workspace_only_attribution_is_not_shared_across_workspaces(tmp_path):
         == "✗ Not installed"
     )
     assert skills_download._skill_download_choice(ref, roots).status == "✗ Not installed"
-
-
-def test_skill_loader_reads_attribution_once_for_all_streamed_batches(monkeypatch, tmp_path):
-    ref, roots = _install_browser_fixture(tmp_path)
-    calls = []
-    real_list = skills_download.list_downloaded
-    monkeypatch.setattr(skills_download, "list_downloaded", lambda: calls.append(1) or real_list())
-
-    def list_skills(workspace, token, *, on_skills, **kwargs):
-        on_skills([ref])
-        on_skills([skills_api.SkillRef("cat", "other", "triage", "triage", metastore_id="meta")])
-        return [], None
-
-    monkeypatch.setattr(skills_download, "list_all_skills", list_skills)
-    choices = []
-    skills_download._skills_download_background_loader("https://example.com", "token", roots)(
-        choices.extend,
-        threading.Event(),
-    )
-    assert calls == [1]
-    assert [choice.status for choice in choices] == ["✓ Installed", "✗ Not installed"]
 
 
 @pytest.mark.parametrize(

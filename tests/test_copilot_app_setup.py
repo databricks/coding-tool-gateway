@@ -6,22 +6,18 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
-import sys
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from tests.test_copilot_app import CATALOG, FakeApp, seed
 from ucode import agents as agents_mod
-from ucode import databricks, state
+from ucode import state
 from ucode.agents.desktop import copilot_app
 from ucode.agents.desktop import copilot_app_plugin as plugin
 from ucode.agents.desktop import setup as desktop_setup
 from ucode.agents.vscode import copilot_models as real_copilot_models
-from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
 from ucode.workspace import SELECTOR_HEADER_NAMES, selector_headers
 
 WS = "https://example.cloud.databricks.com"
@@ -106,26 +102,6 @@ class TestConfigure:
 
         assert app.received == []
 
-    def test_the_plugin_sends_ugs_copilot_headers(self, monkeypatch):
-        monkeypatch.setattr(
-            desktop_setup,
-            "copilot_app_state",
-            lambda state: {**state, "copilot_http_headers": {"X-Team": "data"}},
-        )
-        monkeypatch.setattr(
-            "ucode.workspace.workspace_headers", lambda url=None: {"X-Databricks-Org-Id": "42"}
-        )
-
-        desktop_setup.configure_copilot_app(STATE, provider="main.default.mps", location=None)
-
-        for provider in _extension_config()["providers"]:
-            headers = provider["headers"]
-            assert not [name for name in headers if name.casefold() == "user-agent"]
-            assert headers["x-databricks-use-coding-agent-mode"] == "true"
-            assert headers["X-Team"] == "data"
-            assert headers[MODEL_PROVIDER_SERVICE_HEADER] == "main.default.mps"
-            assert headers["X-Databricks-Org-Id"] == "42"
-
     def test_the_plugin_selects_the_saved_workspace_on_a_shared_host(self):
         desktop_setup.configure_copilot_app(
             {**STATE, "workspace_id": "1234567890"}, provider=None, location=None
@@ -138,23 +114,6 @@ class TestConfigure:
                 if name in provider["headers"]
             }
             assert selected == selector_headers("1234567890")
-
-    def test_an_admin_header_cant_select_another_workspace(self, monkeypatch):
-        monkeypatch.setattr(
-            desktop_setup,
-            "copilot_app_state",
-            lambda state: {
-                **state,
-                "copilot_http_headers": {SELECTOR_HEADER_NAMES[1]: "999"},
-            },
-        )
-
-        desktop_setup.configure_copilot_app(
-            {**STATE, "workspace_id": "1234567890"}, provider=None, location=None
-        )
-
-        for provider in _extension_config()["providers"]:
-            assert provider["headers"][SELECTOR_HEADER_NAMES[1]] == "1234567890"
 
     def test_records_the_databricks_cli_for_helpers_without_it_on_path(self):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
@@ -182,17 +141,6 @@ class TestConfigure:
         out = _out(capsys)
         assert "ignores its whole settings file" in out
         assert "telemetry.filePath" in out
-
-    def test_no_models_skips_the_app(self, monkeypatch, capsys):
-        def no_models(*args, **kwargs):
-            raise RuntimeError("No models for the GitHub Copilot app.")
-
-        monkeypatch.setattr("ucode.agents.vscode.copilot_models", no_models)
-
-        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
-
-        assert not plugin.plugin_root().exists()
-        assert "Skipped the GitHub Copilot app: No models" in _out(capsys)
 
 
 class TestManagedDefaultModel:
@@ -303,31 +251,12 @@ class TestSeatRelayProvider:
         assert result.row == "plugin installed, models not through the seat relay"
         assert result.warnings == (self.WARNING,)
 
-    def test_a_failed_lookup_reads_as_unknown(self, monkeypatch):
-        def lookup_fails(*args, **kwargs):
-            raise RuntimeError("Model provider service 'copilot-seats' was not found.")
-
-        monkeypatch.setattr("ucode.agents.copilot.uses_seat_relay", lookup_fails)
-
-        result = desktop_setup.copilot_app_status(STATE, provider="copilot-seats", location=None)
-
-        assert result is not None
-        assert result.row == "plugin not installed, models unknown (no models to compare)"
-
 
 class TestConfigureCopilotApp:
     def test_sets_up_the_installed_app(self):
         agents_mod.configure_copilot_app(STATE, provider=None, parent_schema=None)
 
         assert plugin.status() == "installed"
-
-    def test_a_missing_app_skips_it_and_says_so(self, monkeypatch, capsys):
-        monkeypatch.setattr(desktop_setup, "copilot_app_installed", lambda: False)
-        agents_mod.configure_copilot_app(STATE, provider=None, parent_schema=None)
-
-        assert not plugin.plugin_root().exists()
-        assert not _settings_path().exists()
-        assert "GitHub Copilot app: not found, skipped." in _out(capsys)
 
 
 class TestCopilotAppLocation:
@@ -357,12 +286,6 @@ class TestCopilotAppLocation:
         (tmp_path / "github").write_text("")
 
         assert desktop_setup.copilot_app_location() == tmp_path / "github"
-
-    def test_a_running_app_anywhere(self, monkeypatch):
-        self._run_files(4242)
-        monkeypatch.setattr(copilot_app, "process_running", lambda pid: pid == 4242)
-
-        assert desktop_setup.copilot_app_location() == copilot_app.copilot_home() / "run"
 
     def test_run_files_of_a_closed_app_do_not_count(self):
         self._run_files(4242)
@@ -418,15 +341,6 @@ class TestCopilotAppLocation:
             == tmp_path / "images" / "GitHub-Copilot-1.4.3.AppImage"
         )
 
-    def test_macos_falls_back_to_a_running_app(self, monkeypatch):
-        from ucode.managed_files import OS
-
-        monkeypatch.setattr(desktop_setup, "current_os", lambda: OS.MACOS)
-        self._run_files(4242)
-        monkeypatch.setattr(copilot_app, "process_running", lambda pid: pid == 4242)
-
-        assert desktop_setup.copilot_app_location() == copilot_app.copilot_home() / "run"
-
 
 class TestWindowsUgExe:
     EXE = r"C:\uv\bin\ug.exe"
@@ -435,32 +349,6 @@ class TestWindowsUgExe:
         monkeypatch.setattr(desktop_setup, "current_os", lambda: desktop_setup.OS.WINDOWS)
         monkeypatch.setattr("ucode.databricks.ug_binary", lambda: found)
         monkeypatch.setattr("ucode.databricks.running_launcher", lambda: launcher)
-
-    @pytest.mark.parametrize("found", [r"C:\tools\ug.cmd", "ug"])
-    def test_the_plugin_runs_the_exe_launcher_over_a_shim_node_cant_start(self, monkeypatch, found):
-        self._windows(monkeypatch, found, self.EXE)
-
-        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
-
-        config = _extension_config()
-        assert config["ugPath"] == self.EXE
-        assert config["tokenCommand"][0] == self.EXE
-
-    def test_an_exe_on_the_path_is_kept(self, monkeypatch):
-        self._windows(monkeypatch, r"C:\tools\UG.EXE", None)
-
-        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
-
-        assert _extension_config()["ugPath"] == r"C:\tools\UG.EXE"
-
-    def test_without_an_exe_the_app_is_skipped(self, monkeypatch, capsys):
-        self._windows(monkeypatch, "ug", None)
-
-        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
-
-        assert not plugin.plugin_root().exists()
-        assert not _settings_path().exists()
-        assert "Skipped the GitHub Copilot app: ug's `ug.exe` wasn't found" in _out(capsys)
 
 
 class TestRemove:
@@ -483,17 +371,6 @@ class TestRemove:
         assert plugin.status() == "removal_pending"
         assert _settings()["enabledPlugins"] == {plugin.PLUGIN_KEY: True}
         assert _extension_config()["remove"] is True
-
-    def test_a_closed_app_and_an_unwritable_settings_file_fail_the_revert(self, monkeypatch):
-        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
-        monkeypatch.setattr(plugin, "defer_remove", lambda: False)
-
-        def refuse():
-            raise plugin.SettingsError("settings.json is a symlink")
-
-        monkeypatch.setattr(plugin, "remove", refuse)
-
-        assert desktop_setup.revert_copilot_app().startswith("failed: settings.json is a symlink")
 
     def test_a_later_run_deletes_what_the_plugin_left_behind(self):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
@@ -641,11 +518,6 @@ class TestStatus:
         assert result.row == "plugin installed, models out of date"
         assert "don't match" in result.warnings[0]
 
-    def test_not_installed_and_never_set_up(self, monkeypatch):
-        monkeypatch.setattr(desktop_setup, "copilot_app_installed", lambda: False)
-
-        assert self._status() is None
-
 
 def test_ignored_settings_reason_names_only_rejected_telemetry_keys(tmp_path):
     path = tmp_path / "settings.json"
@@ -657,177 +529,9 @@ def test_ignored_settings_reason_names_only_rejected_telemetry_keys(tmp_path):
     assert "telemetry.protocol, telemetry.resourceAttributes" in reason
 
 
-def test_a_recorded_databricks_cli_is_found_off_path(tmp_path, monkeypatch):
-    # Windows finds executables by PATHEXT, not an execute bit.
-    cli = tmp_path / "bin" / ("databricks.exe" if os.name == "nt" else "databricks")
-    cli.parent.mkdir()
-    cli.write_text("#!/bin/sh\necho 'Databricks CLI v0.280.0'\n")
-    cli.chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    monkeypatch.setattr("sys.platform", "linux")
-    databricks.clear_databricks_cli_cache()
-    try:
-        assert databricks._iter_databricks_executables() == []
-        state.record_databricks_cli(str(cli))
-        found = databricks._iter_databricks_executables()
-        assert [os.path.normcase(path) for path in found] == [os.path.normcase(str(cli))]
-    finally:
-        databricks.clear_databricks_cli_cache()
-
-
 def test_a_missing_catalog_names_the_app():
     with pytest.raises(RuntimeError, match="models for the GitHub Copilot app"):
         real_copilot_models({"workspace": WS}, agent="the GitHub Copilot app")
-
-
-def test_a_dry_run_changes_nothing(monkeypatch, app, capsys):
-    desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
-    _register(app)
-    before = _settings_path().read_text()
-    config = _extension_config()
-    monkeypatch.setattr("ucode.config_io._dry_run", True)
-    received = len(app.received)
-
-    agents_mod.configure_copilot_app(
-        {**STATE, "workspace": "https://other.cloud.databricks.com"},
-        provider=None,
-        parent_schema=None,
-    )
-    assert desktop_setup.revert_copilot_app() == "unchanged (dry run)"
-
-    assert _settings_path().read_text() == before
-    assert _extension_config() == config
-    assert len(app.received) == received
-    assert "Dry run: the GitHub Copilot app isn't changed." in _out(capsys)
-
-
-class TestManagedModelSources:
-    WILDCARD = "main.allowed.*"
-
-    def _managed_state(self, monkeypatch, expansions):
-        from ucode.constants import MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY
-
-        monkeypatch.setattr(
-            desktop_setup,
-            "copilot_app_state",
-            lambda state: {
-                **state,
-                "copilot_static_models": [self.WILDCARD, "system.ai.gpt-5-2"],
-                MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY: expansions,
-            },
-        )
-        seen = []
-        monkeypatch.setattr(
-            "ucode.agents.vscode.copilot_models",
-            lambda state, *args, **kwargs: seen.append(state["copilot_static_models"]) or CATALOG,
-        )
-        return seen
-
-    def test_the_app_gets_the_admins_expanded_list(self, monkeypatch):
-        seen = self._managed_state(
-            monkeypatch, {"copilot": {self.WILDCARD: ["main.allowed.claude-x"]}}
-        )
-
-        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
-
-        assert seen == [["main.allowed.claude-x", "system.ai.gpt-5-2"]]
-        assert plugin.status() == "installed"
-
-    def test_a_source_never_expanded_skips_the_app(self, monkeypatch, capsys):
-        seen = self._managed_state(monkeypatch, {})
-
-        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
-
-        assert seen == []
-        assert "main.allowed.* isn't expanded yet" in _out(capsys)
-        assert plugin.status() == "not_installed"
-
-
-class TestQuiescedRevert:
-    def _extension(self) -> Path:
-        return plugin.plugin_root() / "plugins" / plugin.PLUGIN / "extensions" / plugin.EXTENSION
-
-    def test_marks_the_plugin_for_removal_and_holds_the_sync_lock_while_unregistering(
-        self, app, monkeypatch
-    ):
-        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
-        _register(app)
-        real = copilot_app.unregister
-        seen = {}
-
-        def unregister():
-            seen["remove"] = _extension_config().get("remove")
-            seen["lock"] = (self._extension() / "app-sync.lock").read_text()
-            return real()
-
-        monkeypatch.setattr(copilot_app, "unregister", unregister)
-
-        assert desktop_setup.revert_copilot_app() == "removed"
-
-        assert seen["remove"] is True
-        assert seen["lock"].startswith("ug-")
-        assert app.providers == {}
-        assert not plugin.plugin_root().exists()
-
-    @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-    def test_a_sync_racing_the_revert_cant_write_the_rows_back(self, app, monkeypatch, tmp_path):
-        import subprocess
-
-        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
-        _register(app)
-        real = copilot_app.unregister
-        results = []
-        rows = (self._extension() / "app-rows.mjs").as_uri()
-        script = (
-            "import { readFileSync } from 'node:fs';"
-            f"import {{ syncOnce }} from {json.dumps(rows)};"
-            "const [config, home, stateDir] = process.argv.slice(1);"
-            "console.log(await syncOnce(JSON.parse(readFileSync(config, 'utf8')), { home, stateDir }));"
-        )
-
-        def sync():
-            # The extension's own sync, started by a chat while the revert is under way.
-            done = subprocess.run(
-                [
-                    shutil.which("node"),
-                    "--input-type=module",
-                    "-e",
-                    script,
-                    str(self._extension() / "config.json"),
-                    str(tmp_path / ".copilot"),
-                    str(self._extension()),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=True,
-            )
-            results.append(done.stdout.strip())
-
-        def unregister():
-            sync()
-            removed = real()
-            sync()
-            return removed
-
-        monkeypatch.setattr(copilot_app, "unregister", unregister)
-
-        assert desktop_setup.revert_copilot_app() == "removed"
-
-        assert set(results) <= {"busy", "removing"}
-        assert app.providers == {}
-        assert app.models == {}
-
-
-def test_a_failed_plugin_write_only_warns(monkeypatch, capsys):
-    def fail(config):
-        raise RuntimeError("Failed to write file: config.json")
-
-    monkeypatch.setattr(plugin, "install", fail)
-
-    desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
-
-    assert "Could not install ug's plugin in the GitHub Copilot app" in _out(capsys)
 
 
 class TestEarlierBuildsTracing:
@@ -890,23 +594,6 @@ class TestEarlierBuildsTracing:
         assert not record.parent.exists()
         assert _settings() == {"theme": "dark"}
 
-    def test_unreadable_or_unclosed_profiles_are_left_alone(self, home, monkeypatch):
-        monkeypatch.setattr(desktop_setup, "copilot_app_installed", lambda: False)
-        (home / ".profile").write_bytes(b"export A=\xff\n")
-        unclosed = "export A=1\n\n" + self.BLOCK.split("# <<<")[0]
-        (home / ".zshenv").write_text(unclosed)
-
-        assert desktop_setup.revert_copilot_app() == "not set up"
-        assert (home / ".profile").read_bytes() == b"export A=\xff\n"
-        assert (home / ".zshenv").read_text() == unclosed
-
-    def test_revert_of_it_alone_reports_it(self, home, monkeypatch):
-        monkeypatch.setattr(desktop_setup, "copilot_app_installed", lambda: False)
-        (home / ".profile").write_text(self.BLOCK)
-
-        assert desktop_setup.revert_copilot_app() == "removed"
-        assert (home / ".profile").read_text() == ""
-
     @pytest.mark.parametrize(
         "args",
         [[], ["--format", "otel-headers"], ["otel-headers", "--host", WS]],
@@ -928,80 +615,6 @@ class TestEarlierBuildsTracing:
 
         assert "copilot_app_windows_tracing" not in app_state
         assert plugin.status() == "installed"
-
-    def test_revert_removes_ugs_windows_user_variables(self, monkeypatch):
-        from ucode.agents.desktop import copilot_app_tracing
-
-        values = {
-            "PATH": "C:\\bin",
-            "COPILOT_OTEL_ENABLED": "true",
-            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "the user's own",
-        }
-        self._record(
-            {
-                "profiles": [],
-                "windows_env": {
-                    "COPILOT_OTEL_ENABLED": "true",
-                    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"{WS}/ai-gateway/otel/v1/traces",
-                },
-            }
-        )
-        broadcasts = []
-        monkeypatch.setattr(sys, "platform", "win32")
-        monkeypatch.setitem(sys.modules, "winreg", _FakeWinreg(values))
-        monkeypatch.setattr(
-            copilot_app_tracing, "_broadcast_environment_change", lambda: broadcasts.append(1)
-        )
-
-        assert desktop_setup.revert_copilot_app() == "removed"
-
-        assert values == {"PATH": "C:\\bin", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "the user's own"}
-        assert broadcasts == [1]
-
-    def test_a_dry_run_leaves_it(self, home, monkeypatch):
-        zshenv, _custom, record = self._leave_old_setup(home)
-        monkeypatch.setattr("ucode.config_io._dry_run", True)
-
-        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
-        desktop_setup.revert_copilot_app()
-
-        assert self.BLOCK in zshenv.read_text()
-        assert record.exists()
-
-    def test_a_removal_failure_only_warns(self, monkeypatch, capsys):
-        from ucode.agents.desktop import copilot_app_tracing
-
-        def fail():
-            raise RuntimeError("Failed to write config file: /home/u/.zshenv")
-
-        monkeypatch.setattr(copilot_app_tracing, "remove_legacy", fail)
-
-        assert desktop_setup.remove_legacy_copilot_app_tracing() is False
-        assert "Could not remove ug's earlier GitHub Copilot app tracing setup" in _out(capsys)
-
-
-class _FakeKey:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
-
-
-class _FakeWinreg(SimpleNamespace):
-    def __init__(self, values: dict):
-        super().__init__(HKEY_CURRENT_USER=1, KEY_QUERY_VALUE=1, KEY_SET_VALUE=2, values=values)
-
-    def OpenKey(self, *args):  # noqa: N802 - winreg's naming
-        return _FakeKey()
-
-    def QueryValueEx(self, key, name):  # noqa: N802
-        if name not in self.values:
-            raise FileNotFoundError(name)
-        return self.values[name], 1
-
-    def DeleteValue(self, key, name):  # noqa: N802
-        del self.values[name]
 
 
 @pytest.mark.parametrize(

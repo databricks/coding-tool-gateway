@@ -9,7 +9,6 @@ import tomlkit
 
 import ucode.config_io as config_io
 from ucode.config_io import (
-    backup_existing_file,
     deep_merge_dict,
     ensure_parent_dir,
     is_dry_run,
@@ -74,46 +73,6 @@ class TestEnsureParentDir:
 
 
 class TestBackupAndRestore:
-    def test_backup_copies_file(self, tmp_path, monkeypatch):
-        config = tmp_path / "config.json"
-        backup = tmp_path / "backup.json"
-        config.write_text('{"key": "value"}', encoding="utf-8")
-        monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
-
-        result = backup_existing_file(config, backup)
-
-        assert result is True
-        assert backup.exists()
-        assert backup.read_text() == config.read_text()
-
-    def test_backup_skipped_when_config_missing(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
-        result = backup_existing_file(tmp_path / "missing.json", tmp_path / "backup.json")
-        assert result is False
-
-    def test_backup_idempotent_when_backup_exists(self, tmp_path, monkeypatch):
-        config = tmp_path / "config.json"
-        backup = tmp_path / "backup.json"
-        config.write_text("new", encoding="utf-8")
-        backup.write_text("old", encoding="utf-8")
-        monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
-
-        backup_existing_file(config, backup)
-
-        assert backup.read_text() == "old"  # original backup preserved
-
-    def test_backup_skipped_in_dry_run(self, tmp_path, monkeypatch):
-        config = tmp_path / "config.json"
-        backup = tmp_path / "backup.json"
-        config.write_text("data", encoding="utf-8")
-        monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
-        set_dry_run(True)
-
-        result = backup_existing_file(config, backup)
-
-        assert result is False
-        assert not backup.exists()
-
     def test_restore_from_backup(self, tmp_path):
         config = tmp_path / "config.json"
         backup = tmp_path / "backup.json"

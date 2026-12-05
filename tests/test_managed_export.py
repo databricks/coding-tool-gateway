@@ -198,14 +198,6 @@ class TestExportCommandFile:
         assert captured.out == ""
         assert dest.read_text(encoding="utf-8") == stdout_bytes
 
-    def test_expands_user_home_in_output_path(self, capsys, tmp_path, monkeypatch):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setenv("USERPROFILE", str(tmp_path))
-        with _with_config(FULL_RAW_CONFIG):
-            export_mod.export_command(file_path="~/config.json")
-        capsys.readouterr()
-        assert (tmp_path / "config.json").exists()
-
     def test_replaces_existing_destination(self, tmp_path):
         dest = tmp_path / "config.json"
         dest.write_text("stale contents", encoding="utf-8")

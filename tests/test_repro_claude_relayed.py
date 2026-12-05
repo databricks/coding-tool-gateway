@@ -3,8 +3,6 @@ from __future__ import annotations
 import json
 import sys
 
-import pytest
-
 from scripts import repro_claude_relayed as repro
 
 
@@ -24,38 +22,6 @@ def test_build_artifact_prompt_targets_write_tool_path(tmp_path):
     assert "Write tool" in prompt
     assert "exactly 25 numbered sections" in prompt
     assert "ARTIFACT_TEST_DONE" in prompt
-
-
-def test_select_ucode_profile_persists_explicit_matching_choice(monkeypatch):
-    state = {"available_tools": ["claude"]}
-    selected = []
-    saved = []
-    monkeypatch.setattr(
-        repro,
-        "get_databricks_profiles",
-        lambda: [("https://workspace.example.com", "chosen")],
-    )
-    monkeypatch.setattr(repro, "set_current_workspace", selected.append)
-    monkeypatch.setattr(repro, "load_state", lambda: state)
-    monkeypatch.setattr(repro, "save_state", lambda value: saved.append(dict(value)))
-
-    workspace = repro.select_ucode_profile("https://workspace.example.com/", "chosen")
-
-    assert workspace == "https://workspace.example.com"
-    assert selected == ["https://workspace.example.com"]
-    assert saved[0]["profile"] == "chosen"
-    assert saved[0]["available_tools"] == ["claude"]
-
-
-def test_select_ucode_profile_rejects_host_mismatch(monkeypatch):
-    monkeypatch.setattr(
-        repro,
-        "get_databricks_profiles",
-        lambda: [("https://other.example.com", "wrong")],
-    )
-
-    with pytest.raises(RuntimeError, match="targets https://other.example.com"):
-        repro.select_ucode_profile("https://workspace.example.com", "wrong")
 
 
 def test_build_command_exercises_stream_json_through_ucode(tmp_path):

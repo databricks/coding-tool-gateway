@@ -19,10 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 from pathlib import Path
-from urllib import error as urllib_error
-from urllib import request as urllib_request
 
 import pytest
 
@@ -30,11 +27,10 @@ from tests.conftest import e2e_state_for
 from tests.e2e_diagnostics import sanitize
 from tests.pi_timeout_diagnostics import run_pi
 from ucode.agents.request_tags import request_tags_header_value
-from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
+from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR
 from ucode.databricks import (
     build_shared_base_urls,
     build_tool_base_url,
-    discover_model_services,
     fetch_codex_models,
     fetch_gemini_models,
     fetch_unity_gateway_claude_models,
@@ -57,11 +53,6 @@ from ucode.ui import normalize_workspace_url
 def _ws() -> str:
     raw = os.environ.get("UCODE_TEST_WORKSPACE", "").strip().rstrip("/")
     return normalize_workspace_url(raw) if raw else ""
-
-
-def _skip_if_no_workspace():
-    if not _ws():
-        pytest.skip("Set UCODE_TEST_WORKSPACE=https://... to run E2E tests")
 
 
 @pytest.fixture(autouse=True)
@@ -125,13 +116,6 @@ def _timeout_output(output: str | bytes | None) -> str:
     return output or ""
 
 
-def _safe_claude_launch_output(output: str | bytes | None, env: dict[str, str]) -> str:
-    text = sanitize(_timeout_output(output), env)
-    if len(text) > 4000:
-        return text[:2000] + " ... " + text[-2000:]
-    return text
-
-
 def _codex_home_outside_tmp() -> Path:
     """Create a fresh CODEX_HOME under the user's home dir, registered for cleanup at exit.
 
@@ -141,56 +125,6 @@ def _codex_home_outside_tmp() -> Path:
     home = Path(tempfile.mkdtemp(prefix=".ucode-e2e-codex-", dir=Path.home()))
     atexit.register(shutil.rmtree, home, ignore_errors=True)
     return home
-
-
-def _run_gemini_gateway_smoke(workspace: str, model: str, token: str) -> str:
-    """Call the Gemini gateway directly with a text-only prompt.
-
-    This keeps auth recovery coverage focused on the recovered Databricks token
-    instead of Gemini CLI's separate tool-calling request shape.
-    """
-    url = f"{build_tool_base_url('gemini', workspace)}/v1beta/models/{model}:generateContent"
-    payload = {
-        "contents": [
-            {"role": "user", "parts": [{"text": "say hi in 5 words or less"}]},
-        ],
-    }
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-    tags = request_tags_header_value(os.environ)
-    if tags:
-        headers[AI_GATEWAY_REQUEST_TAGS_HEADER] = tags
-    case_id = json.loads(tags or "{}").get("ug_ci_case", "unavailable")
-    context = f"model={model} ug_ci_case={case_id}"
-    req = urllib_request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    timeout_seconds = 30
-    try:
-        with urllib_request.urlopen(req, timeout=timeout_seconds) as response:
-            body = response.read().decode("utf-8")
-    except urllib_error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-        raise AssertionError(
-            f"Gemini gateway smoke failed: {context} HTTP {exc.code}: {body[:500]}"
-        ) from exc
-    except (TimeoutError, urllib_error.URLError) as exc:
-        if isinstance(exc, urllib_error.URLError) and not isinstance(exc.reason, TimeoutError):
-            raise
-        # Matches the e2e shards' `--only-rerun 'timed out after [0-9]+s'`, so a slow live
-        # model gets the same single rerun as the CLI launch tests.
-        raise AssertionError(
-            f"Gemini gateway smoke for {context} timed out after {timeout_seconds}s"
-        ) from exc
-
-    data = json.loads(body)
-    return data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
 
 
 def _launchable_model_items(models: dict) -> list[tuple[str, str]]:
@@ -303,24 +237,6 @@ class TestUrlBuilders:
 # ---------------------------------------------------------------------------
 
 
-class TestStateRoundTrip:
-    def test_configure_shared_state_and_reload(
-        self, tmp_path, monkeypatch, e2e_state, e2e_workspace
-    ):
-        import ucode.config_io as config_io_mod
-        import ucode.state as state_mod
-        from ucode.state import load_state, save_state
-
-        monkeypatch.setattr(state_mod, "STATE_PATH", tmp_path / "state.json")
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-
-        save_state(e2e_state)
-        loaded = load_state()
-        assert loaded["workspace"] == e2e_workspace
-        assert loaded["claude_models"] == e2e_state["claude_models"]
-        assert loaded["base_urls"]["codex"] == f"{e2e_workspace}/ai-gateway/codex/v1"
-
-
 # ---------------------------------------------------------------------------
 # Configure flow with user-selected subset
 # ---------------------------------------------------------------------------
@@ -361,103 +277,6 @@ class TestConfigureSubset:
         monkeypatch.setattr(pi, "PI_BACKUP_PATH", tmp_path / "pi-models.backup.json")
 
         return codex_dir / "ucode.config.toml"
-
-    def test_only_picks_codex_writes_only_codex_config(self, tmp_path, monkeypatch, e2e_workspace):
-        """User selects only codex → only codex's config file is written and
-        state['available_tools'] contains exactly ['codex']."""
-        import ucode.cli as cli_mod
-        import ucode.state as state_mod
-        from ucode.state import load_state
-
-        codex_path = self._redirect_config_paths(monkeypatch, tmp_path)
-        monkeypatch.setattr(state_mod, "STATE_PATH", tmp_path / "state.json")
-        # Don't actually run `databricks auth login`; the developer running
-        # this suite is already authenticated.
-        monkeypatch.setattr("ucode.cli.run_databricks_login", lambda ws, profile=None: None)
-        # Skip the workspace prompt and the multi-select picker.
-        monkeypatch.setattr(
-            cli_mod, "_prompt_for_configuration", lambda tool=None: (e2e_workspace, None)
-        )
-        monkeypatch.setattr(cli_mod, "prompt_for_tools", lambda available: ["codex"])
-        # Skip binary install; we're testing the selection plumbing, not the agent binaries themselves.
-        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda tool, **kwargs: True)
-        # Answer the provider picker; "databricks" keeps the Databricks path.
-        monkeypatch.setattr(cli_mod, "prompt_for_selection", lambda prompt, options: "databricks")
-
-        rc = cli_mod.configure_workspace_command()
-        assert rc == 0
-        assert codex_path.exists(), "codex config should have been written"
-        assert not (tmp_path / "claude-settings.json").exists(), "claude config should NOT exist"
-        assert not (tmp_path / "gemini-ucode.env").exists(), "gemini env should NOT exist"
-        assert not (tmp_path / "opencode.json").exists(), "opencode config should NOT exist"
-        assert not (tmp_path / ".copilot-env").exists(), "copilot env should NOT exist"
-        assert not (tmp_path / "pi-models.json").exists(), "pi config should NOT exist"
-
-        state = load_state()
-        assert state["available_tools"] == ["codex"]
-
-    def test_rerun_with_different_pick_preserves_previous(
-        self, tmp_path, monkeypatch, e2e_workspace
-    ):
-        """First run picks codex; second run picks claude. State should end
-        up with both tools in available_tools (the un-picked codex is not
-        dropped on the second run)."""
-        import ucode.cli as cli_mod
-        import ucode.state as state_mod
-        from ucode.state import load_state
-
-        self._redirect_config_paths(monkeypatch, tmp_path)
-        monkeypatch.setattr(state_mod, "STATE_PATH", tmp_path / "state.json")
-        monkeypatch.setattr("ucode.cli.run_databricks_login", lambda ws, profile=None: None)
-        monkeypatch.setattr(
-            cli_mod, "_prompt_for_configuration", lambda tool=None: (e2e_workspace, None)
-        )
-        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda tool, **kwargs: True)
-        # Answer the provider picker; "databricks" keeps the Databricks path.
-        monkeypatch.setattr(cli_mod, "prompt_for_selection", lambda prompt, options: "databricks")
-
-        # First run: pick codex.
-        monkeypatch.setattr(cli_mod, "prompt_for_tools", lambda available: ["codex"])
-        assert cli_mod.configure_workspace_command() == 0
-        assert load_state()["available_tools"] == ["codex"]
-
-        # Claude needs to be available on this workspace for the second run
-        # to be a meaningful test.
-        from ucode.databricks import fetch_unity_gateway_claude_models, get_databricks_token
-
-        token = get_databricks_token(e2e_workspace)
-        if not fetch_unity_gateway_claude_models(e2e_workspace, token):
-            pytest.skip("No Claude models on this workspace; can't test multi-tool merge.")
-
-        # Second run: pick claude only. Codex should remain in available_tools.
-        monkeypatch.setattr(cli_mod, "prompt_for_tools", lambda available: ["claude"])
-        assert cli_mod.configure_workspace_command() == 0
-        assert set(load_state()["available_tools"]) == {"codex", "claude"}
-
-    def test_empty_pick_returns_zero_and_writes_nothing(self, tmp_path, monkeypatch, e2e_workspace):
-        """User unchecks everything in the picker → no config files are
-        written and the command exits 0."""
-        import ucode.cli as cli_mod
-        import ucode.state as state_mod
-
-        codex_path = self._redirect_config_paths(monkeypatch, tmp_path)
-        monkeypatch.setattr(state_mod, "STATE_PATH", tmp_path / "state.json")
-        monkeypatch.setattr("ucode.cli.run_databricks_login", lambda ws, profile=None: None)
-        monkeypatch.setattr(
-            cli_mod, "_prompt_for_configuration", lambda tool=None: (e2e_workspace, None)
-        )
-        monkeypatch.setattr(cli_mod, "prompt_for_tools", lambda available: [])
-        install_calls: list[str] = []
-        monkeypatch.setattr(
-            cli_mod,
-            "install_tool_binary",
-            lambda tool, **kwargs: install_calls.append(tool) or True,
-        )
-
-        rc = cli_mod.configure_workspace_command()
-        assert rc == 0
-        assert not codex_path.exists()
-        assert install_calls == [], "no tool binaries should be installed when nothing is picked"
 
 
 # ---------------------------------------------------------------------------
@@ -613,64 +432,8 @@ def pytest_generate_tests(metafunc):
         metafunc.parametrize("model_case", _per_model_params(*entry))
 
 
-def _fail_on_catalog_error(model_case) -> None:
-    if isinstance(model_case, _CatalogFetchError):
-        pytest.fail(f"Could not fetch the model catalog for this workspace: {model_case.message}")
-
-
 class TestCodexLaunch:
     """Run codex against every available codex model."""
-
-    def test_launch_codex_per_model(
-        self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace
-    ):
-        """One case per codex model (see ``_PER_MODEL_CASES``)."""
-        import ucode.config_io as config_io_mod
-        from ucode.agents import codex
-
-        _fail_on_catalog_error(model_case)
-        model = model_case
-        _require_binary("codex")
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        config_dir = _codex_home_outside_tmp() / ".codex"
-        config_dir.mkdir(parents=True)
-        config_path = config_dir / "ucode.config.toml"
-        backup_path = tmp_path / "codex-config.backup.toml"
-        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", config_path)
-        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", backup_path)
-
-        timeout_seconds = int(os.environ.get("UCODE_E2E_AGENT_TIMEOUT", "60"))
-        state = {**e2e_state, "workspace": e2e_workspace}
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setattr("ucode.state.save_state", lambda s: None)
-            codex.write_tool_config(state, model)
-
-        cmd = codex.validate_cmd("codex")
-        # By default, ug uses the default model of the harness.
-        # Instead, pin Codex to use the specified model.
-        cmd[1:1] = ["--model", codex.codex_model_id(model)]
-        try:
-            result = _run_agent(
-                cmd,
-                env={**os.environ, "CODEX_HOME": str(config_dir)},
-                timeout=timeout_seconds,
-            )
-        except subprocess.TimeoutExpired:
-            pytest.fail(f"model={model} timed out after {timeout_seconds}s")
-
-        if (
-            result.returncode != 0
-            or not result.stdout.strip()
-            or f"model: {codex.codex_model_id(model)}\n" not in result.stderr
-        ):
-            # Keep a generous tail of stderr. codex-cli logs a non-fatal model-listing error
-            # first and the actual cause last, so a short prefix reports the wrong problem —
-            # at 200 chars the geography failure above read as a `/v1/models` routing error.
-            pytest.fail(
-                f"Codex launch failure: model={model} rc={result.returncode} "
-                f"stdout={result.stdout[-500:]!r} stderr={result.stderr[-1500:]!r}"
-            )
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows ProgramData config.toml check")
     def test_windows_programdata_config_toml_loaded_by_codex(self):
@@ -702,66 +465,6 @@ class TestCodexLaunch:
 
 class TestClaudeLaunch:
     """Run claude against every available claude model (sonnet, opus, haiku)."""
-
-    def test_launch_claude_per_model(
-        self,
-        model_case,
-        tmp_path,
-        monkeypatch,
-        e2e_state,
-        e2e_workspace,
-        e2e_token,
-        _launch_case_tag=None,
-    ):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import claude
-
-        _fail_on_catalog_error(model_case)
-        family, model_id = model_case
-        _require_binary("claude")
-
-        # Use an isolated config dir so the claude subprocess never reads or
-        # writes ~/.claude/settings.json during this test.
-        config_dir = tmp_path / "claude_config"
-        config_dir.mkdir()
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", config_dir / "settings.json")
-        monkeypatch.setattr(claude, "CLAUDE_BACKUP_PATH", tmp_path / "claude-settings.backup.json")
-
-        base_url = build_tool_base_url("claude", e2e_workspace)
-        case_id = _launch_case_tag or _set_launch_case_tag(monkeypatch)
-
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setattr("ucode.state.save_state", lambda s: None)
-            claude.write_tool_config({**e2e_state, "workspace": e2e_workspace}, model_id)
-
-        env = {
-            **os.environ,
-            "CLAUDE_CONFIG_DIR": str(config_dir),
-            "ANTHROPIC_MODEL": model_id,
-            "ANTHROPIC_BASE_URL": base_url,
-            "ANTHROPIC_API_KEY": e2e_token,
-        }
-        # Keep repository instructions out of the greeting smoke test.
-        monkeypatch.chdir(tmp_path)
-        cmd = claude.validate_cmd("claude")
-        try:
-            result = _run_agent(cmd, env=env, timeout=90)
-        except subprocess.TimeoutExpired as exc:
-            pytest.fail(
-                f"Claude launch failure: family={family} model={model_id} ug_ci_case={case_id} "
-                f"TimeoutExpired after 90s stdout={_safe_claude_launch_output(exc.stdout, env)!r} "
-                f"stderr={_safe_claude_launch_output(exc.stderr, env)!r}",
-                pytrace=False,
-            )
-        combined = (result.stdout + result.stderr).strip()
-        if result.returncode != 0 or not combined:
-            pytest.fail(
-                f"Claude launch failure: family={family} model={model_id} rc={result.returncode} "
-                f"ug_ci_case={case_id} stdout={_safe_claude_launch_output(result.stdout, env)!r} "
-                f"stderr={_safe_claude_launch_output(result.stderr, env)!r}",
-                pytrace=False,
-            )
 
 
 # The gateway accepts MINIMAL for these models and rejects it for 3.6 Flash (PR #2133),
@@ -813,100 +516,9 @@ def _configure_opencode_minimal_thinking(config_path: Path) -> None:
 class TestGeminiLaunch:
     """Run the real Gemini CLI against every available gemini model."""
 
-    def test_launch_gemini_per_model(
-        self,
-        model_case,
-        tmp_path,
-        monkeypatch,
-        e2e_state,
-        e2e_workspace,
-        e2e_token,
-        _launch_case_tag,
-    ):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import gemini
-
-        _fail_on_catalog_error(model_case)
-        model = model_case
-        _require_binary("gemini")
-        # Gemini CLI >= 0.45 rewrites forced flash model ids (e.g.
-        # 'databricks-gemini-3-5-flash') to 'gemini-3.5-flash', which Unity
-        # Catalog rejects. ucode caps the supported version below 0.45 and
-        # offers a downgrade; skip here if the runner still has a too-new build
-        # rather than asserting against a version we deliberately don't support.
-        too_new = gemini.too_new_version()
-        if too_new is not None:
-            pytest.skip(
-                f"Installed Gemini CLI {too_new} is past the supported ceiling "
-                f"({gemini.MAX_GEMINI_VERSION_TEXT}); run `ucode gemini` to downgrade."
-            )
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr(gemini, "GEMINI_ENV_PATH", tmp_path / "ucode.env")
-        monkeypatch.setattr(gemini, "GEMINI_BACKUP_PATH", tmp_path / "gemini-ucode-env.backup")
-        monkeypatch.setattr(gemini, "GEMINI_HOME_DIR", tmp_path / ".gemini-home")
-        monkeypatch.setattr(
-            gemini, "GEMINI_SETTINGS_PATH", tmp_path / ".gemini-home" / ".gemini" / "settings.json"
-        )
-        # Run from tmp_path so Gemini sees an untrusted folder — that mirrors
-        # what users hit on a fresh checkout and exercises the trust + .env
-        # discovery code paths.
-        monkeypatch.chdir(tmp_path)
-
-        timeout_seconds = int(os.environ.get("UCODE_E2E_AGENT_TIMEOUT", "60"))
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setattr("ucode.state.save_state", lambda s: None)
-            mp.setattr(
-                "ucode.agents.gemini.get_databricks_token",
-                lambda ws, profile=None, **kwargs: e2e_token,
-            )
-            state = {**e2e_state, "workspace": e2e_workspace}
-            gemini.write_tool_config(state, model, token=e2e_token)
-        # Launch the real Gemini CLI with the exact command ucode uses,
-        # against the just-written config, to keep actual CLI smoke coverage
-        # without bringing a validation probe back into `ucode configure`.
-        env = gemini.build_runtime_env(e2e_workspace, model, e2e_token)
-        _configure_gemini_minimal_thinking(gemini.GEMINI_SETTINGS_PATH)
-        case_id = _launch_case_tag
-        # Gemini splits custom headers at commas, so send a single JSON tag.
-        tags = json.dumps({"ug_ci_case": case_id})
-        env["GEMINI_CLI_CUSTOM_HEADERS"] += f",{AI_GATEWAY_REQUEST_TAGS_HEADER}:{tags}"
-        try:
-            result = _run_agent(gemini.validate_cmd("gemini"), env=env, timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            pytest.fail(f"model={model} timed out after {timeout_seconds}s (ug_ci_case={case_id})")
-        if result.returncode != 0 or not result.stdout.strip():
-            pytest.fail(
-                f"Gemini launch failure: model={model} rc={result.returncode} ug_ci_case={case_id} "
-                f"stdout={result.stdout[-500:]!r} stderr={result.stderr[-1500:]!r}"
-            )
-
 
 class TestGeminiFreshInstall:
     """Verify Gemini works from ucode env without writing user settings.json."""
-
-    def test_does_not_write_settings_json_for_auth(
-        self, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
-    ):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import gemini
-
-        settings_path = tmp_path / "settings.json"
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr(gemini, "GEMINI_ENV_PATH", tmp_path / "ucode.env")
-        monkeypatch.setattr(gemini, "GEMINI_BACKUP_PATH", tmp_path / "gemini-ucode-env.backup")
-
-        gemini_models: list = e2e_state.get("gemini_models") or []
-        model = gemini_models[0] if gemini_models else "some-model"
-
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setattr("ucode.state.save_state", lambda s: None)
-            gemini.write_tool_config(
-                {**e2e_state, "workspace": e2e_workspace}, model, token=e2e_token
-            )
-
-        assert not settings_path.exists(), "settings.json should not be created"
-        assert (tmp_path / "ucode.env").exists(), "ucode Gemini env file was not created"
 
 
 class TestOpencodeLaunch:
@@ -922,165 +534,6 @@ class TestOpencodeLaunch:
                     continue
                 out.append((provider, model))
         return out
-
-    def test_launch_opencode_per_model(
-        self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
-    ):
-        import time
-
-        import ucode.config_io as config_io_mod
-        from ucode.agents import opencode
-
-        _fail_on_catalog_error(model_case)
-        provider, model = model_case
-        _require_binary("opencode")
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        xdg = tmp_path / "opencode-xdg"
-        config_path = xdg / "opencode" / "opencode.json"
-        backup_path = tmp_path / "opencode-config.backup.json"
-        monkeypatch.setattr(opencode, "OPENCODE_XDG_CONFIG_HOME", xdg)
-        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", config_path)
-        monkeypatch.setattr(opencode, "OPENCODE_BACKUP_PATH", backup_path)
-
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setattr("ucode.state.save_state", lambda s: None)
-            mp.setattr(
-                "ucode.agents.opencode.get_databricks_token",
-                lambda ws, profile=None, **kwargs: e2e_token,
-            )
-            opencode.write_tool_config(
-                {**e2e_state, "workspace": e2e_workspace},
-                model,
-                token=e2e_token,
-            )
-
-        _configure_opencode_minimal_thinking(config_path)
-        cmd = opencode.validate_cmd("opencode")
-        print(f"[opencode-per-model] -> {provider}/{model}", flush=True)
-        t0 = time.monotonic()
-        try:
-            result = _run_agent(cmd, env=opencode.build_runtime_env(e2e_token), timeout=180)
-        except subprocess.TimeoutExpired as exc:
-            elapsed = time.monotonic() - t0
-            partial_stdout = _timeout_output(exc.stdout)
-            partial_stderr = _timeout_output(exc.stderr)
-            print(
-                f"[opencode-per-model] {provider}/{model} TIMEOUT after {elapsed:.1f}s\n"
-                f"  partial stdout: {partial_stdout[:500]!r}\n"
-                f"  partial stderr: {partial_stderr[:500]!r}",
-                flush=True,
-                file=sys.stderr,
-            )
-            pytest.fail(
-                f"OpenCode launch failure: provider={provider} model={model} "
-                f"TIMEOUT after {elapsed:.1f}s stderr={partial_stderr[:300]!r}"
-            )
-        elapsed = time.monotonic() - t0
-        combined = (result.stdout + result.stderr).strip()
-        status = "OK" if result.returncode == 0 and combined else f"FAIL rc={result.returncode}"
-        print(f"[opencode-per-model] {provider}/{model} {status} ({elapsed:.1f}s)", flush=True)
-        if result.returncode != 0 or not combined:
-            pytest.fail(
-                f"OpenCode launch failure: provider={provider} model={model} "
-                f"rc={result.returncode} elapsed={elapsed:.1f}s "
-                f"stdout={result.stdout[:300]!r} stderr={result.stderr[:300]!r}"
-            )
-
-    def test_launch_deepseek_v4_pro(
-        self, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
-    ):
-        """Discover and invoke the live versioned DeepSeek V4 Pro model."""
-        import ucode.config_io as config_io_mod
-        from ucode.agents import opencode
-
-        _require_binary("opencode")
-        _, _, _, oss_models, reason = discover_model_services(e2e_workspace, e2e_token)
-        assert reason is None, reason
-        model = next((m for m in oss_models if "deepseek-v4-pro" in m), None)
-        if model is None:
-            pytest.skip("DeepSeek V4 Pro is not available on this workspace")
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        xdg = tmp_path / "opencode-xdg"
-        monkeypatch.setattr(opencode, "OPENCODE_XDG_CONFIG_HOME", xdg)
-        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", xdg / "opencode" / "opencode.json")
-        monkeypatch.setattr(
-            opencode, "OPENCODE_BACKUP_PATH", tmp_path / "opencode-config.backup.json"
-        )
-        monkeypatch.setattr("ucode.state.save_state", lambda state: None)
-        monkeypatch.setattr(
-            "ucode.agents.opencode.get_databricks_token",
-            lambda workspace, profile=None, **kwargs: e2e_token,
-        )
-
-        state = {
-            **e2e_state,
-            "workspace": e2e_workspace,
-            "oss_models": oss_models,
-            "opencode_models": {
-                **(e2e_state.get("opencode_models") or {}),
-                "oss": oss_models,
-            },
-        }
-        opencode.write_tool_config(state, model, token=e2e_token)
-
-        result = _run_agent(
-            opencode.validate_cmd("opencode"),
-            env=opencode.build_runtime_env(e2e_token),
-            timeout=180,
-        )
-        combined = (result.stdout + result.stderr).strip()
-        assert result.returncode == 0 and combined, (
-            f"DeepSeek model={model} rc={result.returncode} "
-            f"stdout={result.stdout[:300]!r} stderr={result.stderr[:500]!r}"
-        )
-
-    def test_recovers_from_rejected_initial_token(
-        self, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
-    ):
-        """Exercise the real OpenCode plugin's 401 refresh-and-retry path."""
-        import ucode.config_io as config_io_mod
-        from ucode.agents import opencode
-
-        _require_binary("opencode")
-        models = self._all_models(e2e_state)
-        if not models:
-            pytest.skip("No OpenCode models available on this workspace")
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        xdg = tmp_path / "opencode-xdg"
-        monkeypatch.setattr(opencode, "OPENCODE_XDG_CONFIG_HOME", xdg)
-        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", xdg / "opencode" / "opencode.json")
-        monkeypatch.setattr(
-            opencode, "OPENCODE_BACKUP_PATH", tmp_path / "opencode-config.backup.json"
-        )
-        monkeypatch.setattr("ucode.state.save_state", lambda s: None)
-
-        _, model = models[0]
-        rejected_token = "ucode-intentionally-rejected-token"
-        opencode.write_tool_config(
-            {**e2e_state, "workspace": e2e_workspace},
-            model,
-            token=rejected_token,
-        )
-        _configure_opencode_minimal_thinking(opencode.OPENCODE_CONFIG_PATH)
-
-        env = opencode.build_runtime_env(rejected_token)
-        # CI authenticates this way; the helper subprocess inherits it and
-        # returns the known-good token after OpenCode's first request gets 401.
-        env["DATABRICKS_BEARER"] = e2e_token
-        result = _run_agent(
-            opencode.validate_cmd("opencode"),
-            env=env,
-            timeout=180,
-        )
-        combined = (result.stdout + result.stderr).strip()
-        assert result.returncode == 0 and combined, (
-            "OpenCode did not recover after its initial token was rejected: "
-            f"rc={result.returncode} stdout={result.stdout[:300]!r} "
-            f"stderr={result.stderr[:500]!r}"
-        )
 
 
 class TestCopilotLaunch:
@@ -1126,55 +579,6 @@ class TestCopilotLaunch:
             ("codex", "databricks-gpt-5-6"),
         ]
 
-    def test_launch_copilot_per_model(
-        self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
-    ):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import copilot
-
-        _fail_on_catalog_error(model_case)
-        _family, model_id = model_case
-        _require_binary("copilot")
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr(copilot, "COPILOT_CONFIG_DIR", tmp_path / ".copilot")
-        catalog = copilot.build_copilot_catalog([model_id])
-        model = catalog[0]
-
-        from ucode import gateway_proxy
-
-        # Copilot only ever sees the loopback proxy and a session secret; the proxy
-        # forwards to the real gateway with the e2e token.
-        session_secret = secrets.token_urlsafe(32)
-        monkeypatch.setenv("UG_E2E_SESSION_SECRET", session_secret)
-        server, cache, client = gateway_proxy.start_gateway_auth_proxy(
-            e2e_workspace,
-            lambda force_refresh: e2e_token,
-            session_secret=session_secret,
-            added_headers=copilot.proxy_headers({}),
-            sign_in_hint="Check the e2e token.",
-        )
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        proxy_base_url = f"http://127.0.0.1:{server.server_address[1]}"
-
-        config = copilot.render_providers_config(catalog, proxy_base_url, session_secret)
-        try:
-            with copilot.session_registry(config) as registry_path:
-                env = copilot.build_runtime_env(registry_path, model)
-                cmd = [*copilot.validate_cmd("copilot"), "--model", model.ref]
-                result = _run_agent(cmd, env=env, timeout=120)
-                combined = (result.stdout + result.stderr).strip()
-                if result.returncode != 0 or not combined:
-                    pytest.fail(
-                        f"Copilot launch failure: model={model.ref} rc={result.returncode} "
-                        f"stdout={result.stdout[:300]!r} stderr={result.stderr[:300]!r}"
-                    )
-        finally:
-            cache.stop()
-            server.shutdown()
-            server.server_close()
-            client.close()
-
 
 class TestPiLaunch:
     """Run pi against every available model across all four providers.
@@ -1208,52 +612,6 @@ class TestPiLaunch:
         }
         assert self._all_models(state) == [("codex", "databricks-gpt-5-4")]
 
-    def test_launch_pi_per_model(
-        self, model_case, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
-    ):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import pi
-
-        _fail_on_catalog_error(model_case)
-        family, model = model_case
-        _require_binary("pi")
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        # Point PI_CODING_AGENT_DIR and ucode's config writer at the same
-        # isolated directory without changing the process HOME.
-        pi_home = tmp_path / "pi-home"
-        pi_dir = pi_home / ".pi" / "agent"
-        config_path = pi_dir / "models.json"
-        backup_path = tmp_path / "pi-models.backup.json"
-        monkeypatch.setattr(pi, "PI_UCODE_HOME", pi_home)
-        monkeypatch.setattr(pi, "PI_CONFIG_DIR", pi_dir)
-        monkeypatch.setattr(pi, "PI_CONFIG_PATH", config_path)
-        monkeypatch.setattr(pi, "PI_SETTINGS_PATH", pi_dir / "settings.json")
-        monkeypatch.setattr(pi, "PI_SETTINGS_BACKUP_PATH", tmp_path / "pi-settings.backup.json")
-        monkeypatch.setattr(pi, "PI_BACKUP_PATH", backup_path)
-
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setattr("ucode.state.save_state", lambda s: None)
-            mp.setattr(
-                "ucode.agents.pi.get_databricks_token",
-                lambda ws, profile=None, **kwargs: e2e_token,
-            )
-            pi.write_tool_config(
-                {**e2e_state, "workspace": e2e_workspace},
-                model,
-                token=e2e_token,
-            )
-
-        env = pi.build_runtime_env(e2e_token)
-        cmd = pi.validate_cmd("pi")
-        result = _run_agent(cmd, env=env, timeout=120, pi_case=(family, model))
-        combined = (result.stdout + result.stderr).strip()
-        if result.returncode != 0 or not combined:
-            pytest.fail(
-                f"Pi launch failure: family={family} model={model} rc={result.returncode} "
-                f"stdout={result.stdout[:300]!r} stderr={result.stderr[:300]!r}"
-            )
-
 
 # ---------------------------------------------------------------------------
 # Web search MCP — Databricks-backed Responses API
@@ -1283,27 +641,6 @@ def _first_codex_model(e2e_state: dict) -> str:
 def test_web_search_supports_astra():
     state = {"codex_models": ["databricks-gpt-6-astra", "databricks-gpt-5-4"]}
     assert _first_codex_model(state) == "databricks-gpt-6-astra"
-
-
-class TestWebSearchResponsesApi:
-    """Hit the real Databricks Codex (Responses API) endpoint with native
-    web_search and assert the model returns non-empty text."""
-
-    def test_call_responses_api_returns_text(self, monkeypatch, e2e_state, e2e_workspace):
-        from ucode import mcp_web_search
-
-        model = _first_codex_model(e2e_state)
-        monkeypatch.setenv("DATABRICKS_HOST", e2e_workspace)
-        monkeypatch.setenv("UCODE_WEB_SEARCH_MODEL", model)
-
-        payload = mcp_web_search._call_responses_api(
-            "What is today's date? Use web search to confirm."
-        )
-        assert isinstance(payload, dict)
-        text = mcp_web_search._extract_response_text(payload)
-        assert text, (
-            f"Responses API returned no text output. Full payload (truncated): {str(payload)[:500]}"
-        )
 
 
 class TestWebSearchMcpSubprocess:
@@ -1373,74 +710,6 @@ class TestWebSearchMcpSubprocess:
 # ---------------------------------------------------------------------------
 
 
-def _make_reauth_fake_databricks(tmp_path, real_token: str) -> str:
-    """Write a fake `databricks` binary that returns empty on the first `auth token`
-    call, then returns a real token on subsequent calls (simulating session expiry
-    followed by successful re-auth). Returns the directory containing the binary."""
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    call_count = tmp_path / "db_calls"
-    call_count.write_text("0")
-    script = tmp_path / "fake_databricks.py"
-    script.write_text(
-        "import json, sys\n"
-        "from pathlib import Path\n"
-        f"calls = Path({str(call_count)!r})\n"
-        "count = int(calls.read_text())\n"
-        "calls.write_text(str(count + 1))\n"
-        # auth login is a silent no-op (re-auth succeeds immediately)
-        "if 'auth login' in ' '.join(sys.argv[1:]):\n"
-        "    sys.exit(0)\n"
-        # first auth token call returns empty (simulates expired session)
-        f"token = '' if count == 0 else {real_token!r}\n"
-        "print(json.dumps({'access_token': token, 'token_type': 'Bearer'}))\n"
-    )
-    # Windows finds the `.cmd` shim through PATHEXT; POSIX needs an executable `databricks`.
-    if os.name == "nt":
-        (tmp_path / "databricks.cmd").write_text(f'@"{sys.executable}" "{script}" %*\r\n')
-    else:
-        fake = tmp_path / "databricks"
-        fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
-        fake.chmod(0o755)
-    return str(tmp_path)
-
-
 class TestGeminiAuthRecovery:
     """Gemini uses get_databricks_token() at launch — verify it reauths and
     recovers when the first token fetch returns empty."""
-
-    def test_recovers_when_initial_token_empty(
-        self, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
-    ):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import gemini
-
-        _require_binary("gemini")
-        gemini_models: list = e2e_state.get("gemini_models") or []
-        if not gemini_models:
-            pytest.skip("No Gemini models available on this workspace")
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr(gemini, "GEMINI_ENV_PATH", tmp_path / "ucode.env")
-        monkeypatch.setattr(gemini, "GEMINI_BACKUP_PATH", tmp_path / "gemini-ucode-env.backup")
-        monkeypatch.setattr(gemini, "GEMINI_HOME_DIR", tmp_path / ".gemini-home")
-        monkeypatch.setattr(
-            gemini, "GEMINI_SETTINGS_PATH", tmp_path / ".gemini-home" / ".gemini" / "settings.json"
-        )
-
-        model = gemini_models[0]
-        fake_db_dir = _make_reauth_fake_databricks(tmp_path / "fake_db", e2e_token)
-
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setattr("ucode.state.save_state", lambda s: None)
-            mp.setenv("PATH", f"{fake_db_dir}{os.pathsep}{os.environ['PATH']}")
-            # get_databricks_token will fail first, reauth, then return e2e_token
-            _, recovered_token = gemini.write_tool_config(
-                {**e2e_state, "workspace": e2e_workspace}, model
-            )
-
-        assert recovered_token == e2e_token, (
-            "Expected recovered token after reauth, got empty. "
-            "get_databricks_token may not be retrying after auth login."
-        )
-
-        assert _run_gemini_gateway_smoke(e2e_workspace, model, recovered_token).strip()

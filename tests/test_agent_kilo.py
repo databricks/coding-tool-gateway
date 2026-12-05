@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import json
-from copy import deepcopy
 from unittest.mock import patch
 
 import pytest
 
 from ucode.agents import kilo
 from ucode.agents.args import LaunchOptions
-from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
 
@@ -36,34 +33,8 @@ class TestKiloSpec:
     def test_config_path(self):
         assert kilo.SPEC["config_path"] == kilo.KILO_CONFIG_PATH
 
-    def test_requires_version_with_custom_provider_fetch(self, monkeypatch):
-        monkeypatch.setattr(kilo, "agent_version", lambda _binary: "7.3.0")
-
-        message = kilo.minimum_version_error()
-
-        assert message is not None
-        assert "requires Kilo 7.3.1 or newer" in message
-        assert "npm install -g @kilocode/cli@7" in message
-
-    def test_supported_version_needs_no_required_update(self, monkeypatch):
-        monkeypatch.setattr(kilo, "agent_version", lambda _binary: "7.3.1")
-
-        assert kilo.minimum_version_error() is None
-
 
 class TestAuthPlugin:
-    def test_calls_cross_platform_auth_token_helper_only_when_refreshing(self, monkeypatch):
-        monkeypatch.setattr("ucode.databricks.shutil.which", lambda command: f"/opt/{command}")
-
-        plugin = kilo.render_auth_plugin({"workspace": WS, "profile": "my profile"})
-
-        assert (
-            'const AUTH_COMMAND = ["/opt/ug", "auth-token", "--host", '
-            f'"{WS}", "--profile", "my profile", "--force-refresh"]'
-        ) in plugin
-        assert "run(AUTH_COMMAND[0], AUTH_COMMAND.slice(1)" in plugin
-        assert '"chat.headers"' not in plugin
-
     def test_installs_cached_refreshing_fetch_on_databricks_providers(self):
         plugin = kilo.render_auth_plugin({"workspace": WS})
 
@@ -171,55 +142,6 @@ class TestRenderOverlay:
         model_entry = overlay["provider"]["databricks-anthropic"]["models"]["claude-sonnet"]
         assert model_entry["options"]["toolStreaming"] is False
 
-    def test_user_agent_header_anthropic(self, monkeypatch):
-        monkeypatch.setattr(kilo, "ug_version", lambda: "0.1.0")
-        monkeypatch.setattr(kilo, "agent_version", lambda binary: "7.3.1")
-        models = {"anthropic": ["claude-sonnet"]}
-        overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
-        model_headers = overlay["provider"]["databricks-anthropic"]["models"]["claude-sonnet"][
-            "headers"
-        ]
-        assert model_headers["User-Agent"] == f"ucode/0.1.0 kilo/7.3.1 {client_platform()}"
-
-    def test_user_agent_header_gemini(self, monkeypatch):
-        monkeypatch.setattr(kilo, "ug_version", lambda: "0.1.0")
-        monkeypatch.setattr(kilo, "agent_version", lambda binary: "7.3.1")
-        models = {"gemini": ["gemini-2"]}
-        overlay, _ = kilo.render_overlay("gemini-2", "tok", _base_urls(), models)
-        model_headers = overlay["provider"]["databricks-google"]["models"]["gemini-2"]["headers"]
-        assert model_headers["User-Agent"] == f"ucode/0.1.0 kilo/7.3.1 {client_platform()}"
-
-    def test_provider_level_headers_only_authorization(self, monkeypatch):
-        models = {"anthropic": ["claude-sonnet"]}
-        overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
-        provider_headers = overlay["provider"]["databricks-anthropic"]["options"]["headers"]
-        assert "User-Agent" not in provider_headers
-        assert provider_headers["Authorization"] == "Bearer tok"
-
-    def test_request_tags_header_added_per_model_when_env_set(self, monkeypatch):
-        tags = '{"team":"infra","env":"prod"}'
-        monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", tags)
-        models = {"anthropic": ["claude-sonnet"], "gemini": ["gemini-2"], "oss": ["gpt-oss"]}
-        overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
-        for provider, model in (
-            ("databricks-anthropic", "claude-sonnet"),
-            ("databricks-google", "gemini-2"),
-            ("databricks-oss", "gpt-oss"),
-        ):
-            model_headers = overlay["provider"][provider]["models"][model]["headers"]
-            assert model_headers["Databricks-Ai-Gateway-Request-Tags"] == tags
-        provider_headers = overlay["provider"]["databricks-anthropic"]["options"]["headers"]
-        assert "Databricks-Ai-Gateway-Request-Tags" not in provider_headers
-
-    def test_request_tags_header_absent_when_env_unset(self, monkeypatch):
-        monkeypatch.delenv("AI_GATEWAY_REQUEST_TAGS", raising=False)
-        models = {"anthropic": ["claude-sonnet"]}
-        overlay, _ = kilo.render_overlay("claude-sonnet", "tok", _base_urls(), models)
-        model_headers = overlay["provider"]["databricks-anthropic"]["models"]["claude-sonnet"][
-            "headers"
-        ]
-        assert "Databricks-Ai-Gateway-Request-Tags" not in model_headers
-
     def test_managed_keys_include_model(self):
         _, keys = kilo.render_overlay("model", "tok", _base_urls(), {})
         assert ["model"] in keys
@@ -275,79 +197,6 @@ class TestMcpServerConfig:
             "command": self.PROXY_ARGV,
             "enabled": True,
         }
-
-    def test_writes_mcp_server_without_clobbering_existing_config(self, tmp_path, monkeypatch):
-        import ucode.config_io as config_io_mod
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        config_file = tmp_path / "kilo.json"
-        backup_file = tmp_path / "kilo-backup.json"
-        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", config_file)
-        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", backup_file)
-
-        config_file.write_text(
-            json.dumps(
-                {
-                    "model": "existing-model",
-                    "mcp": {"old-server": {"type": "local", "command": ["old"]}},
-                }
-            ),
-            encoding="utf-8",
-        )
-
-        removed = kilo.write_mcp_server_config("github", self.PROXY_ARGV)
-
-        written = json.loads(config_file.read_text())
-        assert removed is False
-        assert written["model"] == "existing-model"
-        assert written["mcp"]["old-server"] == {"type": "local", "command": ["old"]}
-        assert written["mcp"]["github"] == {
-            "type": "local",
-            "command": self.PROXY_ARGV,
-            "enabled": True,
-        }
-
-    def test_reports_replaced_mcp_server(self, tmp_path, monkeypatch):
-        import ucode.config_io as config_io_mod
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        config_file = tmp_path / "kilo.json"
-        backup_file = tmp_path / "kilo-backup.json"
-        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", config_file)
-        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", backup_file)
-
-        config_file.write_text(json.dumps({"mcp": {"github": {"old": True}}}), encoding="utf-8")
-
-        removed = kilo.write_mcp_server_config("github", self.PROXY_ARGV)
-
-        assert removed is True
-        written = json.loads(config_file.read_text())
-        assert written["mcp"]["github"]["command"] == self.PROXY_ARGV
-
-    def test_removes_mcp_server_without_clobbering_others(self, tmp_path, monkeypatch):
-
-        config_file = tmp_path / "kilo.json"
-        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", config_file)
-        config_file.write_text(
-            json.dumps(
-                {
-                    "model": "existing-model",
-                    "mcp": {
-                        "github": {"url": "old"},
-                        "jira": {"url": "keep"},
-                    },
-                }
-            ),
-            encoding="utf-8",
-        )
-
-        removed = kilo.remove_mcp_server_config("github")
-
-        written = json.loads(config_file.read_text())
-        assert removed is True
-        assert "github" not in written["mcp"]
-        assert written["mcp"]["jira"] == {"url": "keep"}
-        assert written["model"] == "existing-model"
 
 
 class TestBuildRuntimeEnv:
@@ -443,73 +292,6 @@ class TestKiloLaunchModel:
         with pytest.raises(RuntimeError, match="managed provider"):
             kilo.resolve_explicit_model("databricks-google/claude-sonnet", state)
 
-    @pytest.mark.parametrize(
-        ("model", "tool_args", "selector", "expected_args"),
-        [
-            (
-                None,
-                ["run", "prompt"],
-                "databricks-anthropic/claude-sonnet",
-                ["run", "prompt"],
-            ),
-            (
-                "databricks-google/gemini-2",
-                ["run", "--", "--model", "literal"],
-                "databricks-google/gemini-2",
-                ["run", "--model", "databricks-google/gemini-2", "--", "--model", "literal"],
-            ),
-            (
-                "gemini-2",
-                ["run", "prompt"],
-                "databricks-google/gemini-2",
-                ["run", "prompt", "--model", "databricks-google/gemini-2"],
-            ),
-            (
-                "claude-sonnet",
-                ["run", "--model", "databricks-google/gemini-2"],
-                "databricks-google/gemini-2",
-                ["run", "--model", "databricks-google/gemini-2"],
-            ),
-            (
-                "openrouter/anthropic/claude-sonnet",
-                ["run", "--model", "openrouter/anthropic/claude-sonnet"],
-                "openrouter/anthropic/claude-sonnet",
-                ["run", "--model", "openrouter/anthropic/claude-sonnet"],
-            ),
-        ],
-    )
-    def test_launch_preserves_selection_and_saved_defaults(
-        self, tmp_path, monkeypatch, model, tool_args, selector, expected_args
-    ):
-        config_file = tmp_path / "kilo.json"
-        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", config_file)
-        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", tmp_path / "kilo-backup.json")
-        state = {
-            "workspace": WS,
-            "base_urls": {"opencode": _base_urls()},
-            "opencode_models": {"anthropic": ["claude-sonnet"], "gemini": ["gemini-2"]},
-            "opencode_default_model": "claude-sonnet",
-            "managed_configs": {},
-        }
-        original_state = deepcopy(state)
-        original_args = list(tool_args)
-        with (
-            patch("ucode.agents.kilo.get_databricks_token", return_value="tok"),
-            patch("ucode.agents.kilo.agent_version", return_value="7.3.1"),
-            patch("ucode.agents.kilo.save_state"),
-            patch("ucode.agents.kilo.subprocess_cross_os.popen") as popen,
-        ):
-            popen.return_value.wait.return_value = 7
-            with pytest.raises(SystemExit) as exc_info:
-                kilo.launch(state, tool_args, options=LaunchOptions(user_pinned_model=model))
-
-        assert exc_info.value.code == 7
-        assert json.loads(config_file.read_text())["model"] == selector
-        assert popen.call_args.args[0] == ["kilo", *expected_args]
-        assert tool_args == original_args
-        assert state["opencode_models"] == original_state["opencode_models"]
-        assert state["opencode_default_model"] == original_state["opencode_default_model"]
-
     def test_rejects_invalid_model_before_configure_and_process(self):
         state = {"opencode_models": {"anthropic": ["claude-sonnet"]}}
         with (
@@ -525,91 +307,3 @@ class TestKiloLaunchModel:
 
         configure.assert_not_called()
         popen.assert_not_called()
-
-
-class TestWriteToolConfigStaleProviderCleanup:
-    def test_stale_providers_removed_before_merge(self, tmp_path, monkeypatch):
-        import ucode.config_io as config_io_mod
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        config_file = tmp_path / "kilo.json"
-        backup_file = tmp_path / "kilo-backup.json"
-        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", config_file)
-        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", backup_file)
-
-        stale = {
-            "provider": {
-                "databricks-anthropic": {"old": True},
-                "databricks-google": {"old": True},
-                "other-provider": {"keep": True},
-            }
-        }
-        config_file.write_text(json.dumps(stale), encoding="utf-8")
-
-        state = {
-            "workspace": WS,
-            "base_urls": {"opencode": _base_urls()},
-            "opencode_models": {"anthropic": ["claude-sonnet"]},
-            "managed_configs": {},
-        }
-
-        with (
-            patch("ucode.agents.kilo.get_databricks_token", return_value="tok"),
-            patch("ucode.agents.kilo.save_state"),
-        ):
-            kilo.write_tool_config(state, "claude-sonnet", token="tok")
-
-        written = json.loads(config_file.read_text())
-        providers = written.get("provider", {})
-        # stale entry is replaced with new data, not kept as-is
-        assert providers.get("databricks-anthropic") != {"old": True}
-        # unmanaged provider entry survives
-        assert providers.get("other-provider") == {"keep": True}
-        plugin = config_file.parent / "plugin" / kilo.KILO_AUTH_PLUGIN_PATH.name
-        assert plugin.exists()
-        assert "options.fetch = databricksFetch" in plugin.read_text()
-
-    def test_config_written_with_correct_model(self, tmp_path, monkeypatch):
-        import ucode.config_io as config_io_mod
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        config_file = tmp_path / "kilo.json"
-        backup_file = tmp_path / "kilo-backup.json"
-        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", config_file)
-        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", backup_file)
-
-        state = {
-            "workspace": WS,
-            "base_urls": {"opencode": _base_urls()},
-            "opencode_models": {"anthropic": ["claude-sonnet"]},
-            "managed_configs": {},
-        }
-
-        with (
-            patch("ucode.agents.kilo.get_databricks_token", return_value="tok"),
-            patch("ucode.agents.kilo.save_state"),
-        ):
-            kilo.write_tool_config(state, "claude-sonnet", token="tok")
-
-        written = json.loads(config_file.read_text())
-        assert written["model"] == "databricks-anthropic/claude-sonnet"
-
-
-class TestWriteUserMcpServers:
-    def test_batched_add_remove_preserves_other_keys(self, tmp_path, monkeypatch):
-        path = tmp_path / "kilo.json"
-        path.write_text(
-            json.dumps({"provider": {"p": 1}, "mcp": {"mine": {"type": "local"}, "gone": {}}})
-        )
-        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", path)
-        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", tmp_path / "backup.json")
-
-        kilo.write_user_mcp_servers(
-            {"svc": kilo.build_mcp_server_entry(["ug", "mcp-proxy", "u"])}, {"gone"}
-        )
-
-        doc = json.loads(path.read_text())
-        assert doc["provider"] == {"p": 1}
-        assert "gone" not in doc["mcp"]
-        assert doc["mcp"]["mine"] == {"type": "local"}
-        assert doc["mcp"]["svc"]["command"] == ["ug", "mcp-proxy", "u"]

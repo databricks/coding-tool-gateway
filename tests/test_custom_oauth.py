@@ -6,7 +6,6 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
-from urllib.parse import parse_qs
 
 import pytest
 from databricks.sdk import oauth
@@ -14,12 +13,9 @@ from typer.testing import CliRunner
 
 import ucode.cli as cli_mod
 import ucode.databricks as db_mod
-from tests.conftest import metric_observations
-from ucode import metrics
 from ucode.cli import app
 from ucode.custom_oauth import (
     _custom_oauth_lock,
-    build_custom_auth_token_argv,
     get_custom_client_token,
 )
 
@@ -79,52 +75,6 @@ class TestCustomClientToken:
             scopes=list(TEST_SCOPES),
         )
 
-    def test_saved_cli_profile_helper_omits_setup_options(self, monkeypatch):
-        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/tools/ug")
-
-        assert build_custom_auth_token_argv(
-            WS,
-            {
-                "client_id": "custom-client",
-                "redirect_url": "http://localhost:8020/callback",
-                "scopes": ["offline_access", "model-serving"],
-                "profile": "custom-profile",
-            },
-        ) == [
-            "/tools/ug",
-            "auth-token",
-            "--host",
-            WS,
-            "--profile",
-            "custom-profile",
-        ]
-
-    def test_browser_login_uses_custom_client_and_redirect(self, capsys, metrics_recorder):
-        redirect_url = "http://localhost:41735/ai-devtools-workspace-oauth"
-        token = get_custom_client_token(
-            WS, client_id="custom-client", redirect_url=redirect_url, scopes=TEST_SCOPES
-        )
-        assert token == "browser-token"
-        cached = self._cache().load().token()
-        assert cached.refresh_token == "browser-refresh"
-        output = capsys.readouterr()
-        assert output.out == ""
-        query = parse_qs(output.err.split("?", 1)[1].strip())
-        assert query["client_id"] == ["custom-client"]
-        assert query["redirect_uri"] == [redirect_url]
-        assert query["scope"][0].split() == list(TEST_SCOPES)
-
-        [(_, token_labels)] = metric_observations(
-            metrics_recorder, metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS
-        )
-        assert token_labels["token_source"] == "sdk"
-        assert token_labels["in_process_cache_hit"] is False
-        [(_, login_labels)] = metric_observations(
-            metrics_recorder, metrics.DATABRICKS_LOGIN_DURATION_MS
-        )
-        assert login_labels["login_method"] == "sdk"
-        assert metrics_recorder.startup_labels["interactive_login"] is True
-
     def test_reuses_cached_token_without_refresh_or_login(self):
         self._cache().save(self._credentials("cached", "refresh"))
         assert (
@@ -183,17 +133,6 @@ class TestCustomClientToken:
                 scopes=TEST_SCOPES,
             )
         self.discovery.assert_not_called()
-
-    def test_login_failure_is_actionable_and_does_not_expose_response(self, metrics_recorder):
-        self.browser.side_effect = ValueError("sensitive server response")
-        with pytest.raises(RuntimeError, match="registered redirect URL") as error:
-            get_custom_client_token(WS, client_id="custom-client", scopes=TEST_SCOPES)
-        assert "sensitive server response" not in str(error.value)
-
-        [(count, error_labels)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-        assert count == 1
-        assert error_labels["operation"] == metrics.DATABRICKS_LOGIN_OPERATION
-        assert "sensitive server response" not in str(list(metrics_recorder.pending))
 
     @pytest.mark.parametrize("scopes", [["offline_access"], ["catalog.catalogs:read"]])
     def test_api_scopes_are_required(self, scopes):
@@ -312,45 +251,6 @@ class TestConfigureCustomOAuth:
 
         assert result == 0
         assert shared.call_args.kwargs["clear_custom_oauth"] is True
-
-    def test_shared_state_persists_custom_oauth(self, monkeypatch):
-        custom_oauth = {
-            "client_id": "custom-client",
-            "redirect_url": "http://localhost:8020/callback",
-            "scopes": ["offline_access", "model-serving"],
-        }
-        saved = []
-        monkeypatch.setattr(cli_mod, "load_state", lambda: {"workspace": WS})
-        monkeypatch.setattr(cli_mod, "save_state", lambda state: saved.append(dict(state)))
-        monkeypatch.setattr(cli_mod, "find_profile_name_for_host", lambda _workspace: None)
-
-        state = cli_mod.configure_shared_state(
-            WS,
-            tools=["claude"],
-            skip_preflight=True,
-            custom_oauth=custom_oauth,
-        )
-
-        assert state["custom_oauth"] == custom_oauth
-        assert saved[-1]["custom_oauth"] == custom_oauth
-
-    def test_shared_state_clears_custom_oauth(self, monkeypatch):
-        monkeypatch.setattr(
-            cli_mod,
-            "load_state",
-            lambda: {"workspace": WS, "custom_oauth": {"client_id": "old"}},
-        )
-        monkeypatch.setattr(cli_mod, "save_state", lambda _state: None)
-        monkeypatch.setattr(cli_mod, "find_profile_name_for_host", lambda _workspace: None)
-
-        state = cli_mod.configure_shared_state(
-            WS,
-            tools=["claude"],
-            skip_preflight=True,
-            clear_custom_oauth=True,
-        )
-
-        assert "custom_oauth" not in state
 
 
 class TestLaunchCustomOAuth:

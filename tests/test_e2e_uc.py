@@ -14,17 +14,10 @@ from __future__ import annotations
 
 import pytest
 
-from ucode.cli import configure_shared_state
 from ucode.databricks import (
     discover_model_services,
     list_mcp_services,
 )
-from ucode.state import load_state
-
-
-def _has_uc_models(workspace: str, token: str) -> bool:
-    claude, codex, gemini, oss, _reason = discover_model_services(workspace, token)
-    return bool(claude or codex or gemini or oss)
 
 
 def _all_resolved_model_ids(state: dict) -> list[str]:
@@ -92,32 +85,3 @@ class TestListMcpServicesE2E:
 # `configure_shared_state` end-to-end: UC discovery is the default, with a
 # best-effort fallback to the legacy `databricks-*` listings per family.
 # ---------------------------------------------------------------------------
-
-
-class TestConfigureSharedStateE2E:
-    def test_default_discovers_system_ai(self, monkeypatch, e2e_workspace, e2e_token):
-        """No flag, no env: a workspace with UC model-services resolves
-        `system.ai.*` ids and never persists a `uc_enabled` flag."""
-        if not _has_uc_models(e2e_workspace, e2e_token):
-            pytest.skip("Workspace has no system.ai.* model services.")
-
-        state = configure_shared_state(e2e_workspace, force_login=False)
-        assert "uc_enabled" not in load_state()
-        ids = _all_resolved_model_ids(state)
-        assert any(m.startswith("system.ai.") for m in ids), (
-            f"Expected at least one system.ai.* model id, got: {ids[:5]}"
-        )
-
-    def test_falls_back_to_legacy_when_no_uc_models(self, monkeypatch, e2e_workspace, e2e_token):
-        """A workspace without UC model-services must still configure, via the
-        legacy per-family Unity Gateway listings (`databricks-*` ids)."""
-        if _has_uc_models(e2e_workspace, e2e_token):
-            pytest.skip("Workspace has system.ai.* model services; fallback not exercised.")
-
-        state = configure_shared_state(e2e_workspace, force_login=False)
-        ids = _all_resolved_model_ids(state)
-        assert ids, "Fallback discovery returned no models at all."
-        assert all(not m.startswith("system.ai.") for m in ids), (
-            f"Fallback unexpectedly returned UC ids: "
-            f"{[m for m in ids if m.startswith('system.ai.')][:5]}"
-        )

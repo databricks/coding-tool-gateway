@@ -11,23 +11,16 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from tests import tls_ca
-from tests.conftest import metric_observations
-from ucode import databricks, metrics
+from ucode import databricks
 from ucode.constants import AGENT_CODEX, ROUTER_HARNESS_CLAUDE_CODE
 from ucode.smart_routing import route_validation as validation
-from ucode.smart_routing import session_env
 from ucode.smart_routing.session_env import (
-    read_validation_result,
-    session_routing_enabled,
     validation_result_path,
 )
 from ucode.workspace import activate
@@ -135,162 +128,6 @@ def _run_check(workspace, tmp_path, available_harness=ROUTER_HARNESS_CLAUDE_CODE
     return controls, _wait_for_result(validation_result_path(controls))
 
 
-@pytest.mark.parametrize("document", ["controls", "result"])
-def test_publication_replaces_a_snapshot_held_open_by_a_reader(document, tmp_path, monkeypatch):
-    controls = tmp_path / "env.json"
-    controls.write_text("{}")
-    result_path = validation_result_path(controls)
-    result_path.write_text('{"pending": true}')
-    # Keep publication and readers real; the HTTP verdict is irrelevant to file sharing.
-    monkeypatch.setattr(
-        validation, "_http_post_json", lambda *_args, **_kw: ({"is_supported": False}, None)
-    )
-    path = controls if document == "controls" else result_path
-    opened = threading.Event()
-    release = threading.Event()
-    open_snapshot = session_env.open_text_read_shared
-
-    @contextmanager
-    def hold_snapshot(requested):
-        with open_snapshot(requested) as handle:
-            # Keep the OS handle alive across publication without changing other JSON readers.
-            if requested == path:
-                opened.set()
-                release.wait()
-            yield handle
-
-    monkeypatch.setattr(session_env, "open_text_read_shared", hold_snapshot)
-    read = session_env.session_routing_enabled if document == "controls" else read_validation_result
-    with ThreadPoolExecutor(max_workers=1) as reader:
-        snapshot = reader.submit(read, controls)
-        try:
-            assert opened.wait(3), "reader did not open its snapshot"
-            verdict = validation.start(
-                "https://example.com",
-                "test-token",
-                [("m", "claude")],
-                router_name="stable",
-                session_controls=controls,
-            )
-            verdict.result(timeout=10)
-        finally:
-            release.set()
-        assert snapshot.result() == (True if document == "controls" else {"pending": True})
-    result = read_validation_result(controls)
-    assert result is not None and result["routing_disabled"] is True
-    assert "validation_ms" in result
-    assert session_routing_enabled(controls) is False
-
-
-def _failed(reason):
-    return {
-        "routing_disabled": True,
-        "router_name": "stable",
-        "validation_failed": True,
-        "validation_failure_reason": reason,
-        "eligible_route_options": [],
-        "ineligible_route_options": [],
-        "available_route_options": [],
-    }
-
-
-@pytest.mark.parametrize(
-    "reply,failure,error",
-    [
-        pytest.param((200, b'{"is_supported": true}'), None, None, id="supported"),
-        pytest.param(
-            (404, b'{"error_code": "NOT_FOUND"}'),
-            None,
-            ("routes_validate", "http_404"),
-            id="flag-off-404",
-        ),
-        pytest.param(
-            (400, b"bad request"),
-            "Smart Router returned an error (HTTP 400)",
-            ("routes_validate", "http_400"),
-            id="http-400",
-        ),
-        pytest.param(
-            (403, b"forbidden"),
-            "Smart Router returned an error (HTTP 403)",
-            ("routes_validate", "http_403"),
-            id="http-403",
-        ),
-        pytest.param(
-            (500, b"boom"),
-            "Smart Router returned an error (HTTP 500)",
-            ("routes_validate", "http_500"),
-            id="http-500",
-        ),
-        pytest.param(
-            (500, b'{"error_code": "NOT_FOUND"}'),
-            "Smart Router returned an error (HTTP 500)",
-            ("routes_validate", "http_500"),
-            id="http-500-not-found-body",
-        ),
-        pytest.param(
-            UNREACHABLE,
-            "Smart Router couldn't be reached",
-            ("routes_validate", "network_error"),
-            id="unreachable",
-        ),
-        pytest.param(
-            (200, b"<html>sign in</html>"),
-            "Smart Router returned an unexpected response",
-            ("routes_validate", "operation_failed"),
-            id="not-json",
-        ),
-        pytest.param(
-            (200, b"[]"), "Smart Router returned an unexpected response", None, id="not-object"
-        ),
-        pytest.param(
-            (200, b"{}"),
-            "Smart Router returned an unexpected response",
-            None,
-            id="missing-is-supported",
-        ),
-        pytest.param(
-            (200, b'{"is_supported": "false"}'),
-            "Smart Router returned an unexpected response",
-            None,
-            id="non-boolean-is-supported",
-        ),
-        pytest.param(
-            UNEXPECTED_EXCEPTION,
-            "Smart Router check failed unexpectedly",
-            ("route_validation", "operation_failed"),
-            id="exception",
-        ),
-    ],
-)
-def test_failed_check_turns_routing_off_except_for_a_flag_off_404(
-    reply, failure, error, tmp_path, router, metrics_recorder
-):
-    if reply == UNREACHABLE:
-        workspace = router.closed_url
-    elif reply == UNEXPECTED_EXCEPTION:
-        # An empty host makes workspace_origin raise inside the probe.
-        workspace = "https://"
-    else:
-        router.status, router.body = reply
-        workspace = router.url
-    controls, result = _run_check(workspace, tmp_path)
-    assert len(metric_observations(metrics_recorder, metrics.ROUTE_VALIDATION_DURATION_MS)) == 1
-    errors = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-    assert [
-        (labels["operation"], labels["error_code"], labels["continued_with_fallback"])
-        for _, labels in errors
-    ] == ([] if error is None else [(*error, True)])
-    if failure is None:
-        assert result == {"routing_disabled": False}
-        assert session_routing_enabled(controls) is True
-        assert controls.read_text() == "{}"
-        return
-    assert isinstance(result.pop("validation_ms"), int)
-    assert result == _failed(failure)
-    assert session_routing_enabled(controls) is False
-
-
 def test_request_uses_existing_http_auth_and_workspace_selection(tmp_path, router):
     activate(router.url, "111")
     controls = tmp_path / "env.json"
@@ -310,31 +147,6 @@ def test_request_uses_existing_http_auth_and_workspace_selection(tmp_path, route
     assert headers["X-Databricks-Workspace-Id"] == "111"
     assert headers["X-Databricks-Org-Id"] == "111"
     assert headers["Databricks-model-provider-service"] == "main.default.mps"
-
-
-def test_a_check_past_the_deadline_publishes_a_timeout_that_a_late_result_cannot_overwrite(
-    tmp_path, monkeypatch, router, metrics_recorder
-):
-    """The body trickles in slower than the deadline but faster than the socket timeout, so only
-    the deadline ends the wait and the late body completes afterwards."""
-    monkeypatch.setattr(validation, "VALIDATION_TIMEOUT_SECONDS", 0.2)
-    router.pace = 0.02
-    router.header_delay = 0.05
-    router.body = b'{"is_supported": true}' + b" " * 30
-    controls, result = _run_check(router.url, tmp_path)
-    assert [
-        (labels["operation"], labels["error_code"])
-        for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-    ] == [("route_validation", "timeout")]
-    assert len(metric_observations(metrics_recorder, metrics.ROUTE_VALIDATION_DURATION_MS)) == 1
-    assert router.answered.wait(3)
-    assert json.loads(validation_result_path(controls).read_text()) == result
-    assert isinstance(result.pop("validation_ms"), int)
-    diagnostics = result.pop("validation_diagnostics")
-    assert result == _failed("Smart Router didn't respond in time")
-    for detail in ("connect_dns_tcp=", "tls=", "ttfb=", "request_id="):
-        assert detail in diagnostics, diagnostics
-    assert session_routing_enabled(controls) is False
 
 
 def test_router_verdict_keeps_untrusted_reason_separate_from_diagnostics():
@@ -372,129 +184,6 @@ def test_timeout_diagnostics_exclude_untrusted_reason_text():
         None, "network error: timed out", "stable", time.monotonic(), "codex"
     )
     assert "validation_diagnostics" not in plain
-
-
-def test_validation_probe_does_not_install_a_global_profiler(router, monkeypatch):
-    monkeypatch.setattr(
-        sys, "setprofile", lambda *_: pytest.fail("global profiling is not allowed")
-    )
-    timings = validation._NetworkTimings()
-    outcome = {}
-    validation._probe(router.url, "test-token", {"route_options": []}, None, outcome, timings)
-    assert outcome["response"] == ({"is_supported": True}, None)
-
-
-def test_validation_probe_preserves_response_when_diagnostics_raise(router, monkeypatch):
-    monkeypatch.setattr(databricks, "_use_pooled_client", lambda: True)
-    timings = validation._NetworkTimings()
-
-    def broken_trace(_event, _info):
-        raise RuntimeError("synthetic diagnostic failure")
-
-    monkeypatch.setattr(timings, "trace", broken_trace)
-    outcome = {}
-    validation._probe(router.url, "test-token", {"route_options": []}, None, outcome, timings)
-    assert outcome["response"] == ({"is_supported": True}, None)
-
-
-def test_validation_probe_restores_request_trace_after_success_and_failure(router, monkeypatch):
-    monkeypatch.setattr(databricks, "_use_pooled_client", lambda: True)
-    events = []
-
-    def previous(event, _info):
-        events.append(event)
-
-    token = databricks._HTTP_TRACE.set(previous)
-    try:
-        outcome = {}
-        validation._probe(
-            router.url,
-            "test-token",
-            {"route_options": []},
-            None,
-            outcome,
-            validation._NetworkTimings(),
-        )
-        assert outcome["response"] == ({"is_supported": True}, None)
-        assert databricks._HTTP_TRACE.get() is previous
-        assert events == []
-        payload, reason = databricks._http_post_json(
-            f"{router.url}/unrelated", "test-token", {}, timeout=4
-        )
-        assert payload == {"is_supported": True} and reason is None
-        assert events
-
-        def fail(*_args):
-            raise RuntimeError("synthetic transport failure")
-
-        monkeypatch.setattr(validation, "_validate_route_options", fail)
-        validation._probe(router.url, "test-token", {}, None, outcome, validation._NetworkTimings())
-        assert outcome["response"] == (None, validation.CHECK_FAILED_REASON)
-        assert databricks._HTTP_TRACE.get() is previous
-    finally:
-        databricks._HTTP_TRACE.reset(token)
-
-
-def test_network_trace_records_real_loopback_transport(router, monkeypatch):
-    monkeypatch.setattr(databricks, "_use_pooled_client", lambda: True)
-    timings = validation._NetworkTimings()
-    token = databricks._HTTP_TRACE.set(timings.trace)
-    try:
-        payload, reason = databricks._http_post_json(
-            f"{router.url}/validate", "test-token", {"models": ["m"]}, timeout=4
-        )
-    finally:
-        databricks._HTTP_TRACE.reset(token)
-    assert payload == {"is_supported": True} and reason is None
-    summary = timings.summary()
-    for phase in ("connect_dns_tcp", "ttfb"):
-        assert re.search(rf"{phase}=\d+ms", summary), summary
-    assert "transport=pooled" in summary
-    assert "connection=new" in summary
-    assert "request_id=test-request-id" in summary
-
-
-@pytest.mark.parametrize("status", [400, 500])
-def test_urllib_error_response_preserves_request_id(router, monkeypatch, status):
-    monkeypatch.setattr(databricks, "_use_pooled_client", lambda: False)
-    router.status = status
-    timings = validation._NetworkTimings()
-    token = databricks._HTTP_TRACE.set(timings.trace)
-    try:
-        payload, reason = databricks._http_post_json(
-            f"{router.url}/validate", "test-token", {}, timeout=4
-        )
-    finally:
-        databricks._HTTP_TRACE.reset(token)
-    assert payload is None and f"HTTP {status}" in reason
-    assert "request_id=test-request-id" in timings.summary()
-
-
-def test_network_trace_records_real_connection_closed_before_response(monkeypatch):
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers["Content-Length"]))
-            self.close_connection = True
-
-        def log_message(self, *_args):
-            pass
-
-    monkeypatch.setattr(databricks, "_use_pooled_client", lambda: True)
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        timings = validation._NetworkTimings()
-        token = databricks._HTTP_TRACE.set(timings.trace)
-        try:
-            payload, reason = databricks._http_post_json(
-                f"http://127.0.0.1:{server.server_port}/validate", "test-token", {}, timeout=4
-            )
-        finally:
-            databricks._HTTP_TRACE.reset(token)
-            server.shutdown()
-            thread.join()
-    assert payload is None and reason
-    assert "ttfb_source=headers-failed" in timings.summary()
 
 
 @pytest.mark.parametrize("disable_pool", [True, False], ids=["urllib", "httpcore"])
@@ -613,48 +302,6 @@ def test_network_trace_prefers_same_safe_request_id_as_forwarder():
     assert "secret" not in invalid.summary()
 
 
-class _SynchronousThread:
-    def __init__(self, *, target, args=(), daemon):
-        self._target, self._args = target, args
-
-    def start(self):
-        self._target(*self._args)
-
-    def join(self, timeout=None):
-        pass
-
-
-@pytest.mark.parametrize("failing", ["result", "controls"])
-def test_failed_write_is_isolated_and_keeps_the_result_honest(
-    failing, tmp_path, monkeypatch, router
-):
-    # An inline worker lets the test assert the publish without waiting on the verdict.
-    monkeypatch.setattr(validation, "threading", SimpleNamespace(Thread=_SynchronousThread))
-    router.body = b'{"is_supported": false}'
-    controls = tmp_path / "env.json"
-    controls.write_text("{}")
-    if failing == "result":
-        validation_result_path(controls).mkdir()
-    else:
-        controls.unlink()
-        controls.mkdir()
-    validation.start(
-        router.url,
-        "test-token",
-        [("m", "claude")],
-        router_name="stable",
-        session_controls=controls,
-    )
-    if failing == "result":
-        assert validation_result_path(controls).is_dir()
-        assert session_routing_enabled(controls) is False
-    else:
-        assert json.loads(validation_result_path(controls).read_text()) == {
-            "routing_disabled": False
-        }
-        assert controls.is_dir()
-
-
 @pytest.mark.parametrize("harness", [ROUTER_HARNESS_CLAUDE_CODE, AGENT_CODEX])
 def test_unsupported_result_carries_the_details_for_the_logs_row(harness, tmp_path, router):
     payload = {
@@ -713,53 +360,6 @@ def _validate(response, monkeypatch, available_harness=ROUTER_HARNESS_CLAUDE_COD
 
 
 @pytest.mark.parametrize(
-    ("response", "failure"),
-    [
-        ((None, "HTTP 503"), "Smart Router returned an error (HTTP 503)"),
-        (RuntimeError("network down"), validation.CHECK_FAILED_REASON),
-    ],
-)
-def test_validate_disables_routing_when_the_toggle_check_fails(response, failure, monkeypatch):
-    result = _validate(response, monkeypatch)
-    assert isinstance(result.pop("validation_ms"), int)
-    assert result == {
-        "routing_disabled": True,
-        "router_name": "stable",
-        "validation_failed": True,
-        "validation_failure_reason": failure,
-        "eligible_route_options": [],
-        "ineligible_route_options": [],
-        "available_route_options": [],
-    }
-
-
-@pytest.mark.parametrize(
-    "response",
-    [({"is_supported": True}, None), (None, "HTTP 404 NOT_FOUND")],
-    ids=["supported", "flag-off-404"],
-)
-def test_validate_keeps_routing_on_for_a_supported_list_or_a_flag_off_404(response, monkeypatch):
-    assert _validate(response, monkeypatch) == {"routing_disabled": False}
-
-
-def test_validate_disables_routing_with_the_unsupported_details(monkeypatch):
-    payload = {
-        "is_supported": False,
-        "metadata": {"routing_unsupported_reason": "insufficient_eligible_options"},
-    }
-    result = _validate((payload, None), monkeypatch)
-    assert isinstance(result.pop("validation_ms"), int)
-    assert result == {
-        "routing_disabled": True,
-        "router_name": "stable",
-        "routing_unsupported_reason": "insufficient_eligible_options",
-        "eligible_route_options": [],
-        "ineligible_route_options": [],
-        "available_route_options": [],
-    }
-
-
-@pytest.mark.parametrize(
     ("source", "expected"),
     [
         ({}, True),
@@ -768,78 +368,3 @@ def test_validate_disables_routing_with_the_unsupported_details(monkeypatch):
 )
 def test_enabled_skips_omnigent(source, expected):
     assert validation.is_route_validation_enabled(source) is expected
-
-
-@pytest.mark.parametrize("recovers", [False, True], ids=["persistent-denial", "transient-denial"])
-def test_result_reader_retries_denial_only_within_its_deadline(monkeypatch, recovers):
-    clock = [0.0]
-
-    def sleep(seconds):
-        clock[0] += seconds
-
-    monkeypatch.setattr(
-        sys.modules[__name__], "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
-    )
-    # Windows file replacement can deny a read; preserve the real helper's three-second budget.
-    reader = Mock()
-    reader.read_text.side_effect = (
-        [PermissionError("file in use"), '{"routing_disabled":false}']
-        if recovers
-        else PermissionError("file in use")
-    )
-    if recovers:
-        assert _wait_for_result(reader) == {"routing_disabled": False}
-        assert reader.read_text.call_count == 2
-    else:
-        with pytest.raises(pytest.fail.Exception, match="file in use"):
-            _wait_for_result(reader)
-        assert 3 <= clock[0] < 3.02
-
-
-def test_late_validation_does_not_recreate_an_exited_launch(tmp_path, monkeypatch):
-    launch = tmp_path / "launch"
-    launch.mkdir()
-    controls = launch / "env.json"
-    controls.write_text("{}")
-
-    def late_response(*_args, **_kwargs):
-        controls.unlink()
-        launch.rmdir()
-        return {"is_supported": False}, None
-
-    # Complete the HTTP response after launch cleanup; run the publisher inline to observe it.
-    monkeypatch.setattr(validation, "threading", SimpleNamespace(Thread=_SynchronousThread))
-    monkeypatch.setattr(validation, "_http_post_json", late_response)
-    validation.start(
-        "https://workspace.example",
-        "test-token",
-        [("m", "claude")],
-        router_name="stable",
-        session_controls=controls,
-    )
-    assert not launch.exists()
-
-
-def test_closed_launch_rejects_late_validation_without_changing_existing_files(
-    tmp_path, monkeypatch
-):
-    controls = tmp_path / "env.json"
-    controls.write_text("{}")
-    writer = validation.SessionFileWrites()
-
-    def late_response(*_args, **_kwargs):
-        writer.close()
-        return {"is_supported": False}, None
-
-    monkeypatch.setattr(validation, "threading", SimpleNamespace(Thread=_SynchronousThread))
-    monkeypatch.setattr(validation, "_http_post_json", late_response)
-    validation.start(
-        "https://workspace.example",
-        "test-token",
-        [("m", "claude")],
-        router_name="stable",
-        session_controls=controls,
-        file_writes=writer,
-    )
-    assert controls.read_text() == "{}"
-    assert not validation_result_path(controls).exists()

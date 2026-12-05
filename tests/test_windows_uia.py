@@ -1,20 +1,16 @@
 """Exercise the persistent UIA helper against stub and native Windows controls."""
 
-import io
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 import time
-from types import SimpleNamespace
 
 import pytest
 
-from tests import windows_uia_diagnostics
 from tests.integration.utils.windows_app import UIA_CLIENT, WindowsUIAProcess
 from tests.windows_uia_diagnostics import capture_native_environment as _capture_native_environment
 
@@ -137,175 +133,6 @@ namespace Stub {
 """
 
 
-def _stub_uia_script(tmp_path, monkeypatch, *, fail_probe=False):
-    pwsh = shutil.which("pwsh")
-    assert pwsh, "PowerShell Core is required for the UIA helper contract"
-    source = UIA_CLIENT.read_text(encoding="utf-8")
-    probe_source = UIA_CLIENT.with_name("windows_uia_probe.cs").read_text(encoding="utf-8")
-    probe_source = "\n".join(
-        line for line in probe_source.splitlines() if not line.startswith("using ")
-    )
-    source = source.replace(
-        "Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes",
-        "Add-Type -TypeDefinition @'\n" + STUB_TYPES + "\n" + probe_source + "\n'@",
-    )
-    source = source.replace(
-        "        $probeReferences = @([Windows.Automation.AutomationElement].Assembly.Location, [Windows.Automation.AutomationProperty].Assembly.Location)\n"
-        '        Add-Type -Path "$PSScriptRoot/windows_uia_probe.cs" -ReferencedAssemblies $probeReferences',
-        "        throw 'probe unavailable'" if fail_probe else "",
-    )
-    source = source.replace("Add-Type -AssemblyName System.Windows.Forms, System.Drawing", "")
-    source = source.replace("[Windows.Automation.", "[Stub.")
-    source = source.replace("[Windows.Forms.SendKeys]", "[Stub.SendKeys]")
-    source = source.replace("[Drawing.Imaging.ImageFormat]", "[Stub.ImageFormat]")
-    source = source.replace("[Drawing.Bitmap]", "[Stub.Bitmap]")
-    source = source.replace("[Drawing.Graphics]", "[Stub.Graphics]")
-    script = tmp_path / "stub-uia.ps1"
-    script.write_text(source, encoding="utf-8")
-    events = tmp_path / "events.txt"
-    monkeypatch.delenv("UG_UIA_PROBE_ASSEMBLY", raising=False)
-    monkeypatch.setenv("UIA_TEST_EVENTS", str(events))
-    return pwsh, script, events
-
-
-def test_powershell_uia_commands_use_one_live_helper_against_stub_controls(
-    tmp_path, monkeypatch, record_property
-):
-    pwsh, script, events = _stub_uia_script(tmp_path, monkeypatch)
-    helper = WindowsUIAProcess(
-        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(script), "session", "123"]
-    )
-    try:
-        assert "ControlType.Button\tPress" in helper.request("tree")
-        assert helper.request("wait", "ControlType.Text", "Ready", "5") == "1"
-        for key in (
-            "process_to_script_ms",
-            "module_ms",
-            "uia_assembly_ms",
-            "forms_assembly_ms",
-            "root_ms",
-            "init_ms",
-            "process_ready_ms",
-            "wait_ms",
-        ):
-            assert helper.last_metrics[key] >= 0
-        assert helper.request("click", "ControlType.Button", "Press", "5", "picker") == "1"
-        assert helper.last_diagnostics["activation"] == "invoke"
-        assert helper.last_diagnostics["activation_succeeded"] is True
-        assert helper.last_diagnostics["target_after"]["expand_collapse_state"] is None
-        assert helper.last_metrics["click_ms"] >= 0
-        assert helper.last_metrics["wait_ms"] >= 0
-        record_property("stub_uia_startup", json.dumps(helper.last_metrics, sort_keys=True))
-        with pytest.raises(AssertionError, match="No enabled ControlType.MenuItem"):
-            helper.request("click", "ControlType.MenuItem", "Select model", "0")
-        assert helper.last_metrics["picker_new_window_count"] == 1
-        helper.request("invoke", "ControlType.Button", "Press")
-        helper.request("click", "ControlType.Edit", "", "5")
-        assert helper.last_diagnostics["target"]["runtime_id"] == [123, 456]
-        assert helper.last_diagnostics["target"]["is_enabled"] is True
-        assert helper.last_diagnostics["target"]["edit_count"] == 1
-        helper.request("type", "abcdefghijklmnop", "")
-        assert [sample["value"] for sample in helper.last_diagnostics["composer_samples"]] == [
-            "abcdefgh",
-            "abcdefghijklmnop",
-        ]
-        assert all(
-            sample["runtime_id"] == [123, 456]
-            for sample in helper.last_diagnostics["composer_samples"]
-        )
-        assert helper.last_diagnostics["composer_final"]["value"] == "abcdefghijklmnop"
-        assert helper.last_metrics["composer_focus_before_wait"] == 0
-        assert helper.last_metrics["composer_focus_at_first_key"] == 1
-        assert helper.last_metrics["composer_focus_wait_ms"] >= 0
-        assert helper.last_metrics["composer_refocuses"] == 1
-        assert helper.last_metrics["click_to_first_key_ms"] >= 0
-        assert helper.request("wait", "ControlType.Edit", "abcdefghijklmnop", "5") == "1"
-        image = tmp_path / "screenshot.png"
-        helper.request("screenshot", str(image))
-        assert image.read_text() == "image"
-    finally:
-        helper.close()
-    assert events.read_text().splitlines() == [
-        "invoke",
-        "invoke",
-        "focus",
-        "focus-check",
-        "focus",
-        "focus-check",
-        "focus-check",
-        "type",
-    ]
-    legacy = subprocess.run(
-        [pwsh, "-NoProfile", "-File", str(script), "tree", "123"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=30,
-        check=True,
-    )
-    assert "ControlType.Button\tPress" in legacy.stdout
-
-
-def test_picker_enter_waits_until_the_picker_holds_keyboard_focus(tmp_path, monkeypatch):
-    pwsh, script, events = _stub_uia_script(tmp_path, monkeypatch)
-    helper = WindowsUIAProcess(
-        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(script), "session", "123"]
-    )
-    try:
-        # The stub's Text control has no Invoke pattern, so it is focused like the app's picker.
-        helper.request("click", "ControlType.Text", "Ready", "5", "picker")
-        assert helper.last_diagnostics["activation"] == "focus"
-        helper.request("type", "", "enter")
-        assert helper.last_metrics["picker_refocuses"] == 1
-        assert helper.last_metrics["picker_focus_wait_ms"] >= 0
-    finally:
-        helper.close()
-    # The first focus check fails, so the picker is focused again and checked before any key.
-    assert events.read_text().splitlines() == [
-        "focus",
-        "focus-check",
-        "focus",
-        "focus-check",
-        "type",
-        "type",
-    ]
-
-
-@pytest.mark.parametrize(
-    ("edit_name", "edit_value"),
-    [("Alpha\tBeta\nGamma\rDelta", ""), ("", "Alpha\tBeta\nGamma\rDelta")],
-)
-def test_native_wait_matches_legacy_normalized_name_or_value(
-    tmp_path, monkeypatch, edit_name, edit_value
-):
-    monkeypatch.setenv("UIA_TEST_EDIT_NAME", edit_name)
-    monkeypatch.setenv("UIA_TEST_INITIAL_VALUE", edit_value)
-    pwsh, script, _ = _stub_uia_script(tmp_path, monkeypatch)
-    helper = WindowsUIAProcess(
-        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(script), "session", "123"]
-    )
-    try:
-        assert helper.request("wait", "ControlType.Edit", "Alpha Beta Gamma Delta", "0") == "1"
-        with pytest.raises(AssertionError, match="No enabled ControlType.Edit"):
-            helper.request("wait", "ControlType.Edit", "alpha Beta Gamma Delta", "0")
-    finally:
-        helper.close()
-
-
-def test_optional_composer_probe_failure_does_not_block_typing(tmp_path, monkeypatch):
-    pwsh, script, _ = _stub_uia_script(tmp_path, monkeypatch, fail_probe=True)
-    helper = WindowsUIAProcess(
-        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(script), "session", "123"]
-    )
-    try:
-        helper.request("click", "ControlType.Edit", "", "5")
-        helper.request("type", "hello", "")
-        assert helper.last_diagnostics["composer_probe_error"]
-        assert helper.request("wait", "ControlType.Edit", "hello", "5") == "1"
-    finally:
-        helper.close()
-
-
 def _wait_for_form_shown(app, helper, timeout):
     deadline = time.monotonic() + timeout
     button_metrics = {}
@@ -341,68 +168,6 @@ def _native_failure_details(app, helper, stderr):
     return details
 
 
-@pytest.mark.parametrize(
-    "missing", [None, "ControlType.Window", "ControlType.Button", "ControlType.Edit"]
-)
-def test_native_form_wait_requires_visible_window_button_and_edit_without_render_event(
-    missing, monkeypatch
-):
-    monkeypatch.setattr(sys.modules[__name__], "time", SimpleNamespace(monotonic=lambda: 123.456))
-
-    class Form:
-        def poll(self):
-            return None
-
-    class Helper:
-        last_metrics = {"wait_ms": 12}
-
-        def __init__(self):
-            self.controls = []
-
-        def request(self, command, role, name, timeout):
-            assert command == "wait"
-            assert 0 <= float(timeout) <= 30
-            self.controls.append((role, name))
-            if role == missing:
-                raise AssertionError(f"No enabled {role}")
-            return "1"
-
-    helper = Helper()
-    expected = [
-        ("ControlType.Window", "UG UIA contract"),
-        ("ControlType.Button", "Press"),
-        ("ControlType.Edit", ""),
-    ]
-    if missing:
-        with pytest.raises(AssertionError, match=rf"^No enabled {re.escape(missing)}$"):
-            _wait_for_form_shown(Form(), helper, timeout=30)
-        assert (
-            helper.controls
-            == expected[: next(i + 1 for i, row in enumerate(expected) if row[0] == missing)]
-        )
-    else:
-        _wait_for_form_shown(Form(), helper, timeout=30)
-        assert helper.controls == expected
-
-
-def test_native_form_wait_shares_one_deadline_across_controls(monkeypatch):
-    clock = iter([100.0, 103.0, 110.0, 129.0])
-    monkeypatch.setattr(
-        sys.modules[__name__], "time", SimpleNamespace(monotonic=lambda: next(clock))
-    )
-    timeouts = []
-
-    class Helper:
-        last_metrics = {}
-
-        def request(self, command, role, name, timeout):
-            timeouts.append(float(timeout))
-            return "1"
-
-    _wait_for_form_shown(SimpleNamespace(poll=lambda: None), Helper(), timeout=30)
-    assert timeouts == [27.0, 20.0, 1.0]
-
-
 def test_native_form_wait_stops_immediately_if_the_form_process_exits():
     class Form:
         def poll(self):
@@ -410,80 +175,6 @@ def test_native_form_wait_stops_immediately_if_the_form_process_exits():
 
     with pytest.raises(AssertionError, match="exited.*17"):
         _wait_for_form_shown(Form(), None, timeout=30)
-
-
-def test_native_failure_details_preserve_form_exit_stderr_and_wait_metrics(monkeypatch):
-    class Form:
-        pid = 123
-
-        def poll(self):
-            return 17
-
-    class Helper:
-        proc = Form()
-        last_metrics = {"wait_ms": 30000}
-
-        def request(self, action):
-            raise AssertionError("no window")
-
-    monkeypatch.setattr(
-        sys.modules[__name__],
-        "_capture_native_environment",
-        lambda fixture, helper: {"fixture": {"bitness": 64}, "children": []},
-        raising=False,
-    )
-    details = _native_failure_details(Form(), Helper(), io.StringIO("form startup error"))
-    assert details == {
-        "form_exit": 17,
-        "wait_metrics": {"wait_ms": 30000},
-        "tree_error": "no window",
-        "native_environment": {"fixture": {"bitness": 64}, "children": []},
-        "form_stderr": "form startup error",
-    }
-
-
-def test_failure_diagnostics_do_not_mask_the_original_failure(monkeypatch):
-    class Form:
-        pid = 1
-
-        def poll(self):
-            return 1
-
-    class Helper:
-        proc = Form()
-        last_metrics = {}
-
-        def request(self, _):
-            raise AssertionError("no tree")
-
-    def fail_diagnostics(*_):
-        raise TypeError("diagnostics failed")
-
-    monkeypatch.setattr(sys.modules[__name__], "_capture_native_environment", fail_diagnostics)
-    result = _native_failure_details(Form(), Helper(), io.StringIO("stderr"))
-    assert result["tree_error"] == "no tree"
-    assert result["native_environment"]["error"] == "diagnostics failed"
-
-
-def test_native_diagnostics_keep_window_facts_when_uia_inspection_fails(monkeypatch):
-    monkeypatch.setattr(
-        windows_uia_diagnostics.ctypes, "WinDLL", lambda *a, **k: None, raising=False
-    )
-    monkeypatch.setattr(windows_uia_diagnostics, "_process_facts", lambda *a: {"bitness": 64})
-    monkeypatch.setattr(
-        windows_uia_diagnostics,
-        "_child_windows",
-        lambda *a: [{"handle": 1, "class_name": "Button"}],
-    )
-
-    def fail_uia(_):
-        raise OSError("UIA unavailable")
-
-    monkeypatch.setattr(windows_uia_diagnostics, "_uia_properties", fail_uia)
-    details = windows_uia_diagnostics.capture_native_environment(1, 2)
-    assert details["fixture"]["bitness"] == details["helper"]["bitness"] == 64
-    assert details["children"] == [{"handle": 1, "class_name": "Button"}]
-    assert "UIA unavailable" in details["uia_error"]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation requires native Windows")

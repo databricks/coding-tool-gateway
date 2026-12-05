@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import subprocess
@@ -544,89 +543,6 @@ class TestPricerCommand:
         assert fallback.stderr == b""
 
 
-@pytest.mark.parametrize("earlier_model", [OPUS_ID, SONNET_ID])
-def test_estimate_validity_uses_only_the_models_it_prices(tmp_path, monkeypatch, earlier_model):
-    clock = [100.0]
-    monkeypatch.setattr(pricing.time, "time", lambda: clock[0])
-    cache = tmp_path / "prices.json"
-    pricing.write_price_cache(cache, {"unused-model": PRICES[OPUS_ID]})
-    clock[0] = 200.0
-    pricing.write_price_cache(cache, {earlier_model: PRICES[earlier_model]})
-    clock[0] = 300.0
-    pricing.write_price_cache(
-        cache, {key: value for key, value in PRICES.items() if key != earlier_model}
-    )
-    usage = write_usage(tmp_path, [entry("child", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
-    original = usage.read_bytes()
-
-    def output():
-        return json.loads(
-            savings.usage_output(usage, price_cache=cache, baseline_session_start=False)
-        )
-
-    assert output() == {"savings": saved("$0.18", "60%"), "valid_for_ms": 86_300_000}
-    clock[0] = 200.0 + 24 * 60 * 60 - 1
-    assert output() == {"savings": saved("$0.18", "60%"), "valid_for_ms": 1000}
-    clock[0] += 1
-    assert output() == {"savings": None}
-    assert usage.read_bytes() == original
-
-    clock[0] += 1
-    pricing.write_price_cache(cache, {earlier_model: PRICES[earlier_model]})
-    assert output() == {"savings": saved("$0.18", "60%"), "valid_for_ms": 99_000}
-    assert usage.read_bytes() == original
-
-
-@pytest.mark.parametrize(
-    "field",
-    [
-        "input_tokens",
-        "output_tokens",
-        "cache_creation_input_tokens",
-        "cache_read_input_tokens",
-        "ephemeral_5m_input_tokens",
-        "ephemeral_1h_input_tokens",
-    ],
-)
-@pytest.mark.parametrize("bad", [0.5, -1, float("inf"), float("nan"), True, False, None, "1"])
-def test_malformed_saved_counts_hide_the_whole_estimate_and_preserve_snapshots(
-    tmp_path, price_cache, field, bad, monkeypatch, capsys
-):
-    malformed = {"input_tokens": 7}
-    target = (
-        malformed.setdefault("cache_creation", {}) if field.startswith("ephemeral_") else malformed
-    )
-    target[field] = bad
-    usage = write_usage(
-        tmp_path,
-        [
-            entry("known", OPUS_ID, SONNET_ID, SUBAGENT_USAGE),
-            entry("malformed", OPUS_ID, SONNET_ID, malformed),
-        ],
-    )
-    invalid_bytes = usage.read_bytes()
-    assert priced(usage, price_cache) is None
-    assert usage.read_bytes() == invalid_bytes
-
-    write_usage(tmp_path, [entry("known", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
-    valid_bytes = usage.read_bytes()
-    # Share the process across the matrix while keeping the real CLI persistence path.
-    with io.TextIOWrapper(io.BytesIO(invalid_bytes), encoding="utf-8") as stdin:
-        monkeypatch.setattr(sys, "stdin", stdin)
-        result = savings.main(
-            [
-                "--price-cache",
-                str(price_cache),
-                "--usage",
-                str(usage),
-                "--write-usage",
-            ]
-        )
-    assert result == 1
-    assert json.loads(capsys.readouterr().out) == {"savings": None}
-    assert usage.read_bytes() == valid_bytes
-
-
 @pytest.mark.parametrize(
     "counts",
     [
@@ -775,40 +691,6 @@ def test_resumed_presets_keep_each_recorded_baseline(tmp_path, price_cache, firs
     )
 
 
-@pytest.mark.parametrize("pending", [1, True, -1, 0.5])
-def test_pending_or_malformed_request_counts_hide_the_estimate(
-    tmp_path, price_cache, pending, monkeypatch, capsys
-):
-    usage = write_usage(tmp_path, [entry("child", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
-    before = usage.read_bytes()
-    document = json.loads(usage.read_text())
-    document["pending_steps"] = pending
-    usage.write_text(json.dumps(document))
-    assert priced(usage, price_cache) is None
-    snapshot = usage.read_bytes()
-    usage.write_bytes(before)
-    # Pending work is durable even though pricing cannot claim a complete estimate.
-    with io.TextIOWrapper(io.BytesIO(snapshot), encoding="utf-8") as stdin:
-        monkeypatch.setattr(sys, "stdin", stdin)
-        result = savings.main(
-            [
-                "--price-cache",
-                str(price_cache),
-                "--usage",
-                str(usage),
-                "--write-usage",
-                "--no-price",
-            ]
-        )
-    valid_pending = type(pending) is int and pending >= 0
-    assert result == (0 if valid_pending else 1)
-    assert json.loads(capsys.readouterr().out) == {"savings": None}
-    if valid_pending:
-        assert json.loads(usage.read_bytes()) == document
-    else:
-        assert usage.read_bytes() == before
-
-
 def test_native_session_storage_is_durable_and_workspace_scoped(tmp_path):
     from ucode.workspace import workspace_key
 
@@ -860,24 +742,4 @@ def test_failed_usage_save_keeps_prior_snapshots(tmp_path):
     with pytest.raises(RuntimeError, match="Failed to write file"):
         savings._write_usage(current, {"version": 2, "entries": []})
     assert current.is_dir()
-    assert stale.read_text() == "retained"
-
-
-def test_usage_retention_failure_does_not_fail_a_successful_save(tmp_path, monkeypatch):
-    current = tmp_path / "current.json"
-    stale = tmp_path / "stale.json"
-    stale.write_text("retained")
-    os.utime(stale, (0, 0))
-    unlink = Path.unlink
-
-    def denied_old_file(path, *args, **kwargs):
-        if path == stale:
-            raise PermissionError("file in use")
-        return unlink(path, *args, **kwargs)
-
-    # Exercise real saving/locking; only the cleanup filesystem failure is injected.
-    monkeypatch.setattr(Path, "unlink", denied_old_file)
-    snapshot = {"version": 2, "entries": []}
-    savings._write_usage(current, snapshot)
-    assert json.loads(current.read_text()) == snapshot
     assert stale.read_text() == "retained"

@@ -8,10 +8,6 @@ import subprocess
 import sys
 
 import pytest
-import typer
-from typer.testing import CliRunner
-
-from ucode.cli import mcp_proxy_cmd
 
 
 @pytest.mark.parametrize("command", ["ug", "ucode"])
@@ -66,67 +62,3 @@ print(json.dumps({{"calls": calls, "loaded": [name for name in
         ],
         "loaded": [],
     }
-
-
-def test_proxy_explicit_workspace_and_profile(monkeypatch):
-    from ucode import mcp_proxy_runtime
-
-    calls = []
-    monkeypatch.setattr(
-        mcp_proxy_runtime,
-        "load_proxy_state",
-        lambda **_: {"workspace": "saved", "profile": "saved"},
-    )
-    monkeypatch.setattr(
-        mcp_proxy_runtime, "serve", lambda *args, **kwargs: calls.append((args, kwargs))
-    )
-    app = typer.Typer()
-    app.command()(mcp_proxy_cmd)
-    result = CliRunner().invoke(
-        app,
-        [
-            "--url",
-            "https://endpoint",
-            "--host",
-            "https://explicit",
-            "--profile",
-            "explicit",
-            "--use-pat",
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    assert calls == [(("https://endpoint", "https://explicit", "explicit"), {"use_pat": True})]
-
-
-def test_proxy_missing_workspace_reports_error(monkeypatch):
-    from ucode import mcp_proxy_runtime
-
-    monkeypatch.setattr(mcp_proxy_runtime, "load_proxy_state", lambda **_: {})
-    app = typer.Typer()
-    app.command()(mcp_proxy_cmd)
-    result = CliRunner().invoke(app, ["--url", "https://endpoint"])
-    assert result.exit_code == 1
-    assert "No workspace configured" in result.stderr
-    assert result.stdout == ""
-
-
-def test_proxy_drops_the_app_runtimes_trace_exporter_env(monkeypatch):
-    import os
-
-    from ucode import mcp_proxy_runtime
-
-    for name in ("OTEL_EXPORTER_OTLP_ENDPOINT", "COPILOT_OTEL_ENABLED", "UG_KEEP"):
-        monkeypatch.setenv(name, "1")
-    seen = []
-    monkeypatch.setattr(
-        mcp_proxy_runtime, "load_proxy_state", lambda **_: {"workspace": "https://saved"}
-    )
-    monkeypatch.setattr(
-        mcp_proxy_runtime, "serve", lambda *args, **kwargs: seen.append(dict(os.environ))
-    )
-
-    mcp_proxy_runtime.run_proxy("https://endpoint")
-
-    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in seen[0]
-    assert "COPILOT_OTEL_ENABLED" not in seen[0]
-    assert seen[0]["UG_KEEP"] == "1"

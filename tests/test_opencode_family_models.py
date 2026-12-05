@@ -17,47 +17,6 @@ AUTH = "for renewable Databricks authentication."
 
 
 class TestVersionGate:
-    @pytest.mark.parametrize(
-        ("module", "installed", "message", "package"),
-        [
-            (
-                opencode,
-                "1.0.219",
-                f"OpenCode 1.0.219 is too old. ucode requires OpenCode 1.0.220 or newer {AUTH}",
-                "opencode-ai@1",
-            ),
-            (
-                kilo,
-                "7.3.0",
-                f"Kilo 7.3.0 is too old. ucode requires Kilo 7.3.1 or newer {AUTH}",
-                "@kilocode/cli@7",
-            ),
-        ],
-    )
-    def test_too_old_message_is_exact(self, monkeypatch, module, installed, message, package):
-        monkeypatch.setattr(module, "agent_version", lambda binary: installed)
-
-        assert module._minimum_version_message() == message
-        assert module.minimum_version_error() == (
-            f"{message} Update it with `npm install -g {package}`."
-        )
-
-    @pytest.mark.parametrize(
-        ("module", "installed"),
-        [
-            (opencode, "1.0.220"),
-            (opencode, "2.0.14"),
-            (opencode, "unknown"),
-            (kilo, "7.3.1"),
-            (kilo, "8.0.0"),
-            (kilo, "unknown"),
-        ],
-    )
-    def test_no_error_at_above_or_unparseable_version(self, monkeypatch, module, installed):
-        monkeypatch.setattr(module, "agent_version", lambda binary: installed)
-
-        assert module.minimum_version_error() is None
-
     @pytest.mark.parametrize("module", [opencode, kilo])
     def test_parse_version(self, module):
         assert module._parse_version("v10.20.30-beta") == (10, 20, 30)

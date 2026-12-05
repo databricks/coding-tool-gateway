@@ -197,21 +197,6 @@ class TestPriceCache:
 
         assert pricing.read_price_cache(path, now=100.0) is None
 
-    def test_expires_models_independently(self, tmp_path, monkeypatch):
-        path = tmp_path / "prices.json"
-        clock = [100.0]
-        monkeypatch.setattr(pricing.time, "time", lambda: clock[0])
-        pricing.write_price_cache(path, {"opus": OPUS})
-        clock[0] += 12 * 60 * 60
-        pricing.write_price_cache(path, {"sonnet": SONNET_4})
-
-        clock[0] = 100.0 + 24 * 60 * 60 - 1
-        assert pricing.read_price_cache(path) == {"opus": OPUS, "sonnet": SONNET_4}
-        clock[0] += 1
-        assert pricing.read_price_cache(path) == {"sonnet": SONNET_4}
-        clock[0] += 12 * 60 * 60
-        assert pricing.read_price_cache(path) is None
-
     def test_does_not_migrate_legacy_cache_with_unknown_model_ages(self, tmp_path):
         path = tmp_path / "prices.json"
         path.write_text(

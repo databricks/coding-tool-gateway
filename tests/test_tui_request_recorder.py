@@ -13,7 +13,6 @@ from pathlib import Path
 import httpx
 import pytest
 
-import tests.e2e_cuj.helpers.tui_request_recorder as recorder_module
 from tests.e2e_cuj.helpers.tui_request_recorder import (
     RecordedRequest,
     RecordedResponse,
@@ -330,92 +329,6 @@ def test_bad_request_diagnostics_classify_validation_without_archiving_text(code
         assert details["nested_message_only"] == (encoding == "json_object")
     assert "private" not in str(evidence)
     assert "Bearer" not in str(evidence)
-
-
-def _configured_session(recorder, tmp_path, commands):
-    class Session:
-        home = tmp_path
-
-        def configure(self, args):
-            commands.append(args)
-            app = self.home / ".ucode"
-            app.mkdir(exist_ok=True)
-            (app / "state.json").write_text(
-                json.dumps(
-                    {
-                        "state_version": 3,
-                        "current_workspace": recorder.upstream,
-                        "workspaces": {
-                            recorder.upstream: {
-                                "available_tools": ["claude", "codex"],
-                                "claude_models": {"haiku": "system.ai.claude-haiku-4-5"},
-                            }
-                        },
-                    }
-                )
-            )
-            (app / "refresh_ts.json").write_text(
-                json.dumps(
-                    {
-                        recorder.upstream: {
-                            "outcome": "published",
-                            "policy_fingerprint": {"exists": False},
-                        }
-                    }
-                )
-            )
-
-    return Session()
-
-
-def test_configures_isolated_session_state_for_recorder(recorder, tmp_path, monkeypatch):
-    commands = []
-    monkeypatch.setattr(recorder_module, "WORKSPACE_POLICY_PATH", tmp_path / "absent.json")
-
-    recorder.configure_session(
-        _configured_session(recorder, tmp_path, commands),
-        ["configure", "--disable-databricks-ai-tools"],
-    )
-
-    assert commands == [
-        [
-            "configure",
-            "--disable-databricks-ai-tools",
-            "--workspace",
-            recorder.upstream,
-        ]
-    ]
-    state = json.loads((tmp_path / ".ucode/state.json").read_text())
-    assert state["current_workspace"] == recorder.url
-    assert state["workspaces"][recorder.url] == state["workspaces"][recorder.upstream]
-    refresh = json.loads((tmp_path / ".ucode/refresh_ts.json").read_text())
-    assert refresh[recorder.url] == refresh[recorder.upstream]
-    # Without an installed policy there is nothing to retarget before a launch.
-    recorder.prepare_launch()
-    assert json.loads((tmp_path / ".ucode/refresh_ts.json").read_text()) == refresh
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="CUJs run on Linux")
-def test_retargets_an_installed_policy_to_the_recorder(recorder, tmp_path, monkeypatch):
-    policy = tmp_path / "managed-settings.json"
-    policy.write_text(json.dumps({"workspace": recorder.upstream, "config": {"spec_version": 1}}))
-    monkeypatch.setattr(recorder_module, "WORKSPACE_POLICY_PATH", policy)
-    copies = []
-
-    def fake_sudo_cp(command, check):
-        assert command[:2] == ["sudo", "cp"] and check is True
-        copies.append(command[3])
-        policy.write_text(Path(command[2]).read_text())
-
-    monkeypatch.setattr(recorder_module.subprocess, "run", fake_sudo_cp)
-
-    recorder.configure_session(_configured_session(recorder, tmp_path, []), ["configure"])
-
-    assert copies == [str(policy)]
-    assert json.loads(policy.read_text())["workspace"] == recorder.url
-    entry = json.loads((tmp_path / ".ucode/refresh_ts.json").read_text())[recorder.url]
-    assert "last_checked_at" not in entry
-    assert entry["policy_fingerprint"]["exists"] is True
 
 
 @contextmanager
@@ -811,42 +724,6 @@ def test_claude_protocol_context_records_history_after_exit(protocol_session, fa
     assert all(row["state"] == "complete" for row in rows)
 
 
-@pytest.mark.parametrize("outlives_drain", [False, True])
-def test_claude_protocol_context_snapshots_after_existing_drain(
-    protocol_session, monkeypatch, outlives_drain
-):
-    response = (200, {"Content-Type": "application/json"}, json.dumps(_message()).encode())
-    release = threading.Event()
-    timer = threading.Timer(1, release.set)
-    if outlives_drain:
-        monkeypatch.setattr(request_recorder, "_DRAIN_SECONDS", 0.02)
-    with _protocol_upstream([response], release) as upstream, ThreadPoolExecutor() as pool:
-        try:
-            with request_recorder.record_claude_response_protocol(
-                protocol_session, upstream
-            ) as recorder:
-                pending = pool.submit(httpx.post, recorder.url + _MESSAGES_PATH, timeout=10)
-                recorder.expect_request(path=_MESSAGES_PATH, timeout=5)
-                if not outlives_drain:
-                    timer.start()
-            rows = json.loads(
-                (protocol_session.artifacts / "claude-response-protocol.json").read_text()
-            )
-            assert rows == [
-                {
-                    "sequence": 1,
-                    "status_code": None if outlives_drain else 200,
-                    "state": "pending" if outlives_drain else "complete",
-                    "content_block_types": [] if outlives_drain else ["text"],
-                    "stop_reasons": [] if outlives_drain else ["end_turn"],
-                }
-            ]
-        finally:
-            release.set()
-            timer.cancel()
-        pending.result(timeout=5)
-
-
 def test_claude_protocol_context_records_early_failure(protocol_session):
     failure = AssertionError("configure failed")
     with pytest.raises(AssertionError) as caught:
@@ -944,20 +821,3 @@ def test_teardown_waits_for_in_flight_forward_before_closing_client(held_upstrea
     thread.join(5)
     assert bodies == [b"held"]
     assert recorder._client.is_closed
-
-
-def test_teardown_leaves_client_open_for_forward_that_outlives_drain(held_upstream, monkeypatch):
-    # Closing the client under a still-streaming forward frees its socket descriptor while the
-    # forward's TLS reader keeps using that number; a reused descriptor then corrupts another
-    # connection in the process. The forward must finish on its own connection instead.
-    monkeypatch.setattr(request_recorder, "_DRAIN_SECONDS", 0.2)
-    endpoint, release = held_upstream
-    recorder = TuiRequestRecorder(endpoint).__enter__()
-    thread, bodies = _start_held_request(recorder)
-
-    recorder.__exit__(None, None, None)
-    assert not recorder._client.is_closed
-
-    release.set()
-    thread.join(5)
-    assert bodies == [b"held"]

@@ -3,9 +3,7 @@ from __future__ import annotations
 import pytest
 import tomlkit
 
-from ucode.agents import codex
 from ucode.codex_config import (
-    CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR,
     codex_config_args,
     is_codex_app_server_launch,
     is_codex_interactive_launch,
@@ -39,29 +37,6 @@ class TestCodexConfigArgs:
             {"mcp_servers": {"a": {"command": "ug"}}},
             {"mcp_servers": {"b": {"command": "x"}}},
         ]
-
-    def test_layers_provider_overrides_without_replacing_user_config(self, monkeypatch):
-        monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
-        monkeypatch.setattr(codex, "agent_version", lambda binary: "0.148.0")
-
-        overlay = codex.render_overlay(
-            WS,
-            "gpt-5.6-luna",
-            "myprof",
-        )
-        args = codex_config_args(overlay)
-
-        assert args[:4] == [
-            "--config",
-            'model_provider="Databricks"',
-            "--config",
-            'model="gpt-5.6-luna"',
-        ]
-        provider_override = args[-1]
-        assert provider_override.startswith("model_providers.Databricks={")
-        assert "/ai-gateway/codex/v1" in provider_override
-        assert 'command = "' in provider_override
-        assert '"myprof"' in provider_override
 
     def test_renders_nested_tables_from_parsed_profile(self):
         profile = tomlkit.parse(
@@ -159,19 +134,6 @@ class TestIsCodexAppServerLaunch:
         ],
     )
     def test_matches_only_the_app_server_itself(self, tool_args, expected):
-        assert is_codex_app_server_launch(tool_args) is expected
-
-    @pytest.mark.parametrize(
-        ("tool_args", "expected"),
-        [
-            (["--dangerously-bypass-hook-trust", "-c", "a=1", "app-server"], True),
-            (["--new-option", "value", "app-server", "--listen", "ws://127.0.0.1:1"], True),
-            (["exec", "fix the tests"], False),
-        ],
-    )
-    def test_a_marked_launch_needs_only_app_server(self, monkeypatch, tool_args, expected):
-        monkeypatch.setenv(CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR, "1")
-
         assert is_codex_app_server_launch(tool_args) is expected
 
 

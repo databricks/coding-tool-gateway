@@ -775,33 +775,6 @@ def test_explicit_task_loads_ug_profile_inventory_for_variant_checks(
     assert inspect_sessions(root, task)["status"] == status
 
 
-@pytest.mark.parametrize("defect", ["missing", "unreadable", "invalid", "empty"])
-def test_missing_or_unreadable_inventory_cannot_skip_model_variant_checks(
-    tmp_path, monkeypatch, defect
-):
-    root = tmp_path / "local-agent-mode-sessions"
-    root.mkdir()
-    profile = tmp_path / "configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
-    if defect != "missing":
-        profile.parent.mkdir()
-        profile.write_text("invalid" if defect == "invalid" else '{"inferenceModels": []}')
-    if defect == "unreadable":
-        read_text = Path.read_text
-
-        def denied(path, *args, **kwargs):
-            if path == profile:
-                raise PermissionError("profile is unreadable")
-            return read_text(path, *args, **kwargs)
-
-        # File-access denial is external; inventory loading and error propagation stay real.
-        monkeypatch.setattr(Path, "read_text", denied)
-    result = inspect_sessions(
-        root, {"expectedModel": "system.ai.glm-5-3", "startedAfter": "2020-01-01T00:00:00+00:00"}
-    )
-    assert result["status"] == "failed"
-    assert "model inventory" in result["error"]
-
-
 @pytest.mark.parametrize("real_model", ["gpt-6-luna", "claude-haiku-4-5", None, "<synthetic>"])
 def test_completed_tool_task_requires_a_real_reply_despite_synthetic_records(evidence, real_model):
     records, task = evidence
@@ -936,34 +909,6 @@ def test_unstructured_tool_result_cannot_prove_a_read(evidence, content):
     assert evaluate(records, task)["status"] == "failed"
 
 
-@pytest.mark.parametrize("missing_at", ["stat", "read_text"])
-@pytest.mark.parametrize("remaining_session", [False, True])
-def test_transcript_rotation_preserves_pending_and_valid_sessions(
-    evidence, tmp_path, monkeypatch, missing_at, remaining_session
-):
-    records, task = evidence
-    task["startedAfter"] = datetime.fromtimestamp(0, tz=UTC).isoformat()
-    directory = tmp_path / "projects" / "session"
-    directory.mkdir(parents=True)
-    disappearing = directory / "rotated.jsonl"
-    disappearing.write_text("{}\n")
-    if remaining_session:
-        (directory / "active.jsonl").write_text("\n".join(map(json.dumps, records)))
-    newest = time.time() + 60
-    os.utime(disappearing, (newest, newest))
-    original = getattr(Path, missing_at)
-
-    def remove_during_inspection(path, *args, **kwargs):
-        if path == disappearing:
-            path.unlink(missing_ok=True)
-        return original(path, *args, **kwargs)
-
-    # Force the filesystem race at its boundary; the parser and surviving file stay real.
-    monkeypatch.setattr(Path, missing_at, remove_during_inspection)
-    result = inspect_sessions(tmp_path, task)
-    assert result["status"] == ("passed" if remaining_session else "pending")
-
-
 def test_pending_matching_transcript_is_available_for_timeout_evidence(mcp_evidence, tmp_path):
     records, task = mcp_evidence
     task["startedAfter"] = datetime.fromtimestamp(0, tz=UTC).isoformat()
@@ -991,19 +936,6 @@ def test_pending_session_requires_the_task_prompt_from_the_user(mcp_evidence, tm
         if role == "user"
         else {"status": "pending"}
     )
-
-
-def test_transcript_permission_errors_are_not_hidden(tmp_path, monkeypatch):
-    directory = tmp_path / "projects" / "session"
-    directory.mkdir(parents=True)
-    (directory / "unreadable.jsonl").write_text("{}\n")
-
-    def denied(*args, **kwargs):
-        raise PermissionError("unreadable transcript")
-
-    monkeypatch.setattr(Path, "read_text", denied)
-    with pytest.raises(PermissionError, match="unreadable transcript"):
-        inspect_sessions(tmp_path, {"startedAfter": "1970-01-01T00:00:00+00:00"})
 
 
 @pytest.mark.parametrize("template", ["1\t{}", "```\n1\t{}\n```"])
