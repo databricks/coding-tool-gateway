@@ -1076,7 +1076,10 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
         "\n".join(
             json.dumps(row)
             for row in [
-                {"message": {"role": "user", "content": prompt}},
+                {
+                    "timestamp": "2026-12-05T14:31:50Z",
+                    "message": {"role": "user", "content": prompt},
+                },
                 {
                     "message": {
                         "role": "assistant",
@@ -1439,7 +1442,14 @@ def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
     }
     transcript = tasks.session_root() / "org/account/projects/session/current.jsonl"
     transcript.parent.mkdir(parents=True)
-    transcript.write_text(json.dumps({"message": {"role": "user", "content": task["prompt"]}}))
+    transcript.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-12-05T14:31:50Z",
+                "message": {"role": "user", "content": task["prompt"]},
+            }
+        )
+    )
     desktop = SimpleNamespace(
         ui=lambda *args, **kwargs: json.dumps(
             [["AXWebArea", "Invoice - Claude", "", "", "", "1", "0"]]

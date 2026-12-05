@@ -49,6 +49,11 @@ gateway inference. The macOS routing-on task now adds same-task `/smart-router o
 turns while still rejecting any new routing decision during the off phase. Usage-table correlation is performed separately against the live workspace,
 distinguishing primary model requests from auxiliary calls sharing their request IDs.
 
+The shared macOS/Windows evidence reader also requires the matching user prompt's timestamp
+to be at or after task preparation. Recent metadata writes cannot select an older identical
+prompt. Component checks retain a fresh pending session and reject old or unverifiable prompt
+times; they do not establish a fresh native Desktop pass.
+
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
 same-task recovery refuses duplicate Recents titles. Component checks cover returning through

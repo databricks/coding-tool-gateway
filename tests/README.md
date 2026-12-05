@@ -56,6 +56,12 @@ protocol checks, not live workspace or Desktop UI proof. The macOS routing-on jo
 exercises local off/on commands in the same Desktop task, with separate hidden-file tasks
 and checkpointed transcript/decision assertions; live results must be checked per run.
 
+The shared Cowork evidence reader requires a matching user prompt timestamp at or after task
+preparation, not just a recently modified transcript. Component regressions reject old, missing,
+malformed and timezone-less timestamps even when metadata rewrites an older session; a fresh
+pending task remains eligible. This applies to macOS and Windows file/skill/MCP/routing tasks.
+Native retesting is separate from these component checks.
+
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
 same-task recovery refuses duplicate Recents titles. Component checks cover returning through

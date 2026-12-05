@@ -352,6 +352,46 @@ def test_native_routing_fails_when_the_parent_reply_is_an_api_error(routed_evide
     }
 
 
+@pytest.mark.parametrize(
+    "timestamp", ["2026-12-05T14:23:50Z", None, "invalid", "2026-12-05T14:32:00"]
+)
+@pytest.mark.parametrize("current_task_present", [False, True])
+def test_session_selection_ignores_old_or_unverifiable_prompts_despite_recent_writes(
+    routed_evidence, tmp_path, timestamp, current_task_present
+):
+    parent, _, decisions, task = routed_evidence
+    task.update(
+        capability="routing",
+        prompt="Delegate the file read",
+        startedAfter="2026-12-05T14:31:26+00:00",
+        routingEnabled=False,
+        routerLogDirectory=str(tmp_path / "logs"),
+    )
+    directory = tmp_path / "projects/session"
+    directory.mkdir(parents=True)
+    stale = directory / "previous.jsonl"
+    prompt = {"message": {"role": "user", "content": task["prompt"]}}
+    if timestamp is not None:
+        prompt["timestamp"] = timestamp
+    stale.write_text("\n".join(map(json.dumps, [prompt, *parent])))
+    logs = Path(task["routerLogDirectory"])
+    logs.mkdir()
+    (logs / "cowork-previous.jsonl").write_text(
+        json.dumps({**decisions[0], "type": "decision"}) + "\n"
+    )
+    expected = {"status": "pending"}
+    if current_task_present:
+        current = directory / "current.jsonl"
+        current.write_text(json.dumps({**prompt, "timestamp": "2026-12-05T14:31:50Z"}) + "\n")
+        expected["transcript"] = str(current)
+    # Desktop can append metadata to an old transcript after a fresh task starts.
+    recent = time.time() + 60
+    os.utime(stale, (recent, recent))
+    result = inspect_sessions(tmp_path, task)
+    assert result["status"] == "pending"
+    assert result.get("transcript") == expected.get("transcript")
+
+
 def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp_path):
     parent, children, decisions, task = copy.deepcopy(routed_evidence)
     root = tmp_path / "sessions"
@@ -378,7 +418,13 @@ def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp
             "content": "old invoice",
         },
     }
-    parent.insert(0, {"message": {"role": "user", "content": task["prompt"]}})
+    parent.insert(
+        0,
+        {
+            "timestamp": "2026-12-05T14:31:50Z",
+            "message": {"role": "user", "content": task["prompt"]},
+        },
+    )
     parent[2]["toolUseResult"]["agentType"] = "general-purpose"
     path.write_text("\n".join(map(json.dumps, [old, *parent])))
     child_dir = directory / path.stem / "subagents"
@@ -414,7 +460,13 @@ def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path
         startedAfter="2020-01-01T00:00:00+00:00",
         routerLogDirectory=str(tmp_path / "logs"),
     )
-    parent.insert(0, {"message": {"role": "user", "content": task["prompt"]}})
+    parent.insert(
+        0,
+        {
+            "timestamp": "2026-12-05T14:31:50Z",
+            "message": {"role": "user", "content": task["prompt"]},
+        },
+    )
     if not finished:
         parent[-1]["message"]["content"] = []
     root = tmp_path / "projects/session/current.jsonl"
@@ -601,7 +653,10 @@ def evidence():
         "skill": "fixture:summary",
     }
     records = [
-        {"message": {"role": "user", "content": task["prompt"]}},
+        {
+            "timestamp": "2026-12-05T14:31:50Z",
+            "message": {"role": "user", "content": task["prompt"]},
+        },
         {
             "message": {
                 "role": "assistant",
@@ -879,7 +934,14 @@ def test_pending_session_requires_the_task_prompt_from_the_user(mcp_evidence, tm
     directory = tmp_path / "projects" / "session"
     directory.mkdir(parents=True)
     transcript = directory / "pending.jsonl"
-    transcript.write_text(json.dumps({"message": {"role": role, "content": task["prompt"]}}))
+    transcript.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-12-05T14:31:50Z",
+                "message": {"role": role, "content": task["prompt"]},
+            }
+        )
+    )
     result = inspect_sessions(tmp_path, task)
     assert result == (
         {"status": "pending", "transcript": str(transcript)}
@@ -917,7 +979,10 @@ def mcp_evidence():
         "mcpTool": "web_search",
     }
     records = [
-        {"message": {"role": "user", "content": task["prompt"]}},
+        {
+            "timestamp": "2026-12-05T14:31:50Z",
+            "message": {"role": "user", "content": task["prompt"]},
+        },
         {
             "message": {
                 "role": "assistant",

@@ -155,7 +155,9 @@ After inference, three fresh Cowork tasks run through the same native UI:
    and any `dapi…` token.
 
 `session-evidence.py` reads the native Desktop transcript belonging to the submitted
-prompt and requires an assistant `end_turn`. Failed tools, mismatched result IDs,
+prompt and requires an assistant `end_turn`. A matching user prompt must have a valid,
+timezone-aware timestamp at or after task preparation; a recent metadata write cannot
+make an older task's repeated prompt eligible. Failed tools, mismatched result IDs,
 wrong files, unrelated sessions, and echoed prompts cannot satisfy these assertions.
 Follow-up checkpoints use the latest nonempty string `uuid`, ignoring trailing native
 metadata such as `last-prompt` and `atis-latch`; a transcript without a valid UUID fails.
