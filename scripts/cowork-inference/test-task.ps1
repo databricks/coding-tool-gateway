@@ -352,6 +352,11 @@ try {
         }
     } catch { $report.captureError = $_.Exception.Message }
     $processes = @(Get-Process -Name Claude -ErrorAction SilentlyContinue)
+    if (-not $report.passed) {
+        $report.desktopProcessCount = $processes.Count
+        $report.desktopProcessState = if ($processes.Count) { 'present' } else { 'not-found' }
+        $report.desktopProcesses = @($processes | Select-Object -First 32 -Property Id, Responding, CPU, WorkingSet64 -ErrorAction SilentlyContinue)
+    }
     $processes | Stop-Process -Force -ErrorAction SilentlyContinue
     foreach ($process in $processes) {
         try { [void]$process.WaitForExit(10000) } catch { }

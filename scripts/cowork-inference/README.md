@@ -196,7 +196,11 @@ Disabled evidence requires the same completed task with no routing decisions or
 UG routing roles in either the call or native receipt. Native recovery can create additional children; no exact call count
 is assumed. Artifacts retain parent/child transcripts and routing history.
 Pending results retain child transcript paths and routing history so timeouts still
-capture useful evidence. macOS activity capture tolerates partial transcript lines
+capture useful evidence. Windows failures also retain up to 32 existing Claude process
+records (PID, responding state, CPU time and working-set bytes) before cleanup in
+`result.json`; a zero count is recorded as `not-found`, without inferring why the
+process is absent. This external snapshot cannot establish native request dispatch.
+macOS activity capture tolerates partial transcript lines
 and preserves the original task error if diagnostic collection fails. For macOS file, skill, MCP,
 and routing checks, `phase-timing.jsonl` records task, local-command and evidence-capture boundaries in that
 capability's artifact directory; follow-up phases have their own files. Use the elapsed
