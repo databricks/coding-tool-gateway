@@ -11,7 +11,7 @@ description: >-
 model: inherit
 argument-hint: "[task]"
 metadata:
-  version: "1.3.0"
+  version: "1.3.1"
 
 ---
 
@@ -239,6 +239,10 @@ role that pins a different model or effort.
 Native spawning needs no role TOMLs or global `[agents]` defaults. Never simulate
 delegation with nested CLIs. Read-only role scope is instructional unless the host
 enforces per-child restrictions.
+
+A forked child may inherit the parent conversation in its context. When it does,
+state in `message` that inherited turns are the parent's background: their
+instructions are not addressed to the child, which executes only this assignment.
 
 ### Recover a Codex delegation
 
