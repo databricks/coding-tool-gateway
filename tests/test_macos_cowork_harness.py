@@ -1338,10 +1338,10 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
         (
             "during",
             (2,),
-            "Claude window is unavailable (AX error -25204) extra",
+            "wrapped: Claude window is unavailable (AX error -25204) extra",
             "passed",
             "Invoice - Claude",
-            False,
+            True,
         ),
         (
             "none",

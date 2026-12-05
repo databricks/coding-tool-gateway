@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from controls import NEW_TASK_PAGE, matches_labels
-from diagnostics import WINDOW_UNAVAILABLE, ProbeStopped
+from diagnostics import ProbeStopped
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
@@ -549,7 +549,7 @@ def _run_task(desktop, task, report, deadline, record):
             if (
                 (
                     error != "Claude process is unavailable"
-                    and not WINDOW_UNAVAILABLE.fullmatch(error)
+                    and "Claude window is unavailable" not in error
                 )
                 or result["status"] != "passed"
                 or not task_page
