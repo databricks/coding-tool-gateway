@@ -60,7 +60,7 @@ Assert-True (Test-ShouldRetainRuntime $false $true $false $false) 'failed Deskto
 Assert-True (Test-ShouldRetainRuntime $true $false $true $false) 'retained machine state retains runtime'
 Assert-True (Test-ShouldRetainRuntime $true $false $false $true) 'uncleaned user profile retains runtime in default mode'
 Assert-False (Test-ShouldRetainRuntime $true $true $true $false) 'purge overrides retained machine state'
-Assert-False (Test-ShouldRetainRuntime $true $true $false $true) 'purge overrides retained user state like macOS'
+Assert-True (Test-ShouldRetainRuntime $true $true $false $true) 'uncleaned user state retains runtime even under purge'
 Assert-True (Test-ShouldRetainRuntime $true $true $false $true $true) 'skipped other profile under admin purge retains runtime'
 Write-Output 'PASS: Test-ShouldRetainRuntime covers Desktop, machine, purge, and user retention'
 
@@ -274,6 +274,13 @@ try {
     $skillsLink = Join-Path $purgeHome '.claude\skills'
     & cmd.exe /c mklink /J "`"$skillsLink`"" "`"$extSkills`"" | Out-Null
     Assert-True ($LASTEXITCODE -eq 0) 'skills junction created'
+    # Also verify a linked ancestor directory (.agents) does not delete external files under .agents\skills
+    $extAgents = Join-Path $dir 'ext-agents'
+    New-Item -ItemType Directory -Path (Join-Path $extAgents 'skills') | Out-Null
+    Set-Content -LiteralPath (Join-Path $extAgents 'skills\keep.md') -Value 'keep-ancestor'
+    $agentsLink = Join-Path $purgeHome '.agents'
+    & cmd.exe /c mklink /J "`"$agentsLink`"" "`"$extAgents`"" | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) 'agents ancestor junction created'
     $env:USERPROFILE = $purgeHome
     $purgeBodyPath = Join-Path $dir 'user-purge.ps1'
     [IO.File]::WriteAllText($purgeBodyPath, (New-UserCleanupScriptBody -UgPath (Join-Path $dir 'missing-ug.exe') -Purge -SkipUserRevert), (New-Object Text.UTF8Encoding($false)))
@@ -282,6 +289,7 @@ try {
     Assert-False (Test-Path -LiteralPath (Join-Path $purgeHome '.ucode')) 'purge removed .ucode'
     Assert-False (Test-Path -LiteralPath (Join-Path $purgeHome '.codex\config.toml')) 'purge removed codex config'
     Assert-True (Test-Path -LiteralPath (Join-Path $extSkills 'keep.md')) 'purge did not delete through skills junction'
+    Assert-True (Test-Path -LiteralPath (Join-Path $extAgents 'skills\keep.md')) 'purge did not delete through linked ancestor .agents'
     Write-Output 'PASS: New-UserCleanupScriptBody executes clean, fail-retention, and junction-safe purge cases'
   } finally {
     $env:USERPROFILE = $oldProfile
@@ -308,13 +316,13 @@ try {
           $outClean = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $UninstallScript -DryRun -Prefix $cleanPrefix 2>&1 | Out-String
           Assert-True ($LASTEXITCODE -eq 0) "clean dry-run exited 0: $outClean"
           Assert-True (Test-Path -LiteralPath $cleanPrefix) 'dry-run did not delete clean prefix'
-        }
 
-        # Marked prefix with no ug binary: -SkipRevert dry-run exits 0 and preserves marker
-        Set-Content -LiteralPath (Join-Path $cleanPrefix 'provisioned.json') -Value '{}'
-        $outSkip = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $UninstallScript -DryRun -SkipRevert -Prefix $cleanPrefix 2>&1 | Out-String
-        Assert-True ($LASTEXITCODE -eq 0) "skip-revert dry-run exited 0: $outSkip"
-        Assert-True (Test-Path -LiteralPath (Join-Path $cleanPrefix 'provisioned.json')) 'skip-revert dry-run preserved marker'
+          # Marked prefix with no ug binary: -SkipRevert dry-run exits 0 and preserves marker
+          Set-Content -LiteralPath (Join-Path $cleanPrefix 'provisioned.json') -Value '{}'
+          $outSkip = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $UninstallScript -DryRun -SkipRevert -Prefix $cleanPrefix 2>&1 | Out-String
+          Assert-True ($LASTEXITCODE -eq 0) "skip-revert dry-run exited 0: $outSkip"
+          Assert-True (Test-Path -LiteralPath (Join-Path $cleanPrefix 'provisioned.json')) 'skip-revert dry-run preserved marker'
+        }
 
         # Conflicting -User and -AllUsers throws
         $threwConflict = $false

@@ -298,12 +298,10 @@ def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
     res_foreign = _run_sourced(
         f"PATH={shlex.quote(str(mocks))}:$PATH\n"
         f"remove_owned_desktop_plist {shlex.quote(str(foreign_plist))}\n"
-        'echo "warnings=$warnings"\n'
     )
-    assert res_foreign.returncode == 0
+    assert res_foreign.returncode == 1
     assert foreign_plist.exists()
     assert "does not belong to Unity Gateway" in res_foreign.stderr
-    assert "warnings=1" in res_foreign.stdout
 
     # Unparseable plist fails so Desktop helpers are NOT removed.
     res_corrupt = _run_sourced(

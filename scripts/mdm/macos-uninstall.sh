@@ -113,10 +113,10 @@ user_has_ug_command() {
 
 user_has_ug_state() {
   local home=$1 check_path
-  for check_path in "$home/.ucode" "$home/.claude/ucode-settings.json" \
+  for check_path in "$home/.ucode" "$home/.claude/ucode-settings.json" "$home/.claude.json.ug.lock" \
     "$home/.codex/ucode.config.toml" "$home/.copilot/ucode.env" \
-    "$home/.copilot/ucode-mcp-config.json" "$home/.gemini/ucode.env" \
-    "$home/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
+    "$home/.copilot/ucode-mcp-config.json" "$home/.copilot/ug-providers-"*.json \
+    "$home/.gemini/ucode.env" "$home/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
     if [ -e "$check_path" ] || [ -L "$check_path" ]; then return 0; fi
   done
   return 1
@@ -245,6 +245,14 @@ remove_owned_desktop_plist() {
   fi
   helper=$(plutil -extract inferenceCredentialHelper raw -o - "$plist" 2>/dev/null || true)
   if [ "$helper" = "$expected_helper" ]; then
+    # Remove org-plugins/ug BEFORE deleting the ownership witness (plist + helper) so transient failures can retry.
+    if [ -e "$org_plugin" ] || [ -L "$org_plugin" ]; then
+      remove "$org_plugin"
+      if [ "$dry_run" -eq 0 ] && { [ -e "$org_plugin" ] || [ -L "$org_plugin" ]; }; then
+        fail "Desktop org plugin $org_plugin still exists; keeping Desktop policy witness for retry."
+        return 1
+      fi
+    fi
     remove "$plist"
     if [ "$dry_run" -eq 0 ] && { [ -e "$plist" ] || [ -L "$plist" ]; }; then
       fail "Desktop policy $plist still exists after removal; leaving Desktop helpers intact."
@@ -253,7 +261,7 @@ remove_owned_desktop_plist() {
     return 0
   fi
   warn "Leaving $plist: inferenceCredentialHelper does not belong to Unity Gateway."
-  return 0
+  return 1
 }
 
 main() {
@@ -460,25 +468,34 @@ main() {
         if command -v uv >/dev/null 2>&1; then
           unset UV_TOOL_DIR UV_TOOL_BIN_DIR UV_PYTHON_INSTALL_DIR
           installed=$(uv tool list 2>/dev/null || true)
+          rc=0
           for package in unity-gateway ucode; do
-            printf "%s\n" "$installed" | grep -qE "^${package} " && uv tool uninstall "$package" || :
+            if printf "%s\n" "$installed" | grep -qE "^${package} "; then
+              uv tool uninstall "$package" || rc=1
+            fi
           done
+          exit "$rc"
         fi
-      ' || warn "Could not run user uv cleanup for $user; check their uv tool installs."
+      ' || fail "Could not uninstall user uv tools for $user; check their uv tool installs."
     fi
   done
 
-  # Remove owned Desktop MDM policy before deleting only known UG helper files.
+  # Remove Desktop org plugin + owned policy before deleting known UG helper files.
   local desktop_policy_ok=1
   if remove_owned_desktop_plist; then
-    remove '/Library/Application Support/UnityGateway/claude-desktop-mdm/ug' \
-      '/Library/Application Support/UnityGateway/claude-desktop-mdm/otel-headers.sh' \
-      '/Library/Application Support/Claude/org-plugins/ug'
-    if [ -d '/Library/Application Support/UnityGateway/claude-desktop-mdm' ] && [ ! -L '/Library/Application Support/UnityGateway/claude-desktop-mdm' ]; then
-      run rmdir '/Library/Application Support/UnityGateway/claude-desktop-mdm' 2>/dev/null || true
-    fi
-    if [ -d '/Library/Application Support/UnityGateway' ] && [ ! -L '/Library/Application Support/UnityGateway' ]; then
-      run rmdir '/Library/Application Support/UnityGateway' 2>/dev/null || true
+    remove '/Library/Application Support/Claude/org-plugins/ug'
+    if [ "$dry_run" -eq 0 ] && { [ -e '/Library/Application Support/Claude/org-plugins/ug' ] || [ -L '/Library/Application Support/Claude/org-plugins/ug' ]; }; then
+      desktop_policy_ok=0
+      fail 'Desktop org plugin still exists; keeping Desktop helper files for retry.'
+    else
+      remove '/Library/Application Support/UnityGateway/claude-desktop-mdm/ug' \
+        '/Library/Application Support/UnityGateway/claude-desktop-mdm/otel-headers.sh'
+      if [ -d '/Library/Application Support/UnityGateway/claude-desktop-mdm' ] && [ ! -L '/Library/Application Support/UnityGateway/claude-desktop-mdm' ]; then
+        run rmdir '/Library/Application Support/UnityGateway/claude-desktop-mdm' 2>/dev/null || true
+      fi
+      if [ -d '/Library/Application Support/UnityGateway' ] && [ ! -L '/Library/Application Support/UnityGateway' ]; then
+        run rmdir '/Library/Application Support/UnityGateway' 2>/dev/null || true
+      fi
     fi
   else
     desktop_policy_ok=0
@@ -487,12 +504,19 @@ main() {
   local retained_machine_state=0 retained_active_policy_ref=0
   local kept_claude_policy=0 kept_codex_policy=0 shared
   if [ "$purge" -eq 1 ] && [ "$machine_revert_ok" -eq 0 ]; then
-    # Inspect and purge only fully UG-owned shared policy files BEFORE removing plugin/catalog dependencies.
+    # Inspect and purge only fully UG-owned shared policy files BEFORE removing plugin/catalog/ownership dependencies.
     for shared in '/Library/Application Support/ClaudeCode/managed-settings.json' \
       /etc/codex/managed_config.toml /etc/codex/requirements.toml /etc/codex/config.toml; do
       [ -e "$shared" ] || [ -L "$shared" ] || continue
       if policy_file_fully_owned_by_ug "$shared" "$agents_state_snapshot"; then
         remove "$shared"
+        if [ "$dry_run" -eq 0 ] && { [ -e "$shared" ] || [ -L "$shared" ]; }; then
+          retained_active_policy_ref=1
+          case "$shared" in
+            *ClaudeCode*) kept_claude_policy=1 ;;
+            */etc/codex/*) kept_codex_policy=1 ;;
+          esac
+        fi
       elif policy_file_has_ug_ref "$shared"; then
         fail "Leaving shared policy file $shared (contains UG references alongside non-UG admin policy); retaining ug runtime so agents keep working until UG fields are removed."
         retained_active_policy_ref=1
@@ -518,7 +542,7 @@ main() {
       fi
     done
   fi
-  if [ "$machine_revert_ok" -eq 1 ] || [ "$purge" -eq 1 ]; then
+  if [ "$machine_revert_ok" -eq 1 ] || { [ "$purge" -eq 1 ] && [ "$retained_active_policy_ref" -eq 0 ]; }; then
     # Leave /etc/codex/ug-model-catalog.json cleanup to ownership-aware ug revert unless purging above.
     remove /var/root/.ucode /etc/unitygateway/managed-settings.json /etc/unitygateway/agents-state.json
     if [ "$kept_claude_policy" -eq 0 ]; then
@@ -527,17 +551,17 @@ main() {
       warn 'Keeping /Library/Application Support/ClaudeCode/ucode-plugins because a preserved Claude policy may still reference it.'
     fi
   else
-    # Keep ucode-plugins and managed-settings.json alongside preserved shared policies.
+    # Keep ownership records, ucode-plugins, and managed-settings.json alongside preserved shared policies.
     if [ -e /var/root/.ucode ]; then
-      warn 'Keeping /var/root/.ucode because machine ug revert did not succeed.'
+      warn 'Keeping /var/root/.ucode because machine policy cleanup did not complete.'
       retained_machine_state=1
     fi
     if [ -e /etc/unitygateway/agents-state.json ]; then
-      warn 'Keeping /etc/unitygateway/agents-state.json because machine ug revert did not succeed.'
+      warn 'Keeping /etc/unitygateway/agents-state.json because machine policy cleanup did not complete.'
       retained_machine_state=1
     fi
     if [ -e /etc/unitygateway/managed-settings.json ]; then
-      warn 'Keeping /etc/unitygateway/managed-settings.json because machine ug revert did not succeed.'
+      warn 'Keeping /etc/unitygateway/managed-settings.json because machine policy cleanup did not complete.'
       retained_machine_state=1
     fi
     if [ -e '/Library/Application Support/ClaudeCode/ucode-plugins' ]; then
@@ -550,36 +574,34 @@ main() {
   local rc
   for rc in /etc/zshrc /etc/bashrc; do strip_rc_block "$rc"; done
 
-  # Also check unselected local homes so removing ug does not strand another user's ~/.ucode.
-  if [ "$purge" -eq 0 ]; then
-    local other_home other_user other_uid other_resolved is_selected j
-    for other_home in /Users/*; do
-      [ -d "$other_home" ] && [ ! -L "$other_home" ] || continue
-      other_user=${other_home##*/}
-      [ "$other_user" != Shared ] || continue
-      is_selected=0
-      for ((j=0; j<valid_count; j++)); do
-        if [ "${homes[$j]}" = "$other_home" ]; then is_selected=1; break; fi
-      done
-      [ "$is_selected" -eq 0 ] || continue
-      if user_has_ug_state "$other_home"; then
-        other_uid=$(id -u "$other_user" 2>/dev/null || true)
-        other_resolved=$(resolve_user_home "$other_user")
-        if [ -n "$other_uid" ] && [ "$other_uid" -ge 500 ] && [ "$other_resolved" = "$other_home" ]; then
-          warn "Unselected user profile $other_home still has UG state; keeping ug runtime (re-run with --all-users to clean all profiles)."
-          retained_user_state=1
-        else
-          warn "Orphaned directory $other_home contains UG state (no matching local account); leaving it untouched."
-        fi
-      fi
+  # Always check unselected local homes (even under purge) so removing ug does not strand another user's configs.
+  local other_home other_user other_uid other_resolved is_selected j
+  for other_home in /Users/*; do
+    [ -d "$other_home" ] && [ ! -L "$other_home" ] || continue
+    other_user=${other_home##*/}
+    [ "$other_user" != Shared ] || continue
+    is_selected=0
+    for ((j=0; j<valid_count; j++)); do
+      if [ "${homes[$j]}" = "$other_home" ]; then is_selected=1; break; fi
     done
-  fi
+    [ "$is_selected" -eq 0 ] || continue
+    if user_has_ug_state "$other_home"; then
+      other_uid=$(id -u "$other_user" 2>/dev/null || true)
+      other_resolved=$(resolve_user_home "$other_user")
+      if [ -n "$other_uid" ] && [ "$other_uid" -ge 500 ] && [ "$other_resolved" = "$other_home" ]; then
+        warn "Unselected user profile $other_home still has UG state; keeping ug runtime (re-run with --all-users to clean all profiles)."
+        retained_user_state=1
+      else
+        warn "Orphaned directory $other_home contains UG state (no matching local account); leaving it untouched."
+      fi
+    fi
+  done
 
-  # Keep the ug runtime if shared policy, Desktop policy, or recovery state still depends on it.
+  # Keep the ug runtime if Desktop policy, active policy refs, uncleaned user state, or recovery state depends on it.
   local retain_runtime=0
-  if [ "$desktop_policy_ok" -eq 0 ] || [ "$retained_active_policy_ref" -eq 1 ]; then
+  if [ "$desktop_policy_ok" -eq 0 ] || [ "$retained_active_policy_ref" -eq 1 ] || [ "$retained_user_state" -eq 1 ]; then
     retain_runtime=1
-  elif [ "$purge" -eq 0 ] && { [ "$retained_machine_state" -eq 1 ] || [ "$retained_user_state" -eq 1 ]; }; then
+  elif [ "$purge" -eq 0 ] && [ "$retained_machine_state" -eq 1 ]; then
     retain_runtime=1
   fi
 

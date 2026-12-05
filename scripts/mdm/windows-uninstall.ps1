@@ -50,8 +50,8 @@ function Test-ShouldRetainRuntime(
   [bool]$SkippedOtherProfile = $false
 ) {
   if (-not $DesktopPolicyCleaned) { return $true }
-  if ($SkippedOtherProfile) { return $true }
-  if (-not $Purge -and ($RetainedMachineState -or $RetainedUserState)) { return $true }
+  if ($SkippedOtherProfile -or $RetainedUserState) { return $true }
+  if (-not $Purge -and $RetainedMachineState) { return $true }
   return $false
 }
 
@@ -423,6 +423,18 @@ exit 0
 `$deleteFailures = 0
 function Remove-UserPathSafely([string]`$Target) {
   if (-not (Test-Path -LiteralPath `$Target)) { return }
+  # Never delete through a linked ancestor directory (e.g. a symlinked .claude folder).
+  `$anc = Split-Path -Parent `$Target
+  while (`$anc) {
+    if (Test-Path -LiteralPath `$anc) {
+      try {
+        if ([IO.File]::GetAttributes(`$anc) -band [IO.FileAttributes]::ReparsePoint) { return }
+      } catch { `$script:deleteFailures++; return }
+    }
+    `$p = Split-Path -Parent `$anc
+    if (`$p -eq `$anc) { break }
+    `$anc = `$p
+  }
   `$stack = New-Object 'System.Collections.Generic.Stack[string]'
   `$dirs = New-Object 'System.Collections.Generic.Stack[string]'
   `$stack.Push(`$Target)
@@ -507,6 +519,7 @@ if (`$revertOk -or `$purge) {
     foreach (`$pkg in @('unity-gateway', 'ucode')) {
       if (`$installed | Where-Object { `$_ -match "^`$([regex]::Escape(`$pkg))\s" }) {
         & `$uv.Source tool uninstall `$pkg 2>`$null | Out-Null
+        if (`$LASTEXITCODE -ne 0) { `$script:deleteFailures++ }
       }
     }
   }
@@ -535,16 +548,18 @@ function Invoke-UserContextCleanup(
   $body = New-UserCleanupScriptBody -UgPath $UgPath -Purge:$Purge -SkipUserRevert:$SkipUserRevert -UserUvOnly:$UserUvOnly
   try {
     [IO.File]::WriteAllText($scriptPath, $body, (New-Object Text.UTF8Encoding($false)))
+    $icaclsExe = Join-Path $env:SystemRoot 'System32\icacls.exe'
+    $powershellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $oldAction = $ErrorActionPreference
     try {
       $ErrorActionPreference = 'Continue'
-      & icacls.exe $scriptPath /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' '*S-1-5-32-545:RX' 2>$null | Out-Null
+      & $icaclsExe $scriptPath /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' '*S-1-5-32-545:RX' 2>$null | Out-Null
       if ($LASTEXITCODE -ne 0) {
         Warn "Could not secure temporary cleanup script $scriptPath (icacls exited $LASTEXITCODE); aborting user-context cleanup."
         return $false
       }
     } finally { $ErrorActionPreference = $oldAction }
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`""
+    $action = New-ScheduledTaskAction -Execute $powershellExe -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`""
     $principal = New-ScheduledTaskPrincipal -UserId $Sid -LogonType $LogonType -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
     Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
@@ -593,7 +608,7 @@ function Invoke-UserUvUninstall($UvPath) {
         if ($DryRun) { Write-Output "[dry run] Uninstall $package from current user uv tools" }
         else {
           & $UvPath tool uninstall $package
-          if ($LASTEXITCODE -ne 0) { Warn "User uv could not uninstall $package." }
+          if ($LASTEXITCODE -ne 0) { Failed "User uv could not uninstall $package." }
         }
       }
     }
@@ -756,13 +771,14 @@ $elevatedRevertOk = (-not $SkipRevert) -and (-not $fallback)
 $task = 'com.databricks.ug-codex-otel'
 if ($DryRun) { Write-Output "[dry run] End and delete scheduled task $task" }
 else {
+  $schtasksExe = Join-Path $env:SystemRoot 'System32\schtasks.exe'
   $previousAction = $ErrorActionPreference
   try {
     $ErrorActionPreference = 'Continue'
-    & schtasks.exe /Query /TN $task 2>$null | Out-Null
+    & $schtasksExe /Query /TN $task 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) {
-      & schtasks.exe /End /TN $task 2>$null | Out-Null
-      & schtasks.exe /Delete /TN $task /F 2>$null | Out-Null
+      & $schtasksExe /End /TN $task 2>$null | Out-Null
+      & $schtasksExe /Delete /TN $task /F 2>$null | Out-Null
       if ($LASTEXITCODE -ne 0) { Failed "Could not delete scheduled task $task." }
     }
   } catch { Failed "Could not inspect or delete scheduled task ${task}: $_" }
@@ -785,8 +801,8 @@ foreach ($userProfile in $selected) {
       $ok = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userHome -UgPath $ug -LogonType $logonType -Purge:$PurgeAgentSettings -SkipUserRevert:$SkipRevert
       if (-not $ok) {
         Failed "Per-user cleanup did not complete for $userHome."
-      }
-      if ((-not $ok -and $otherHasState) -or ($SkipRevert -and -not $PurgeAgentSettings -and (Test-UserProfileHasUgState $userHome))) {
+        if ($otherHasState -or $PurgeAgentSettings) { $retainedUserState = $true }
+      } elseif ($SkipRevert -and -not $PurgeAgentSettings -and (Test-UserProfileHasUgState $userHome)) {
         $retainedUserState = $true
       }
       continue
@@ -863,11 +879,16 @@ $retainedMachineState = $false
 $retainedActivePolicyRef = $false
 $keptClaudePolicy = $false
 if ($PurgeAgentSettings -and -not $elevatedRevertOk) {
-  # Inspect and purge only fully UG-owned shared policy files BEFORE removing plugin dependencies.
+  # Inspect and purge only fully UG-owned shared policy files BEFORE removing plugin/ownership dependencies.
   foreach ($path in $sharedManagedFiles) {
     if (-not (Test-Path -LiteralPath $path)) { continue }
-    if (Test-PolicyFileFullyOwnedByUg $path $publishedManagedPaths) { Remove-Owned $path }
-    elseif (Test-PolicyFileHasUgMarker $path) {
+    if (Test-PolicyFileFullyOwnedByUg $path $publishedManagedPaths) {
+      Remove-Owned $path
+      if ((-not $DryRun) -and (Test-Path -LiteralPath $path)) {
+        $retainedActivePolicyRef = $true
+        if ($path -like '*ClaudeCode*') { $keptClaudePolicy = $true }
+      }
+    } elseif (Test-PolicyFileHasUgMarker $path) {
       Failed "Leaving shared policy file $path (contains UG references alongside non-UG admin policy); retaining ug runtime so agents keep working until UG fields are removed."
       $retainedActivePolicyRef = $true
       if ($path -like '*ClaudeCode*') { $keptClaudePolicy = $true }
@@ -884,7 +905,7 @@ if ($PurgeAgentSettings -and -not $elevatedRevertOk) {
   }
 }
 
-if ($elevatedRevertOk -or $PurgeAgentSettings) {
+if ($elevatedRevertOk -or ($PurgeAgentSettings -and -not $retainedActivePolicyRef)) {
   Remove-Owned $systemUcode
   if (-not $keptClaudePolicy) {
     Remove-Owned $claudePlugins
@@ -898,7 +919,7 @@ if ($elevatedRevertOk -or $PurgeAgentSettings) {
 } else {
   foreach ($dep in @($systemUcode, $claudePlugins, (Join-Path $ugProgramData 'managed-settings.json'), (Join-Path $ugProgramData 'agents-state.json'))) {
     if (Test-Path -LiteralPath $dep) {
-      Warn "Keeping $dep because ug revert did not succeed."
+      Warn "Keeping $dep because machine policy cleanup did not complete."
       $retainedMachineState = $true
     }
   }
@@ -907,18 +928,13 @@ if ($elevatedRevertOk -or $PurgeAgentSettings) {
 foreach ($path in @((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\profile.ps1'),
     (Join-Path $programFiles 'PowerShell\7\profile.ps1'))) { Strip-Profile $path }
 
-# Also check unselected local profiles so removing ug does not strand another user's .ucode.
-if (-not $PurgeAgentSettings) {
-  $selectedSids = @($selected | ForEach-Object { $_.SID })
-  foreach ($rec in $profileRecords) {
-    if ($selectedSids -contains $rec.SID) { continue }
-    foreach ($name in $script:UserStatePaths) {
-      if (Test-Path -LiteralPath (Join-Path $rec.LocalPath $name)) {
-        Warn "Unselected user profile $($rec.LocalPath) still has UG state; keeping ug runtime (re-run with -AllUsers to clean all profiles)."
-        $retainedUserState = $true
-        break
-      }
-    }
+# Always check unselected local profiles (even under purge) so removing ug does not strand another user's configs.
+$selectedSids = @($selected | ForEach-Object { $_.SID })
+foreach ($rec in $profileRecords) {
+  if ($selectedSids -contains $rec.SID) { continue }
+  if (Test-UserProfileHasUgState $rec.LocalPath) {
+    Warn "Unselected user profile $($rec.LocalPath) still has UG state; keeping ug runtime (re-run with -AllUsers to clean all profiles)."
+    $retainedUserState = $true
   }
 }
 
@@ -939,7 +955,7 @@ if ($retainRuntime) {
       if ($userUv -and (Test-TrustedElevatedBinary $userUv.Source)) { Invoke-UserUvUninstall $userUv.Source }
       elseif ($userUv) {
         $okUv = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userProfile.LocalPath -UgPath '' -LogonType 'Interactive' -UserUvOnly
-        if (-not $okUv) { Warn "Could not uninstall user-owned uv tools via Limited-token task; run 'uv tool uninstall unity-gateway' unelevated if needed." }
+        if (-not $okUv) { Failed "Could not uninstall user-owned uv tools via Limited-token task; run 'uv tool uninstall unity-gateway' unelevated if needed." }
       }
     }
   }
