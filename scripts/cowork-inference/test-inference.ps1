@@ -30,10 +30,14 @@ function Wait-Control {
 
 $report = [ordered]@{}
 $process = $null
+$telemetry = $null
 $vmLog = Join-Path $env:LOCALAPPDATA 'Claude-3p/logs/cowork_vm_node.log'
 $nativeLogDirectory = Join-Path $env:RUNNER_TEMP ('claude-native-' + [Guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $nativeLogDirectory | Out-Null
 try {
+    $python = Join-Path (Split-Path -Parent $env:UG_COWORK_TEST_BINARY) 'python.exe'
+    $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json'
+    $telemetry = Start-CoworkNativeTelemetry -Python $python -Profile $profilePath -Directory $OutputDirectory -Report $report
     $vmCheckpoint = Get-CoworkLogCheckpoint -LogPath $vmLog
     $process = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' -PassThru `
         -RedirectStandardOutput (Join-Path $nativeLogDirectory 'native-stdout.log') `
@@ -154,6 +158,7 @@ try {
         try { [void]$claudeProcess.WaitForExit(10000) } catch { }
     }
     if ($process) { [void]$process.WaitForExit(10000) }
+    Stop-CoworkNativeTelemetry -Capture $telemetry -Report $report
     foreach ($log in Get-ChildItem -LiteralPath $nativeLogDirectory -Filter '*.log') {
         $text = Get-Content -LiteralPath $log.FullName -Raw
         if ($text) {

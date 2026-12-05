@@ -312,3 +312,37 @@ model labels, and rejection of partial, incorrect, or unfinished responses. Comp
 tests cover launch, cleanup, and evidence-write failures, plus graceful termination of
 a real isolated subprocess.
 These checks do not replace running the native macOS job.
+
+## Native request telemetry during CI
+
+The disposable Windows baseline/capability runners and every macOS probe start a
+loopback-only OTLP receiver before opening Desktop. They temporarily use Desktop's
+supported `otlpEndpoint`, `otlpProtocol`, and `otlpTracesEnabled` profile settings,
+then restore the original profile bytes. Inference authentication is preserved;
+the telemetry headers helper is removed only while exporting to the local receiver.
+This does not put a proxy in the inference path.
+
+`native-telemetry.jsonl` is uploaded in the existing evidence directory, including
+on task failure. The receiver flushes validated trace/span/session/child/request
+identifiers, span times/status, known error categories and offered model identifiers.
+It discards prompts, outputs, log bodies, arbitrary span/event names, exception
+messages, URLs and headers. Unknown identifiers are explicitly null. Each received
+record also has receiver wall/monotonic timestamps; the startup record includes
+available CI run/attempt/job/SHA and collector runtime versions. These versions
+are not the native Desktop SDK version. Native process state is recorded separately
+before cleanup where available.
+
+Inputs are limited to 1 MiB, including gzip expansion. Artifacts are bounded to
+2,000 records and 2 MiB; `capture_limit_reached` identifies truncation. The Windows
+collector stops when its private ready file is removed, with a bounded cleanup
+fallback and a 30-minute safety lifetime. Collector errors are reported separately
+and do not replace the original task assertion or alter task deadlines/retries.
+
+A real exporter-to-HTTP-to-artifact regression exercises controlled failure,
+correlation, privacy rejection and durable output. **Native Desktop emission and
+Windows VM reachability still require CI validation.** A `capture_started` record
+or configured profile is not evidence of native export or inference dispatch.
+Exported spans can provide trace correlation and completed-request/error timing;
+they cannot prove a pending request was dispatched when the native exporter emits
+nothing. Inspect actual `otlp_span`/`otlp_log` records and the collector's received
+counts before drawing conclusions. The Windows routing-stall cause remains unknown.

@@ -171,3 +171,45 @@ function Get-CoworkResponseError {
     }
     return $null
 }
+
+function Start-CoworkNativeTelemetry {
+    param([string]$Python, [string]$Profile, [string]$Directory, [System.Collections.IDictionary]$Report)
+    $ready = Join-Path $env:RUNNER_TEMP ("cowork-native-" + [Guid]::NewGuid().ToString('N') + '.ready')
+    $capture = [pscustomobject]@{ Process = $null; Ready = $ready; Backup = "$ready.backup"; Python = $Python; Profile = $Profile }
+    try {
+        $arguments = @("`"$PSScriptRoot/native-telemetry.py`"", '--output', "`"$Directory`"", '--ready', "`"$ready`"", '--profile', "`"$Profile`"")
+        $capture.Process = Start-Process -FilePath $Python -ArgumentList $arguments -WindowStyle Hidden -PassThru
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        while (-not (Test-Path -LiteralPath $ready) -and -not $capture.Process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        if (-not (Test-Path -LiteralPath $ready)) { throw 'Collector unavailable' }
+        $endpoint = Get-Content -LiteralPath $ready -Raw
+        & $Python "$PSScriptRoot/desktop-policy.py" observe $Profile $capture.Backup --endpoint $endpoint
+        if ($LASTEXITCODE -ne 0) { throw 'Collector profile unavailable' }
+        $Report.nativeTelemetry = 'configured; native emission must be checked in native-telemetry.jsonl'
+    } catch {
+        $Report.nativeTelemetryError = 'collector_or_profile_setup_failed'
+        Stop-CoworkNativeTelemetry -Capture $capture -Report $Report
+    }
+    return $capture
+}
+
+function Stop-CoworkNativeTelemetry {
+    param($Capture, [System.Collections.IDictionary]$Report)
+    if (-not $Capture) { return }
+    try {
+        if (Test-Path -LiteralPath $Capture.Backup) {
+            & $Capture.Python "$PSScriptRoot/desktop-policy.py" restore $Capture.Profile $Capture.Backup
+            if ($LASTEXITCODE -ne 0) { $Report.nativeTelemetryRestoreError = 'profile_restore_failed' }
+        }
+    } catch { $Report.nativeTelemetryRestoreError = 'profile_restore_failed' }
+    finally {
+        try {
+            Remove-Item -LiteralPath $Capture.Ready -ErrorAction SilentlyContinue
+            if ($Capture.Process -and -not $Capture.Process.HasExited) {
+                if (-not $Capture.Process.WaitForExit(3000)) { $Capture.Process.Kill() }
+            }
+        } catch { $Report.nativeTelemetryError = 'collector_cleanup_failed' }
+    }
+}

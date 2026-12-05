@@ -389,8 +389,10 @@ def main(private, capability="inference"):
         "responseAsserted": False,
     }
     app = None
+    telemetry = None
     task = None
     policy_backup = private / "desktop-profile.backup"
+    telemetry_backup = private / "telemetry-profile.backup"
     profile_path = Path.home() / DESKTOP_PROFILE
     policy_script = Path(__file__).parents[1] / "desktop-policy.py"
     raw_log = private / "native.log"
@@ -425,6 +427,28 @@ def main(private, capability="inference"):
         if capability == "mcp":
             desktop_log = Path.home() / "Library/Logs/Claude-3p/main.log"
             log_offset, log_prefix = tasks.log_checkpoint(desktop_log)
+        try:
+            observer = runpy.run_path(str(Path(__file__).parents[1] / "native-telemetry.py"))
+            telemetry = observer["Capture"](
+                EVIDENCE, observer["profile_models"](profile_path)
+            ).start()
+            process.run(
+                [
+                    sys.executable,
+                    str(policy_script),
+                    "observe",
+                    str(profile_path),
+                    str(telemetry_backup),
+                    "--endpoint",
+                    telemetry.endpoint,
+                ],
+                check=True,
+            )
+            report["nativeTelemetry"] = (
+                "configured; native emission must be checked in native-telemetry.jsonl"
+            )
+        except Exception:
+            report["nativeTelemetryError"] = "collector_or_profile_setup_failed"
         with os.fdopen(os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as log:
             app = process.popen(
                 [
@@ -482,6 +506,10 @@ def main(private, capability="inference"):
         try:
             if app:
                 try:
+                    report["nativeProcessBeforeCleanup"] = {"pid": app.pid, "exitCode": app.poll()}
+                except Exception:
+                    report["nativeProcessBeforeCleanup"] = None
+                try:
                     save("final-ui.json", ui("snapshot"))
                 except Exception as exc:
                     report["captureError"] = str(exc)
@@ -509,6 +537,20 @@ def main(private, capability="inference"):
             except OSError as exc:
                 report["logError"] = str(exc)
                 report["responseAsserted"] = False
+            if telemetry_backup.exists():
+                try:
+                    process.run(
+                        [
+                            sys.executable,
+                            str(policy_script),
+                            "restore",
+                            str(profile_path),
+                            str(telemetry_backup),
+                        ],
+                        check=True,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    report["nativeTelemetryRestoreError"] = "profile_restore_failed"
             if policy_backup.exists():
                 try:
                     process.run(
@@ -524,6 +566,11 @@ def main(private, capability="inference"):
                 except (OSError, subprocess.SubprocessError) as exc:
                     report["policyRestoreError"] = str(exc)
                     report["responseAsserted"] = False
+            if telemetry:
+                try:
+                    telemetry.close()
+                except Exception:
+                    report["nativeTelemetryError"] = "collector_cleanup_failed"
             if task:
                 report["passed"] = report["responseAsserted"]
                 try:

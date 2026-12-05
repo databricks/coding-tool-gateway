@@ -296,3 +296,14 @@ try {
     $env:CLAUDE_CODE_OAUTH_TOKEN = $savedOAuthToken
     $env:DATABRICKS_CLIENT_SECRET = $savedClientSecret
 }
+
+# The OS process boundary can fail independently of the original native task.
+& {
+    function Start-Process { throw 'private-telemetry-start-sentinel' }
+    $report = [ordered]@{ passed = $false; error = 'original-task-failure' }
+    $capture = Start-CoworkNativeTelemetry -Python 'missing-python' -Profile 'unused-profile' -Directory 'unused-output' -Report $report
+    Stop-CoworkNativeTelemetry -Capture $capture -Report $report
+    if ($report.passed -or $report.error -ne 'original-task-failure' -or $report.nativeTelemetryError -ne 'collector_or_profile_setup_failed') {
+        throw 'Native telemetry collection must preserve the original task failure'
+    }
+}

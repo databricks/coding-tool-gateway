@@ -62,6 +62,7 @@ $taskPath = Join-Path $env:RUNNER_TEMP "cowork-$Capability-task.json"
 $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
 $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json'
 $policyBackup = Join-Path $env:RUNNER_TEMP ("cowork-desktop-profile-" + [Guid]::NewGuid().ToString('N') + '.backup')
+$telemetry = $null
 $script:window = $null
 $started = Get-Date
 $timedOut = $false
@@ -237,6 +238,7 @@ function Select-Folder {
 }
 
 try {
+    $telemetry = Start-CoworkNativeTelemetry -Python $python -Profile $profilePath -Directory $evidence -Report $report
     $vmCheckpoint = Get-CoworkLogCheckpoint -LogPath $vmLog
     $desktopLog = Join-Path $env:LOCALAPPDATA 'Claude-3p/logs/main.log'
     $desktopCheckpoint = Get-CoworkLogCheckpoint -LogPath $desktopLog
@@ -352,6 +354,8 @@ try {
         }
     } catch { $report.captureError = $_.Exception.Message }
     $processes = @(Get-Process -Name Claude -ErrorAction SilentlyContinue)
+    try { $report.nativeProcessesBeforeCleanup = @($processes | Select-Object -First 32 -Property Id, Responding) }
+    catch { $report.nativeProcessesBeforeCleanup = $null }
     $processes | Stop-Process -Force -ErrorAction SilentlyContinue
     foreach ($process in $processes) {
         try { [void]$process.WaitForExit(10000) } catch { }
@@ -363,6 +367,7 @@ try {
             $report.passed = $false
         }
     }
+    Stop-CoworkNativeTelemetry -Capture $telemetry -Report $report
     if (($Capability -eq 'mcp' -or $timedOut) -and $report.submitted -and -not $report.session.transcript) {
         try {
             $report.session = Get-SessionEvidence

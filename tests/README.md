@@ -2897,3 +2897,11 @@ Native-settings coverage also checks that a Desktop schema relay keeps configure
 without adding a provider lock that would override subscription authentication.
 Reconfigure replaces the earlier credential-export setting; the separate exporter and its
 capability probe have been removed. No live Desktop inference is claimed by these checks.
+
+`test_cowork_native_telemetry.py` exercises the Cowork CI receiver with a real OTLP
+exporter, a controlled failure and its native protobuf log endpoint. It checks
+trace/session/child correlation, content/credential omission, malformed metadata,
+compressed-body and artifact bounds, flushed output, subprocess shutdown and
+byte-exact profile restoration. The shared Windows baseline/capability runners and
+macOS probes enable this receiver. These component checks do not establish native
+Desktop emission or identify the unresolved Windows routed-child stall.
