@@ -5,6 +5,8 @@ import os
 import threading
 import time
 from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -727,9 +729,59 @@ def test_collector_discards_prompt_and_delta_payloads():
 
 def wait_until(predicate):
     deadline = time.monotonic() + 4
-    while not predicate():
-        assert time.monotonic() < deadline, "Accounting did not finish"
+    while True:
+        try:
+            if predicate():
+                return
+        except PermissionError:
+            # Windows can deny reads briefly while the collector replaces the footer.
+            if time.monotonic() >= deadline:
+                raise
+        else:
+            assert time.monotonic() < deadline, "Accounting did not finish"
         time.sleep(0.01)
+
+
+def test_wait_until_retries_transient_footer_read_sharing(tmp_path, monkeypatch):
+    footer = tmp_path / "footer.json"
+    footer.write_text('{"savings": "ready"}')
+    read_text = Path.read_text
+    blocked, recovered = False, False
+
+    def read(path, *args, **kwargs):
+        nonlocal blocked, recovered
+        if path == footer:
+            if not blocked:
+                blocked = True
+                raise PermissionError(13, "temporary sharing violation", str(path))
+            recovered = True
+        return read_text(path, *args, **kwargs)
+
+    # File sharing is external; keep the polling loop and JSON predicate real.
+    monkeypatch.setattr(Path, "read_text", read)
+    wait_until(lambda: json.loads(footer.read_text())["savings"] == "ready")
+    assert recovered
+
+
+def test_wait_until_preserves_persistent_permission_failure_at_its_deadline(monkeypatch):
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(f"{__name__}.time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+
+    def denied():
+        raise PermissionError(13, "persistent footer sharing failure")
+
+    with pytest.raises(PermissionError, match="persistent footer sharing failure"):
+        wait_until(denied)
+    assert 4 <= now[0] < 4.1
+
+
+def test_wait_until_does_not_hide_invalid_footer_json():
+    with pytest.raises(json.JSONDecodeError):
+        wait_until(lambda: json.loads("invalid footer"))
 
 
 def stop_collector(collector):
@@ -858,12 +910,17 @@ def test_queue_overflow_does_not_poison_a_fresh_session(events, monkeypatch):
             },
         ):
             collector.submit("engine", message)
-        wait_until(lambda: json.loads(footer.read_text()).get("thread_id") == "fresh")
-        assert json.loads(footer.read_text())["savings"] == {
-            "saved": True,
-            "amount": "$9.90",
-            "percent": "90%",
-        }
+        wait_until(
+            lambda: (
+                (snapshot := json.loads(footer.read_text())).get("thread_id") == "fresh"
+                and snapshot["savings"]
+                == {
+                    "saved": True,
+                    "amount": "$9.90",
+                    "percent": "90%",
+                }
+            )
+        )
     finally:
         release.set()
         stop_collector(collector)
