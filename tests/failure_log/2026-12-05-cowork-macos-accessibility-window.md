@@ -1,7 +1,7 @@
 - date: 2026-12-05
 - test: `scripts/cowork-inference/macos/terminal.py --capability routing-on`
 - kind: pending investigation
-- PR: #2126
+- PR: #2134
 
 PR run 47523958593, job 145686261026 completed the routed task, then failed
 with `Claude window is unavailable` during the same-session off command. A main
