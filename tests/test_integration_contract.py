@@ -73,6 +73,16 @@ def test_native_mod_setup_propagates_parallel_failures(policy, failing):
         assert ("bwrap" in recorded) == (policy == "true")
 
 
+def test_gateway_mcp_phase_artifact_is_retained_after_failures():
+    workflow = _workflow("ci.yml")
+    upload = workflow.split("      - name: Upload web-search MCP phase diagnostics\n", 1)[1]
+    upload = upload.split("\n      - ", 1)[0]
+    assert "always() && matrix.group == 'gateway'" in upload
+    assert "continue-on-error: true" in upload
+    assert "web-search-mcp-phases-${{ matrix.os }}" in upload
+    assert "${{ runner.temp }}/web-search-mcp-phases.jsonl" in upload
+
+
 def test_integration_model_ledger_captures_before_session_cleanup():
     source = (Path(__file__).parent / "integration/conftest.py").read_text()
     assert 'os.environ.get("UG_MODEL_LEDGER")' in source

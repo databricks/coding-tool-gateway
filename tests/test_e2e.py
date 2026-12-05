@@ -28,6 +28,7 @@ import pytest
 
 from tests.conftest import e2e_state_for
 from tests.e2e_diagnostics import sanitize
+from tests.mcp_subprocess_diagnostics import run_mcp
 from tests.pi_timeout_diagnostics import run_pi
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
@@ -1282,7 +1283,8 @@ class TestWebSearchMcpSubprocess:
     full MCP protocol works end-to-end with a real workspace."""
 
     def test_subprocess_initialize_list_and_call(self, e2e_state, e2e_workspace):
-        if not shutil.which("ucode"):
+        binary = shutil.which("ucode")
+        if not binary:
             pytest.skip("`ucode` binary is not on PATH")
         model = _first_codex_model(e2e_state)
 
@@ -1301,11 +1303,9 @@ class TestWebSearchMcpSubprocess:
                 '{"query":"latest anthropic announcement"}}}'
             ),
         ]
-        proc = subprocess_cross_os.run(
-            ["ucode", "mcp", "web-search"],
+        proc = run_mcp(
+            [binary, "mcp", "web-search"],
             input="\n".join(requests) + "\n",
-            capture_output=True,
-            text=True,
             env=env,
             timeout=120,
         )

@@ -2,6 +2,11 @@
 
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 
+The legacy Gateway API web-search MCP subprocess keeps its full protocol assertions and
+120-second deadline while recording bounded reply-phase metadata. CI retains
+`web-search-mcp-phases-<runner OS>` for slow/failing runs without request or response contents;
+these observations distinguish initialization, tool-call and exit delay, not backend HTTP dispatch.
+
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;
 policy refresh and explicit workspace overrides are checked. Configure-switch regressions

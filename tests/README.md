@@ -9,6 +9,14 @@ A running process does not prove network dispatch, and request/response IDs rema
 `test_pi_timeout_diagnostics.py` exercises process and failure-artifact capture locally;
 native Windows timeout behavior still needs CI verification.
 
+Gateway API CI retains `web-search-mcp-phases-<runner OS>` even when the job fails its
+budget. Bounded events mark process start/spawn, observed initialize/list/call replies and
+exit/timeout, correlated by PID and MCP request ID without payloads or credentials. These
+separate process/initialization delay, tool-call delay and exit delay; they do not prove HTTP
+dispatch or identify the slow backend operation. `test_mcp_subprocess_diagnostics.py` covers
+real exchanges, timeout cleanup, failures and privacy. Native Windows phase capture is pending.
+Protocol assertions, the 120-second timeout and job budgets are unchanged.
+
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable
 command. The component journey in `test_cowork_routing.py` checks real plugin generation,
 child routing, status, policy refresh, agent/workspace isolation and explicit on/off
