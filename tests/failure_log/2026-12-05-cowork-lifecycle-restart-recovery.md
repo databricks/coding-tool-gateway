@@ -30,3 +30,8 @@ now acknowledges only the stable marker checkpoint whose full draft and context 
 markers arriving during verification recover instead. Inference retains bounded read-only
 retries for unmarked native timeouts, and MCP permission observation uses the same known-page
 recovery rather than silently swallowing a restart failure.
+
+The initial folder-state read retains the existing bounded observation wait: an unmarked
+Accessibility timeout retries only that read under the owner deadline, without repeating Allow.
+Wrong-folder coverage traverses usable native picker controls and rejects an unexpected
+full path before any permission grant or task input.

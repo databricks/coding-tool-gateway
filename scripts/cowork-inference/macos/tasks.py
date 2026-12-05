@@ -390,7 +390,10 @@ def pointer_click(
 
 def select_folder(desktop, task, recovery=None):
     folder_name = Path(task["folder"]).name
-    initial = desktop.ui("snapshot")
+    initial = desktop.wait_for(
+        (folder_name, "Project or folder", "Work in a folder", "Choose a folder", "Add folder"),
+        enabled=True,
+    )
     if matches_labels(initial, folder_name, enabled=True, role="AXPopUpButton"):
         pointer_click(desktop, "AXPopUpButton", folder_name)
     else:

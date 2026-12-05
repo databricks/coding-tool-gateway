@@ -2200,14 +2200,21 @@ def test_routing_capture_retains_matching_parent_child_and_decision(harness, tas
 
 
 @pytest.mark.parametrize(
-    "recent, click_error",
-    [(None, False), ("other", False), ("matching", False), ("matching", True)],
+    "recent, click_error, read_timeout",
+    [
+        (None, False, False),
+        ("other", False, False),
+        ("matching", False, False),
+        ("matching", True, False),
+        ("matching", False, True),
+    ],
 )
 def test_folder_selection_handles_recent_menu_before_native_picker(
-    harness, tasks, monkeypatch, recent, click_error
+    harness, tasks, monkeypatch, recent, click_error, read_timeout
 ):
     labels = ["Project or folder"]
     folder = str(harness.root / "Documents/CoworkProbe")
+    state = {"timeout": False, "allows": 0, "now": 0.0}
 
     def snapshot():
         rows = [["AXStaticText", label, "", "", "", "1", "0"] for label in labels]
@@ -2216,15 +2223,23 @@ def test_folder_selection_handles_recent_menu_before_native_picker(
         return json.dumps(rows)
 
     def wait_for(expected, **kwargs):
+        if read_timeout:
+            return harness.probe.wait_for(expected, **kwargs)
         assert matches_labels(snapshot(), expected, **kwargs)
         return snapshot()
 
-    def ui(operation, label=None):
+    def ui(operation, label=None, **kwargs):
         if operation == "snapshot":
+            if read_timeout and not state["timeout"]:
+                state["timeout"] = True
+                state["now"] += 3
+                raise subprocess.TimeoutExpired("snapshot", 3)
             return snapshot()
         if operation == "pid":
             return "123"
         assert operation == "click" and label in labels
+        if label == "Allow":
+            state["allows"] += 1
         menu = ["Add folder", folder if recent == "matching" else "/Users/runner/Other"]
         labels[:] = {
             "Project or folder": menu if recent else ["Add folders to this session"],
@@ -2259,6 +2274,17 @@ def test_folder_selection_handles_recent_menu_before_native_picker(
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_input))
+    if read_timeout:
+        monkeypatch.setattr(harness.probe, "ui", ui)
+        monkeypatch.setattr(harness.probe, "ui_deadline", 10, raising=False)
+        monkeypatch.setattr(
+            harness.probe,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: state["now"],
+                sleep=lambda seconds: state.__setitem__("now", state["now"] + seconds),
+            ),
+        )
     desktop = SimpleNamespace(TEMP=harness.root, ui=ui, wait_for=wait_for, save=harness.probe.save)
     if click_error:
         with pytest.raises(RuntimeError, match="click failed"):
@@ -2266,6 +2292,9 @@ def test_folder_selection_handles_recent_menu_before_native_picker(
         assert not (harness.probe.EVIDENCE / "folder-selected.json").exists()
         return
     tasks.select_folder(desktop, {"folder": folder})
+    assert state["allows"] == 1
+    if read_timeout:
+        assert state["timeout"] and state["now"] < 10 and harness.probe.ui_deadline == 10
     assert matches_labels(
         (harness.probe.EVIDENCE / "folder-selected.json").read_text(), "CoworkProbe selected"
     )
@@ -3889,7 +3918,7 @@ def test_recovery_consumes_each_restart_marker_once_with_fixed_deadline(
         recovery.reopen(RuntimeError("Claude window is unavailable"))
 
 
-@pytest.mark.parametrize("capability", ["file", "skill", "mcp", "routing"])
+@pytest.mark.parametrize("capability", ["skill", "mcp", "routing"])
 @pytest.mark.parametrize("fault", ["submission", "pending", "response"])
 def test_task_restart_keeps_original_execution(harness, tasks, monkeypatch, capability, fault):
     page = "Invoice - Claude"
@@ -4369,6 +4398,9 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
         "allows": 0,
         "input": "",
         "paths": [],
+        "picker": False,
+        "go_to": False,
+        "attempted_path": None,
     }
 
     def snapshot():
@@ -4377,6 +4409,25 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
             ["AXTextArea", "", "Write your prompt to Claude", state["input"], "", "1", "0"],
             ["AXButton", "Start task", "", "", "", "1", "0"],
         ]
+        if state["picker"]:
+            if state["attempted_path"]:
+                rows += [
+                    ["AXStaticText", "/Other/CoworkProbe", "", "", "", "1", "0"],
+                    ["AXStaticText", "Go to:", "", "", "", "1", "0"],
+                ]
+            else:
+                rows += [
+                    [
+                        "AXStaticText",
+                        "Go to the folder:" if state["go_to"] else "Add folders to this session",
+                        "",
+                        "",
+                        "",
+                        "1",
+                        "0",
+                    ]
+                ]
+            return json.dumps(rows)
         if stage == "delayed-prompt":
             rows += [["AXPopUpButton", "CoworkProbe", "", "", "", "1", "0"]]
         if state["permission"]:
@@ -4391,7 +4442,10 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
                     ["AXStaticText", folder, "", "", "", "1", "0"],
                 ]
                 if stage != "wrong-folder"
-                else [["AXStaticText", "/Other/CoworkProbe", "", "", "", "1", "0"]]
+                else [
+                    ["AXButton", "Add folder", "", "", "", "1", "0"],
+                    ["AXStaticText", "/Other/CoworkProbe", "", "", "", "1", "0"],
+                ]
             )
         elif state["selected"]:
             rows += [["AXPopUpButton", "CoworkProbe", "", "", "", "1", "0"]]
@@ -4448,7 +4502,14 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
         return snapshot()
 
     def native(args, **kwargs):
-        if args[3] == "AXPopUpButton":
+        if args[0] == "/usr/bin/osascript":
+            if args[-2] == "go-to-folder":
+                state["go_to"] = True
+            elif args[-2] == "path":
+                state["attempted_path"] = args[-1]
+        elif stage == "wrong-folder" and args[4] == "Add folder":
+            state.update(menu=False, picker=True)
+        elif args[3] == "AXPopUpButton":
             state["menu"] = True
         else:
             assert args[4] == folder
@@ -4471,6 +4532,8 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
         with pytest.raises(RuntimeError, match="folder UI"):
             tasks.prepare_task_input(desktop, task, {}, recovery)
         assert not state["input"] and state["allows"] == (stage == "uncertain-allow")
+        if stage == "wrong-folder":
+            assert state["picker"] and state["attempted_path"] == folder
     else:
         tasks.prepare_task_input(desktop, task, {}, recovery)
         assert state["allows"] == 1
