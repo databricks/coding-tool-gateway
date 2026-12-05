@@ -59,26 +59,15 @@ try {
     '{"targetModel":"parent"}' | Set-Content -LiteralPath "$evidenceRoot/configuration.json"
     '{"inferenceModels":[{"name":"parent"}]}' | Set-Content -LiteralPath "$profileDir/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
     $fixture = Get-Content -LiteralPath "$PSScriptRoot/task-fixture.json" -Raw | ConvertFrom-Json
-    $parseErrors = $null
-    $source = [System.Management.Automation.Language.Parser]::ParseFile(
-        "$PSScriptRoot/test-task.ps1", [ref]$null, [ref]$parseErrors)
-    if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-    # Exercise the actual prompt prefix without launching Desktop.
-    $prefix = $source.Find({ param($node)
-        $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-        $node.Left.Extent.Text -eq '$task.prompt'
-    }, $true)
-    if (-not $prefix) { throw 'Initial task prompt prefix is missing' }
     $prompts = @()
     foreach ($enabled in @($true, $false)) {
         $directory = if ($enabled) { "$evidenceRoot/on" } else { "$evidenceRoot/off" }
         $task = New-CoworkTask -Capability routing -EvidenceDirectory $directory -RoutingEnabled $enabled
-        Invoke-Expression $prefix.Extent.Text
         $prompts += $task.prompt
         if ($task.prompt -notmatch '^Task [0-9a-f]{8}\. ' -or
             ($task.prompt -replace '^Task [0-9a-f]{8}\. ', '') -ne $fixture.prompts.routing -or $task.Contains('expected') -or
             $task.Contains('expectedFile') -or $task.Contains('folder')) {
-            throw 'Routing should use the shared prompt without a file or expected value'
+            throw 'Routing should use a nonce-prefixed shared prompt without a file or expected value'
         }
         if ($task.routingEnabled -ne $enabled -or $task.parentModel -ne 'parent') {
             throw 'Routing task lost its mode or parent model'

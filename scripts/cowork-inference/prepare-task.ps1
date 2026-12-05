@@ -42,7 +42,7 @@ function New-CoworkTask {
     $fixture = Get-Content -LiteralPath "$PSScriptRoot/task-fixture.json" -Raw | ConvertFrom-Json
     $task = [ordered]@{
         capability = $Capability
-        prompt = $fixture.prompts.$Capability
+        prompt = "Task $([Guid]::NewGuid().ToString('N').Substring(0, 8)). $($fixture.prompts.$Capability)"
     }
     if ($Capability -ne 'routing') {
         $task.expected = "$Capability-proof-" + [Guid]::NewGuid().ToString('N').Substring(0, 12)
