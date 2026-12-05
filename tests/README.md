@@ -2530,6 +2530,9 @@ discovery while unrelated replies continue. Failed metadata discovery retries na
 on the next operation, without a cache or cooldown. These are component
 checks, not native Cowork invocation or live provider sign-in.
 
+`test_mcp_proxy.py` also runs the real SDK HTTP transport against a mock HTTP boundary
+to check server-negotiated protocol headers, malformed negotiation, and preserved metadata.
+
 Proxy startup has component coverage in `test_mcp_proxy_cli.py`: both console-script
 entry points bypass MCP and CLI imports, preserve saved workspace/profile/PAT
 settings, accept explicit overrides, and report a missing workspace on stderr.
