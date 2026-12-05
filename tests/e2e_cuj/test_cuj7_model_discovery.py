@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 from databricks.sdk.errors import DatabricksError, NotFound
 
-from tests.integration.utils.evidence import FileTask, assert_subagent_routed
+from tests.integration.utils.evidence import (
+    FileTask,
+    agent_sessions,
+    assert_subagent_routed,
+)
 from tests.integration.utils.managed import MANAGED_CONFIGS_PATH, assert_no_managed_config
 from tests.integration.utils.model_discovery import (
     assert_claude_system_models_in_picker,
@@ -287,6 +291,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         task.prompt = task.delegate_prompt + (
             " Use a fresh general-purpose Agent subagent; do not fork or resume."
         )
+        task_sessions = frozenset(agent_sessions(session, CLAUDE))
         checkpoint = request_recorder.checkpoint()
         with Terminal(
             session, "cuj7-claude-saved-provider-routing", [CLAUDE, "--enable-smart-routing"]
@@ -294,11 +299,8 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             tui.boot(timeout=150)
             tui.submit(task.prompt)
             tui.wait_until(
-                lambda: (
-                    task.turn_finished(session, CLAUDE, child=True)
-                    and task.turn_finished(session, CLAUDE, child=False)
-                ),
-                "routed child and parent turns ended",
+                lambda: task.turn_finished(session, CLAUDE, child=True, exclude=task_sessions),
+                "routed child session finished its turn",
             )
             _assert_saved_provider_routing(
                 session, request_recorder, checkpoint, CLAUDE, provider, task
@@ -324,6 +326,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         request_recorder.prepare_launch()
         task = FileTask(session)
         task.prompt = task.delegate_prompt
+        task_sessions = frozenset(agent_sessions(session, CODEX))
         checkpoint = request_recorder.checkpoint()
         # TODO: remove once the latest recipe supports codex
         session.env["SMART_ROUTER_NAME"] = "m2-r315-quality-20260929"
@@ -333,11 +336,8 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             tui.boot(timeout=150)
             tui.submit(task.prompt)
             tui.wait_until(
-                lambda: (
-                    task.turn_finished(session, CODEX, child=True)
-                    and task.turn_finished(session, CODEX, child=False)
-                ),
-                "routed child and parent turns ended",
+                lambda: task.turn_finished(session, CODEX, child=True, exclude=task_sessions),
+                "routed child session finished its turn",
             )
             _assert_saved_provider_routing(
                 session, request_recorder, checkpoint, CODEX, provider, task

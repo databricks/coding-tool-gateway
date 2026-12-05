@@ -720,16 +720,13 @@ class TestCujSmartRouting(BaseCujTest):
                     return False
 
                 tui.submit(child_task.prompt)
+                # Child rollouts are new files, so the pre-submit snapshot scopes the
+                # wait to this scenario; parent turns append to the shared session file.
                 tui.wait_until(
-                    lambda: (
-                        child_task.turn_finished(
-                            session, agent, child=True, exclude=existing_sessions
-                        )
-                        and child_task.turn_finished(
-                            session, agent, child=False, exclude=existing_sessions
-                        )
+                    lambda: child_task.turn_finished(
+                        session, agent, child=True, exclude=existing_sessions
                     ),
-                    "routed child and parent turns ended",
+                    "routed child session finished its turn",
                     on_screen=check_subagent_screen,
                 )
                 check_subagent_screen("\n".join(tui.screen.display))

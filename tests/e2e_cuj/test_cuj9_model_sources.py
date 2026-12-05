@@ -464,6 +464,7 @@ class TestModelSources(BaseCujTest):
             f"{session.cwd / task.filename} and return its contents. "
             "Do not read it yourself. Wait for the subagent and reply with only its value."
         )
+        delegation_sessions = frozenset(agent_sessions(session, CLAUDE))
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         with Terminal(
@@ -474,11 +475,10 @@ class TestModelSources(BaseCujTest):
             tui.boot(timeout=150)
             tui.submit(task.prompt)
             tui.wait_until(
-                lambda: (
-                    task.turn_finished(session, CLAUDE, child=True)
-                    and task.turn_finished(session, CLAUDE, child=False)
+                lambda: task.turn_finished(
+                    session, CLAUDE, child=True, exclude=delegation_sessions
                 ),
-                "routed child and parent turns ended",
+                "routed child session finished its turn",
             )
             tui.wait_for_background_tasks()
             tui.exit_normally()

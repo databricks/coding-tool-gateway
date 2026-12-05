@@ -13,6 +13,7 @@ from databricks.sdk.service.catalog import ListModelProviderServicesRequestView
 from tests.integration.utils.constants import COPILOT_HEADLESS_FLAGS
 from tests.integration.utils.evidence import (
     FileTask,
+    agent_sessions,
     assert_completed_task_model,
     assert_no_session_registry_left,
     fresh_id,
@@ -447,14 +448,14 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
 
                 child = FileTask(session)
                 child.prompt = child.delegate_prompt
+                child_sessions = frozenset(agent_sessions(session, CLAUDE))
                 checkpoint = recorder.checkpoint()
                 tui.submit(child.prompt)
                 tui.wait_until(
-                    lambda: (
-                        child.turn_finished(session, CLAUDE, child=True)
-                        and child.turn_finished(session, CLAUDE, child=False)
+                    lambda: child.turn_finished(
+                        session, CLAUDE, child=True, exclude=child_sessions
                     ),
-                    "routed child and parent turns ended",
+                    "routed child session finished its turn",
                 )
                 routes = [
                     request
