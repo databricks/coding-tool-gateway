@@ -1415,7 +1415,7 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
         ),
         ("during", (2,), "Accessibility service is unavailable", "passed", None, False),
         ("submit", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
-        ("prior", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
+        ("prior", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", False),
         ("none", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", False),
         ("none", (3,), "Claude process is unavailable", "passed", "Invoice - Claude", False),
         ("during", (2,), "Claude window is unavailable", "pending", "Invoice - Claude", True),
@@ -1559,6 +1559,7 @@ def test_task_timing_artifact_retains_correlated_failure_without_private_content
     (desktop.EVIDENCE / "version.txt").write_text("4.23118.0\n")
     monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
     desktop.ui = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("private UI failure"))
+    desktop.wait_for = lambda *args, **kwargs: desktop.ui("snapshot")
     desktop.save = harness.probe.save
     with pytest.raises(RuntimeError, match="private UI failure"):
         tasks.run_task(desktop, task, {})
@@ -3683,9 +3684,7 @@ def test_initial_cowork_input_requires_the_new_task_web_area(harness, tasks, mon
         assert not delivered
 
 
-@pytest.mark.parametrize(
-    "stage", ["navigation", "readiness", "focus", "input", "pre-send", "send", "output"]
-)
+@pytest.mark.parametrize("stage", ["navigation", "readiness", "focus", "input", "pre-send", "send"])
 def test_command_survives_restart_without_duplicate_submission(harness, tasks, monkeypatch, stage):
     _exercise_lifecycle_command(harness, tasks, monkeypatch, stage)
 
@@ -3779,7 +3778,8 @@ def _exercise_lifecycle_command(harness, tasks, monkeypatch, stage, defect=None)
         if operation == "pid":
             return "123"
         assert operation == "snapshot"
-        fail("output" if state["sends"] else "pre-send")
+        if not state["sends"]:
+            fail("pre-send")
         return snapshot()
 
     def sleep(seconds):
@@ -3860,7 +3860,14 @@ def test_task_restart_keeps_original_execution(harness, tasks, monkeypatch, capa
     router = harness.root / "router"
     router.mkdir()
     (router / "cowork-session.jsonl").write_text("{}\n")
-    state = {"markers": 0, "submitted": 0, "polls": 0, "faulted": False, "now": 0.0}
+    state = {
+        "markers": 0,
+        "submitted": 0,
+        "polls": 0,
+        "faulted": False,
+        "now": 0.0,
+        "lost_window": False,
+    }
     snapshot = json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
 
     def fail_once():
@@ -3873,14 +3880,18 @@ def test_task_restart_keeps_original_execution(harness, tasks, monkeypatch, capa
             state["submitted"] += 1
             if fault == "submission":
                 fail_once()
-        if operation == "snapshot" and state["polls"] and not state["faulted"]:
-            if fault == "pending" or state["polls"] > 1:
-                fail_once()
+        if operation == "snapshot" and state["lost_window"]:
+            state["lost_window"] = False
+            raise RuntimeError("Claude window is unavailable")
+        if operation == "snapshot" and state["polls"] > 1 and not state["faulted"]:
+            fail_once()
         return snapshot
 
     def inspect(*args):
         assert state["submitted"] == 1
         state["polls"] += 1
+        if fault == "pending" and state["polls"] == 1:
+            state.update(markers=1, faulted=True, lost_window=True)
         return {
             "status": "pending" if state["polls"] == 1 else "passed",
             "transcript": str(transcript),
@@ -3925,7 +3936,11 @@ def test_task_restart_keeps_original_execution(harness, tasks, monkeypatch, capa
     tasks.run_task(desktop, task, report, deadline=50)
     assert state["submitted"] == 1 and report["passed"]
     assert report["session"]["transcript"] == str(transcript)
-    assert "private task" not in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
+    events = (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
+    assert "private task" not in events
+    assert state["faulted"]
+    if fault != "submission":
+        assert "vm-recovery" in events
 
 
 @pytest.mark.parametrize("phase", ["group", "detail"])
@@ -4019,7 +4034,10 @@ def test_initial_navigation_and_model_selection_restart_before_input(
     assert "vm-navigation-restart" in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
 
 
-def test_inference_recovers_known_task_without_repeating_start(harness, tasks, monkeypatch):
+@pytest.mark.parametrize("interruption", ["restart", "unmarked-timeout", "unmarked-unavailable"])
+def test_inference_recovers_known_task_without_repeating_start(
+    harness, tasks, monkeypatch, interruption
+):
     page = "Invoice - Claude"
     state = {"markers": 0, "reads": 0, "now": 0.0}
     initial = json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
@@ -4036,7 +4054,10 @@ def test_inference_recovers_known_task_without_repeating_start(harness, tasks, m
         if state["reads"] == 1:
             return initial
         if state["reads"] == 2:
-            state["markers"] = 1
+            if interruption == "restart":
+                state["markers"] = 1
+            elif interruption == "unmarked-timeout":
+                raise subprocess.TimeoutExpired("snapshot", 45)
             raise RuntimeError("Claude window is unavailable")
         return completed
 
@@ -4058,8 +4079,9 @@ def test_inference_recovers_known_task_without_repeating_start(harness, tasks, m
     report = {}
     recovery = tasks.VmRestartRecovery(desktop, deadline=240)
     assert tasks.wait_for_inference(desktop, report, recovery) == completed
-    assert report["vmRecoveries"] == 1
+    assert report["vmRecoveries"] == (interruption == "restart")
     assert report["taskPage"] == page
+    assert recovery.deadline == 240
 
 
 def test_native_wait_and_transport_are_clamped_to_recovery_deadline(harness, tasks, monkeypatch):
@@ -4293,7 +4315,7 @@ def test_successful_snapshot_after_restart_cannot_change_task_identity(
 
 @pytest.mark.parametrize(
     "stage",
-    ["after-allow", "selected-snapshot", "wrong-folder", "delayed-prompt", "uncertain-allow"],
+    ["after-allow", "wrong-folder", "delayed-prompt", "uncertain-allow"],
 )
 def test_file_preparation_handles_persisted_permission_without_regrant(
     harness, tasks, monkeypatch, stage
@@ -4361,7 +4383,7 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
             assert clock[0] > 0 and matches_labels(selected, "Allow", role="AXButton")
             return selected
         if (
-            stage in {"after-allow", "selected-snapshot"}
+            stage == "after-allow"
             and state["granted"]
             and not state["faulted"]
             and kwargs.get("role") == "AXPopUpButton"
@@ -4661,6 +4683,7 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
     )
     monkeypatch.setattr(tasks.time, "sleep", lambda _: None)
     desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
         ui=snapshot,
         wait_for=wait_for,
         vm_restarts=lambda: state["restarts"],
@@ -4681,6 +4704,8 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
             visible
         )
     assert sends == [action]
+    events = (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
+    assert output not in events and f"/smart-router {action}" not in events
     if defect in {"no-restart", "wrong-output", "inference", "other-error"}:
         assert not recoveries
     else:
@@ -4763,12 +4788,23 @@ def test_inference_uncertain_start_does_not_adopt_unproven_old_response(
     assert "submission-uncertain" in events and desktop.PROMPT not in events
 
 
+@pytest.mark.parametrize(
+    "boundary", ["context-loss", "final-readiness", "during-verification", "partial-final-draft"]
+)
 def test_command_real_composer_readiness_recovers_restart_before_typing(
-    harness, tasks, monkeypatch
+    harness, tasks, monkeypatch, boundary
 ):
     page = "Invoice - Claude"
     text = "/smart-router logs"
-    state = {"reads": 0, "markers": 0, "input": "", "typed": 0, "now": 0.0}
+    state = {
+        "reads": 0,
+        "markers": 0,
+        "input": "",
+        "typed": 0,
+        "now": 0.0,
+        "draft_reads": 0,
+        "faulted": False,
+    }
 
     def native(args, **kwargs):
         if Path(args[0]).name == "desktop-ui":
@@ -4776,9 +4812,21 @@ def test_command_real_composer_readiness_recovers_restart_before_typing(
                 return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
             assert args[1] == "snapshot"
             state["reads"] += 1
-            if state["reads"] == 3:
-                state["markers"] = 1
-            current = "New task - Claude" if state["reads"] == 3 else page
+            if state["typed"]:
+                state["draft_reads"] += 1
+            fault = not state["faulted"] and (
+                boundary == "context-loss"
+                and state["reads"] == 3
+                or boundary in {"final-readiness", "partial-final-draft"}
+                and state["typed"]
+                or boundary == "during-verification"
+                and state["draft_reads"] == 2
+            )
+            if fault:
+                state.update(markers=1, faulted=True)
+                if boundary in {"during-verification", "partial-final-draft"}:
+                    state["input"] = text[:4]
+            current = "New task - Claude" if fault and boundary == "context-loss" else page
             snapshot = json.dumps(
                 [
                     ["AXWebArea", current, "", "", "", "1", "0"],
@@ -4803,5 +4851,106 @@ def test_command_real_composer_readiness_recovers_restart_before_typing(
     monkeypatch.setattr(harness.probe, "vm_restart_checkpoint", lambda: None)
     recovery = tasks.VmRestartRecovery(harness.probe, deadline=60, page=page)
     tasks.prepare_command_input(harness.probe, "logs", "logs", page, recovery)
-    assert recovery.recoveries == 1 and state["typed"] == 1
+    assert recovery.recoveries == (boundary != "final-readiness")
+    assert state["typed"] == (
+        2 if boundary in {"during-verification", "partial-final-draft"} else 1
+    )
     assert state["input"] == text and recovery.deadline == 60
+    assert not recovery.new_restart()
+
+
+@pytest.mark.parametrize("operation", ["inference", "task"])
+def test_pre_start_restart_verified_draft_does_not_poison_original_observation(
+    harness, tasks, monkeypatch, operation
+):
+    state = {"markers": 0, "input": "", "starts": 0}
+    prompt = "private inference input"
+    page = "Original task - Claude"
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text("{}\n")
+
+    def snapshot():
+        return json.dumps(
+            [
+                [
+                    "AXWebArea",
+                    page if state["starts"] else "New task - Claude",
+                    "",
+                    "",
+                    "",
+                    "1",
+                    "0",
+                ],
+                ["AXTextArea", "", "Write your prompt to Claude", state["input"], "", "1", "0"],
+                ["AXStaticText", "Claude responded: 48213", "", "", "", "1", "0"],
+                ["AXStaticText", "Claude finished the response", "", "", "", "1", "0"],
+            ]
+        )
+
+    def ui(action, *args, **kwargs):
+        if action == "type":
+            state["input"] = args[1]
+        elif action == "click":
+            state["starts"] += 1
+        return snapshot()
+
+    def wait(label, **kwargs):
+        if label == "Start task":
+            state["markers"] = 1
+        return snapshot()
+
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        PROMPT=prompt,
+        ui=ui,
+        wait_for=wait,
+        vm_restarts=lambda: state["markers"],
+        save=harness.probe.save,
+    )
+    monkeypatch.setattr(tasks, "runtime_task", lambda task, root: task)
+    monkeypatch.setattr(
+        tasks, "inspect_sessions", lambda *args: {"status": "passed", "transcript": str(transcript)}
+    )
+    report = {}
+    if operation == "inference":
+        tasks.run_inference(desktop, report, "expected model")
+    else:
+        tasks.run_task(desktop, {"capability": "skill", "prompt": prompt}, report)
+        assert report["passed"]
+    assert state["starts"] == 1 and report["taskPage"] == page
+
+
+def test_preflight_acknowledges_only_the_checkpoint_actually_verified(harness, tasks, monkeypatch):
+    page = "New task - Claude"
+    state = {"markers": 0}
+    snapshot = json.dumps(
+        [
+            ["AXWebArea", page, "", "", "", "1", "0"],
+            ["AXTextArea", "", "Write your prompt to Claude", "private draft", "", "1", "0"],
+        ]
+    )
+    desktop = SimpleNamespace(
+        ui=lambda *args: snapshot,
+        wait_for=lambda *args, **kwargs: snapshot,
+        vm_restarts=lambda: state["markers"],
+        save=harness.probe.save,
+    )
+    recovery = tasks.VmRestartRecovery(desktop, page=page)
+    state["markers"] = 1
+    verify = tasks.verify_prepared_input
+
+    def verify_then_restart(*args):
+        verify(*args)
+        state["markers"] = 2
+
+    monkeypatch.setattr(tasks, "verify_prepared_input", verify_then_restart)
+    tasks.finish_input_preparation(
+        desktop,
+        recovery,
+        "private draft",
+        followup=False,
+        recovered=False,
+        capture=False,
+        snapshot_name="draft.json",
+    )
+    assert recovery.markers == 1 and recovery.new_restart()

@@ -336,7 +336,11 @@ transport to the owning deadline. Once a fresh marker authorizes reopening, clas
 read/navigation failures may settle within that same deadline. A new episode after successful
 restoration needs a fresh marker; another distinct restart during reopening is tracked too. `phase-timing.jsonl` records fixed
 `vm-recovery`, `vm-navigation-restart` and `submission-uncertain` events without input text.
-Task results also report the number of successful UI reopens.
+Task results also report the number of successful UI reopens. Final readiness and complete-draft
+verification share one check: a pre-submission marker is acknowledged only for the stable
+checkpoint actually verified. Markers arriving during or after verification remain actionable.
+Unmarked native inference snapshot timeouts can settle through read-only polls within the
+original deadline, without navigation or another Start.
 
 Missing/ambiguous original pages, unverifiable input, absent or invalid completion evidence,
 unrelated errors and exhausted deadlines fail. A fresh Start whose window disappears before

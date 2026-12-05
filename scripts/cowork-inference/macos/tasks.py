@@ -482,10 +482,18 @@ def prepare_mcp_task(task, desktop):
     return task
 
 
-def approve_tool_permission(desktop, report):
+def approve_tool_permission(desktop, report, recovery=None):
     try:
-        snapshot = desktop.ui("snapshot")
-    except (RuntimeError, subprocess.TimeoutExpired):
+        snapshot = recovery.snapshot() if recovery else desktop.ui("snapshot")
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        if recovery and (
+            recovery.new_restart()
+            or not (
+                isinstance(error, subprocess.TimeoutExpired)
+                or claude_unavailable_details(str(error)) is not None
+            )
+        ):
+            raise
         return  # Accessibility snapshots can time out; the next poll retries.
     for label in TOOL_PERMISSION_LABELS:
         if matches_labels(snapshot, label, enabled=True):
@@ -574,13 +582,24 @@ class VmRestartRecovery:
             else:
                 self.desktop.ui_recovery = previous_recovery
 
-    def new_restart(self):
-        checkpoint = getattr(self.desktop, "vm_restart_checkpoint", lambda: None)()
+    def restart_state(self):
         return (
-            getattr(self.desktop, "vm_restarts", lambda: 0)() > self.markers
+            getattr(self.desktop, "vm_restarts", lambda: 0)(),
+            getattr(self.desktop, "vm_restart_checkpoint", lambda: None)(),
+        )
+
+    def new_restart(self, state=None):
+        markers, checkpoint = state if state is not None else self.restart_state()
+        return (
+            markers > self.markers
             or checkpoint is not None
             and checkpoint != self.marker_checkpoint
         )
+
+    def acknowledge_restart(self, state):
+        self.markers, self.marker_checkpoint = state
+        if self.ledger is not None:
+            self.ledger.update(markers=self.markers, checkpoint=self.marker_checkpoint)
 
     def context_changed(self, snapshot):
         return (
@@ -610,10 +629,7 @@ class VmRestartRecovery:
             raise error
         if time.monotonic() >= self.deadline:
             raise RuntimeError("VM restart recovery exceeded the operation deadline") from error
-        self.markers = self.desktop.vm_restarts()
-        self.marker_checkpoint = getattr(self.desktop, "vm_restart_checkpoint", lambda: None)()
-        if self.ledger is not None:
-            self.ledger.update(markers=self.markers, checkpoint=self.marker_checkpoint)
+        self.acknowledge_restart(self.restart_state())
 
     def reopen(self, error):
         if not self.page:
@@ -737,7 +753,17 @@ def wait_for_inference(desktop, report, recovery):
     while time.monotonic() < recovery.deadline:
         if not recovery.page and recovery.new_restart():
             raise RuntimeError("Original inference task page was not identified before the restart")
-        snapshot = recovery.snapshot()
+        try:
+            snapshot = recovery.snapshot()
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            if recovery.new_restart() or not (
+                isinstance(error, subprocess.TimeoutExpired)
+                or claude_unavailable_details(str(error)) is not None
+            ):
+                raise
+            # Observation can settle without authorizing navigation or another Start.
+            time.sleep(min(2, max(0, recovery.deadline - time.monotonic())))
+            continue
         if recovery.page is None:
             capture_task_page(desktop, report, snapshot=snapshot)
             recovery.page = report.get("taskPage")
@@ -748,6 +774,35 @@ def wait_for_inference(desktop, report, recovery):
             return snapshot
         time.sleep(min(2, max(0, recovery.deadline - time.monotonic())))
     raise RuntimeError("Timed out waiting for the completed Cowork inference response")
+
+
+def finish_input_preparation(
+    desktop, recovery, text, *, followup, recovered, capture, snapshot_name
+):
+    if time.monotonic() >= recovery.deadline:
+        raise RuntimeError("Cowork task deadline expired before submission")
+    desktop.wait_for("Send message" if followup else "Start task", enabled=True)
+    prepared_pid = desktop.ui("pid").strip() if followup else None
+    state = recovery.restart_state()
+    restarted = recovery.new_restart(state)
+    if capture or recovered or restarted:
+        snapshot = desktop.ui("snapshot")
+        desktop.save(snapshot_name, snapshot)
+        if recovery.restart_state() != state:
+            raise RestartedTaskPage("VM restarted during input verification")
+        if recovered or restarted:
+            try:
+                verify_prepared_input(snapshot, recovery.page, text)
+            except RuntimeError:
+                if recovery.new_restart():
+                    raise RestartedTaskPage("Prepared input changed after a VM restart") from None
+                raise
+        if restarted:
+            # Acknowledge only the marker whose complete draft and context were verified.
+            recovery.acknowledge_restart(state)
+    if time.monotonic() >= recovery.deadline:
+        raise RuntimeError("Cowork task deadline expired before submission")
+    return prepared_pid
 
 
 def prepare_task_input(desktop, task, report, recovery):
@@ -765,26 +820,15 @@ def prepare_task_input(desktop, task, report, recovery):
                 else:
                     desktop.wait_for(NEW_TASK_PAGE, role="AXWebArea")
                     desktop.ui("type", "Write your prompt to Claude", task["prompt"])
-                if task.get("followup") or recovered or recovery.new_restart():
-                    snapshot = desktop.ui("snapshot")
-                    desktop.save("prompt-before-send-ui.json", snapshot)
-                    if recovery.context_changed(snapshot):
-                        raise RestartedTaskPage("Input page changed after a VM restart")
-                    if recovered or recovery.new_restart():
-                        try:
-                            verify_prepared_input(snapshot, recovery.page, task["prompt"])
-                        except RuntimeError:
-                            if recovery.new_restart():
-                                raise RestartedTaskPage(
-                                    "Prepared input changed after a VM restart"
-                                ) from None
-                            raise
-                if time.monotonic() >= recovery.deadline:
-                    raise RuntimeError("Cowork task deadline expired before submission")
-                desktop.wait_for(
-                    "Send message" if task.get("followup") else "Start task", enabled=True
+                prepared_pid = finish_input_preparation(
+                    desktop,
+                    recovery,
+                    task["prompt"],
+                    followup=task.get("followup", False),
+                    recovered=recovered,
+                    capture=task.get("followup", False),
+                    snapshot_name="prompt-before-send-ui.json",
                 )
-                prepared_pid = desktop.ui("pid").strip() if task.get("followup") else None
             return prepared_pid
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             recovery.reopen(error)
@@ -797,23 +841,15 @@ def prepare_command_input(desktop, action, name, task_page, recovery):
         try:
             with recovery.budget():
                 type_followup(desktop, f"/smart-router {action}", task_page=task_page)
-                snapshot = desktop.ui("snapshot")
-                desktop.save(f"{name}-before-ui.json", snapshot)
-                if recovery.context_changed(snapshot):
-                    raise RestartedTaskPage("Command page changed after a VM restart")
-                if recovered or recovery.new_restart():
-                    try:
-                        verify_prepared_input(snapshot, task_page, f"/smart-router {action}")
-                    except RuntimeError:
-                        if recovery.new_restart():
-                            raise RestartedTaskPage(
-                                "Prepared command changed after a VM restart"
-                            ) from None
-                        raise
-                if time.monotonic() >= recovery.deadline:
-                    raise RuntimeError("UI operation deadline expired before submission")
-                desktop.wait_for("Send message", enabled=True)
-                prepared_pid = desktop.ui("pid").strip()
+                prepared_pid = finish_input_preparation(
+                    desktop,
+                    recovery,
+                    f"/smart-router {action}",
+                    followup=True,
+                    recovered=recovered,
+                    capture=True,
+                    snapshot_name=f"{name}-before-ui.json",
+                )
             return prepared_pid
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             recovery.reopen(error)
@@ -869,8 +905,8 @@ def _run_task(desktop, task, report, deadline, record):
             ):
                 capture_task_page(desktop, report)
                 recovery.page = report.get("taskPage") or recovery.page
-            if task["capability"] == "mcp":
-                approve_tool_permission(desktop, report)
+            if task["capability"] == "mcp" and not context_unidentified:
+                approve_tool_permission(desktop, report, recovery)
         runtime = runtime_task(task, Path(tempfile.gettempdir()) / "claude-hostloop-plugins")
         if task["capability"] == "skill":
             report["runtimeSkillCopyFound"] = runtime is not None

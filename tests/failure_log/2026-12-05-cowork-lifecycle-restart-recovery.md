@@ -23,3 +23,10 @@ previous harness required Continue. Restore the mandatory successful onboarding 
 a marker alone cannot bypass it. Delayed-transition component cases reproduce the boundary.
 Folder tests distinguish a confirmed Allow followed by snapshot loss from ambiguous Allow
 delivery; a stale selected basename cannot replace permission evidence.
+
+Review also found a pre-Start marker could remain new after successful input verification,
+falsely classifying the original post-Start page as unknown. Shared final-readiness verification
+now acknowledges only the stable marker checkpoint whose full draft and context were observed;
+markers arriving during verification recover instead. Inference retains bounded read-only
+retries for unmarked native timeouts, and MCP permission observation uses the same known-page
+recovery rather than silently swallowing a restart failure.
