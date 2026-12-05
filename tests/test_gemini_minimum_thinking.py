@@ -48,6 +48,8 @@ def test_unknown_model_launch_uses_low_default(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(test_e2e, "_require_binary", lambda binary: None)
     monkeypatch.setattr(gemini, "too_new_version", lambda: None)
+    # Persistence is outside this test and must not touch the developer's state.
+    monkeypatch.setattr(gemini, "save_state", lambda state: None)
 
     # Unit workers need not have the native CLI; its interpretation is checked separately.
     def run(cmd, *, env, timeout):
