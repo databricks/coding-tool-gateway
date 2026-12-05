@@ -336,10 +336,8 @@ def test_cuj_relaxed_task_fails_without_a_reply(agent):
     assert completed_turn(agent, rows, task) is None
 
 
-def _claude_rows(rows):
-    return [
-        {"type": "assistant", "message": {"role": "assistant", "content": [row]}} for row in rows
-    ]
+def _claude_rows(parts):
+    return [{"type": "assistant", "message": {"role": "assistant", "content": parts}}]
 
 
 @pytest.mark.parametrize(
@@ -366,8 +364,7 @@ def _claude_rows(rows):
 def test_claude_turn_ended_requires_an_end_signal(parts, stop_reason, ended):
     from tests.integration.utils.evidence import _claude_turn_ended
 
-    records = _claude_rows([{"type": "text", "text": "prompt placeholder"}])
-    records[-1]["message"]["content"] = parts
+    records = _claude_rows(parts)
     records[-1]["message"]["stop_reason"] = stop_reason
     assert _claude_turn_ended(records) is ended
 
@@ -747,6 +744,15 @@ def test_prompt_reply_completed_scopes_to_parent_sessions_and_excludes(tmp_path)
         )
         is False
     )
+
+    # Claude's completed-turn matcher does not exclude children itself, so the
+    # filter is what keeps a child session from satisfying the parent wait.
+    claude_task = SimpleNamespace(prompt="Read the fixture", value=None)
+    claude_reply = records(CLAUDE, SimpleNamespace(prompt=claude_task.prompt, value="done"), "m")
+    claude_child = [dict(row, isSidechain=False) for row in claude_reply]
+    session = SimpleNamespace(home=tmp_path / "claude-home")
+    write_rows(session.home / ".claude/projects/proj/subagents/child.jsonl", claude_child)
+    assert prompt_reply_completed(session, CLAUDE, claude_task) is False
 
 
 def test_cuj_evidence_ignores_existing_session(tmp_path):

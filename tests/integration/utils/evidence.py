@@ -365,7 +365,8 @@ class FileTask:
                 and any(
                     row.get("type") == "event_msg"
                     and row.get("payload", {}).get("type") == "task_complete"
-                    and row["payload"].get("turn_id") not in inherited_turn_ids
+                    and row["payload"].get("turn_id")
+                    and row["payload"]["turn_id"] not in inherited_turn_ids
                     for row in records
                 )
                 for path, records in agent_sessions(session, agent).items()
