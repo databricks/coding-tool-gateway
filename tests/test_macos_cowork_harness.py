@@ -3693,7 +3693,17 @@ def test_followup_timing_separates_navigation_readiness_focus_and_input(
 
     def native_process(args, **kwargs):
         # Only native macOS transport is external; orchestration and timing remain real.
-        now[0] += 1
+        operation = Path(args[0]).name
+        # Distinct native-operation delays expose misplaced boundaries without fixing call counts.
+        now[0] += (
+            2
+            if operation == "desktop-ui" and args[1] == "snapshot"
+            else 5
+            if operation == "desktop-pointer"
+            else 7
+            if operation == "osascript"
+            else 0
+        )
         output = snapshot if Path(args[0]).name == "desktop-ui" and args[1] == "snapshot" else "123"
         return subprocess.CompletedProcess(args, 0, stdout=output, stderr="")
 
@@ -3719,5 +3729,11 @@ def test_followup_timing_separates_navigation_readiness_focus_and_input(
     timings = [elapsed[boundary] for boundary in boundaries]
     assert timings == sorted(timings)
     assert all(value >= 0 for value in timings)
-    assert timings[-1] > timings[0]
+    for start, end, minimum in [
+        ("navigation-start", "navigation-ready", 2),
+        ("readiness-start", "composer-ready", 2),
+        ("composer-ready", "composer-focused", 5),
+        ("input-start", "input-entered", 7),
+    ]:
+        assert elapsed[end] - elapsed[start] >= minimum
     assert prompt not in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()

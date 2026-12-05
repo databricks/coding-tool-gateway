@@ -213,8 +213,8 @@ and preserves the original task error if diagnostic collection fails. For macOS 
 and routing checks, `phase-timing.jsonl` records task, local-command and evidence-capture boundaries in that
 capability's artifact directory; follow-up phases have their own files. Use the elapsed
 values to distinguish UI submission, native completion observation and evidence collection.
-Follow-up submission also records navigation, composer readiness/focus, keyboard input,
-pre-send snapshot and Send boundaries. These separate UI overhead from native completion
+Follow-ups record navigation, composer readiness/focus and keyboard input boundaries.
+Session commands also record pre-send snapshot and Send boundaries. These separate UI overhead from native completion
 without recording prompt text. PID lookups still validate the process and window but do not
 walk the Accessibility tree; an already-open task reuses its navigation snapshot and still
 requires the original page with an enabled composer before input.
