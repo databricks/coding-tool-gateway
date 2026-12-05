@@ -37,6 +37,7 @@ OPTIONAL_PROBE_ENVIRONMENT = (
     "GITHUB_SERVER_URL",
     "GITHUB_REPOSITORY",
 )
+EXPERIMENT_ENVIRONMENT = ("UG_VM_CACHE_EXPERIMENT", "GITHUB_HEAD_REF", "RUNNER_ENVIRONMENT")
 TERMINAL_TIMEOUT_SECONDS = PROBE_TIMEOUT_SECONDS + PROBE_CLEANUP_SECONDS + 30
 
 
@@ -131,7 +132,7 @@ def main():
     parser.add_argument("--child", type=Path)
     parser.add_argument(
         "--capability",
-        choices=("inference", "file", "skill", "mcp", "routing-on", "routing-off"),
+        choices=("inference", "vm-reuse", "file", "skill", "mcp", "routing-on", "routing-off"),
         default="inference",
     )
     args = parser.parse_args()
@@ -168,6 +169,11 @@ def run_terminal(capability="inference"):
             json.dumps(
                 {key: os.environ[key] for key in REQUIRED_PROBE_ENVIRONMENT}
                 | {key: os.environ[key] for key in OPTIONAL_PROBE_ENVIRONMENT if key in os.environ}
+                | (
+                    {key: os.environ[key] for key in EXPERIMENT_ENVIRONMENT if key in os.environ}
+                    if os.environ.get("UG_VM_CACHE_EXPERIMENT") == "1"
+                    else {}
+                )
             )
         )
         environment.chmod(0o600)
@@ -209,7 +215,10 @@ def run_terminal(capability="inference"):
             if output.exists():
                 for line in output.read_text(errors="replace").splitlines():
                     if (
-                        line in stages or line.startswith(("Cowork wait: ", "Cowork probe error: "))
+                        line in stages
+                        or line.startswith(
+                            ("Cowork wait: ", "Cowork probe error: ", "VM cache experiment: ")
+                        )
                     ) and line not in reported:
                         print(line, flush=True)
                         reported.add(line)

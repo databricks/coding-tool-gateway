@@ -1,0 +1,95 @@
+name: Cowork VM cache experiment
+
+# Disposable experiment only; this workflow must not be merged.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  experiment:
+    if: ${{ github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'lilly-luo/cowork-vm-cache-experiment' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      UG_VM_CACHE_EXPERIMENT: '1'
+      UG_COWORK_MODEL: system.ai.claude-haiku-4-5
+      UG_COWORK_VERIFY_MODEL: system.ai.claude-haiku-4-5
+      UG_COWORK_MCP: 'true'
+      CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/Claude-8175c354eda704cea00fdeddfa69cea329dd321a.zip
+      CLAUDE_DESKTOP_MACOS_SHA256: 5b8feee3da048e26bbb29a5d601e97034f674ac3b76f7d0237751c46d6034b23
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        id: python
+        with:
+          python-version: '3.12'
+      - name: Restore pinned Node
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.tool_cache }}/node/22.19.0
+          key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0
+          fail-on-cache-miss: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.19.0
+      - name: Restore verified Desktop
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: /Applications/Claude.app
+          key: cowork-verified-app-${{ runner.os }}-${{ runner.arch }}-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}-${{ hashFiles('scripts/cowork-inference/macos/install-desktop.sh') }}
+          fail-on-cache-miss: true
+      - name: Verify Desktop and compile native drivers
+        env:
+          COWORK_VERIFIED_APP_CACHE_HIT: 'true'
+        run: bash scripts/cowork-inference/macos/install-desktop.sh
+      - name: Restore pinned Claude CLI
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/cowork-claude-2.1.290
+          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
+          fail-on-cache-miss: true
+      - name: Restore locked Desktop runtime
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/macos-desktop-runtime
+          key: cowork-runtime-v2-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+          fail-on-cache-miss: true
+      - name: Install checkout without network
+        env:
+          PIP_NO_INDEX: '1'
+        run: bash scripts/cowork-inference/macos/install-dependencies.sh
+      - name: Complete baseline and inventory the VM bundle
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: '"$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py'
+      - name: Retain only the verified compressed image
+        run: '"$UG_COWORK_PYTHON" scripts/cowork-inference/macos/vm-cache-experiment.py prune'
+      - name: Relaunch and observe reuse
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability vm-reuse
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/vm-cache-experiment.py analyze
+      - name: Revoke the experiment PAT
+        if: always()
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          if [ -n "${UG_COWORK_PYTHON:-}" ] && [ -f "$RUNNER_TEMP/cowork-pat-id" ]; then
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/desktop-pat.py revoke --state "$RUNNER_TEMP/cowork-pat-id"
+          fi
+      - name: Upload bounded experiment evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cowork-vm-cache-experiment
+          path: ${{ runner.temp }}/vm-cache-experiment/
+          retention-days: 3

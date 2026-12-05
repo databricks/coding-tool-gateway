@@ -451,6 +451,9 @@ def main(private, capability="inference"):
     }
     app = None
     task = None
+    experiment = None
+    vm_log = main_log = vm_since = None
+    vm_checkpoint = main_checkpoint = (0, "")
     policy_backup = private / "desktop-profile.backup"
     profile_path = Path.home() / DESKTOP_PROFILE
     policy_script = Path(__file__).parents[1] / "desktop-policy.py"
@@ -458,9 +461,34 @@ def main(private, capability="inference"):
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     try:
+        if os.environ.get("UG_VM_CACHE_EXPERIMENT") == "1":
+            if capability not in ("inference", "vm-reuse"):
+                raise RuntimeError("Invalid VM cache experiment capability")
+            experiment = runpy.run_path(str(Path(__file__).with_name("vm-cache-experiment.py")))
+            experiment["require_disposable_runner"](experiment["BUNDLE"])
+            if capability == "inference":
+                experiment["require_cold_start"](experiment["BUNDLE"])
+            elif not (experiment["EVIDENCE"] / "pruned.json").is_file() or {
+                path.name for path in experiment["BUNDLE"].iterdir()
+            } != {experiment["ROOTFS"]}:
+                raise RuntimeError("VM reuse requires a verified compressed-only bundle")
+            experiment["EVIDENCE"].mkdir(parents=True, exist_ok=True)
+            vm_log = experiment["LOGS"] / "cowork_vm_node.log"
+            main_log = experiment["LOGS"] / "main.log"
+            vm_checkpoint = experiment["checkpoint"](vm_log)
+            main_checkpoint = experiment["checkpoint"](main_log)
+            vm_since = datetime.now().replace(microsecond=0)
+        elif capability == "vm-reuse":
+            raise RuntimeError("VM reuse is restricted to the disposable experiment")
         if capability == "inference":
             model_label = configure()
             print("UG gateway profile configured", flush=True)
+        elif capability == "vm-reuse":
+            import tasks
+
+            model_label = json.loads((baseline_evidence / "configuration.json").read_text())[
+                "label"
+            ]
         else:
             import tasks
 
@@ -525,6 +553,8 @@ def main(private, capability="inference"):
             wait_for(NEW_TASK_PAGE, role="AXWebArea")
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")
+            if experiment:
+                vm_started = time.monotonic()
             print("Start task requested", flush=True)
             snapshot = wait_for(
                 ("Claude responded: 48213", "Claude finished the response"),
@@ -533,6 +563,35 @@ def main(private, capability="inference"):
             )
             save("response-ui.json", snapshot)
             report.update(responseAsserted=True, responseFinished=True, expectedResponse="48213")
+            if experiment:
+                phase = "first" if capability == "inference" else "second"
+                ready = experiment["wait_ready"](vm_log, vm_checkpoint, vm_since, app, vm_started)
+                (experiment["EVIDENCE"] / f"{phase}-ready.json").write_text(
+                    json.dumps(ready, indent=2)
+                )
+                print(
+                    f"VM cache experiment: {phase} ready after {ready['elapsedSeconds']}s",
+                    flush=True,
+                )
+                if phase == "first":
+                    bundle = experiment["BUNDLE"]
+                    listing = process.run(
+                        ["/bin/ls", "-la", str(bundle)],
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                        timeout=30,
+                    )
+                    (experiment["EVIDENCE"] / "before-ls.txt").write_text(
+                        redact(listing.stdout)[:65536]
+                    )
+                    inventory = {
+                        "entries": experiment["snapshot"](bundle),
+                        "sidecar": experiment["sidecar_format"](bundle),
+                    }
+                    (experiment["EVIDENCE"] / "before.json").write_text(
+                        json.dumps(inventory, indent=2)
+                    )
     except Exception as exc:
         report["error"] = str(exc)
         report["responseAsserted"] = False
@@ -553,16 +612,54 @@ def main(private, capability="inference"):
                 except Exception as exc:
                     report["screenshotError"] = str(exc)
                 try:
+                    if experiment and app.poll() is not None:
+                        raise RuntimeError("Desktop exited before the experiment could stop it")
                     app.terminate()
                     try:
-                        app.wait(timeout=10)
+                        app.wait(timeout=70 if experiment else 10)
                     except subprocess.TimeoutExpired:
+                        if experiment:
+                            raise
                         app.kill()
                         app.wait(timeout=10)
                     report["exitCode"] = app.poll()
-                except (OSError, subprocess.TimeoutExpired) as exc:
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                     report["cleanupError"] = str(exc)
                     report["responseAsserted"] = False
+            if experiment:
+                phase = "first" if capability == "inference" else "second"
+                for source, checkpoint, suffix in (
+                    (vm_log, vm_checkpoint, "vm"),
+                    (main_log, main_checkpoint, "main"),
+                ):
+                    if source and vm_since:
+                        try:
+                            experiment["save_log"](
+                                source,
+                                checkpoint,
+                                vm_since,
+                                experiment["EVIDENCE"] / f"{phase}-{suffix}.log",
+                            )
+                        except (OSError, ValueError) as exc:
+                            report["experimentCaptureError"] = type(exc).__name__
+                            report["responseAsserted"] = False
+                if phase == "first":
+                    try:
+                        rootfs = experiment["BUNDLE"] / experiment["ROOTFS"]
+                        after = {
+                            "shutdownClean": report.get("exitCode") == 0
+                            and not report.get("cleanupError")
+                        }
+                        if rootfs.is_file() and not rootfs.is_symlink():
+                            after.update(
+                                sha256=experiment["digest"](rootfs), size=rootfs.stat().st_size
+                            )
+                        (experiment["EVIDENCE"] / "after.json").write_text(
+                            json.dumps(after, indent=2)
+                        )
+                    except (OSError, ValueError) as exc:
+                        report["experimentCaptureError"] = type(exc).__name__
+                        report["responseAsserted"] = False
             try:
                 if raw_log.exists():
                     save("native.log", raw_log.read_text(errors="replace"))
