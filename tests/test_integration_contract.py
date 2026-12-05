@@ -4432,6 +4432,15 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     assert "matrix.check == 'routing-on' || matrix.check == 'routing-off'" in routing
     assert "cowork-smart-routing on" in routing
     assert "--capability '${{ matrix.check }}'" in routing
+    for mode in ("on", "off"):
+        assert (
+            f"- check: routing-{mode}\n            source:\n              id: databricks\n" in job
+        )
+    restore = job.split("      - name: Restore Cowork MCP policy\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "steps.cowork-stop.outcome" in restore
+    assert restore.index("steps.cowork-stop.outcome") < restore.index("desktop-policy.py restore")
     assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" in job
     assert (
         "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}\n"
