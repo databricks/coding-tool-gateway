@@ -26,14 +26,21 @@ def _case_id(env):
 
 def _snapshot(started, process):
     try:
-        return (
-            datetime.now(UTC).isoformat(),
-            round(time.monotonic() - started, 3),
-            process.poll(),
-            True,
-        )
+        status = process.poll()
+        return {
+            "at": datetime.now(UTC).isoformat(),
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+            "process_alive": status is None,
+            "exit_code": status,
+        }
     except Exception:
-        return None, None, None, False
+        return {"at": None, "elapsed_seconds": None, "process_alive": None, "exit_code": None}
+
+
+def _byte_count(output):
+    if isinstance(output, str):
+        return len(output.encode("utf-8"))
+    return len(output) if isinstance(output, bytes) else None
 
 
 def _record(
@@ -51,34 +58,26 @@ def _record(
         run_url = f"{server}/{repo}/actions/runs/{run_id}" if server and repo and run_id else None
         if run_url and attempt:
             run_url += f"/attempts/{attempt}"
-        at, elapsed, status, known = (
-            snapshot
-            if snapshot is not None
-            else _snapshot(started, process)
-            if process is not None
-            else (datetime.now(UTC).isoformat(), round(time.monotonic() - started, 3), None, False)
-        )
+        if snapshot is None:
+            if process is not None:
+                snapshot = _snapshot(started, process)
+            else:
+                snapshot = {
+                    "at": datetime.now(UTC).isoformat(),
+                    "elapsed_seconds": round(time.monotonic() - started, 3),
+                    "process_alive": None,
+                    "exit_code": None,
+                }
         row = {
             "event": event,
             "test": "tests/test_e2e.py::TestPiLaunch::test_launch_pi_per_model",
-            "at": at,
-            "elapsed_seconds": elapsed,
+            **snapshot,
             "case_id": _case_id(env),
             "family": _validated(family, r"(?:gemini|codex|oss|claude-[a-z]{1,15})"),
             "model": _validated(model, r"(?:system\.ai\.|databricks-)[a-zA-Z0-9._-]{1,100}"),
             "pid": process.pid if process else None,
-            "process_alive": status is None if process is not None and known else None,
-            "exit_code": status,
-            "stdout_bytes": len(stdout.encode("utf-8"))
-            if isinstance(stdout, str)
-            else len(stdout)
-            if isinstance(stdout, bytes)
-            else None,
-            "stderr_bytes": len(stderr.encode("utf-8"))
-            if isinstance(stderr, str)
-            else len(stderr)
-            if isinstance(stderr, bytes)
-            else None,
+            "stdout_bytes": _byte_count(stdout),
+            "stderr_bytes": _byte_count(stderr),
             "run_id": run_id,
             "run_attempt": attempt,
             "job": "e2e-shards" if env.get("GITHUB_JOB") == "e2e-shards" else None,

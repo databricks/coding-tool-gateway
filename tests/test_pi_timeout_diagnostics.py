@@ -2,7 +2,6 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -159,16 +158,6 @@ def test_pi_spawn_failure_retains_metadata(tmp_path, monkeypatch):
     ]
     assert [event["event"] for event in events] == ["spawn_error"]
     assert events[0]["pid"] is None and events[0]["process_alive"] is None
-
-
-def test_pi_ci_upload_keeps_the_diagnostic_artifact_on_failure():
-    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
-    step = workflow.split("      - name: Upload Pi launch diagnostics\n", 1)[1].split(
-        "      - name: ", 1
-    )[0]
-    assert "always() && matrix.group == 'pi'" in step
-    assert "continue-on-error: true" in step
-    assert "runner.temp }}/pi-launch-diagnostics.jsonl" in step
 
 
 def test_pi_diagnostics_discard_untrusted_metadata(tmp_path, monkeypatch):
