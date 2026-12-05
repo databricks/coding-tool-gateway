@@ -52,6 +52,12 @@ gateway inference. The macOS routing-on task also runs same-task `/smart-router 
 turns while still rejecting any new routing decision during the off phase. Usage-table correlation is performed separately against the live workspace,
 distinguishing primary model requests from auxiliary calls sharing their request IDs.
 
+Every prepared macOS/Windows task prefixes its fixture prompt with a fresh nonce and records
+the full prompt in `task.json`. The shared evidence reader matches that native user prompt;
+recent metadata writes cannot select an older task with a different nonce. The existing mtime
+candidate filter remains, without native prompt timestamp requirements. Component checks cover
+stale rejection and fresh pending/completed sessions, not a new native Desktop pass.
+
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
 same-task recovery refuses duplicate Recents titles. Component checks cover returning through

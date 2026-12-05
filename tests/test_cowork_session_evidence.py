@@ -351,6 +351,59 @@ def test_native_routing_fails_when_the_parent_reply_is_an_api_error(routed_evide
     }
 
 
+@pytest.mark.parametrize("current_state", [None, "pending", "completed"])
+def test_session_selection_rejects_a_recently_rewritten_task_with_a_different_nonce(
+    routed_evidence, tmp_path, current_state
+):
+    parent, children, decisions, task = routed_evidence
+    base_prompt = "Delegate the file read"
+    task.update(
+        capability="routing",
+        prompt=f"Task 22222222. {base_prompt}",
+        startedAfter=datetime.now(UTC).isoformat(),
+        routingEnabled=False,
+        routerLogDirectory=str(tmp_path / "logs"),
+    )
+    directory = tmp_path / "projects/session"
+    directory.mkdir(parents=True)
+    stale = directory / "previous.jsonl"
+    stale.write_text(
+        "\n".join(
+            map(
+                json.dumps,
+                [
+                    {"message": {"role": "user", "content": f"Task 11111111. {base_prompt}"}},
+                    *parent,
+                ],
+            )
+        )
+    )
+    logs = Path(task["routerLogDirectory"])
+    logs.mkdir()
+    (logs / "cowork-previous.jsonl").write_text(
+        json.dumps({**decisions[0], "type": "decision"}) + "\n"
+    )
+    if current_state:
+        current = directory / "current.jsonl"
+        records = [{"message": {"role": "user", "content": task["prompt"]}}]
+        if current_state == "completed":
+            fresh_parent = copy.deepcopy(parent)
+            fresh_parent[1]["toolUseResult"]["agentType"] = "general-purpose"
+            records.extend(fresh_parent)
+            child = directory / "current/subagents/agent-child.jsonl"
+            child.parent.mkdir(parents=True)
+            child.write_text(
+                "\n".join(json.dumps({**row, "agentId": "child"}) for row in children["child"])
+            )
+        current.write_text("\n".join(map(json.dumps, records)))
+    # A native metadata append can make the previous task the newest candidate.
+    recent = time.time() + 60
+    os.utime(stale, (recent, recent))
+    result = inspect_sessions(tmp_path, task)
+    assert result["status"] == ("passed" if current_state == "completed" else "pending")
+    assert result.get("transcript") == (str(current) if current_state else None)
+
+
 def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp_path):
     parent, children, decisions, task = copy.deepcopy(routed_evidence)
     root = tmp_path / "sessions"

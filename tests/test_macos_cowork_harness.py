@@ -2,6 +2,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import runpy
 import select
 import signal
@@ -1199,6 +1200,54 @@ def tasks(monkeypatch, tmp_path):
     return module
 
 
+@pytest.mark.parametrize("capability", ["file", "skill", "mcp", "routing-on", "routing-off"])
+def test_prepared_task_prompts_have_distinct_nonces(harness, tasks, monkeypatch, capability):
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
+    profile.parent.mkdir(parents=True)
+    profile.write_text(
+        json.dumps(
+            {
+                "inferenceModels": [{"name": harness.probe.MODEL}],
+                "managedMcpServers": [WEB_SEARCH_PROXY],
+            }
+        )
+    )
+    account = tasks.session_root() / "org/account"
+    account.mkdir(parents=True)
+    (account / "cowork_account_settings.json").write_text("{}")
+    payload = json.dumps(
+        {
+            "plugins": [
+                {
+                    "id": tasks.PLUGIN_ID,
+                    "enabled": True,
+                    "installPath": str(harness.root / "installed"),
+                }
+            ]
+        }
+    )
+    # Native CLI/plugin and connector processes are external; task preparation stays real.
+    monkeypatch.setattr(tasks.shutil, "which", lambda _: "/installed/claude")
+    monkeypatch.setattr(
+        tasks,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(
+                args, 0, stdout=payload, stderr=""
+            )
+        ),
+    )
+    first = tasks.prepare_task(capability, harness.probe)
+    second = tasks.prepare_task(capability, harness.probe)
+    base = tasks.FIXTURE["prompts"]["routing" if capability.startswith("routing-") else capability]
+    for task in (first, second):
+        prefix, prompt = task["prompt"].split(". ", 1)
+        assert re.fullmatch(r"Task [0-9a-f]{8}", prefix)
+        assert prompt == base
+        assert not task.get("expected") or task["expected"] not in task["prompt"]
+    assert first["prompt"] != second["prompt"]
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("returncode", [0, 1])
 def test_routing_task_uses_cli_controls_without_a_file(
@@ -1228,7 +1277,7 @@ def test_routing_task_uses_cli_controls_without_a_file(
     assert task["routingEnabled"] is enabled
     assert task["candidates"] == models
     assert task["parentModel"] == harness.probe.MODEL
-    assert task["prompt"] == tasks.FIXTURE["prompts"]["routing"]
+    assert task["prompt"].split(". ", 1)[1] == tasks.FIXTURE["prompts"]["routing"]
     assert not {"folder", "expectedFile", "expected"} & task.keys()
     assert not (harness.root / "Documents/CoworkProbe").exists()
     assert (harness.probe.EVIDENCE / "routing-configure.txt").read_text() == "[REDACTED]"
@@ -2154,7 +2203,7 @@ def test_task_diagnostics_preserve_report_and_independent_errors(
     private.mkdir(mode=0o700)
     evidence = harness.probe.EVIDENCE
     (evidence / "configuration.json").write_text(json.dumps({"label": harness.probe.MODEL}))
-    task = tasks.prepare_task("file", harness.probe)
+    task = None
     transcript = tasks.session_root() / "org/account/projects/session/current.jsonl"
     transcript.parent.mkdir(parents=True)
     if capture_failure:
@@ -2166,6 +2215,8 @@ def test_task_diagnostics_preserve_report_and_independent_errors(
         return subprocess.CompletedProcess(args, 0)
 
     def launch_native(*args, **kwargs):
+        nonlocal task
+        task = json.loads((evidence / "file/task.json").read_text())
         transcript.write_bytes(task["prompt"].encode("utf-8") + b" test-bearer \xff")
         modified = transcript.stat().st_mtime + 60
         os.utime(transcript, (modified, modified))
@@ -2332,7 +2383,6 @@ def test_macos_mcp_task_requires_the_configured_web_search_connector(
 ):
     monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example/")
     _mcp_profile(tmp_path, servers)
-    task = {"capability": "mcp"}
     saved = {}
 
     def connect_check(args, **kwargs):
@@ -2344,12 +2394,12 @@ def test_macos_mcp_task_requires_the_configured_web_search_connector(
     desktop = SimpleNamespace(save=saved.__setitem__)
     if error:
         with pytest.raises(RuntimeError, match=error):
-            tasks.prepare_mcp_task(task, desktop)
+            tasks.prepare_task("mcp", desktop)
         return
-    task = tasks.prepare_mcp_task(task, desktop)
+    task = tasks.prepare_task("mcp", desktop)
     assert saved["mcp-connect.json"] == '{"fullEnvironment": {}}'
     assert (task["mcpServer"], task["mcpTool"]) == ("web_search", "web_search")
-    assert task["prompt"] == tasks.FIXTURE["prompts"]["mcp"]
+    assert task["prompt"].split(". ", 1)[1] == tasks.FIXTURE["prompts"]["mcp"]
 
 
 @pytest.mark.parametrize("enabled", [True, False])

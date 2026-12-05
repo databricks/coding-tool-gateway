@@ -146,10 +146,12 @@ def find_plugins(payload):
 
 
 def prepare_task(capability, desktop):
+    prompt = FIXTURE["prompts"]["routing" if capability.startswith("routing-") else capability]
     task = {
         "capability": capability,
         "platform": "macos",
         "startedAfter": datetime.now(UTC).isoformat(),
+        "prompt": f"Task {uuid.uuid4().hex[:8]}. {prompt}",
     }
     if not capability.startswith("routing-"):
         task["expected"] = f"{capability}-proof-{uuid.uuid4().hex[:12]}"
@@ -164,7 +166,6 @@ def prepare_task(capability, desktop):
             task.update(
                 folder=str(folder),
                 expectedFile=str(path),
-                prompt=FIXTURE["prompts"]["file"],
             )
         else:
             enabled = capability == "routing-on"
@@ -189,7 +190,6 @@ def prepare_task(capability, desktop):
                 routingEnabled=enabled,
                 routerLogDirectory=str(Path.home() / ".ucode/smart-router/sessions"),
                 candidates=[entry["name"] for entry in profile["inferenceModels"]],
-                prompt=FIXTURE["prompts"]["routing"],
             )
         return task
     if capability == "mcp":
@@ -249,7 +249,6 @@ def prepare_task(capability, desktop):
             Path(installed[0]["installPath"]) / "skills/probe-summary/references/facts.txt"
         ),
         skill=FIXTURE["skill"],
-        prompt=FIXTURE["prompts"]["skill"],
     )
     return task
 
@@ -443,7 +442,6 @@ def prepare_mcp_task(task, desktop):
     task.update(
         mcpServer=FIXTURE["mcpServer"],
         mcpTool=FIXTURE["mcpTool"],
-        prompt=FIXTURE["prompts"]["mcp"],
     )
     return task
 
