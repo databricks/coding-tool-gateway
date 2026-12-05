@@ -1331,6 +1331,66 @@ def test_session_command_timing_is_correlated_without_recording_arguments(
     assert "private-id" not in text
 
 
+@pytest.mark.parametrize("native_format", ["system", "assistant"])
+@pytest.mark.parametrize("defect", [None, "wrong-model", "inference"])
+@pytest.mark.parametrize(
+    ("model", "escaped"),
+    [
+        (
+            "anthropic-aigw-115121115116101109.097105.103112116045054045049045115111108[1m]",
+            "anthropic-aigw-115121115116101109.097105.103112116045054045049045115111108&#91;1m&#93;",
+        ),
+        ("team.models.my_model", "team.models.my&#95;model"),
+        ("model&variant", "model&amp;variant"),
+    ],
+)
+def test_session_command_checks_rendered_markdown_without_accepting_wrong_output(
+    harness, tasks, monkeypatch, native_format, defect, model, escaped
+):
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text("")
+    action = "logs --id abcd1234"
+    selected = "different-model" if defect == "wrong-model" else escaped
+    output = f"### Routing decision abcd1234\n\n| Selected | {selected} |"
+    command = {"commandRun": {"command": "ug:smart-router", "args": action}}
+    if native_format == "system":
+        command.update(
+            type="system",
+            subtype="local_command",
+            content=f"<local-command-stdout>{output}</local-command-stdout>",
+        )
+    else:
+        command.update(type="assistant", message={"model": "<synthetic>", "content": output})
+    records = [command]
+    if defect == "inference":
+        records.append({"type": "assistant", "message": {"model": "real-model"}})
+
+    # Native input is unavailable here; keep transcript parsing and both output checks real.
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        tasks,
+        "pointer_click",
+        lambda *args: transcript.write_text("\n".join(map(json.dumps, records)) + "\n"),
+    )
+    desktop = SimpleNamespace(
+        ui=lambda *args: json.dumps(
+            [["AXStaticText", f"Routing decision abcd1234 {model}", "", "", ""]]
+        ),
+        save=harness.probe.save,
+    )
+    expected = ["Routing decision abcd1234", model]
+    if defect:
+        error = (
+            "did not complete locally"
+            if defect == "wrong-model"
+            else "unexpectedly invoked inference"
+        )
+        with pytest.raises(RuntimeError, match=error):
+            tasks.run_session_command(desktop, transcript, action, expected, task_page="page")
+    else:
+        tasks.run_session_command(desktop, transcript, action, expected, task_page="page")
+
+
 @pytest.mark.parametrize(("kind", "delay"), [("task", 301), ("command", 61)])
 def test_timing_write_does_not_extend_default_deadlines(harness, tasks, monkeypatch, kind, delay):
     from contextlib import contextmanager

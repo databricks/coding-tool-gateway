@@ -32,7 +32,10 @@ with zero model turns. This journey passed on Intel macOS / Desktop 7.37095.0 in
 including visible logs while off and after re-enabling routing.
 That run used boxed text. Current Markdown tables and detail fields have reader/native-host
 coverage, including rendering recorded Markdown/math punctuation literally and omitting internal validation diagnostics;
-fresh Desktop UI verification of the new presentation is pending.
+fresh Desktop UI verification of the new presentation is pending. macOS local-command checks
+decode HTML entities in the Markdown transcript before comparing visible text. Component
+regressions cover escaped context hints and model punctuation in both native transcript formats,
+including rejection of wrong models and unexpected inference; they are not live Desktop tests.
 Component coverage verifies bounded prompt previews in Cowork list and detail views,
 with the same preview-only history and JSON details as Claude Code and Codex.
 
