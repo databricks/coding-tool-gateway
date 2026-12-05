@@ -51,6 +51,7 @@ function New-CoworkTask {
     try {
         switch ($Capability) {
         'routing' {
+            $task.expected = 'Invoice ' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + ': total USD 127.53.'
             $mode = if ($RoutingEnabled) { 'on' } else { 'off' }
             $output = & $env:UG_COWORK_TEST_BINARY cowork-smart-routing $mode 2>&1 | Out-String
             Protect-DiagnosticText $output | Set-Content (Join-Path $evidence 'routing-configure.txt')

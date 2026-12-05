@@ -42,6 +42,44 @@ try {
     Remove-Item -LiteralPath $logPath
 }
 
+# Use a local command stub only to exercise task preparation, not Desktop inference.
+function Invoke-CoworkFixtureCommand {
+    $global:LASTEXITCODE = 0
+}
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ("cowork-task-test-" + [Guid]::NewGuid().ToString('N'))
+$oldHome, $oldAppData, $oldCommand = $env:USERPROFILE, $env:LOCALAPPDATA, $env:UG_COWORK_TEST_BINARY
+$oldExitCode = $global:LASTEXITCODE
+try {
+    $env:USERPROFILE = Join-Path $fixtureRoot 'home'
+    $env:LOCALAPPDATA = Join-Path $fixtureRoot 'appdata'
+    $env:UG_COWORK_TEST_BINARY = 'Invoke-CoworkFixtureCommand'
+    $evidenceRoot = Join-Path $fixtureRoot 'evidence'
+    $profileDir = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary'
+    New-Item -ItemType Directory -Force -Path $profileDir, "$evidenceRoot/on", "$evidenceRoot/off" | Out-Null
+    '{"targetModel":"parent"}' | Set-Content -LiteralPath "$evidenceRoot/configuration.json"
+    '{"inferenceModels":[{"name":"parent"}]}' | Set-Content -LiteralPath "$profileDir/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+    $values = @()
+    foreach ($enabled in @($true, $false)) {
+        $directory = if ($enabled) { "$evidenceRoot/on" } else { "$evidenceRoot/off" }
+        $task = New-CoworkTask -Capability routing -EvidenceDirectory $directory -RoutingEnabled $enabled
+        if ($task.expected -notmatch '^Invoice [a-f0-9]{8}: total USD 127\.53\.$') {
+            throw 'Routing fixture is not an ordinary invoice value with a fresh ID'
+        }
+        if ((Get-Content -Raw -LiteralPath $task.expectedFile) -cne $task.expected) {
+            throw 'Routing fixture file differs from the expected value'
+        }
+        if ($task.routingEnabled -ne $enabled -or $task.parentModel -ne 'parent') {
+            throw 'Routing fixture lost its mode or parent model'
+        }
+        $values += $task.expected
+    }
+    if ($values[0] -eq $values[1]) { throw 'Routing fixtures must use fresh IDs' }
+} finally {
+    $env:USERPROFILE, $env:LOCALAPPDATA, $env:UG_COWORK_TEST_BINARY = $oldHome, $oldAppData, $oldCommand
+    $global:LASTEXITCODE = $oldExitCode
+    Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 foreach ($case in @(
     @{ Name = 'Claude Sonnet 4.6'; Match = $true },
     @{ Name = 'Claude Sonnet 4.6 1M'; Match = $true },

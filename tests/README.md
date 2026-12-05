@@ -108,8 +108,9 @@ one whose transcript records an API error, does not invalidate a completed route
 Missing outcomes, invalid decisions and completed-child model mismatches still fail.
 Pending-session checks retain child transcripts and history for timeout capture. macOS
 component checks cover partial/BOM transcripts and preservation of the original task error.
-Windows model-label matching and ambiguity cases run in the existing PowerShell preparation check.
-These component tests do not establish native execution.
+The Windows PowerShell preparation check covers model-label ambiguity and verifies that routing-on
+and routing-off write separate, ordinary invoice values to the selected file. These component tests
+do not establish native execution or prove that a parent will finish after reading the fixture.
 Windows Desktop and the macOS hosted-model file leg run one routing-on then routing-off
 journey with hidden-file tasks requiring actual classifier decisions, completed child Read
 calls and model identity. Desktop restarts between phases; each keeps its own evidence.

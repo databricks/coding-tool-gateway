@@ -179,7 +179,9 @@ Sonnet 4.6 as the parent through the native model picker and toggle routing thro
 installed `ug cowork-smart-routing` commands. Each phase restarts Desktop and retains
 its own evidence directory; this journey does not test toggling within a running session.
 
-Each task delegates a hidden-file read. Enabled evidence checks every classifier
+Each task delegates a hidden-file read. Both platforms use a short, unique invoice value rather
+than a probe-like token, which the parent may mistake for routing metadata. This does not make
+model behavior deterministic. Enabled evidence checks every classifier
 decision's assignment digest, tool-use ID and offered model. Decisions for explicitly
 failed or incomplete attempts remain diagnostic evidence; completed decisions must
 match a native receipt and the selected child model. A missing native outcome still fails.
