@@ -127,6 +127,10 @@ in `wait-state.json`, and captures recent Desktop logs for routing as well as MC
 Timeout diagnostics preserve pending session identity and failed same-session toggle phases;
 component checks cover deadline preservation, structured UI redaction, Terminal log forwarding,
 and successful toggles when an optional Desktop log is unreadable.
+Sidebar component checks cover AX invalid-element after expansion for onboarding and
+new-task navigation, requiring the enabled Hide sidebar button without replaying the
+press. Wrong-role/disabled postconditions and unrelated AX errors remain fatal;
+these controlled AX-boundary tests do not establish a native macOS recovery.
 
 `test_agent_claude.py` and `test_databricks.py` cover Claude gateway cache refresh scope, client-identity header exclusion, a bounded stalled request, invalid UTF-8 recovery, and refresh-specific telemetry. Routed launch tests verify the refreshed catalog is reused. These component checks do not measure a live launch.
 

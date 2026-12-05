@@ -103,6 +103,10 @@ Wait conditions, elapsed time and redacted observations appear in CI logs and
 Recent Desktop logs are captured for routing failures too; unreadable logs do not fail a task.
 Upload remains `if: always()`; these diagnostics do not retry tasks, extend deadlines or
 establish a new live pass.
+The shared macOS UI helper accepts a stale Show sidebar AXPress (`-25202`) only when
+an enabled Hide sidebar button proves expansion, without replaying the press. Both
+onboarding and new-task component checks cover this transition and fatal negative
+controls; native recovery remains unverified.
 Folder selection handles the recent-folder menu with the existing macOS pointer driver,
 selecting an exact matching path or opening the native dialog for another folder.
 Native on/off verification passed

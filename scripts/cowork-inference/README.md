@@ -201,6 +201,11 @@ values to distinguish UI submission, native completion observation and evidence 
 Submission does not prove a network request was dispatched. Windows checks model-label
 ambiguity using the same matching rule as the picker.
 
+A macOS **Show sidebar** press reporting AX invalid-element (`-25202`) is accepted
+only after a fresh snapshot shows an enabled **Hide sidebar** button. The press is
+not replayed; onboarding and new-task navigation still require their full destination
+controls. Other AX errors and a missing postcondition fail with the original error.
+
 The macOS driver chooses an exact matching recent-folder path through the visible
 UI when available; otherwise it uses the native picker. Both paths retain the
 normal folder permission grant. It reuses the existing macOS pointer helper for

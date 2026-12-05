@@ -65,7 +65,14 @@ def ui(*args, wait_until_enabled=True, timeout=45):
         timeout=timeout,
     )
     if result.returncode:
-        raise RuntimeError(result.stderr.strip())
+        error = result.stderr.strip()
+        if args != ("click", "Show sidebar") or error != "AXPress failed for Show sidebar: -25202":
+            raise RuntimeError(error)
+        # Expanding the sidebar can invalidate its AX element before AXPress returns.
+        try:
+            wait_for("Hide sidebar", enabled=True, role="AXButton", timeout=timeout)
+        except RuntimeError as exc:
+            raise RuntimeError(error) from exc
     return result.stdout
 
 
