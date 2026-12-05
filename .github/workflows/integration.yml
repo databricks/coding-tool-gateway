@@ -653,6 +653,7 @@ jobs:
       - *budget-setup-done
       - name: Configure and assert Cowork inference through macOS Accessibility
         id: cowork-inference
+        timeout-minutes: ${{ matrix.check == 'file' && 38 || 19 }}
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
@@ -662,9 +663,15 @@ jobs:
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
+          if [ '${{ matrix.check }}' = file ]; then
+            status=0
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability inference-file || status=$?
+            "$UG_COWORK_PYTHON" -c 'import json, pathlib; p = pathlib.Path("${{ runner.temp }}/macos-cowork-evidence/result.json"); print("inference-passed=" + str(p.exists() and json.loads(p.read_text()).get("responseAsserted") is True).lower())' >> "$GITHUB_OUTPUT"
+            exit "$status"
+          fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
       - name: Assert Cowork file read
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'file' }}
+        if: ${{ !cancelled() && steps.cowork-inference.outputs.inference-passed == 'true' && matrix.check == 'file' }}
         timeout-minutes: 19
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -675,7 +682,7 @@ jobs:
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability file
+          "$UG_COWORK_PYTHON" -c 'import json, pathlib; p = pathlib.Path("${{ runner.temp }}/macos-cowork-evidence/file/result.json"); assert p.exists() and json.loads(p.read_text()).get("responseAsserted") is True, "Cowork file check failed; see evidence"'
       - name: Assert Cowork skill execution
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'skill' }}
         timeout-minutes: 19
@@ -703,7 +710,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp
       - name: Assert Cowork Smart Routing on then off
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' && matrix.check == 'file' }}
+        if: ${{ !cancelled() && steps.cowork-inference.outputs.inference-passed == 'true' && matrix.source.id == 'databricks' && matrix.check == 'file' }}
         timeout-minutes: 38
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}

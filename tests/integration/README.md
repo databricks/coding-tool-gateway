@@ -395,6 +395,8 @@ PAT revocation, and the existing blocking source budget. PAT creation retries on
 resolution failures, at most three attempts; ambiguous request/response failures remain
 fatal. Component checks cover recovery/exhaustion, not a live resolver outage. Workflow contracts are local
 checks, not live macOS validation.
+The file leg keeps Desktop open between inference and a new file task, with separate
+results and evidence; skill, MCP, and global routing changes still start Desktop afresh.
 The file/skill assertions require real native tool results and completed answers;
 UC skill downloads remain uncovered. All capability checks remain blocking. The job
 budget includes task timeouts and artifact collection; CLI stderr is logged separately

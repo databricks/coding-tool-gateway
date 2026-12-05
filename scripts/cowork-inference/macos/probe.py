@@ -442,7 +442,17 @@ def stop_probe(signum, _frame):
     raise ProbeStopped(f"Cowork probe stopped by {signal.Signals(signum).name}")
 
 
-def main(private, capability="inference"):
+def stop_app(app):
+    app.terminate()
+    try:
+        app.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        app.kill()
+        app.wait(timeout=10)
+    return app.poll()
+
+
+def main(private, capability="inference", shared_app=None):
     global EVIDENCE
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
@@ -456,7 +466,7 @@ def main(private, capability="inference"):
         "relay": RELAY,
         "responseAsserted": False,
     }
-    app = None
+    app = shared_app[0] if shared_app else None
     task = None
     policy_backup = private / "desktop-profile.backup"
     profile_path = Path.home() / DESKTOP_PROFILE
@@ -493,16 +503,19 @@ def main(private, capability="inference"):
         if capability == "mcp":
             desktop_log = Path.home() / "Library/Logs/Claude-3p/main.log"
             log_offset, log_prefix = tasks.log_checkpoint(desktop_log)
-        with os.fdopen(os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as log:
-            app = process.popen(
-                [
-                    "/Applications/Claude.app/Contents/MacOS/Claude",
-                    "--force-renderer-accessibility",
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=log,
-            )
+        if app is None:
+            with os.fdopen(
+                os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+            ) as log:
+                app = process.popen(
+                    [
+                        "/Applications/Claude.app/Contents/MacOS/Claude",
+                        "--force-renderer-accessibility",
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=log,
+                )
         if capability == "inference":
             snapshot = wait_for(("Get started", "Continue"), timeout=60)
             save("initial-ui.json", snapshot)
@@ -559,21 +572,25 @@ def main(private, capability="inference"):
                     )
                 except Exception as exc:
                     report["screenshotError"] = str(exc)
-                try:
-                    app.terminate()
+                if (
+                    shared_app is not None
+                    and capability == "inference"
+                    and report["responseAsserted"]
+                ):
+                    shared_app.append(app)
+                else:
                     try:
-                        app.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        app.kill()
-                        app.wait(timeout=10)
-                    report["exitCode"] = app.poll()
-                except (OSError, subprocess.TimeoutExpired) as exc:
-                    report["cleanupError"] = str(exc)
-                    report["responseAsserted"] = False
+                        report["exitCode"] = stop_app(app)
+                    except (OSError, subprocess.TimeoutExpired) as exc:
+                        report["cleanupError"] = str(exc)
+                        report["responseAsserted"] = False
+                    if shared_app:
+                        shared_app.clear()
             try:
                 if raw_log.exists():
                     save("native.log", raw_log.read_text(errors="replace"))
-                    raw_log.unlink()
+                    if not shared_app:
+                        raw_log.unlink()
             except OSError as exc:
                 report["logError"] = str(exc)
                 report["responseAsserted"] = False
@@ -611,5 +628,19 @@ def main(private, capability="inference"):
     return 0 if report["responseAsserted"] else 1
 
 
+def run_inference_file(private):
+    shared_app = []
+    try:
+        result = main(private, "inference", shared_app)
+        return result or main(private, "file", shared_app)
+    finally:
+        if shared_app:
+            stop_app(shared_app[0])
+
+
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else "inference"))
+    private = Path(sys.argv[1])
+    capability = sys.argv[2] if len(sys.argv) > 2 else "inference"
+    sys.exit(
+        run_inference_file(private) if capability == "inference-file" else main(private, capability)
+    )

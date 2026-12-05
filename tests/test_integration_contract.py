@@ -4392,6 +4392,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         in job
     )
     inference = job.index("      - name: Configure and assert Cowork inference")
+    assert "timeout-minutes: ${{ matrix.check == 'file' && 38 || 19 }}" in job
     for capability, name in (
         ("file", "file read"),
         ("skill", "skill execution"),
@@ -4400,13 +4401,26 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         start = job.index(f"      - name: Assert Cowork {name}\n")
         assert inference < start
         step = job[start:].split("      - name: ", 2)[1]
+        inference_condition = (
+            "steps.cowork-inference.outputs.inference-passed == 'true'"
+            if capability == "file"
+            else "steps.cowork-inference.outcome == 'success'"
+        )
         assert (
-            "        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && "
+            f"        if: ${{{{ !cancelled() && {inference_condition} && "
             f"matrix.check == '{capability}' }}}}\n"
         ) in step
-        assert f"--capability {capability}\n" in step
+        if capability == "file":
+            assert "macos-cowork-evidence/file/result.json" in step
+            assert "--capability inference-file" in job
+        else:
+            assert f"--capability {capability}\n" in step
         assert "timeout-minutes: 19" in step
     assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 1
+    routing = job.split("      - name: Assert Cowork Smart Routing on then off\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "steps.cowork-inference.outputs.inference-passed == 'true'" in routing
     assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" in job
     assert (
         "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}\n"

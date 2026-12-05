@@ -212,6 +212,97 @@ def harness(monkeypatch, tmp_path):
     return SimpleNamespace(**modules, root=tmp_path)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
+@pytest.mark.parametrize(
+    "failure", [None, "inference", "file", "file-setup", "file-log", "cleanup"]
+)
+def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
+    harness, tasks, monkeypatch, failure
+):
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    evidence = harness.probe.EVIDENCE
+    if failure == "file-log":
+        (evidence / "file/native.log").mkdir(parents=True)
+    events = []
+
+    class App:
+        def terminate(self):
+            events.append("terminate")
+            if failure == "cleanup":
+                raise OSError("termination failed")
+
+        def wait(self, **kwargs):
+            return 0
+
+        def poll(self):
+            return 0
+
+    def launch(*args, **kwargs):
+        events.append("launch")
+        return App()
+
+    def configure():
+        (evidence / "configuration.json").write_text(json.dumps({"label": "model"}))
+        return "model"
+
+    def wait_for(*args, **kwargs):
+        if failure == "inference" and args[0] == (
+            "Claude responded: 48213",
+            "Claude finished the response",
+        ):
+            raise RuntimeError("inference failed")
+        return "[]"
+
+    def run_task(desktop, task, report, deadline):
+        assert events == ["launch"]
+        assert Path(task["expectedFile"]).read_text() == task["expected"]
+        if failure == "file":
+            raise RuntimeError("file failed")
+        report["responseAsserted"] = True
+
+    prepare_task = tasks.prepare_task
+
+    def prepare(capability, desktop):
+        if failure == "file-setup":
+            raise RuntimeError("file setup failed")
+        return prepare_task(capability, desktop)
+
+    # Desktop and Accessibility are external; exercise the real phase lifecycle and file preparation.
+    monkeypatch.setattr(
+        harness.probe, "process", SimpleNamespace(popen=launch, run=lambda *a, **k: None)
+    )
+    monkeypatch.setattr(
+        harness.probe, "sys", SimpleNamespace(platform="darwin", modules=sys.modules)
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
+    monkeypatch.setattr(harness.probe, "configure", configure)
+    monkeypatch.setattr(harness.probe, "wait_for", wait_for)
+    monkeypatch.setattr(harness.probe, "ui", lambda *a, **k: "[]")
+    monkeypatch.setattr(harness.probe, "open_cowork", lambda: "[]")
+    monkeypatch.setattr(harness.probe, "select_model", lambda *a: "model")
+    monkeypatch.setattr(tasks, "new_task", lambda desktop: "[]")
+    monkeypatch.setattr(tasks, "prepare_task", prepare)
+    monkeypatch.setattr(tasks, "run_task", run_task)
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *a: None)
+
+    assert harness.probe.run_inference_file(private) == (0 if failure is None else 1)
+    assert events == ["launch", "terminate"]
+    first = json.loads((evidence / "result.json").read_text())
+    assert first["responseAsserted"] is (failure != "inference")
+    if failure != "inference":
+        second = json.loads((evidence / "file/result.json").read_text())
+        assert second["responseAsserted"] is (failure is None)
+        if failure == "cleanup":
+            assert second["cleanupError"] == "termination failed"
+        if failure == "file-log":
+            assert second["logError"]
+    else:
+        assert not (evidence / "file/result.json").exists()
+
+
 @pytest.mark.parametrize(
     ("operation", "error", "ax_status", "recorded_operation"),
     [
@@ -1057,6 +1148,36 @@ def test_terminal_surfaces_wait_and_failure_diagnostics(harness, monkeypatch, ca
     console = capsys.readouterr().out
     assert "elapsedSeconds" in console and "parent turn did not complete" in console
     assert "unrelated native chatter" not in console
+
+
+@pytest.mark.parametrize("case", ["inference-timeout", "file-passes", "file-timeout"])
+def test_shared_terminal_keeps_a_timeout_per_phase(harness, monkeypatch, case):
+    clock = [0]
+    private = None
+
+    def open_terminal(args, **kwargs):
+        nonlocal private
+        private = Path(args[-1]).parent
+        return subprocess.CompletedProcess(args, 0)
+
+    def sleep(seconds):
+        clock[0] += seconds
+        if case != "inference-timeout" and clock[0] == 6:
+            (private / "output.txt").write_text("Cowork inference passed\n")
+        if case == "file-passes" and clock[0] == 14:
+            (private / "status.txt").write_text("0")
+
+    monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=open_terminal))
+    monkeypatch.setattr(harness.terminal, "TERMINAL_TIMEOUT_SECONDS", 10)
+    monkeypatch.setattr(
+        harness.terminal, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
+    )
+    if case == "file-passes":
+        assert harness.terminal.run_terminal("inference-file") == 0
+    else:
+        with pytest.raises(RuntimeError, match="did not finish"):
+            harness.terminal.run_terminal("inference-file")
+        assert clock[0] == (10 if case == "inference-timeout" else 16)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")

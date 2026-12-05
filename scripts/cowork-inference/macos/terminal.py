@@ -131,7 +131,15 @@ def main():
     parser.add_argument("--child", type=Path)
     parser.add_argument(
         "--capability",
-        choices=("inference", "file", "skill", "mcp", "routing-on", "routing-off"),
+        choices=(
+            "inference",
+            "inference-file",
+            "file",
+            "skill",
+            "mcp",
+            "routing-on",
+            "routing-off",
+        ),
         default="inference",
     )
     args = parser.parse_args()
@@ -195,6 +203,7 @@ def run_terminal(capability="inference"):
             timeout=15,
         )
         deadline = time.monotonic() + TERMINAL_TIMEOUT_SECONDS
+        file_started = False
         reported = set()
         stages = {
             "UG gateway profile configured",
@@ -209,6 +218,13 @@ def run_terminal(capability="inference"):
             if output.exists():
                 for line in output.read_text(errors="replace").splitlines():
                     if (
+                        capability == "inference-file"
+                        and line == "Cowork inference passed"
+                        and not file_started
+                    ):
+                        file_started = True
+                        deadline = time.monotonic() + TERMINAL_TIMEOUT_SECONDS
+                    if (
                         line in stages or line.startswith(("Cowork wait: ", "Cowork probe error: "))
                     ) and line not in reported:
                         print(line, flush=True)
@@ -220,14 +236,14 @@ def run_terminal(capability="inference"):
                     break
             time.sleep(2)
         else:
-            raise RuntimeError(
-                f"Terminal probe did not finish within {TERMINAL_TIMEOUT_SECONDS} seconds"
-            )
+            raise RuntimeError("Terminal probe did not finish within its phase time limits")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         failure = str(exc)
         raise
     finally:
-        errors = cleanup(private, failure, capability)
+        errors = cleanup(
+            private, failure, "inference" if capability == "inference-file" else capability
+        )
     if errors:
         raise RuntimeError("Terminal probe cleanup failed; see diagnostics")
     return result
