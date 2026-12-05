@@ -628,7 +628,7 @@ def assert_subagent_routed(
         }, "A routing decision had no matching routed child"
         if child_ids is not None:
             assert {row["child_id"] for row in linked} == child_ids, (
-                "An assignment's child did not complete on its routed model"
+                "An assignment's child did not run on its routed model"
             )
         return
     decision_ids = {decision["decision_id"] for decision in decisions}

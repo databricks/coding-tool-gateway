@@ -869,8 +869,12 @@ def test_turn_finished_ignores_excluded_sessions(tmp_path):
     assert not task.turn_finished(session, "codex", child=True, exclude={"old-child.jsonl"})
     assert task.turn_finished(session, "codex", child=True)
     assert task.turn_finished(session, "codex", child=False)
-    assert not task.turn_finished(session, "codex", child=True, exclude={"old-child.jsonl"})
-    assert not task.turn_finished(session, "codex", child=False, exclude={"old-parent.jsonl"})
+    assert not task.turn_finished(
+        session, "codex", child=True, exclude=frozenset({"old-child.jsonl"})
+    )
+    assert not task.turn_finished(
+        session, "codex", child=False, exclude=frozenset({"old-parent.jsonl"})
+    )
 
 
 def _claude_child_handback(value):
