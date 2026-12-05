@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from controls import first_label_with_prefix, matches_labels, model_option_label
+from controls import NEW_TASK_PAGE, first_label_with_prefix, matches_labels, model_option_label
 from diagnostics import redact
 from terminal import PROBE_TIMEOUT_SECONDS
 
@@ -93,7 +93,7 @@ def record_wait(condition, started, observation):
     print("Cowork wait: " + json.dumps(state)[:1000], flush=True)
 
 
-def wait_for(label, timeout=60, require_all=False, enabled=False):
+def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
     started = time.monotonic()
     deadline = started + timeout
     next_log = started + 30
@@ -102,11 +102,13 @@ def wait_for(label, timeout=60, require_all=False, enabled=False):
         "requireAll": require_all,
         "enabled": enabled,
     }
+    if role is not None:
+        condition["role"] = role
     last = ""
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             last = ui("snapshot", timeout=min(45, remaining))
-            if matches_labels(last, label, require_all=require_all, enabled=enabled):
+            if matches_labels(last, label, require_all=require_all, enabled=enabled, role=role):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
@@ -132,6 +134,7 @@ def open_cowork():
     save("navigation-ui.json", navigation)
     if matches_labels(navigation, "Cowork", enabled=True):
         ui("click", "Cowork")
+    wait_for(NEW_TASK_PAGE, role="AXWebArea")
     return wait_for(("Scheduled", "Write your prompt to Claude", "Start task"), require_all=True)
 
 
@@ -164,7 +167,7 @@ def wait_for_model_option(label, timeout=60):
     raise RuntimeError(f"Timed out waiting for model option {label}")
 
 
-def wait_for_followup_prompt():
+def wait_for_followup_prompt(*, task_page=None):
     label = "Write your prompt to Claude"
     deadline = time.monotonic() + 60
     busy_started = None
@@ -220,7 +223,11 @@ def wait_for_followup_prompt():
                 deadline += elapsed
                 busy_started = None
                 print(f"Cowork exit-busy state cleared after {busy_elapsed:.1f}s", flush=True)
-            if busy_started is None and matches_labels(last, label, enabled=True):
+            if (
+                busy_started is None
+                and matches_labels(last, label, enabled=True)
+                and (task_page is None or matches_labels(last, task_page, role="AXWebArea"))
+            ):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
@@ -454,6 +461,7 @@ def main(private, capability="inference"):
             if capability == "routing-on":
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
+            wait_for(NEW_TASK_PAGE, role="AXWebArea")
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")
             print("Start task requested", flush=True)

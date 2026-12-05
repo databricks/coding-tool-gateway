@@ -5286,6 +5286,48 @@ class TestOtelProxyCommand:
         token.assert_called_once_with(workspace, "saved-profile", force_refresh=True)
         server.serve_forever.assert_called_once()
 
+    def test_model_service_relay_reuses_existing_relay(self):
+        workspace = "https://configured.example"
+        real_save_state({"workspace": workspace, "profile": "saved-profile"})
+        cmd = [
+            "otel-proxy",
+            "--host",
+            workspace,
+            "--port",
+            "43199",
+            "--model-service-relay-port",
+            "43198",
+        ]
+        with (
+            patch(
+                "ucode.gateway_proxy.start_otel_proxy",
+                return_value=(MagicMock(), MagicMock(), MagicMock()),
+            ),
+            patch(
+                "ucode.gateway_proxy.start_relay_proxy",
+                return_value=(MagicMock(), MagicMock(), MagicMock()),
+            ) as start,
+            patch(
+                "ucode.databricks.codex_model_service_relay_lookup",
+                return_value=db_mod.RelayLookup.RELAYED,
+            ) as lookup,
+        ):
+            result = runner.invoke(app, cmd)
+            assert result.exit_code == 0, result.output
+            assert start.call_args.args[0] == workspace
+            assert start.call_args.args[2] == 43198
+            assert start.call_args.kwargs["fallback_on_bind_error"] is False
+            callback = start.call_args.kwargs["routes_to_subscription_relay"]
+            assert callback("cat.s.seat", "workspace-token")
+            lookup.assert_called_once_with(
+                workspace, "workspace-token", "cat.s.seat", use_cache=True
+            )
+            start.reset_mock()
+            assert runner.invoke(app, [*cmd, "--relay-port", "43197"]).exit_code == 1
+            start.assert_not_called()
+            start.side_effect = OSError("occupied")
+            assert runner.invoke(app, cmd).exit_code == 1
+
     def test_relay_port_also_starts_the_codex_relay_proxy(self):
         workspace = "https://configured.example"
         real_save_state({"workspace": workspace, "profile": "saved-profile"})
@@ -5306,7 +5348,11 @@ class TestOtelProxyCommand:
         assert result.exit_code == 0, result.output
         assert start_relay.call_args.args[0] == workspace
         assert start_relay.call_args.args[2] == 43198
-        assert start_relay.call_args.kwargs == {"agent": "codex", "fallback_on_bind_error": False}
+        assert start_relay.call_args.kwargs == {
+            "agent": "codex",
+            "fallback_on_bind_error": False,
+            "routes_to_subscription_relay": None,
+        }
         relay[0].serve_forever.assert_called_once()
         otel[0].serve_forever.assert_called_once()
 

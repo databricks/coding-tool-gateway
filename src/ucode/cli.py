@@ -3586,12 +3586,18 @@ def otel_proxy_cmd(
     port: Annotated[int, typer.Option("--port", min=1, max=65535)],
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
     relay_port: Annotated[int | None, typer.Option("--relay-port", min=1, max=65535)] = None,
+    model_service_relay_port: Annotated[
+        int | None, typer.Option("--model-service-relay-port", min=1, max=65535)
+    ] = None,
 ) -> None:
-    """Run the same OTLP proxy (and, with --relay-port, ChatGPT relay) as Codex CLI, for desktop."""
-    from ucode import gateway_proxy
+    """Run the Codex Desktop trace exporter and optional ChatGPT relay."""
+    from ucode import databricks, gateway_proxy
 
     try:
-        state = load_full_state().get("workspaces", {}).get(workspace_key(host, workspace_id))
+        if relay_port and model_service_relay_port:
+            raise RuntimeError("Select one Codex Desktop relay mode.")
+        key = workspace_key(host, workspace_id)
+        state = load_full_state().get("workspaces", {}).get(key)
         if workspace_id:
             pin(host, workspace_id)
         if not state:
@@ -3599,10 +3605,24 @@ def otel_proxy_cmd(
         apply_pat_environment(state)
         token_provider = codex_agent._otel_token_provider(state, host)
         server, _cache, _client = gateway_proxy.start_otel_proxy(host, token_provider, port=port)
-        if relay_port:
-            # The Codex app is pinned to this port, so fail (and restart) rather than move.
+        selected_relay_port = relay_port or model_service_relay_port
+        if selected_relay_port:
             relay, _cache, _client = gateway_proxy.start_relay_proxy(
-                host, token_provider, relay_port, agent=AGENT_CODEX, fallback_on_bind_error=False
+                host,
+                token_provider,
+                selected_relay_port,
+                agent=AGENT_CODEX,
+                fallback_on_bind_error=False,
+                routes_to_subscription_relay=(
+                    None
+                    if relay_port
+                    else lambda model, token: (
+                        databricks.codex_model_service_relay_lookup(
+                            host, token, model, use_cache=True
+                        )
+                        is databricks.RelayLookup.RELAYED
+                    )
+                ),
             )
             threading.Thread(target=relay.serve_forever, daemon=True).start()
         # systemd stops this with SIGTERM, which exits without cleanup, and nothing needs it.
