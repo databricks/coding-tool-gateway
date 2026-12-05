@@ -767,6 +767,7 @@ class TestClaudeLaunch:
 class TestGeminiLaunch:
     """Run the real Gemini CLI against every available gemini model."""
 
+    @pytest.mark.flaky(reruns=2, reruns_delay=5)
     def test_launch_gemini_per_model(
         self,
         model_case,
