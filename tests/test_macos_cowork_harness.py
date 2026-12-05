@@ -1162,8 +1162,11 @@ def test_task_timing_artifact_retains_correlated_failure_without_private_content
     assert "private" not in text and "test-bearer" not in text
 
 
-@pytest.mark.parametrize("capture_fails", [False, True])
-def test_task_timing_does_not_change_success(harness, tasks, monkeypatch, capture_fails):
+@pytest.mark.parametrize("capture_mode", ["ok", "io-error", "io-timeout", "alarm"])
+@pytest.mark.parametrize("initial_session", [False, True])
+def test_task_timing_does_not_change_success(
+    harness, tasks, monkeypatch, capture_mode, initial_session
+):
     session_id = "12345678-1234-1234-1234-123456789abc"
     transcript = harness.root / f"{session_id}.jsonl"
     transcript.write_text("{}\n")
@@ -1173,8 +1176,9 @@ def test_task_timing_does_not_change_success(harness, tasks, monkeypatch, captur
         "followup": True,
         "taskPage": "existing page",
         "prompt": "private prompt",
-        "sessionId": session_id,
     }
+    if initial_session:
+        task["sessionId"] = session_id
     desktop = SimpleNamespace(
         EVIDENCE=harness.probe.EVIDENCE,
         ui=lambda *args, **kwargs: "[]",
@@ -1187,12 +1191,31 @@ def test_task_timing_does_not_change_success(harness, tasks, monkeypatch, captur
         tasks, "inspect_sessions", lambda *args: {"status": "passed", "transcript": str(transcript)}
     )
     artifact = desktop.EVIDENCE / "phase-timing.jsonl"
-    if capture_fails:
+    if capture_mode == "io-error":
         artifact.mkdir()
+    elif capture_mode in {"alarm", "io-timeout"}:
+        original_open = Path.open
+        calls = 0
+
+        def open_with_alarm(path, *args, **kwargs):
+            nonlocal calls
+            if path == artifact:
+                calls += 1
+                if calls == 4:
+                    if capture_mode == "alarm":
+                        raise tasks.ProbeStopped("SIGALRM")
+                    raise TimeoutError("artifact I/O timeout")
+            return original_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", open_with_alarm)
     report = {}
-    tasks.run_task(desktop, task, report)
+    if capture_mode == "alarm":
+        with pytest.raises(TimeoutError, match="SIGALRM"):
+            tasks.run_task(desktop, task, report)
+    else:
+        tasks.run_task(desktop, task, report)
     assert report["passed"] and report["responseAsserted"]
-    if not capture_fails:
+    if capture_mode == "ok":
         events = [json.loads(line) for line in artifact.read_text().splitlines()]
         assert [event["boundary"] for event in events] == [
             "start",
@@ -1200,8 +1223,41 @@ def test_task_timing_does_not_change_success(harness, tasks, monkeypatch, captur
             "observed",
             "finish",
         ]
-        assert all(event["session_id"] == session_id for event in events)
+        assert [event["session_id"] for event in events] == [
+            session_id if initial_session else None,
+            session_id if initial_session else None,
+            session_id,
+            session_id,
+        ]
         assert "private prompt" not in artifact.read_text()
+
+
+@pytest.mark.parametrize("alarm", [False, True])
+def test_timing_version_read_distinguishes_io_timeout_from_probe_alarm(
+    harness, tasks, monkeypatch, alarm
+):
+    original_read = Path.read_text
+
+    def read_with_alarm(path, *args, **kwargs):
+        if path.name == "version.txt":
+            if alarm:
+                raise tasks.ProbeStopped("SIGALRM")
+            raise TimeoutError("artifact I/O timeout")
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_with_alarm)
+    if alarm:
+        with pytest.raises(TimeoutError, match="SIGALRM"):
+            with tasks.phase_timing(harness.probe, "task"):
+                pass
+    else:
+        with tasks.phase_timing(harness.probe, "task"):
+            pass
+        events = [
+            json.loads(line)
+            for line in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text().splitlines()
+        ]
+        assert all(event["desktop_version"] is None for event in events)
 
 
 @pytest.mark.parametrize(
@@ -1230,6 +1286,46 @@ def test_session_command_timing_is_correlated_without_recording_arguments(
     assert [event["boundary"] for event in events] == ["start", "submitted", "observed", "finish"]
     assert all(event["phase"] == phase and event["session_id"] == session_id for event in events)
     assert "private-id" not in text
+
+
+@pytest.mark.parametrize(("kind", "delay"), [("task", 301), ("command", 61)])
+def test_timing_write_does_not_extend_default_deadlines(harness, tasks, monkeypatch, kind, delay):
+    from contextlib import contextmanager
+
+    now = [0.0]
+    monkeypatch.setattr(
+        tasks, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda _: None)
+    )
+
+    @contextmanager
+    def slow_timing(*args, **kwargs):
+        def record(boundary, *args):
+            if boundary == "submitted":
+                now[0] += delay
+
+        yield record
+
+    monkeypatch.setattr(tasks, "phase_timing", slow_timing)
+    monkeypatch.setattr(tasks, "select_folder", lambda *args: None)
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: None)
+    monkeypatch.setitem(tasks.session_evidence, "read_records", lambda path: [])
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        wait_for=lambda *args, **kwargs: None,
+        ui=lambda *args, **kwargs: "[]",
+        save=lambda *args: None,
+        record_wait=lambda *args: None,
+    )
+    if kind == "task":
+        with pytest.raises(RuntimeError, match="No completed native task"):
+            tasks.run_task(desktop, {"capability": "file", "prompt": "probe"}, {})
+    else:
+        with pytest.raises(RuntimeError, match="did not complete locally"):
+            tasks.run_session_command(
+                desktop, harness.root / "session.jsonl", "off", [], task_page="page"
+            )
+    assert now[0] == delay
 
 
 def test_timing_artifact_rejects_untrusted_identifiers(harness, tasks, monkeypatch):

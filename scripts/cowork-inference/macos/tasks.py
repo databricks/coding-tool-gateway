@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from controls import NEW_TASK_PAGE, matches_labels
+from diagnostics import ProbeStopped
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
@@ -76,6 +77,8 @@ def phase_timing(desktop, phase, capability=None, session_id=None):
                     .read_text(encoding="utf-8")
                     .strip()
                 )
+            except ProbeStopped:
+                raise
             except (KeyError, OSError, UnicodeError):
                 desktop_version = ""
             desktop_version = (
@@ -106,6 +109,8 @@ def phase_timing(desktop, phase, capability=None, session_id=None):
             }
             with (desktop.EVIDENCE / "phase-timing.jsonl").open("a", encoding="utf-8") as output:
                 output.write(json.dumps(event) + "\n")
+        except ProbeStopped:
+            raise
         except Exception:
             # Diagnostics must not change a task's outcome.
             pass
@@ -511,10 +516,10 @@ def _run_task(desktop, task, report, deadline, record):
     else:
         desktop.ui("click", "Start task")
     report["submitted"] = True
-    record("submitted")
     started = time.monotonic()
     if deadline is None:
         deadline = started + 300
+    record("submitted")
     next_log = started + 30
     condition = {
         "capability": task["capability"],
@@ -596,8 +601,8 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
     type_followup(desktop, f"/smart-router {action}", task_page=task_page)
     desktop.save(f"{name}-before-ui.json", desktop.ui("snapshot"))
     pointer_click(desktop, "AXButton", "Send message")
-    record("submitted")
     deadline = time.monotonic() + 60
+    record("submitted")
     command = None
     while time.monotonic() < deadline:
         rows = session_evidence["read_records"](transcript)[len(before) :]
