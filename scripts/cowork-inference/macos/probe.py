@@ -548,7 +548,12 @@ def main(private, capability="inference"):
                 require_all=True,
             )
             save("response-ui.json", snapshot)
-            report.update(responseAsserted=True, responseFinished=True, expectedResponse="48213")
+            report.update(
+                responseAsserted=True,
+                responseFinished=True,
+                expectedResponse="48213",
+                vmReady=False,
+            )
             wait_started = time.monotonic()
             try:
                 signal_name = wait_for_vm_ready(vm_log, vm_offset, vm_prefix, vm_since, vm_deadline)
@@ -564,7 +569,8 @@ def main(private, capability="inference"):
             )
     except Exception as exc:
         report["error"] = str(exc)
-        report["responseAsserted"] = False
+        if report.get("vmReady") is not False:
+            report["responseAsserted"] = False
         print("Cowork probe error: " + redact(str(exc)), flush=True)
     finally:
         signal.alarm(0)
@@ -614,23 +620,24 @@ def main(private, capability="inference"):
                 except (OSError, subprocess.SubprocessError) as exc:
                     report["policyRestoreError"] = str(exc)
                     report["responseAsserted"] = False
+            passed = (
+                report["responseAsserted"]
+                and report.get("vmReady", True)
+                and not report.get("error")
+            )
             if task:
-                report["passed"] = report["responseAsserted"]
+                report["passed"] = passed
                 try:
                     tasks.capture_sessions(sys.modules[__name__], task)
                 except OSError as exc:
                     report["sessionCaptureError"] = str(exc)
             save("result.json", json.dumps(report, indent=2))
-            print(
-                "Cowork inference passed"
-                if report["responseAsserted"]
-                else "Cowork probe failed; see evidence"
-            )
+            print("Cowork inference passed" if passed else "Cowork probe failed; see evidence")
         finally:
             EVIDENCE = baseline_evidence
             for sig, handler in handlers.items():
                 signal.signal(sig, handler)
-    return 0 if report["responseAsserted"] else 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

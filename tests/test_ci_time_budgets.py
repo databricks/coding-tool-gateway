@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -990,6 +991,36 @@ def test_step_clock_rejects_invalid_vm_warmup_wait(tmp_path, wait):
     exclude_vm_warmup = runpy.run_path(str(SCRIPT))["exclude_vm_warmup"]
     with pytest.raises(ValueError, match="Invalid VM warm-up wait duration"):
         exclude_vm_warmup(10, report)
+
+
+@pytest.mark.parametrize("content", [b"{", b"[]", b"null", b"\xff"])
+def test_step_clock_rejects_malformed_vm_warmup_report(tmp_path, content):
+    report = tmp_path / "result.json"
+    report.write_bytes(content)
+    exclude_vm_warmup = runpy.run_path(str(SCRIPT))["exclude_vm_warmup"]
+    with pytest.raises(ValueError, match="Invalid VM warm-up report"):
+        exclude_vm_warmup(10, report)
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_step_clock_cli_reads_vm_warmup_report(tmp_path, invalid):
+    report = tmp_path / "result.json"
+    report.write_text("{" if invalid else '{"vmWarmupWaitSeconds": 3.5}')
+    output = tmp_path / "env"
+    started = time.monotonic() - 10
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--finish", str(started), "--vm-warmup-report", str(report)],
+        env={**os.environ, "GITHUB_ENV": str(output), "BUDGET_RUN_SECONDS": "12.5"},
+        text=True,
+        capture_output=True,
+    )
+    if invalid:
+        assert result.returncode != 0 and "Invalid VM warm-up report" in result.stderr
+        assert not output.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        value = float(output.read_text().strip().split("=")[1]) - 12.5
+        assert 6.5 <= value <= time.monotonic() - started - 3.5
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])

@@ -15,6 +15,10 @@ def exclude_vm_warmup(elapsed, report_path):
         report = json.loads(report_path.read_text())
     except FileNotFoundError:
         report = {}
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Invalid VM warm-up report") from exc
+    if not isinstance(report, dict):
+        raise ValueError("Invalid VM warm-up report")
     wait = report.get("vmWarmupWaitSeconds", 0)
     if type(wait) not in (int, float) or not math.isfinite(wait) or not 0 <= wait <= elapsed:
         raise ValueError("Invalid VM warm-up wait duration")
