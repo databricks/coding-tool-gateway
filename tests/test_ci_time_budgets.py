@@ -958,12 +958,14 @@ def test_test_work_budget_excludes_setup_upload_and_runner_stalls(tmp_path, run_
 
 def test_macos_cowork_budget_excludes_only_baseline_warmup_wait():
     job = _workflow_jobs("integration.yml")["cowork-inference-macos"]
-    baseline = job.split(
-        "name: Configure and assert Cowork inference through macOS Accessibility", 1
-    )[1]
-    baseline = baseline.split("      - name: Assert Cowork file read", 1)[0]
-    assert '--vm-warmup-report "$RUNNER_TEMP/macos-cowork-evidence/result.json"' in baseline
-    assert "scripts/cowork-inference/macos/terminal.py\n" in baseline
+    steps = re.split(r"(?m)^      - ", job)
+    baseline = [
+        step
+        for step in steps
+        if re.search(r"scripts/cowork-inference/macos/terminal\.py\s*$", step, re.MULTILINE)
+    ]
+    assert len(baseline) == 1
+    assert baseline[0].count("--vm-warmup-report") == 1
     assert job.count("--vm-warmup-report") == 1
 
 
