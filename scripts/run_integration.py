@@ -1583,7 +1583,7 @@ def main() -> int:
                 no_proxy = (
                     "127.0.0.1,localhost,::1,"
                     ".cloud.databricks.com,.azuredatabricks.net,.gcp.databricks.com,"
-                    "pypi.org,files.pythonhosted.org,auth.openai.com"
+                    "pypi.org,files.pythonhosted.org,auth.openai.com,chatgpt.com"
                 )
                 runtime_env["NO_PROXY"] = no_proxy
                 runtime_env["no_proxy"] = no_proxy
