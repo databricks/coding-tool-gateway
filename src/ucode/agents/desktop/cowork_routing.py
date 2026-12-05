@@ -46,7 +46,6 @@ PLUGIN_NAME = "ug"
 ROUTE_TIMEOUT_SECONDS = routing.REQUEST_TIMEOUT_S
 HOOK_TIMEOUT_SECONDS = 60
 MAX_VALIDATION_SESSIONS = 128
-_CLAUDE_MODEL = re.compile(r"\bclaude-", re.IGNORECASE)
 
 
 def is_enabled(state: dict) -> bool:
@@ -67,17 +66,12 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         dict.fromkeys(
             model
             for entry in profile.get("inferenceModels", [])
-            if isinstance(entry, dict)
-            and isinstance(model := entry.get("name"), str)
-            and _CLAUDE_MODEL.search(
-                routing.unwrap_anthropic_gateway_model(model, hosted_only=False)
-            )
+            if isinstance(entry, dict) and isinstance(model := entry.get("name"), str) and model
         )
     )
-    if not models or len(models) > routing.MAX_ROUTE_OPTIONS:
-        raise RuntimeError(
-            f"Cowork routing needs 1–{routing.MAX_ROUTE_OPTIONS} Claude models in the Desktop profile."
-        )
+    if not models:
+        raise RuntimeError("Cowork routing needs at least one model in the Desktop profile.")
+    models = routing.capped_route_models(models)
     headers = profile.get("inferenceCustomHeaders") or {}
     return {
         "version": 1,

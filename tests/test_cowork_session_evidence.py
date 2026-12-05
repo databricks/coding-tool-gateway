@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from ucode.smart_routing.routing import encode_anthropic_gateway_model
+
 session_evidence = runpy.run_path(
     str(Path(__file__).parents[1] / "scripts/cowork-inference/session-evidence.py")
 )
@@ -97,9 +99,8 @@ def routed_evidence():
 
     haiku = "system.ai.claude-haiku-4-5"
     sonnet = "system.ai.claude-sonnet-4-6"
-    assignment = "Read input.txt and return its value"
+    assignment = "Say hello"
     task = {
-        "expected": "hidden-value",
         "parentModel": haiku,
         "candidates": [haiku, sonnet],
         "routingEnabled": True,
@@ -189,14 +190,90 @@ def test_native_routing_requires_correlated_models_and_a_completed_child(routed_
 
 
 @pytest.mark.parametrize(
+    ("selected", "child_model"),
+    [
+        (
+            "anthropic-aigw-115121115116101109.097105.103108109045053045051045102108097115104",
+            "glm-5-3-flash-on-sp-v1",
+        ),
+        (
+            "anthropic-aigw-115121115116101109.097105.103112116045054045049045115111108[1m]",
+            "system.ai.gpt-6-1-sol",
+        ),
+        (
+            "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash",
+            "glm-5-3-flash-on-sp-v1",
+        ),
+    ],
+    ids=["numeric-glm-alias", "numeric-gpt-alias-with-hint", "checksum-alias"],
+)
+def test_native_routing_accepts_deployment_ids_for_routed_non_claude_children(
+    routed_evidence, selected, child_model
+):
+    parent, children, decisions, task = routed_evidence
+    task["candidates"] = [task["candidates"][0], selected]
+    parent[1]["toolUseResult"]["resolvedModel"] = selected
+    decisions[0]["selected_model"] = selected
+    for message in children["child"]:
+        if message["message"].get("role") == "assistant":
+            message["message"]["model"] = child_model
+    assert evaluate_routing(parent, children, decisions, task)["status"] == "passed"
+
+
+def test_native_routing_rejects_a_non_claude_child_from_a_different_model(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    selected = "anthropic-aigw-115121115116101109.097105.103108109045053045051045102108097115104"
+    task["candidates"] = [task["candidates"][0], selected]
+    parent[1]["toolUseResult"]["resolvedModel"] = selected
+    decisions[0]["selected_model"] = selected
+    for message in children["child"]:
+        if message["message"].get("role") == "assistant":
+            message["message"]["model"] = "system.ai.gpt-6-1-sol"
+    assert (
+        evaluate_routing(parent, children, decisions, task)["error"]
+        == "Child transcript differs from resolved model"
+    )
+
+
+def test_native_routing_keeps_plain_model_children_strict(routed_evidence):
+    parent, children, decisions, task = routed_evidence
+    for message in children["child"]:
+        if message["message"].get("role") == "assistant":
+            message["message"]["model"] = "system.ai.claude-sonnet-4-6[1m]"
+    assert (
+        evaluate_routing(parent, children, decisions, task)["error"]
+        == "Child transcript differs from resolved model"
+    )
+
+
+@pytest.mark.parametrize(
+    "selected",
+    ["main.models.custom[1m]", encode_anthropic_gateway_model("main.models.custom[1m]")],
+    ids=["raw", "numeric-encoded"],
+)
+def test_native_routing_rejects_a_custom_hint_as_a_different_model(routed_evidence, selected):
+    parent, children, decisions, task = routed_evidence
+    task["candidates"] = [task["candidates"][0], selected]
+    parent[1]["toolUseResult"]["resolvedModel"] = selected
+    decisions[0]["selected_model"] = selected
+    for message in children["child"]:
+        if message["message"].get("role") == "assistant":
+            message["message"]["model"] = "main.models.custom"
+    assert (
+        evaluate_routing(parent, children, decisions, task)["error"]
+        == "Child transcript differs from resolved model"
+    )
+
+
+@pytest.mark.parametrize(
     "answer", ["hidden-value", "The subagent says: hidden-value", "something else entirely"]
 )
 def test_native_routing_accepts_any_completed_reply_text(routed_evidence, answer):
     parent, children, decisions, task = routed_evidence
     parent[-1]["message"]["content"] = answer
     children["child"][-1]["message"]["content"] = answer
-    # Whether the child chose to Read the file is model behavior, not routing evidence.
-    children["child"][0]["message"]["content"] = []
+    # A completed child reply does not require a file or a tool call.
+    children["child"] = [children["child"][-1]]
     assert evaluate_routing(parent, children, decisions, task)["status"] == "passed"
 
 
@@ -464,6 +541,8 @@ def test_native_routing_ignores_synthetic_models_but_requires_real_model_evidenc
         "parent",
         "blank_child_answer",
         "incomplete_child",
+        "failed_child_call",
+        "missing_child_result",
         "no_child",
         "no_decision",
         "assignment",
@@ -480,6 +559,10 @@ def test_native_routing_rejects_false_success(routed_evidence, defect):
         children["child"][-1]["message"]["content"] = ""
     elif defect == "incomplete_child":
         children["child"][-1]["message"].pop("stop_reason")
+    elif defect == "failed_child_call":
+        parent[1]["message"]["content"][0]["is_error"] = True
+    elif defect == "missing_child_result":
+        parent[1]["message"]["content"][0]["type"] = "text"
     elif defect == "no_child":
         children.clear()
     elif defect == "no_decision":

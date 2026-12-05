@@ -2,6 +2,10 @@ import os
 import re
 
 
+class ProbeStopped(TimeoutError):
+    pass
+
+
 def redact(text):
     for key in (
         "DATABRICKS_BEARER",

@@ -4628,6 +4628,14 @@ def test_staging_cowork_onboards_each_leg_without_repeating_inference():
     assert "if (-not $report.vmReady) { throw" in full_inference
 
 
+def test_macos_cowork_evidence_upload_runs_after_probe_failure():
+    upload = _integration_jobs()["cowork-inference-macos"].split(
+        "      - name: Upload Cowork inference evidence\n", 1
+    )[1]
+    assert "if: always()" in upload.split("      - *budget-check", 1)[0]
+    assert "path: ${{ runner.temp }}/macos-cowork-evidence/" in upload
+
+
 def test_cowork_tasks_enable_expected_response_model_checks():
     jobs = _integration_jobs()
     for name in ("cowork-inference-windows", "cowork-inference-macos"):
@@ -4641,3 +4649,28 @@ def test_cowork_tasks_enable_expected_response_model_checks():
             macos[: macos.index("    env:")].split("model: " + model)[0].rsplit("- check: ", 1)[1]
         )
         assert entry.startswith("file\n")
+
+
+def test_all_cowork_desktop_lanes_install_update_policy_before_launch():
+    root = Path(__file__).parent.parent
+    windows = (root / "scripts/cowork-inference/install-desktop.ps1").read_text()
+    macos = (root / "scripts/cowork-inference/macos/install-desktop.sh").read_text()
+    assert windows.index("update-policy.py") < windows.index("Add-AppxPackage -Path")
+    policy_call = windows[windows.index("update-policy.py") :]
+    assert policy_call.splitlines()[1].strip().startswith("if ($LASTEXITCODE -ne 0)")
+    assert 'GITHUB_ACTIONS="$GITHUB_ACTIONS"' in macos
+    cache_end = macos.index("\nfi\n", macos.index("COWORK_VERIFIED_APP_CACHE_HIT"))
+    assert cache_end < macos.index("update-policy.py")
+    covered = set()
+    for name, job in _integration_jobs().items():
+        if "scripts/cowork-inference/test-inference.ps1" in job:
+            assert job.index("download-desktop.ps1") < job.index("test-inference.ps1")
+            covered.add(name)
+        if "scripts/cowork-inference/macos/terminal.py" in job:
+            assert job.index("macos/install-desktop.sh") < job.index("macos/terminal.py")
+            covered.add(name)
+    assert covered == {
+        "cowork-inference-windows",
+        "cowork-inference-staging",
+        "cowork-inference-macos",
+    }

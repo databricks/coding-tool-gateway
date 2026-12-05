@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import threading
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -217,6 +218,75 @@ class TestAddCodexMcpServer:
         assert args[:4] == ["codex", "mcp", "add", "github"]
         assert args[4] == "--"
         assert args[5:] == _proxy_argv()
+
+
+_ADD_MCP_SERVER_HELPERS = {
+    "claude": lambda: claude.add_claude_mcp_server("exa", _proxy_argv()),
+    "claude-http": lambda: claude.add_claude_http_mcp_server("exa", GH_URL),
+    "codex": lambda: mcp.add_codex_mcp_server("exa", _proxy_argv()),
+    "gemini": lambda: mcp.add_gemini_mcp_server("exa", _proxy_argv()),
+}
+
+
+@pytest.mark.parametrize("add", _ADD_MCP_SERVER_HELPERS.values(), ids=_ADD_MCP_SERVER_HELPERS)
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+def test_add_mcp_server_failure_includes_the_agent_cli_error(monkeypatch, add, stream):
+    cli_error = "MCP server exa already exists in user config"
+
+    def fail(args, **kwargs):
+        output = {"stderr": "", "stdout": ""}
+        output[stream] = f"\x1b[31mError: {cli_error}\x1b[0m\n"
+        raise subprocess.CalledProcessError(
+            1, args, output=output["stdout"], stderr=output["stderr"]
+        )
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="Failed to add") as raised:
+        add()
+
+    assert cli_error in str(raised.value)
+    assert "\x1b" not in str(raised.value)
+
+
+@pytest.mark.parametrize("add", _ADD_MCP_SERVER_HELPERS.values(), ids=_ADD_MCP_SERVER_HELPERS)
+def test_silent_add_mcp_server_failure_reports_the_exit_code(monkeypatch, add):
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(3, args, output="", stderr="\n")
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="Failed to add") as raised:
+        add()
+
+    assert "code 3" in str(raised.value)
+
+
+def test_long_add_mcp_server_failure_output_is_bounded(monkeypatch):
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args, output="", stderr="x" * 5000)
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="Failed to add") as raised:
+        mcp.add_codex_mcp_server("exa", _proxy_argv())
+
+    assert "xxxx" in str(raised.value)
+    assert len(str(raised.value)) < 700
+
+
+def test_add_mcp_server_failure_prefers_the_agent_cli_stderr(monkeypatch):
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, args, output="Adding server exa", stderr="Error: invalid server name"
+        )
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="invalid server name") as raised:
+        claude.add_claude_mcp_server("exa", _proxy_argv())
+
+    assert "Adding server exa" not in str(raised.value)
 
 
 class TestAddGeminiMcpServer:
@@ -4708,6 +4778,50 @@ class TestReconcileManagedMcpServers:
         assert applied["working"] == [
             {"name": "system-ai-github", "url": url, "clients": ["claude"]}
         ]
+
+    def test_codex_system_config_suppresses_duplicate_user_registration_on_published_configure(
+        self, monkeypatch, tmp_path
+    ):
+        gh_url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        ws_url = f"{WS}/api/2.0/mcp/functions/system/ai"
+        sys_cfg = tmp_path / "config.toml"
+        sys_cfg.write_text(
+            f'[mcp_servers."system-ai-github"]\nurl = "{gh_url}"\n'
+            '[mcp_servers."system-ai-web_search"]\ncommand = "/opt/ug"\n'
+            f'args = ["mcp-proxy", "--url", "{ws_url}", "--host", "{WS}"]\n',
+            encoding="utf-8",
+        )
+        state = {"workspace": WS, "profile": None, "use_pat": True, "managed_mcp_servers": []}
+        applied: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["codex"],
+            resolved=[
+                {"name": "system-ai-github", "url": gh_url},
+                {"name": "system-ai-web_search", "url": ws_url},
+            ],
+            applied=applied,
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(
+            mcp.codex,
+            "published_agent_config_marker",
+            lambda: {
+                "agents": {"codex": {"mcp_servers": ["system-ai-github", "system-ai-web_search"]}}
+            },
+        )
+        monkeypatch.setattr(mcp.codex, "codex_system_config_path", lambda: sys_cfg)
+        monkeypatch.setattr(mcp.codex, "codex_managed_config_path", lambda: None)
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github", "system.ai.web_search"]}},
+            {"codex"},
+        )
+
+        assert applied["working"] == []
 
     def test_codex_machine_entry_for_another_workspace_blocks_user_fallback(self, monkeypatch):
         url = f"{WS}/ai-gateway/mcp-services/system.ai.github"

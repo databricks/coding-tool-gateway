@@ -56,7 +56,6 @@ from ucode.databricks import (
     fetch_endpoint_rates,
     list_anthropic_model_catalog,
     list_anthropic_models,
-    map_claude_family_models,
     maybe_add_gpt_1m_suffix,
 )
 from ucode.launcher import exec_or_spawn
@@ -793,11 +792,9 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
 
 
 def _claude_route_options(model_ids: list[str]) -> list[tuple[str, str]]:
-    models = _canonical_claude_models(model_ids)
-    if len(models) > routing.MAX_ROUTE_OPTIONS:
-        preferred = map_claude_family_models(models).values()
-        models = list(dict.fromkeys([*preferred, *models]))[: routing.MAX_ROUTE_OPTIONS]
-    return routing.route_options_for(models, "claude")
+    return routing.route_options_for(
+        routing.capped_route_models(_canonical_claude_models(model_ids)), "claude"
+    )
 
 
 def _request_claude_routing_decision(
@@ -1049,6 +1046,7 @@ def launch_claude(
     model_name: Callable[[str], str],
     default_model: str | None = None,
     relayed: bool = False,
+    discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
     from ucode.agents.args import has_explicit_model_arg
@@ -1070,13 +1068,13 @@ def launch_claude(
     if picker_catalog is None:
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-        catalog = list_anthropic_model_catalog(
+        catalog = discovery_catalog or list_anthropic_model_catalog(
             workspace, token, provider=state.get("_claude_launch_provider")
         )
     else:
         catalog = picker_catalog
     if not catalog.model_ids:
-        raise RuntimeError(
+        raise ClaudeRoutingSetupError(
             catalog.error_msg or "Anthropic models endpoint returned no Claude models"
         )
     model_ids = catalog.model_ids
