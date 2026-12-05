@@ -639,21 +639,61 @@ def test_isolated_sessions_capture_proxy_diagnostics(tmp_path, monkeypatch):
 def test_integration_ci_pins_a_skills_capable_databricks_cli():
     from ucode.databricks import SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION
 
-    setup_blocks = []
-    for path, step_indent, field_indent in (
-        (WORKFLOW, "      ", "        "),
-        # The shared live steps install the CLI one indent shallower.
-        (LIVE_STEPS, "    ", "      "),
+    action = (
+        Path(__file__).parent.parent / ".github/actions/setup-test-tools/action.yml"
+    ).read_text()
+    assert "uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a" in action
+    assert "version: ${{ inputs.databricks-cli-version }}" in action
+    versions = re.findall(
+        r"(?m)^ +databricks-cli-version: (\d+)\.(\d+)\.(\d+)\s*$",
+        WORKFLOW.read_text() + LIVE_STEPS.read_text(),
+    )
+    assert versions
+    assert all(
+        tuple(map(int, version)) >= SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION for version in versions
+    )
+    assert 'cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"' in action
+    assert "retry-max-time = 60" in action
+    assert "if: ${{ inputs.node == 'true' }}" in action
+    assert "if: ${{ inputs.uv == 'true' }}" in action
+    assert "if: ${{ inputs.databricks-cli-version != '' }}" in action
+    assert "node-version: ${{ inputs.node-version }}" in action
+    assert "cache: ${{ inputs.node-cache }}" in action
+    assert "cache-dependency-path: ${{ inputs.node-cache-dependency-path }}" in action
+    ci = (WORKFLOW.parent / "ci.yml").read_text()
+    assert "node-cache: npm" in ci
+    assert "node-cache-dependency-path: vscode-extension/package-lock.json" in ci
+    assert "version: ${{ inputs.uv-version }}" in action
+    assert "enable-cache: ${{ inputs.uv-enable-cache }}" in action
+    assert "continue-on-error" not in action
+
+
+def test_live_host_lanes_use_shared_databricks_cli_setup():
+    jobs = _integration_jobs()
+    setup = "- uses: ./.ug-ci-trusted/.github/actions/setup-test-tools"
+    for name in (
+        "cowork-inference-windows",
+        "cowork-inference-macos",
+        "cowork-inference-staging",
+        "headless-windows",
+        "managed",
+        "managed-opencode",
+        "dedicated-cuj",
+        "codex-desktop-macos",
+        "codex-desktop-windows",
     ):
-        setup_blocks += re.findall(
-            rf"(?m)^{step_indent}- uses: databricks/setup-cli@[^\n]+\n((?:{field_indent}[^\n]*\n)*)",
-            path.read_text(),
-        )
-    assert setup_blocks, "Integration CI must install the Databricks CLI explicitly"
-    for block in setup_blocks:
-        version = re.search(r"(?m)^ +version: (\d+)\.(\d+)\.(\d+)\s*$", block)
-        assert version, "Every integration setup-cli step must pin an exact CLI version"
-        assert tuple(map(int, version.groups())) >= SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION
+        job = jobs[name]
+        assert (
+            job.index("- uses: actions/checkout@")
+            < job.index("live-steps-checkout")
+            < job.index(setup)
+        ), name
+        assert "databricks-cli-version: 1.17.0" in job, name
+    assert "databricks-cli-version: 1.17.0" in LIVE_STEPS.read_text()
+    assert setup in LIVE_STEPS.read_text()
+    for workflow in ("ci.yml", "terminal-bench.yml", "harness-latest.yml"):
+        source = (WORKFLOW.parent / workflow).read_text()
+        assert "- uses: ./.github/actions/setup-test-tools" in source
 
 
 def test_model_ledger_case_directories_do_not_collide():
@@ -1145,7 +1185,7 @@ def test_staging_windows_node_toolcache_is_restored_before_setup():
     assert LIVE_STEPS_USE in staging
     live_steps = LIVE_STEPS.read_text()
     restore = live_steps.index("name: Restore pinned Node toolcache")
-    setup = live_steps.index("uses: actions/setup-node@", restore)
+    setup = live_steps.index("node: 'true'", restore)
     save = live_steps.index("name: Save pinned Node toolcache", setup)
     assert restore < setup < save
     segment = live_steps[restore:save]
@@ -2605,7 +2645,7 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
             rf"(?m)^{step_indent}- uses: actions/checkout@.*\n((?:{field_indent}.*\n)*)", source
         )
         caches += re.findall(
-            rf"(?m)^{step_indent}- uses: astral-sh/setup-uv@.*\n((?:{field_indent}.*\n)*)",
+            rf"(?m)^{step_indent}- uses: .*setup-test-tools\n((?:{field_indent}.*\n)*)",
             source,
         )
 
@@ -2616,9 +2656,11 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
     for block in caches:
         # `enable-cache: false` touches no cache at all, so it is fork-safe too;
         # any enabled uv cache must be gated to non-fork runs.
-        assert "enable-cache: ${{ inputs.ref == '' }}" in block or "enable-cache: false" in block, (
-            block
-        )
+        if "uv: 'true'" not in block:
+            continue
+        assert (
+            "uv-enable-cache: ${{ inputs.ref == '' }}" in block or "uv-enable-cache: false" in block
+        ), block
 
 
 def test_windows_integration_ci_uses_shared_claude_version():
@@ -2957,11 +2999,7 @@ def test_cowork_ci_covers_each_claude_model_source(job_name):
 def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     job = _integration_jobs()[job_name]
     configure = job.index("      - name: Configure ")
-    assert job.index("      - uses: databricks/setup-cli@") < configure
-    if job_name.endswith("windows"):
-        expose = job.index("      - name: Expose the Databricks CLI on Windows\n")
-        assert job.index("      - uses: databricks/setup-cli@") < expose < configure
-        assert 'cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"' in job
+    assert job.index("databricks-cli-version: 1.17.0") < configure
     step = job.split("      - name: Assert Cowork MCP web search\n", 1)[1].split(
         "      - name: ", 1
     )[0]
@@ -3011,12 +3049,7 @@ def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners
     # the connector proxy resolve the PAT profile through `databricks auth profiles`, and
     # this lane has no DATABRICKS_BEARER to short-circuit that resolution with. Configure's
     # own winget bootstrap only fixes the configure process, never the later steps.
-    assert "uses: databricks/setup-cli@" in job
-    expose = job.split("      - name: Expose the Databricks CLI on Windows\n", 1)[1].split(
-        "      - name: ", 1
-    )[0]
-    assert "cygpath -w" in expose
-    assert job.index("uses: databricks/setup-cli@") < job.index(
+    assert job.index("databricks-cli-version: 1.17.0") < job.index(
         "name: Assert Cowork inference through Windows UI Automation"
     )
     # Every leg completes gateway onboarding; the skill leg also runs inference so its
@@ -4427,7 +4460,7 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
 def test_macos_cowork_setup_reuses_exact_trusted_caches():
     job = _integration_jobs()["cowork-inference-macos"]
     assert job.index("Restore pinned Node") < job.index("Discard partial Node")
-    assert job.index("Discard partial Node") < job.index("actions/setup-node@")
+    assert job.index("Discard partial Node") < job.index("node: 'true'")
     assert "steps.cowork-node-cache.outputs.cache-matched-key != ''" in job
     assert "key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0" in job
     assert "${{ runner.tool_cache }}/node/22.19.0" in job

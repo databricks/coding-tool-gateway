@@ -1,5 +1,9 @@
 # Integration tests
 
+Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
+loaded from the workflow revision. The integration container installs the CLI in its image
+because host tools do not enter containers.
+
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
