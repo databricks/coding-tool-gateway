@@ -262,6 +262,15 @@ main() {
     '/Library/Application Support/Claude/org-plugins/ug' /usr/local/unity-gateway/tools; do
     if [ -e "$check_path" ] || [ -L "$check_path" ]; then has_machine_state=1; break; fi
   done
+  if [ "$has_machine_state" -eq 0 ]; then
+    for check_path in '/Library/Application Support/ClaudeCode/managed-settings.json' \
+      /etc/codex/managed_config.toml /etc/codex/requirements.toml /etc/codex/config.toml; do
+      if [ -f "$check_path" ] && grep -qE 'unity-gateway|ucode-plugins|ug-model-catalog|/usr/local/bin/ug' "$check_path" 2>/dev/null; then
+        has_machine_state=1
+        break
+      fi
+    done
+  fi
 
   local machine_revert_ok=0 machine_fallback=0 user_has_state
   if [ "$skip" -eq 1 ]; then

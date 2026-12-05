@@ -655,3 +655,34 @@ main --user nonexistent
     )
     assert res.returncode == 1
     assert "Cannot resolve a real home for nonexistent" in res.stderr
+
+
+def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
+    """Verify key UG-owned paths in both uninstall scripts stay aligned with src/ucode constants."""
+    repo_root = Path(__file__).parent.parent
+    macos_src = SCRIPT.read_text()
+    win_src = (repo_root / "scripts/mdm/windows-uninstall.ps1").read_text()
+
+    from ucode import config_io, managed_files
+    from ucode.agents import claude as claude_agent
+    from ucode.agents import codex as codex_agent
+    from ucode.agents import copilot as copilot_agent
+    from ucode.agents import gemini as gemini_agent
+
+    assert config_io.APP_DIR.name in macos_src and config_io.APP_DIR.name in win_src
+    assert claude_agent.CLAUDE_SETTINGS_PATH.name in macos_src
+    assert claude_agent.CLAUDE_SETTINGS_PATH.name in win_src
+    assert codex_agent.CODEX_CONFIG_PATH.name in macos_src
+    assert codex_agent.CODEX_CONFIG_PATH.name in win_src
+    assert codex_agent.CODEX_OTEL_SERVICE_LABEL in macos_src
+    assert codex_agent.CODEX_OTEL_SERVICE_LABEL in win_src
+    assert copilot_agent.COPILOT_ENV_PATH.name in macos_src
+    assert copilot_agent.COPILOT_ENV_PATH.name in win_src
+    assert copilot_agent.LEGACY_MCP_CONFIG_PATH.name in macos_src
+    assert copilot_agent.LEGACY_MCP_CONFIG_PATH.name in win_src
+    assert gemini_agent.GEMINI_ENV_PATH.name in macos_src
+    assert gemini_agent.GEMINI_ENV_PATH.name in win_src
+    assert managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH.name in macos_src
+    assert managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH.name in win_src
+    assert managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH.name in macos_src
+    assert managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH.name in win_src

@@ -859,7 +859,14 @@ if ($retainRuntime) {
 
   $removedPathDirs = @()
   if ($hasPrefixMarker -or $hasProvisionedMarker) {
-    $removedPathDirs = @($bin, $node, $npm | Where-Object { $removeFullPrefix -or -not (Test-Path -LiteralPath $_) })
+    $removedPathDirs = @($bin, $node, $npm | Where-Object {
+      $removeFullPrefix -or -not (Test-Path -LiteralPath $_) -or (
+        $DryRun -and -not (Has-LinkInPath $_) -and
+        -not @(Get-ChildItem -LiteralPath $_ -Force -ErrorAction SilentlyContinue | Where-Object {
+          $_.Name -notin @('ug.exe', 'ucode.exe')
+        }).Count
+      )
+    })
   }
   if ($removedPathDirs.Count) {
     try {
