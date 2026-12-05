@@ -321,6 +321,43 @@ def test_accessibility_timeout_uses_remaining_wait_budget(harness, monkeypatch, 
         assert "timed out" in state["lastObservation"]
 
 
+@pytest.mark.parametrize("restart", ["during", "before", None])
+def test_wait_outlasts_desktop_relaunch_after_vm_startup_failure(harness, monkeypatch, restart):
+    now = 0
+    ready = json.dumps([["AXButton", "Show sidebar", "", "", "", "1", "0"]])
+    vm_log = harness.root / harness.probe.VM_LOG
+    vm_log.parent.mkdir(parents=True)
+    vm_log.write_text(
+        harness.probe.VM_RESTART_MARKER + "\n" if restart == "before" else "[VM:start] memory=4GB\n"
+    )
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def snapshot(*args, **kwargs):
+        if restart == "during" and now == 10:
+            with vm_log.open("a") as log:
+                log.write(f"2026-12-05 00:42:50 [info] {harness.probe.VM_RESTART_MARKER}\n")
+        # Desktop drains its VM for a minute, then relaunches on its home page.
+        if now < 100:
+            raise RuntimeError("Claude process is unavailable")
+        return ready
+
+    monkeypatch.setattr(harness.probe.Path, "home", lambda: harness.root)
+    monkeypatch.setattr(harness.probe, "ui", snapshot)
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    )
+    if restart == "during":
+        assert harness.probe.wait_for("Show sidebar", timeout=60) == ready
+        assert now == 100
+    else:
+        with pytest.raises(RuntimeError, match="Timed out waiting for Show sidebar"):
+            harness.probe.wait_for("Show sidebar", timeout=60)
+        assert now == 60
+
+
 def test_short_successful_wait_does_not_overwrite_wait_evidence(harness, monkeypatch):
     now = 0
     snapshots = iter(["[]", json.dumps([["AXButton", "Ready", "", "", "", "1", "0"]])])
