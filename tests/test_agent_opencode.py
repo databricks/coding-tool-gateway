@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -672,3 +673,63 @@ class TestWriteUserMcpServers:
         assert "gone" not in doc["mcp"]
         assert doc["mcp"]["mine"] == {"type": "local"}
         assert doc["mcp"]["svc"]["command"] == ["ug", "mcp-proxy", "u"]
+
+
+class TestGeminiThinkingCap:
+    """Every Gemini model in the launch config must run at low/minimal thinking."""
+
+    def test_caps_gemini_models_and_leaves_others(self, tmp_path):
+        from tests.test_e2e import _configure_opencode_gemini_thinking
+
+        path = tmp_path / "opencode.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "provider": {
+                        "databricks-google": {
+                            "models": {
+                                "system.ai.gemini-4-argon": {},
+                                "system.ai.gemini-3-5-flash": {"limit": {"context": 1}},
+                                "system.ai.gemini-3-1-flash-lite": {},
+                            }
+                        },
+                        "databricks-anthropic": {"models": {"claude-sonnet": {}}},
+                    }
+                }
+            )
+        )
+
+        _configure_opencode_gemini_thinking(path)
+
+        doc = json.loads(path.read_text())
+        google = doc["provider"]["databricks-google"]["models"]
+        assert google["system.ai.gemini-4-argon"]["options"]["thinkingConfig"] == {
+            "thinkingLevel": "low"
+        }
+        assert google["system.ai.gemini-3-5-flash"]["options"]["thinkingConfig"] == {
+            "thinkingLevel": "minimal"
+        }
+        assert google["system.ai.gemini-3-1-flash-lite"]["options"]["thinkingConfig"] == {
+            "thinkingLevel": "minimal"
+        }
+        # Unrelated settings and non-Gemini providers stay untouched.
+        assert google["system.ai.gemini-3-5-flash"]["limit"] == {"context": 1}
+        assert "options" not in doc["provider"]["databricks-anthropic"]["models"]["claude-sonnet"]
+
+    def test_launch_tests_apply_the_cap(self):
+        # Contract: a new OpenCode launch path that runs Gemini models must call the
+        # thinking cap, or CI times out again on long-thinking models.
+        source = (Path(__file__).parent / "test_e2e.py").read_text(encoding="utf-8")
+        launch_body = source.split("def test_launch_opencode_per_model(", 1)[1].split(
+            "    def ", 1
+        )[0]
+        recovery_body = source.split("def test_recovers_from_rejected_initial_token(", 1)[1].split(
+            "    def ", 1
+        )[0]
+        for name, body in (
+            ("test_launch_opencode_per_model", launch_body),
+            ("the OpenCode token-recovery launch", recovery_body),
+        ):
+            assert "_configure_opencode_gemini_thinking(" in body, (
+                f"{name} must cap Gemini thinking before running the agent"
+            )

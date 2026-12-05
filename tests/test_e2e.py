@@ -783,6 +783,30 @@ def _configure_gemini_test_thinking(settings_path: Path) -> None:
     settings_path.write_text(json.dumps(settings), encoding="utf-8")
 
 
+# OpenCode hardcodes `thinkingLevel: "high"` for reasoning-capable gemini-3+ models on
+# @ai-sdk/google, which pushed gemini-4-argon past the launch timeout. The per-model
+# `options` are per-call providerOptions and override that default.
+_GEMINI_MINIMAL_MODELS = frozenset(
+    {"system.ai.gemini-3-5-flash", "system.ai.gemini-3-1-flash-lite"}
+)
+
+
+def _configure_opencode_gemini_thinking(config_path: Path) -> None:
+    """Cap thinking for every managed Gemini model in the written OpenCode config.
+
+    LOW everywhere; MINIMAL for the models the gateway accepts it for (see
+    `_configure_gemini_test_thinking`).
+    """
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    models = config.get("provider", {}).get("databricks-google", {}).get("models", {})
+    for model_id, entry in models.items():
+        if "gemini" not in model_id.lower():
+            continue
+        thinking = entry.setdefault("options", {}).setdefault("thinkingConfig", {})
+        thinking["thinkingLevel"] = "minimal" if model_id in _GEMINI_MINIMAL_MODELS else "low"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+
 class TestGeminiLaunch:
     """Run the real Gemini CLI against every available gemini model."""
 
@@ -928,6 +952,7 @@ class TestOpencodeLaunch:
                 token=e2e_token,
             )
 
+        _configure_opencode_gemini_thinking(config_path)
         cmd = opencode.validate_cmd("opencode")
         print(f"[opencode-per-model] -> {provider}/{model}", flush=True)
         t0 = time.monotonic()
@@ -1036,6 +1061,7 @@ class TestOpencodeLaunch:
             model,
             token=rejected_token,
         )
+        _configure_opencode_gemini_thinking(opencode.OPENCODE_CONFIG_PATH)
 
         env = opencode.build_runtime_env(rejected_token)
         # CI authenticates this way; the helper subprocess inherits it and
