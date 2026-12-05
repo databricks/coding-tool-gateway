@@ -12,9 +12,9 @@ there is no evidence attributing the stall to request dispatch, provider latency
 or a native scheduling problem.
 
 Diagnostics only: retain correlated native stream entry, first chunk, completion
-or error and spawn-return events in the existing per-session routing history.
+or error and spawn-return events in native local event files, collected as `session.lifecycle` in result artifacts.
 The shared module covers both Desktop platforms and routed model variants.
-Routing-off emits no lifecycle events. Assertions, deadlines, retries, model choices
+Routing-off and parent steps emit no lifecycle events. Assertions, deadlines, retries, model choices
 and assignments are unchanged. Native-host failure/privacy checks, a controlled
 native Messages journey and pending-artifact checks validate capture; a fresh
 Windows/Desktop run is still required. This does not establish a flake repair.

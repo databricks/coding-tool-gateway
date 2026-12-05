@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import ntpath
 import posixpath
 import re
@@ -471,6 +472,49 @@ def transcript_checkpoint(path):
     raise RuntimeError("Native transcript has no valid UUID checkpoint")
 
 
+COWORK_LIFECYCLE_PHASES = {
+    "step-entered",
+    "step-first-chunk",
+    "step-completed",
+    "step-error",
+    "step-closed",
+    "spawn-returned",
+}
+COWORK_LIFECYCLE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def read_lifecycle(directory, session_id):
+    if not COWORK_LIFECYCLE_ID.fullmatch(session_id):
+        return []
+    events = []
+    for path in (directory / "lifecycle" / session_id).glob("*.json"):
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(row, dict) or row.get("session_id") != session_id:
+            continue
+        phase = row.get("phase")
+        at = row.get("at")
+        if (
+            not isinstance(phase, str)
+            or phase not in COWORK_LIFECYCLE_PHASES
+            or type(at) not in (int, float)
+            or not math.isfinite(at)
+        ):
+            continue
+        event = {"type": "cowork_lifecycle", "session_id": session_id, "phase": phase, "at": at}
+        for key in ("agent_id", "tool_use_id", "turn_id"):
+            value = row.get(key)
+            event[key] = (
+                value if isinstance(value, str) and COWORK_LIFECYCLE_ID.fullmatch(value) else None
+            )
+        step = row.get("step")
+        event["step"] = step if type(step) is int and 0 <= step <= 1000000 else None
+        events.append(event)
+    return sorted(events, key=lambda event: event["at"])
+
+
 def inspect_sessions(root, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
     paths = []
@@ -518,6 +562,7 @@ def inspect_sessions(root, task):
             result = evaluate_routing(records, children, decisions, task)
             result["childTranscripts"] = child_paths
             result["routingHistory"] = history
+            result["lifecycle"] = read_lifecycle(log.parent, path.stem)
         else:
             result = evaluate(records, task)
         if result["status"] != "pending":

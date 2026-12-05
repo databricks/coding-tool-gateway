@@ -1,11 +1,13 @@
-Cowork routing lifecycle diagnostics record native step entry, first streamed chunk,
-completion/error, and spawn return in the existing session history. Native-host regressions
-cover pre/post-first-chunk errors and capture failures without logging model output; the
-controlled Messages journey checks the real hook-to-history path. Pending task artifacts
-retain lifecycle history too. These events locate a stalled native step; they do not
-prove HTTP request dispatch or replace a live Desktop run.
-
 # Integration tests
+
+Component checks in `../test_cowork_session_evidence.py` and the native-host/process
+`../native_claude/test_cowork_display.py` retain child step entry, first chunk,
+completion/error, closure and spawn-return diagnostics. Native-host regressions cover
+pre/post-first-chunk errors, early consumer return, disabled routing, parent exclusion,
+and capture failures without logging model output. The controlled native Messages
+journey checks local file capture separately in each on/off/on phase. Pending task
+artifacts retain lifecycle rows. These are component/protocol checks, not live Desktop
+coverage; native stream entry does not prove HTTP request dispatch.
 
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 

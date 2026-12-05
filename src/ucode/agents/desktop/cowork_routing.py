@@ -131,6 +131,7 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
         plugin_root / "hooks/cowork-display.json",
         {
             "routeCommand": hook_argv(config["workspace"]),
+            "lifecycleDirectory": str(session_log.LOG_DIR / "lifecycle"),
             "logsCommand": [
                 sys.executable,
                 "-m",
@@ -337,9 +338,6 @@ def hook_output(payload: object, config: dict) -> dict:
     if not payload.get("agent_id") and (event == "UserPromptSubmit" or compacted):
         return _orchestrator_output(payload, config)
     if not _enabled(config, payload):
-        return {}
-    if event == "NativeLifecycle":
-        session_log.append_cowork_lifecycle(payload)
         return {}
     if event == "NativeDisplay":
         session_log.append_cowork_display(payload)

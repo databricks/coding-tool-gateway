@@ -190,19 +190,22 @@ test('off discards a selection still returning from the router process', async (
   expect(launched).toEqual([spawn('one')]);
 });
 
-for (const outcome of ['complete', 'error-before-chunk', 'error-after-chunk', 'diagnostic-error']) {
-  test(`lifecycle retains correlated stream progress without content: ${outcome}`, async ($, on) => {
+for (const outcome of ['complete', 'error-before-chunk', 'error-after-chunk', 'diagnostic-error', 'early-return', 'parent', 'off']) {
+  test(`lifecycle retains correlated child progress without content: ${outcome}`, async ($, on) => {
     const events: any[] = [];
     const failure = new Error('private provider error');
     on('session.id', () => ({value: 'session-one'}));
-    on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"]}'}));
+    on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"],"lifecycleDirectory":"/history"}'}));
     on('env.get', () => ({value: undefined}));
+    on('fs.write', ($, e) => {
+      events.push(JSON.parse(e.text));
+      if (outcome === 'diagnostic-error') throw new Error('capture failed');
+      return {value: undefined};
+    });
     on('process.run', ($, e) => {
       const payload = JSON.parse(e.init.stdin);
-      if (payload.hook_event_name === 'NativeControl') return {value: {exitCode: 0, stdout: '{"enabled":true}', stderr: ''}};
-      events.push(payload);
-      if (outcome === 'diagnostic-error') throw new Error('capture failed');
-      return {value: {exitCode: 0, stdout: '{}', stderr: ''}};
+      expect(payload.hook_event_name).toBe('NativeControl');
+      return {value: {exitCode: 0, stdout: JSON.stringify({enabled: outcome !== 'off'}), stderr: ''}};
     });
     on('turn.step', async function* ($, e) {
       if (outcome === 'error-before-chunk') throw failure;
@@ -210,17 +213,19 @@ for (const outcome of ['complete', 'error-before-chunk', 'error-after-chunk', 'd
       if (outcome === 'error-after-chunk') throw failure;
       return {turnId: e.turnId, index: e.index, answer: 'private answer', toolUses: [], stopReason: 'end_turn', usage: null};
     });
-    // Initialize the shared routing state before observing a child step.
     await $.command.run({command: 'smart-router', args: 'on'});
-    const source = $.turn.step({turnId: 'turn-one', index: 2, agentId: 'child-one', model: 'parent-model', messageCount: 1});
+    const source = $.turn.step({turnId: 'turn-one', index: 2, ...(outcome === 'parent' ? {} : {agentId: 'child-one'}), model: 'parent-model', messageCount: 1});
     const chunks: any[] = [];
     let caught: unknown;
-    try { for await (const chunk of source) chunks.push(chunk); } catch (error) { caught = error; }
+    try {
+      if (outcome === 'early-return') { chunks.push((await source.next()).value); await source.return(undefined); }
+      else for await (const chunk of source) chunks.push(chunk);
+    } catch (error) { caught = error; }
     expect(Boolean(caught)).toBe(outcome.startsWith('error-'));
     if (caught) expect(`${caught}`).toContain('HooksError');
-    expect(events.map(e => e.phase)).toEqual([
+    expect(events.map(e => e.phase)).toEqual(['parent', 'off'].includes(outcome) ? [] : [
       'step-entered', ...(outcome === 'error-before-chunk' ? [] : ['step-first-chunk']),
-      outcome.startsWith('error-') ? 'step-error' : 'step-completed',
+      ...(outcome === 'early-return' ? [] : [outcome.startsWith('error-') ? 'step-error' : 'step-completed']), 'step-closed',
     ]);
     expect(events.every(e => e.agent_id === 'child-one' && e.turn_id === 'turn-one'
       && e.step === 2 && e.session_id === 'session-one')).toBe(true);

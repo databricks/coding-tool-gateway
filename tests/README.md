@@ -1,11 +1,13 @@
-Cowork routing lifecycle diagnostics record native step entry, first streamed chunk,
-completion/error, and spawn return in the existing session history. Native-host regressions
-cover pre/post-first-chunk errors and capture failures without logging model output; the
-controlled Messages journey checks the real hook-to-history path. Pending task artifacts
-retain lifecycle history too. These events locate a stalled native step; they do not
-prove HTTP request dispatch or replace a live Desktop run.
-
 # Test suites and user journeys
+
+Component checks in `test_cowork_session_evidence.py` and the native-host/process
+`native_claude/test_cowork_display.py` retain child step entry, first chunk,
+completion/error, closure and spawn-return diagnostics. Native-host regressions cover
+pre/post-first-chunk errors, early consumer return, disabled routing, parent exclusion,
+and capture failures without logging model output. The controlled native Messages
+journey checks local file capture separately in each on/off/on phase. Pending task
+artifacts retain lifecycle rows. These are component/protocol checks, not live Desktop
+coverage; native stream entry does not prove HTTP request dispatch.
 
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
 

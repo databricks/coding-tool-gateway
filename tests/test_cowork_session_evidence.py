@@ -423,12 +423,18 @@ def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path
     log = tmp_path / "logs/cowork-current.jsonl"
     lifecycle = {
         "type": "cowork_lifecycle",
+        "session_id": "current",
+        "at": 1,
         "phase": "step-entered",
         "agent_id": "child",
+        "tool_use_id": None,
         "turn_id": "turn-one",
         "step": 0,
     }
-    history = [{**row, "type": "decision"} for row in decisions] + [lifecycle]
+    history = [{**row, "type": "decision"} for row in decisions]
+    event_path = log.parent / "lifecycle/current/step-entered.json"
+    event_path.parent.mkdir(parents=True)
+    event_path.write_text(json.dumps(lifecycle))
     for path, records in [
         (root, parent),
         (child, [{**row, "agentId": "child"} for row in children["child"]]),
@@ -441,6 +447,7 @@ def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path
     assert result["status"] == ("passed" if finished else "pending")
     assert result["childTranscripts"] == [str(child)]
     assert result["routingHistory"] == history
+    assert result["lifecycle"] == [lifecycle]
 
 
 @pytest.mark.parametrize("outcome", ["denied", "failed", "running", "missing"])
@@ -1343,3 +1350,46 @@ def test_session_inspector_failure_has_nonzero_exit_and_stderr(tmp_path):
     )
     assert result.returncode != 0
     assert "FileNotFoundError" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["wrong-session", "bad-phase", "bad-time", "partial", "unknown-fields", "bad-identifiers"],
+)
+def test_lifecycle_artifacts_exclude_untrusted_content_and_keep_pending_diagnostics(
+    tmp_path, invalid
+):
+    row = {
+        "session_id": "current",
+        "phase": "step-entered",
+        "at": 1.0,
+        "agent_id": "child",
+        "turn_id": "turn",
+        "tool_use_id": None,
+        "step": 0,
+    }
+    match invalid:
+        case "wrong-session":
+            row["session_id"] = "unrelated"
+        case "bad-phase":
+            row["phase"] = ["private phase"]
+        case "bad-time":
+            row["at"] = float("nan")
+        case "unknown-fields":
+            row.update(prompt="private prompt", headers="private bearer", error="private response")
+        case "bad-identifiers":
+            row.update(agent_id="private id", turn_id="x" * 129, tool_use_id=[], step=True)
+    path = tmp_path / "lifecycle/current/event.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{" if invalid == "partial" else json.dumps(row))
+    events = session_evidence["read_lifecycle"](tmp_path, "current")
+    assert "private" not in json.dumps(events)
+    if invalid in {"unknown-fields", "bad-identifiers"}:
+        assert len(events) == 1 and events[0]["phase"] == "step-entered"
+        if invalid == "bad-identifiers":
+            assert all(
+                events[0][key] is None for key in ("agent_id", "turn_id", "tool_use_id", "step")
+            )
+    else:
+        assert events == []
+    assert session_evidence["read_lifecycle"](tmp_path, "../current") == []

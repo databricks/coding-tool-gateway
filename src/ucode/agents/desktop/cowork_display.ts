@@ -25,10 +25,18 @@ async function hook($: any, payload: Record<string, any>, timeoutMs = 60000) {
   });
 }
 async function lifecycle($: any, state: RoutingState, phase: string, event: Record<string, any>) {
-  if (state.enabled !== true) return;
+  if (state.enabled !== true || !event.agentId) return;
   try {
-    await hook($, {hook_event_name: 'NativeLifecycle', phase, agent_id: event.agentId,
-      tool_use_id: event.tool_use_id, turn_id: event.turnId, step: event.index}, 3000);
+    const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
+    if (typeof config.lifecycleDirectory !== 'string' || !config.lifecycleDirectory) return;
+    const session_id = await $.session.id();
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(session_id)) return;
+    const id = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : null;
+    const record = {v: 1, type: 'cowork_lifecycle', at: Date.now() / 1000, session_id, phase,
+      agent_id: id(event.agentId), tool_use_id: id(event.tool_use_id), turn_id: id(event.turnId),
+      step: Number.isInteger(event.index) && event.index >= 0 && event.index <= 1000000 ? event.index : null};
+    const name = `${record.agent_id}-${record.turn_id}-${record.step}-${phase}.json`;
+    await $.fs.write(`${config.lifecycleDirectory}/${session_id}/${name}`, JSON.stringify(record));
   } catch {}
 }
 async function* observeStep($: any, state: RoutingState, event: Record<string, any>, source: AsyncGenerator<any, any, any>) {
@@ -44,7 +52,10 @@ async function* observeStep($: any, state: RoutingState, event: Record<string, a
   } catch (error) {
     await lifecycle($, state, 'step-error', event);
     throw error;
-  } finally { await source.return?.(undefined); }
+  } finally {
+    try { await source.return?.(undefined); }
+    finally { await lifecycle($, state, 'step-closed', event); }
+  }
 }
 async function logs($: any, decision?: string) {
   const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));

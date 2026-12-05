@@ -193,12 +193,14 @@ Disabled evidence requires the same completed file task with no routing decision
 UG routing roles in either the call or native receipt. Native recovery can create additional children; no exact call count
 is assumed. Artifacts retain parent/child transcripts and routing history.
 Pending results retain child transcript paths and routing history so timeouts still
-capture useful evidence. The `cowork_lifecycle` rows in that history record native step
-entry, first streamed chunk, completion/error, and spawn return with bounded session,
+capture useful evidence. The `session.lifecycle` rows record child step
+entry, first streamed chunk, completion/error, closure, and spawn return with bounded session,
 child, tool and turn identifiers (unavailable identifiers are null). Match the child ID
 to the native transcript and the spawn's tool-use ID to its routing decision. Windows
-retains these rows in `routing-on/result.json` under `session.routingHistory`; macOS
-also saves `cowork-<session-id>.jsonl` in the phase's artifact directory. The containing
+retains these rows in `routing-on/result.json` under `session.lifecycle`; macOS retains the same field in the phase's `result.json`.
+The native filesystem writes each event directly under
+`~/.ucode/smart-router/sessions/lifecycle/<session-id>/`, so pending diagnostics
+survive an app exit without spawning Python hooks or delaying parent streams. The containing
 workflow run/job/attempt and pinned CLI/Desktop versions identify the CI execution.
 Step entry is not HTTP dispatch, and a first chunk is not proof of an HTTP response:
 these hooks surround the native stream, not the HTTP client. A step entered with no
