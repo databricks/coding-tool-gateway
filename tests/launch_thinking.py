@@ -10,16 +10,11 @@ the agent, mirroring the Gemini CLI's LOW/MINIMAL defaults (PR #2133).
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 # The gateway accepts MINIMAL for these models and rejects it for 3.6 Flash (PR #2133),
 # so both the Gemini CLI and OpenCode caps share the set.
 GEMINI_MINIMAL_MODELS = frozenset({"system.ai.gemini-3-5-flash", "system.ai.gemini-3-1-flash-lite"})
-# OSS models that are reasoning-capable: the gpt-5/6, o3/o4 and codex families OpenCode
-# itself already sends reasoning effort to. Other OSS models get no reasoning field,
-# matching OpenCode's default, because they reject the field.
-OSS_REASONING_PATTERN = re.compile(r"(gpt-[56]|o[34]|codex)", re.IGNORECASE)
 
 
 def configure_gemini_test_thinking(settings_path: Path) -> None:
@@ -44,10 +39,11 @@ def configure_gemini_test_thinking(settings_path: Path) -> None:
 def configure_opencode_thinking(config_path: Path) -> None:
     """Set the lowest thinking level for every managed OpenCode model in its config.
 
-    Gemini gets ``thinkingLevel`` (MINIMAL only where the gateway accepts it), Claude
-    gets Anthropic's minimum thinking budget, and reasoning-capable OSS models get
-    ``reasoningEffort: minimal``. Image-only Gemini endpoints and non-reasoning OSS
-    models reject these fields, so they are skipped.
+    Gemini gets ``thinkingLevel`` (MINIMAL only where the gateway accepts it) and Claude
+    gets Anthropic's minimum thinking budget. The ``databricks-oss`` provider (the
+    OpenAI-compatible Responses provider, used for GPT and open-weight models) and
+    image-only Gemini endpoints get no thinking field: those models reject one shape or
+    another, so the launch tests leave OpenCode's defaults in place there.
     """
     config = json.loads(config_path.read_text(encoding="utf-8"))
     providers = config.get("provider", {})
@@ -59,8 +55,4 @@ def configure_opencode_thinking(config_path: Path) -> None:
     for entry in providers.get("databricks-anthropic", {}).get("models", {}).values():
         thinking = entry.setdefault("options", {}).setdefault("thinking", {})
         thinking.update({"type": "enabled", "budgetTokens": 1024})
-    for model_id, entry in providers.get("databricks-oss", {}).get("models", {}).items():
-        if not OSS_REASONING_PATTERN.search(model_id):
-            continue
-        entry.setdefault("options", {})["reasoningEffort"] = "minimal"
     config_path.write_text(json.dumps(config), encoding="utf-8")

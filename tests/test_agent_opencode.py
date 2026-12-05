@@ -724,9 +724,10 @@ class TestLowestThinkingCap:
         anthropic = providers["databricks-anthropic"]["models"]["claude-sonnet"]
         assert anthropic["options"]["thinking"] == {"type": "enabled", "budgetTokens": 1024}
         assert anthropic["options"]["toolStreaming"] is False
+        # The databricks-oss provider (OpenAI-compatible Responses, used for GPT and
+        # open-weight models) gets no reasoning field at all.
         oss = providers["databricks-oss"]["models"]
-        assert oss["system.ai.gpt-5-4"]["options"]["reasoningEffort"] == "minimal"
-        # Non-reasoning OSS models reject reasoningEffort, so the field is skipped.
+        assert "options" not in oss["system.ai.gpt-5-4"]
         assert "options" not in oss["system.ai.kimi-k2-7-code"]
         # Unrelated settings stay untouched.
         assert google["system.ai.gemini-3-5-flash"]["limit"] == {"context": 1}
