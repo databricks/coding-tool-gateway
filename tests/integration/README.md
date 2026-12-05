@@ -56,7 +56,7 @@ The macOS Cowork harness binds follow-up prompts and commands to the completed t
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
 same-task recovery refuses duplicate Recents titles. Component checks cover returning through
 Recents and failure before input if the original task is unavailable or ambiguous. An exact
-missing-window matcher covers bare and AX-annotated errors and rejects unrelated errors. This does
+window/process matcher covers bare and AX-annotated errors and rejects unrelated errors. This does
 not establish fresh macOS UI coverage.
 
 Claude Desktop's shared macOS and Windows CI installers disable automatic updates through
