@@ -19,7 +19,17 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 from urllib.parse import urlparse
+
+if __package__:
+    from scripts.ci_http_retry import retry_on_dns_failure
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from ci_http_retry import retry_on_dns_failure
+    finally:
+        sys.path.pop(0)
 
 QUERY = "SELECT test_id, reason FROM {table} WHERE repo = :'repo' AND active"
 TIMEOUT_SECONDS = 15
@@ -77,7 +87,8 @@ def mint_workspace_token(env: dict[str, str], source: str) -> str:
         },
         method="POST",
     )
-    body = _json_request("POST /oidc/v1/token (m2m)", request)
+    # A DNS failure precedes the request; every other failure stays single-attempt.
+    body = retry_on_dns_failure(lambda: _json_request("POST /oidc/v1/token (m2m)", request))
     return body["access_token"]
 
 
@@ -100,7 +111,9 @@ def mint_pg_password(base: str, token: str, endpoint: str) -> str:
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
     )
-    return _json_request("POST /api/2.0/postgres/credentials", request)["token"]
+    return retry_on_dns_failure(
+        lambda: _json_request("POST /api/2.0/postgres/credentials", request)
+    )["token"]
 
 
 def parse_rows(csv_text: str) -> list[dict[str, str]]:

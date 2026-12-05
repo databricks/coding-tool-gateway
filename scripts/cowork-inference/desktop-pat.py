@@ -11,7 +11,6 @@ import http.client
 import json
 import os
 import queue
-import socket
 import sys
 import threading
 import time
@@ -22,17 +21,19 @@ from pathlib import Path
 from ucode.databricks import get_databricks_token
 
 
-def _load_transport_classifier():
+def _load_ci_http_retry():
     # The helpers also run as standalone scripts with only this directory on sys.path.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     try:
-        from ci_http_retry import is_transient_transport
+        import ci_http_retry
     finally:
         sys.path.pop(0)
-    return is_transient_transport
+    return ci_http_retry
 
 
-_is_transient_transport = _load_transport_classifier()
+_ci_http_retry = _load_ci_http_retry()
+_is_transient_transport = _ci_http_retry.is_transient_transport
+_retry_dns_only = _ci_http_retry.retry_on_dns_failure
 
 
 LIFETIME_SECONDS = 2 * 60 * 60
@@ -64,8 +65,11 @@ def call(path, payload, *, deadline=None):
 
 
 def create(config, profile, state):
-    created = call(
-        "/api/2.0/token/create", {"lifetime_seconds": LIFETIME_SECONDS, "comment": COMMENT}
+    # DNS failure precedes the request; other failures may already have minted a token.
+    created = _retry_dns_only(
+        lambda: call(
+            "/api/2.0/token/create", {"lifetime_seconds": LIFETIME_SECONDS, "comment": COMMENT}
+        )
     )
     state.write_text(created["token_info"]["token_id"])
     workspace = os.environ["UCODE_TEST_WORKSPACE"].rstrip("/")
@@ -95,13 +99,9 @@ def _token_not_found(error, token_id):
 def _transport_failure(error):
     if isinstance(error, urllib.error.URLError):
         detail = f"URLError ({type(error.reason).__name__})"
-        reason = error.reason
     else:
         detail = type(error).__name__
-        reason = error
-    # Runner DNS outages can surface as EAI_NONAME; other resolver errors stay fail-fast.
-    dns_outage = isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_NONAME
-    return dns_outage or _is_transient_transport(error), detail
+    return _is_transient_transport(error), detail
 
 
 def _revoke_with_retries(token_id, deadline, progress):
