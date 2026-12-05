@@ -94,7 +94,7 @@ $script:UserPurgeFiles = @(
 function Test-PolicyFileHasUgMarker([string]$Path) {
   if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf) -or (Has-LinkInPath $Path)) { return $false }
   try {
-    return [bool](Select-String -LiteralPath $Path -Pattern 'unity-gateway|ucode-plugins|ug-model-catalog|UnityGateway\\bin\\ug' -Quiet -ErrorAction Stop)
+    return [bool](Select-String -LiteralPath $Path -Pattern 'unity-gateway|ucode-plugins|ug-model-catalog|UnityGateway\\+bin\\+ug' -Quiet -ErrorAction Stop)
   } catch { return $false }
 }
 
