@@ -154,8 +154,9 @@ After inference, three fresh Cowork tasks run through the same native UI:
    and any `dapi…` token.
 
 `session-evidence.py` reads the native Desktop transcript belonging to the submitted
-prompt and requires an assistant `end_turn`. Failed tools, mismatched result IDs,
-wrong files, unrelated sessions, and echoed prompts cannot satisfy these assertions.
+prompt and requires an assistant `end_turn`. File and skill checks also require a successful
+Read of the expected file and matching answer; unrelated sessions and echoed prompts cannot
+satisfy these assertions.
 Follow-up checkpoints use the latest nonempty string `uuid`, ignoring trailing native
 metadata such as `last-prompt` and `atis-latch`; a transcript without a valid UUID fails.
 `tests/test_cowork_session_evidence.py` exercises these rejection cases offline.
@@ -170,38 +171,52 @@ the skill fixture from `task-fixture.json`. File-path comparisons remain case-se
 
 ## Smart Routing
 
-Each platform runs one Smart Routing journey: enable routing, complete a delegated
-file read, disable routing, and complete another delegated file read. Windows uses
+Each platform runs one Smart Routing journey: enable routing, complete a simple delegated
+inference task, disable routing, and complete another delegated task. Windows uses
 `test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; the macOS file
 leg uses `macos/terminal.py --capability routing-on`, followed by `routing-off`. Both select
 Sonnet 4.6 as the parent through the native model picker and toggle routing through
 installed `ug cowork-smart-routing` commands. Each phase restarts Desktop and retains
-its own evidence directory; this journey does not test toggling within a running session.
+its own evidence directory; the macOS routing-on phase additionally checks off/on toggles
+within the same task.
 
-Each task delegates a hidden-file read. Enabled evidence checks every classifier
-decision's assignment digest, tool-use ID, offered model and requested/selected model equality.
-Decisions for explicitly failed or incomplete attempts remain diagnostic evidence; completed
-decisions must match the native receipt's resolved model. A missing native outcome still fails.
-Backend response model names are not selection evidence. A parent or completed-child transcript turn that Claude Code
+Each task asks a subagent for a greeting; no file or particular answer is required.
+Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
+offered model and requested/selected model equality. Decisions for explicitly failed or
+incomplete attempts remain diagnostic evidence; completed decisions must match the native
+receipt's resolved model. A missing native outcome still fails. Backend response names do
+not replace UG's request records. A parent or completed-child transcript turn that Claude Code
 records as an API error (`isApiErrorMessage`, `apiErrorStatus`, or a synthetic "API Error"
 reply) fails the task. Errors in failed or incomplete attempts are ignored, since native
 recovery can replace them, but a routed child must still complete. The parent and each completed child need a
-finished, non-empty reply from a real model; the reply text and which agent read `input.txt`
-are model behavior and are not checked. With routing on, at least one routed child must complete.
-Disabled evidence requires the same completed file task with no routing decisions or
+finished, non-empty reply from a real model; their reply text is not checked. A completed child
+also needs a non-error native tool result. With routing on, at least one routed child must complete.
+Disabled evidence requires the same completed task with no routing decisions or
 UG routing roles in either the call or native receipt. Native recovery can create additional children; no exact call count
 is assumed. Artifacts retain parent/child transcripts and routing history.
 Pending results retain child transcript paths and routing history so timeouts still
-capture useful evidence. macOS activity capture tolerates partial transcript lines
+capture useful evidence. Windows failures also retain up to 32 existing Claude process
+records (PID, responding state, CPU time and working-set bytes) before cleanup in
+`result.json`; a zero count is recorded as `not-found`, without inferring why the
+process is absent. This external snapshot cannot establish native request dispatch.
+macOS activity capture tolerates partial transcript lines
 and preserves the original task error if diagnostic collection fails. For macOS file, skill, MCP,
 and routing checks, `phase-timing.jsonl` records task, local-command and evidence-capture boundaries in that
 capability's artifact directory; follow-up phases have their own files. Use the elapsed
 values to distinguish UI submission, native completion observation and evidence collection.
-Submission does not prove a network request was dispatched. Windows checks model-label
-ambiguity using the same matching rule as the picker.
+Submission does not prove a network request was dispatched. macOS window lookup failures also
+record the timestamp, UI operation and native AX status in `accessibility-failures.jsonl` (status
+zero means the lookup returned no windows). The bounded artifact excludes control labels and text;
+a capture failure preserves the original error. Windows checks model-label ambiguity using the
+same matching rule as the picker.
 
-The macOS driver chooses an exact matching recent-folder path through the visible
-UI when available; otherwise it uses the native picker. Both paths retain the
+A macOS **Show sidebar** press reporting AX invalid-element (`-25202`) is accepted
+only after a fresh snapshot shows an enabled **Hide sidebar** button. The press is
+not replayed; onboarding and new-task navigation still require their full destination
+controls. Other AX errors and a missing postcondition fail with the original error.
+
+For the file task, the macOS driver chooses an exact matching recent-folder path through the
+visible UI when available; otherwise it uses the native picker. Both paths retain the
 normal folder permission grant. It reuses the existing macOS pointer helper for
 menu rows exposed as static text.
 
@@ -294,6 +309,10 @@ tasks are not guessed. Windows currently runs only independent new-task cases th
 own visible-control checks; it has no corresponding same-task restore path.
 JSON snapshots preserve multiline control values. Controls wait for an enabled exact label;
 individual Accessibility timeouts retry only within the current wait's remaining budget.
+If a completed task's routing-live or response snapshot loses its window during a recorded VM
+reinstall, the harness waits for Desktop and reopens the original task page once without
+resubmitting. It still requires the correlated transcript and routing display; an unfinished
+task, unavailable task page, later activity interaction, or another UI error fails.
 Response assertions wait up to four minutes. The target model must have a unique display
 label in the generated profile so another model cannot satisfy the selection check.
 There are no whole-test retries.

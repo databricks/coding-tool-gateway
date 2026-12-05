@@ -97,9 +97,8 @@ def routed_evidence():
 
     haiku = "system.ai.claude-haiku-4-5"
     sonnet = "system.ai.claude-sonnet-4-6"
-    assignment = "Read input.txt and return its value"
+    assignment = "Say hello"
     task = {
-        "expected": "hidden-value",
         "parentModel": haiku,
         "candidates": [haiku, sonnet],
         "routingEnabled": True,
@@ -214,8 +213,8 @@ def test_native_routing_accepts_any_completed_reply_text(routed_evidence, answer
     parent, children, decisions, task = routed_evidence
     parent[-1]["message"]["content"] = answer
     children["child"][-1]["message"]["content"] = answer
-    # Whether the child chose to Read the file is model behavior, not routing evidence.
-    children["child"][0]["message"]["content"] = []
+    # A completed child reply does not require a file or a tool call.
+    children["child"] = [children["child"][-1]]
     assert evaluate_routing(parent, children, decisions, task)["status"] == "passed"
 
 
@@ -482,6 +481,8 @@ def test_native_routing_ignores_synthetic_models_but_requires_real_model_evidenc
         "fallback",
         "blank_child_answer",
         "incomplete_child",
+        "failed_child_call",
+        "missing_child_result",
         "no_child",
         "no_decision",
         "assignment",
@@ -496,6 +497,10 @@ def test_native_routing_rejects_false_success(routed_evidence, defect):
         children["child"][-1]["message"]["content"] = ""
     elif defect == "incomplete_child":
         children["child"][-1]["message"].pop("stop_reason")
+    elif defect == "failed_child_call":
+        parent[1]["message"]["content"][0]["is_error"] = True
+    elif defect == "missing_child_result":
+        parent[1]["message"]["content"][0]["type"] = "text"
     elif defect == "no_child":
         children.clear()
     elif defect == "no_decision":

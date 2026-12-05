@@ -1,3 +1,4 @@
+import html
 import json
 import os
 import re
@@ -149,23 +150,23 @@ def prepare_task(capability, desktop):
         "capability": capability,
         "platform": "macos",
         "startedAfter": datetime.now(UTC).isoformat(),
-        "expected": f"{capability}-proof-{uuid.uuid4().hex[:12]}",
     }
+    if not capability.startswith("routing-"):
+        task["expected"] = f"{capability}-proof-{uuid.uuid4().hex[:12]}"
     if expected_model := os.environ.get("UG_COWORK_VERIFY_MODEL"):
         task["expectedModel"] = expected_model
-    if capability.startswith("routing-"):
-        task["expected"] = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
     if capability in {"file", "routing-on", "routing-off"}:
-        folder = Path.home() / "Documents/CoworkProbe"
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / "input.txt"
-        path.write_text(task["expected"])
-        task.update(
-            folder=str(folder),
-            expectedFile=str(path),
-            prompt=FIXTURE["prompts"]["file"],
-        )
-        if capability.startswith("routing-"):
+        if capability == "file":
+            folder = Path.home() / "Documents/CoworkProbe"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / "input.txt"
+            path.write_text(task["expected"])
+            task.update(
+                folder=str(folder),
+                expectedFile=str(path),
+                prompt=FIXTURE["prompts"]["file"],
+            )
+        else:
             enabled = capability == "routing-on"
             result = process.run(
                 [
@@ -188,13 +189,7 @@ def prepare_task(capability, desktop):
                 routingEnabled=enabled,
                 routerLogDirectory=str(Path.home() / ".ucode/smart-router/sessions"),
                 candidates=[entry["name"] for entry in profile["inferenceModels"]],
-                prompt=(
-                    "Use the Agent or Task tool to delegate to a general-purpose subagent: "
-                    "use the Read tool to read input.txt at the top level of the selected local folder and return only its value. "
-                    "Do not ask clarifying questions. "
-                    "Do not delegate further. Wait for the child and copy its final text verbatim as your answer. "
-                    "You must actually launch a subagent. Do not read the file in the parent."
-                ),
+                prompt=FIXTURE["prompts"]["routing"],
             )
         return task
     if capability == "mcp":
@@ -304,7 +299,7 @@ end run"""
         raise RuntimeError(f"Native keyboard input failed: {result.stderr.strip()}")
 
 
-def type_followup(desktop, text, *, task_page):
+def open_task_page(desktop, task_page):
     task_label = task_page.removesuffix(" - Claude")
     snapshot = desktop.wait_for((task_page, task_label, NEW_TASK_PAGE, "Show sidebar"))
     on_task = matches_labels(snapshot, task_page, role="AXWebArea")
@@ -320,7 +315,11 @@ def type_followup(desktop, text, *, task_page):
         if len(candidates) != 1:
             raise RuntimeError("Could not uniquely identify the original Cowork task")
         pointer_click(desktop, "AXButton", task_label)
-    desktop.wait_for(task_page, role="AXWebArea")
+    return desktop.wait_for(task_page, role="AXWebArea")
+
+
+def type_followup(desktop, text, *, task_page):
+    open_task_page(desktop, task_page)
     pointer_click(desktop, "AXTextArea", "Write your prompt to Claude", task_page=task_page)
     if text.startswith("/"):
         keyboard(desktop, "text", text)
@@ -505,7 +504,7 @@ def run_task(desktop, task, report, deadline=None):
 
 
 def _run_task(desktop, task, report, deadline, record):
-    if task["capability"] in {"file", "routing"} and not task.get("followup"):
+    if task["capability"] == "file" and not task.get("followup"):
         select_folder(desktop, task)
         report["folderSelected"] = True
     if task.get("followup"):
@@ -517,6 +516,11 @@ def _run_task(desktop, task, report, deadline, record):
         raise RuntimeError("Cowork task deadline expired before submission")
     if task.get("followup"):
         desktop.save("prompt-before-send-ui.json", desktop.ui("snapshot"))
+    vm_restarts = getattr(desktop, "vm_restarts", lambda: 0)
+    restart_count = vm_restarts()
+    if deadline is not None and time.monotonic() >= deadline:
+        raise RuntimeError("Cowork task deadline expired before submission")
+    if task.get("followup"):
         pointer_click(desktop, "AXButton", "Send message")
     else:
         desktop.ui("click", "Start task")
@@ -533,6 +537,25 @@ def _run_task(desktop, task, report, deadline, record):
         "waitingFor": "completed native task with successful tool evidence",
     }
     result = {"status": "pending"}
+    recovered_window = False
+
+    def snapshot_task():
+        nonlocal recovered_window
+        try:
+            return desktop.ui("snapshot")
+        except RuntimeError as exc:
+            task_page = task.get("taskPage") or report.get("taskPage")
+            if (
+                str(exc) not in {"Claude window is unavailable", "Claude process is unavailable"}
+                or result["status"] != "passed"
+                or not task_page
+                or recovered_window
+                or vm_restarts() <= restart_count
+            ):
+                raise
+            recovered_window = True
+            return open_task_page(desktop, task_page)
+
     capture_page = (
         task["capability"] == "routing" and task["routingEnabled"] and not task.get("followup")
     )
@@ -554,9 +577,7 @@ def _run_task(desktop, task, report, deadline, record):
             for path in Path(task["routerLogDirectory"]).glob("cowork-*.jsonl"):
                 if path.name not in captured_decisions:
                     captured_decisions.add(path.name)
-                    desktop.save(
-                        f"routing-live-{len(captured_decisions)}-ui.json", desktop.ui("snapshot")
-                    )
+                    desktop.save(f"routing-live-{len(captured_decisions)}-ui.json", snapshot_task())
         if result["status"] == "pending":
             time.sleep(3)
             continue
@@ -572,7 +593,7 @@ def _run_task(desktop, task, report, deadline, record):
                 except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
                     desktop.save("agent-activity-error.txt", str(exc))
             raise RuntimeError(result["error"])
-        snapshot = desktop.ui("snapshot")
+        snapshot = snapshot_task()
         desktop.save("response-ui.json", snapshot)
         if capture_page:
             capture_task_page(desktop, report, snapshot=snapshot)
@@ -622,6 +643,7 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
     snapshot = desktop.ui("snapshot")
     desktop.save(f"{name}-ui.json", snapshot)
     output = session_evidence["command_output"](command, action) if command else ""
+    output = html.unescape(output)
     if command is None or any(value not in output for value in expected):
         raise RuntimeError(f"Native /smart-router {action} did not complete locally")
     visibility_deadline = time.monotonic() + 15
@@ -665,14 +687,11 @@ def run_session_toggles(desktop, task, report):
             )
             phase_report["nativeCommandVerified"] = True
             checkpoint = session_evidence["transcript_checkpoint"](transcript)
-            expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
-            Path(task["expectedFile"]).write_text(expected)
             phase = {
                 **task,
                 "followup": True,
                 "taskPage": task_page,
                 "routingEnabled": action == "on",
-                "expected": expected,
                 "prompt": f"Next task {uuid.uuid4().hex[:8]}. {task['prompt']}",
                 "sessionId": transcript.stem,
                 "afterParentUuid": checkpoint,
