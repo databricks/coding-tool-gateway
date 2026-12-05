@@ -127,8 +127,9 @@ in `wait-state.json`, and captures recent Desktop logs for routing as well as MC
 Timeout diagnostics preserve pending session identity and failed same-session toggle phases;
 window lookup failure artifacts retain a bounded operation, timestamp and AX status without
 control text. Component checks cover capture failures and privacy, deadline preservation,
-structured UI redaction, Terminal log forwarding, and unreadable optional Desktop logs. Native
-window-failure artifact capture remains unverified.
+structured UI redaction, Terminal log forwarding, and unreadable optional Desktop logs. A native
+empty-window capture passed in [CI](https://github.com/databricks/unity-gateway/actions/runs/47527098577);
+native AX-error capture remains unverified.
 
 `test_agent_claude.py` and `test_databricks.py` cover Claude gateway cache refresh scope, client-identity header exclusion, a bounded stalled request, invalid UTF-8 recovery, and refresh-specific telemetry. Routed launch tests verify the refreshed catalog is reused. These component checks do not measure a live launch.
 

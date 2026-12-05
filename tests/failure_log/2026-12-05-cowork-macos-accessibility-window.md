@@ -14,4 +14,5 @@ and does not identify the UI operation. A timeout is plausible but unproven.
 Record only the timestamp, bounded UI operation and native AX status when window
 lookup fails, with a capped artifact in the phase's evidence directory. Preserve the
 original failure and probe-stop behavior. These diagnostics do not change retries,
-timeouts or assertions; they need native macOS failure-path validation.
+timeouts or assertions. Run 47527098577 captured a native empty-window lookup; native
+AX-error capture remains unverified.

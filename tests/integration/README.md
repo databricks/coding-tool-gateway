@@ -102,9 +102,9 @@ Wait conditions, elapsed time and redacted observations appear in CI logs and
 `wait-state.json`; pending session details and failed toggle-phase results remain in evidence.
 Recent Desktop logs are captured for routing failures too; unreadable logs do not fail a task.
 Window lookup errors also retain bounded operation, timestamp and AX status metadata, with no UI
-text; native failure capture remains unverified. Upload remains `if: always()`; these diagnostics
-do not retry tasks, extend deadlines or
-establish a new live pass.
+text. A native empty-window event was captured in [CI](https://github.com/databricks/unity-gateway/actions/runs/47527098577);
+native AX-error capture remains unverified. Upload remains `if: always()`; these diagnostics do
+not retry tasks or extend deadlines.
 Folder selection handles the recent-folder menu with the existing macOS pointer driver,
 selecting an exact matching path or opening the native dialog for another folder.
 Native on/off verification passed
