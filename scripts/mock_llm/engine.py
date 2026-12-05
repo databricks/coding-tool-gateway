@@ -215,18 +215,20 @@ def _extract_async_subagent_handback(text: str) -> str | None:
                 return body
     if "<agent-message" not in text and "<task-notification>" not in text:
         return None
-    report_match = re.search(
-        r"The report follows:\s*(.*?)(?:</agent-message>|$)",
-        text,
-        flags=re.DOTALL,
+    report_matches = list(
+        re.finditer(
+            r"The report follows:\s*(.*?)(?:</agent-message>|$)",
+            text,
+            flags=re.DOTALL,
+        )
     )
-    if report_match:
-        lines = [line.strip() for line in report_match.group(1).splitlines() if line.strip()]
+    if report_matches:
+        lines = [line.strip() for line in report_matches[-1].group(1).splitlines() if line.strip()]
         if lines:
             return "\n".join(lines)
-    result_match = re.search(r"<result>(.*?)</result>", text, flags=re.DOTALL)
-    if result_match:
-        res_text = result_match.group(1).strip()
+    result_matches = list(re.finditer(r"<result>(.*?)</result>", text, flags=re.DOTALL))
+    if result_matches:
+        res_text = result_matches[-1].group(1).strip()
         if res_text and "delivered to you as a message" not in res_text:
             return res_text
     return None
@@ -918,9 +920,10 @@ def _extract_file_path_from_prompt(prompt: str) -> str | None:
             return f"{base_dir}{sep}{rel_match.group(1).replace('/', sep)}"
 
     patterns = (
-        # Quoted path (supports spaces like "/tmp/.../project with spaces/input-abc.txt")
+        # Quoted path (supports spaces and extensionless fixture files like `...-value`)
         r"(?i)read\s+(?:the\s+)?(?:local\s+)?file\s+[`'\"]([^`'\"\r\n]+\.(?:txt|md|json|yaml|yml|py))[`'\"]",
         r"(?i)read\s+(?:the\s+)?(?:local\s+)?file\s+([^\r\n`'\"]+\.(?:txt|md|json|yaml|yml|py))(?=\s+using\b|\s+in\b|\s*$|[.,;:])",
+        r'(?i)\bread\s+"((?:/|[A-Za-z]:\\)[^"\r\n]+)"',
         r"(?i)(?:use\s+the\s+read\s+tool\s+to\s+read|open|inspect)\s+[`'\"]?([^\s`'\"]+\.(?:txt|md|json|yaml|yml|py))[`'\"]?",
         r"((?:[A-Za-z]:\\|/)[^\r\n`'\"]*?input-[A-Za-z0-9_-]+\.txt)",
         r"((?:[A-Za-z]:\\|/)[^\s`'\"]+\.(?:txt|md|json))",
@@ -929,9 +932,9 @@ def _extract_file_path_from_prompt(prompt: str) -> str | None:
         r"\b(references?/[A-Za-z0-9_.-]+\.(?:md|txt|json))\b",
     )
     for pat in patterns:
-        match = re.search(pat, prompt)
-        if match:
-            candidate = match.group(1).strip().rstrip(".,;:")
+        matches = list(re.finditer(pat, prompt))
+        if matches:
+            candidate = matches[-1].group(1).strip().rstrip(".,;:")
             if candidate:
                 return candidate
     return None
@@ -1096,6 +1099,10 @@ def _build_subagent_call(
         args["description"] = description
     if "name" in props:
         args["name"] = description
+    if "task_name" in props:
+        args["task_name"] = re.sub(r"[^a-z0-9_]", "_", description.lower())
+    if "fork_turns" in props:
+        args["fork_turns"] = "none"
 
     if "subagent_type" in props:
         args["subagent_type"] = subagent_type
@@ -1234,9 +1241,9 @@ def plan_action(ctx: TurnContext) -> Action:
     # 2. Subagent CHILD arithmetic reply (e.g. ug_<id>=<n> or ug_<id>=2)
     # ------------------------------------------------------------------
     subagent_reply_pat = re.search(r'(ug_[A-Za-z0-9_-]+)\s*=\s*([^\s"\'.?!]+)', all_user)
-    is_parent_spawn_request = bool(
+    is_parent_spawn_request = "spawn nothing" not in all_user.lower() and bool(
         re.search(
-            r"(?i)(spawn\s+(?:exactly\s+one\s+)?subagent|do\s+not\s+calculate\s+it\s+yourself|delegate(?:\s+this\s+task)?\s+to\s+(?:a|one|exactly\s+one)\s+.*subagent|do\s+not\s+read\s+the\s+file\s+yourself|actually\s+launch\s+a\s+subagent)",
+            r"(?i)(spawn\s+(?:exactly\s+one\s+)?(?:(?:new|native)\s+)?(?:subagent|child)|do\s+not\s+calculate\s+it\s+yourself|delegate(?:\s+this\s+task)?\s+to\s+(?:a|one|exactly\s+one)\s+.*(?:subagent|child)|do\s+not\s+read\s+the\s+file\s+yourself|actually\s+launch\s+a\s+subagent)",
             all_user,
         )
     )
@@ -1257,11 +1264,18 @@ def plan_action(ctx: TurnContext) -> Action:
     if token_reply:
         return Action(text=token_reply.group(1), rule="exact_token_reply")
 
+    quoted_exact_reply = re.search(
+        r"(?i)reply\s+with\s+exactly\s+['\"]([^'\"]+)['\"]\s+and\s+nothing\s+else",
+        all_user,
+    )
+    if quoted_exact_reply and not is_parent_spawn_request:
+        return Action(text=quoted_exact_reply.group(1), rule="exact_marker_reply")
+
     exact_reply = re.search(
         r"(?i)reply\s+with\s+(?:exactly|only)\s+[\"']?([^\s\"'.?!]+)[\"']?(?:\s+and\s+nothing\s+else|\.\s*use\s+no\s+tools)",
         all_user,
     )
-    if exact_reply and "subagent" not in all_user.lower():
+    if exact_reply and "subagent" not in all_user.lower() and not is_parent_spawn_request:
         return Action(text=exact_reply.group(1), rule="exact_marker_reply")
 
     if "do not use tools" in all_user.lower() and not ctx.tool_results:
@@ -1424,8 +1438,14 @@ def plan_action(ctx: TurnContext) -> Action:
 
         # 3g. Subagent tool completed -> handle async launch / unsupported fallback / sync answer
         if last_result.tool_name in (*_SUBAGENT_TOOL_NAMES, *_WAIT_TOOL_NAMES, "SendMessage") or (
-            last_result.tool_name == "exec" and is_parent_spawn_request
+            last_result.tool_name == "exec"
+            and (is_parent_spawn_request or "followup_task" in all_user.lower())
         ):
+            started_match = re.search(
+                r"(?i)end\s+your\s+turn\s+with\s+only\s+['\"]([^'\"]+)['\"]", all_user
+            )
+            if started_match:
+                return Action(text=started_match.group(1), rule="spawn_started_marker")
             if "unsupported call:" in last_result.content.lower():
                 file_path = _extract_file_path_from_prompt(all_user)
                 if file_path:
@@ -1460,8 +1480,69 @@ def plan_action(ctx: TurnContext) -> Action:
                 rule="subagent_final_answer",
             )
 
-        # 3h. File / shell / skill reference read completed -> check for Codex Desktop skill MCP flow
+        # 3h0. Multi-step Codex child assignment file (gate command -> spawn nested grandchild + send_message)
         all_results_text = "\n".join(r.content for r in ctx.tool_results)
+        if "execute this exact command once" in all_results_text.lower():
+            fenced = re.search(
+                r"```(?:sh|powershell|bash)?\s*\n(.+?)\n```", all_results_text, flags=re.DOTALL
+            )
+            if fenced and len(ctx.tool_calls_made) == 1:
+                shell_call = _build_shell_call(ctx, fenced.group(1).strip())
+                if shell_call is not None:
+                    return Action(tool_calls=[shell_call], rule="assignment_gate_command")
+            if len(ctx.tool_calls_made) >= 2 and "exec" not in called_names:
+                nested_secret = re.search(r'read\s+"([^"]+)"', all_results_text)
+                sm_msg = re.search(
+                    r"use\s+send_message\s+to\s+send\s+'([^']+)'\s+to\s+(\S+?)(?:\.|\s|$)",
+                    all_results_text,
+                )
+                exec_tool = ctx.tool_by_name("exec")
+                if nested_secret and exec_tool is not None and exec_tool.tool_type == "custom":
+                    nested_prompt = (
+                        f'Read "{nested_secret.group(1)}" and return its entire contents.'
+                    )
+                    spawn_p = json.dumps(
+                        {"message": nested_prompt, "task_name": "nested", "fork_turns": "none"}
+                    )
+                    sm_js = ""
+                    if sm_msg:
+                        sm_target = sm_msg.group(2).rstrip(".")
+                        sm_payload = json.dumps({"target": sm_target, "message": sm_msg.group(1)})
+                        sm_js = (
+                            "const smFn = findTool(tools, 'send_message');\n"
+                            f"if (smFn) {{ await smFn({sm_payload}); }}\n"
+                        )
+                    js_code = (
+                        "function findTool(obj, leaf) {\n"
+                        "  if (!obj || typeof obj !== 'object') return null;\n"
+                        "  if (typeof obj[leaf] === 'function') return obj[leaf].bind(obj);\n"
+                        "  for (const [k, v] of Object.entries(obj)) {\n"
+                        "    if (typeof v === 'function' && (k === leaf || k.endsWith('__' + leaf) || k.endsWith('.' + leaf))) return v.bind(obj);\n"
+                        "    if (v && typeof v === 'object') { const f = findTool(v, leaf); if (f) return f; }\n"
+                        "  }\n"
+                        "  return null;\n"
+                        "}\n"
+                        "const spawnFn = findTool(tools, 'spawn_agent');\n"
+                        f"const spawned = await spawnFn({spawn_p});\n"
+                        + sm_js
+                        + "const waitFn = findTool(tools, 'wait_agent') || findTool(tools, 'wait');\n"
+                        "const res = waitFn ? await waitFn({timeout_ms: 60000}) : spawned;\n"
+                        "text(typeof res === 'string' ? res : JSON.stringify(res));"
+                    )
+                    return Action(
+                        tool_calls=[
+                            PlannedToolCall(
+                                name=exec_tool.name,
+                                arguments={},
+                                namespace=exec_tool.namespace,
+                                tool_type="custom",
+                                custom_input=js_code,
+                            )
+                        ],
+                        rule="assignment_spawn_nested_and_message",
+                    )
+
+        # 3h. File / shell / skill reference read completed -> check for Codex Desktop skill MCP flow
         token_match = re.search(r"(?im)^Completion\s+token:\s*(\S+)", all_results_text)
         query_match = re.search(r"(?im)^Query:\s*(.+)$", all_results_text)
         if token_match and query_match:
@@ -1685,13 +1766,64 @@ def plan_action(ctx: TurnContext) -> Action:
         if shell_call is not None:
             return Action(tool_calls=[shell_call], rule="codex_smart_router_toggle")
 
+    # 4a0b. Codex multi_agent_v2 cross-branch send_message + followup_task
+    sm_followup = re.search(
+        r"Use\s+send_message\s+to\s+(\S+)\s+with\s+message\s+'([^']+)'.*?"
+        r"use\s+followup_task\s+to\s+(\S+)\s+asking\s+it\s+to\s+reply\s+exactly\s+'([^']+)'",
+        all_user,
+        flags=re.DOTALL,
+    )
+    if sm_followup:
+        exec_tool = ctx.tool_by_name("exec")
+        if exec_tool is not None and exec_tool.tool_type == "custom":
+            t1, m1, t2, receipt = sm_followup.groups()
+            sm_p = json.dumps({"target": t1, "message": m1})
+            fu_p = json.dumps(
+                {
+                    "target": t2,
+                    "message": f"Reply with exactly '{receipt}' and nothing else.",
+                }
+            )
+            js_code = (
+                _js_find_tool
+                + "const smFn = findTool(tools, 'send_message');\n"
+                + f"if (smFn) {{ await smFn({sm_p}); }}\n"
+                + "const fuFn = findTool(tools, 'followup_task');\n"
+                + f"const fuRes = fuFn ? await fuFn({fu_p}) : null;\n"
+                + "const waitFn = findTool(tools, 'wait_agent') || findTool(tools, 'wait');\n"
+                + "const res = waitFn ? await waitFn({timeout_ms: 60000}) : fuRes;\n"
+                + "text(typeof res === 'string' ? res : JSON.stringify(res));"
+            )
+            return Action(
+                tool_calls=[
+                    PlannedToolCall(
+                        name=exec_tool.name,
+                        arguments={},
+                        namespace=exec_tool.namespace,
+                        tool_type="custom",
+                        custom_input=js_code,
+                    )
+                ],
+                rule="codex_send_message_and_followup_task",
+            )
+
     # 4b. Subagent delegation (Smart Routing / Cowork / Codex v2)
     if is_parent_spawn_request:
         subagent_tool = _find_tool(ctx, _SUBAGENT_TOOL_NAMES)
         exec_tool = ctx.tool_by_name("exec")
-        task_name_match = re.search(r'(?i)task\s+name\s+["\']([^"\']+)["\']', all_user)
-        desc = task_name_match.group(1) if task_name_match else "delegated-task"
-        if subagent_reply_pat:
+        task_name_match = re.search(r'(?i)task[_ ]name\s+["\']?([A-Za-z0-9_-]+)["\']?', all_user)
+        desc = task_name_match.group(1) if task_name_match else "delegated_task"
+        safe_task_name = re.sub(r"[^a-z0-9_]", "_", desc.lower())
+        begin_end = re.search(r"BEGIN\n(.*?)\nEND", all_user, flags=re.DOTALL)
+        explicit_msg = re.search(r"(?i)\band\s+message\s+'([^']+)'", all_user)
+        ask_reply = re.search(r"(?i)ask\s+it\s+to\s+reply\s+'([^']+)'", all_user)
+        if begin_end:
+            child_prompt = begin_end.group(1)
+        elif explicit_msg:
+            child_prompt = explicit_msg.group(1)
+        elif ask_reply:
+            child_prompt = f"Reply with exactly '{ask_reply.group(1)}' and nothing else."
+        elif subagent_reply_pat:
             expr_match = re.search(r"\b(\d+\s*[+\-*]\s*\d+)\b", all_user)
             expr = expr_match.group(1) if expr_match else "1+1"
             child_prompt = (
@@ -1722,26 +1854,34 @@ def plan_action(ctx: TurnContext) -> Action:
         if exec_tool is not None and exec_tool.tool_type == "custom":
             # Codex 0.171.0 Code Mode exposes collaboration tools nested on `tools` inside `exec`.
             # Call spawn_agent with fork_turns="none" so the child starts clean (no forked in-flight
-            # parent `exec`), then block via wait_agent({timeout_ms: 60000}) until the child finishes.
+            # parent `exec`), then block via wait_agent({timeout_ms: 60000}) unless asked not to wait.
             spawn_payload = json.dumps(
-                {"message": child_prompt, "task_name": desc, "fork_turns": "none"}
+                {"message": child_prompt, "task_name": safe_task_name, "fork_turns": "none"}
             )
-            js_code = (
-                _js_find_tool
-                + "const spawnFn = findTool(tools, 'spawn_agent');\n"
-                + "if (!spawnFn) { text('AVAILABLE_TOOLS=' + JSON.stringify(Object.keys(tools))); }\n"
-                + "else {\n"
-                + f"  const spawned = await spawnFn({spawn_payload});\n"
-                + "  const id = typeof spawned === 'string' ? spawned : (spawned.task_name || spawned.agent_id || spawned.id || spawned.thread_id || spawned.path);\n"
-                + "  const waitFn = findTool(tools, 'wait_agent') || findTool(tools, 'wait');\n"
-                + "  let res = spawned;\n"
-                + "  if (waitFn) {\n"
-                + "    try { res = await waitFn({timeout_ms: 60000}); }\n"
-                + "    catch (e) { res = id ? await waitFn({ids: [id], timeout_ms: 60000}) : spawned; }\n"
-                + "  }\n"
-                + "  text(typeof res === 'string' ? res : JSON.stringify(res));\n"
-                + "}"
-            )
+            if "do not wait" in all_user.lower():
+                js_code = (
+                    _js_find_tool
+                    + "const spawnFn = findTool(tools, 'spawn_agent');\n"
+                    + f"const spawned = await spawnFn({spawn_payload});\n"
+                    + "text(typeof spawned === 'string' ? spawned : JSON.stringify(spawned));"
+                )
+            else:
+                js_code = (
+                    _js_find_tool
+                    + "const spawnFn = findTool(tools, 'spawn_agent');\n"
+                    + "if (!spawnFn) { text('AVAILABLE_TOOLS=' + JSON.stringify(Object.keys(tools))); }\n"
+                    + "else {\n"
+                    + f"  const spawned = await spawnFn({spawn_payload});\n"
+                    + "  const id = typeof spawned === 'string' ? spawned : (spawned.task_name || spawned.agent_id || spawned.id || spawned.thread_id || spawned.path);\n"
+                    + "  const waitFn = findTool(tools, 'wait_agent') || findTool(tools, 'wait');\n"
+                    + "  let res = spawned;\n"
+                    + "  if (waitFn) {\n"
+                    + "    try { res = await waitFn({timeout_ms: 60000}); }\n"
+                    + "    catch (e) { res = id ? await waitFn({ids: [id], timeout_ms: 60000}) : spawned; }\n"
+                    + "  }\n"
+                    + "  text(typeof res === 'string' ? res : JSON.stringify(res));\n"
+                    + "}"
+                )
             return Action(
                 tool_calls=[
                     PlannedToolCall(
