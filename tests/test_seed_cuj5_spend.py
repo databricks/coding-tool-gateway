@@ -1,6 +1,10 @@
 """Offline checks for the CUJ 5 spend seed's guard, target and request cap."""
 
+import socket
+import urllib.error
 from decimal import Decimal
+
+import pytest
 
 from scripts import seed_cuj5_spend as seed
 
@@ -59,3 +63,31 @@ def test_seed_never_exceeds_the_request_cap():
     send, calls = _sender(0)
     sent, _ = seed.seed(send, Decimal("100"))
     assert sent == len(calls) == seed.MAX_REQUESTS
+
+
+def test_token_mint_retries_dns_then_succeeds(monkeypatch):
+    calls = []
+
+    def request(method, path, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise urllib.error.URLError(socket.gaierror(socket.EAI_NONAME, "lookup failed"))
+        return {"access_token": "seed-token"}
+
+    monkeypatch.setattr(seed, "_request", request)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    assert seed._token("client", "secret") == "seed-token"
+    assert calls == ["/oidc/v1/token"] * 2
+
+
+def test_token_mint_does_not_retry_http_rejection(monkeypatch):
+    calls = []
+
+    def request(method, path, **kwargs):
+        calls.append(path)
+        raise urllib.error.HTTPError("https://seed.example", 403, "denied", {}, None)
+
+    monkeypatch.setattr(seed, "_request", request)
+    with pytest.raises(urllib.error.HTTPError):
+        seed._token("client", "secret")
+    assert calls == ["/oidc/v1/token"]

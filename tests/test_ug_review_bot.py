@@ -6,6 +6,7 @@ import base64
 import importlib.util
 import json
 import re
+import socket
 import urllib.error
 from io import BytesIO
 from pathlib import Path
@@ -49,6 +50,38 @@ def test_oauth_access_token_reuses_service_principal_exchange(monkeypatch):
     )
     assert request.data == b"grant_type=client_credentials&scope=all-apis"
     assert timeout == 60
+
+
+def test_oauth_access_token_retries_dns_then_succeeds(monkeypatch):
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client-id")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "client-secret")
+    calls = []
+
+    def urlopen(request, timeout):
+        calls.append(request)
+        if len(calls) == 1:
+            raise urllib.error.URLError(socket.gaierror(socket.EAI_NONAME, "lookup failed"))
+        return BytesIO(json.dumps({"access_token": "access-token"}).encode())
+
+    monkeypatch.setattr(gateway_auth.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    assert gateway_auth._oauth_access_token("https://example.databricks.com") == "access-token"
+    assert len(calls) == 2
+
+
+def test_oauth_access_token_does_not_retry_http_rejection(monkeypatch):
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client-id")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "client-secret")
+    calls = []
+
+    def urlopen(request, timeout):
+        calls.append(request)
+        raise urllib.error.HTTPError("https://example.databricks.com", 403, "Forbidden", {}, None)
+
+    monkeypatch.setattr(gateway_auth.urllib.request, "urlopen", urlopen)
+    with pytest.raises(gateway_auth.GatewayAuthError, match="HTTP 403"):
+        gateway_auth._oauth_access_token("https://example.databricks.com")
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(

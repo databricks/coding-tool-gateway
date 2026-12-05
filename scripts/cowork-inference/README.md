@@ -92,7 +92,8 @@ runs like the other Desktop lanes. The protected runner reaches packages only th
 internal PyPI and npm proxies; the Claude installer still downloads directly. Desktop's
 credential helper authenticates with the lane's `ug-ci-sp` service principal through
 `DATABRICKS_BEARER_COMMAND`, which reruns `bearer-token.py` to mint a fresh M2M token on each
-fetch, so long tasks don't outlive the one-hour token. No protected macOS runner exists, so
+fetch, so long tasks don't outlive the one-hour token; its mint retries resolver outages
+(EAI_AGAIN and EAI_NONAME) alongside the other transient transport failures. No protected macOS runner exists, so
 macOS keeps the legacy non-relay service in the e2e workspace. The configuration check
 requires the profile's `Databricks-Model-Provider-Service` header to equal the selected
 service (absent for Databricks Hosted), and requires the credential helper's `--relay` and
