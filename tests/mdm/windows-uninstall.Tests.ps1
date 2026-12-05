@@ -93,12 +93,14 @@ try {
   Assert-False (Test-HasDeploymentMarker $projectDir) 'unmarked prefix rejected'
   Assert-False (Test-HasProvisionedMarker $projectDir) 'unprovisioned prefix rejected for RemoveMdmTools'
   New-Item -ItemType Directory -Path (Join-Path $projectDir 'tools\unity-gateway') | Out-Null
-  Assert-True (Test-HasDeploymentMarker $projectDir) 'deployment marker accepted for ug tool cleanup'
+  Assert-False (Test-HasDeploymentMarker $projectDir) 'tools dir alone does not authorize prefix deletion'
   Assert-False (Test-HasProvisionedMarker $projectDir) 'tools dir alone does not authorize RemoveMdmTools'
   Set-Content -LiteralPath (Join-Path $projectDir 'provisioned.json') -Value '{}'
+  Assert-True (Test-HasDeploymentMarker $projectDir) 'provisioned.json authorizes prefix cleanup'
   Assert-True (Test-HasProvisionedMarker $projectDir) 'provisioned.json authorizes RemoveMdmTools'
   Remove-Item -LiteralPath (Join-Path $projectDir 'provisioned.json')
   Set-Content -LiteralPath (Join-Path $projectDir 'uninstalled-mdm-tools.json') -Value '{"uninstalled":true}'
+  Assert-False (Test-HasDeploymentMarker $projectDir) 'follow-up marker does not count as active deployment'
   Assert-True (Test-HasProvisionedMarker $projectDir) 'follow-up marker authorizes subsequent RemoveMdmTools'
   Write-Output 'PASS: Test-HasDeploymentMarker and Test-HasProvisionedMarker enforce prefix markers'
 
@@ -253,10 +255,17 @@ try {
       $cleanPrefix = Join-Path $env:ProgramData "ug-uninstall-e2e-$([guid]::NewGuid().ToString('N'))"
       New-Item -ItemType Directory -Path $cleanPrefix | Out-Null
       try {
-        # Unmarked custom prefix: dry-run succeeds cleanly without deleting anything
-        $outClean = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $UninstallScript -DryRun -Prefix $cleanPrefix 2>&1 | Out-String
-        Assert-True ($LASTEXITCODE -eq 0) "clean dry-run exited 0: $outClean"
-        Assert-True (Test-Path -LiteralPath $cleanPrefix) 'dry-run did not delete clean prefix'
+        $hostHasUgState = (Test-Path -LiteralPath (Join-Path $env:ProgramData 'UnityGateway')) -or
+          (Test-Path -LiteralPath (Join-Path $env:ProgramW6432 'ClaudeCode\ucode-plugins')) -or
+          (Test-Path -LiteralPath (Join-Path $env:ProgramW6432 'UnityGateway\claude-desktop-mdm')) -or
+          (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\config\systemprofile\.ucode')) -or
+          (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.ucode'))
+        if (-not $hostHasUgState) {
+          # Unmarked custom prefix on a clean host: dry-run exits 0 without deleting anything
+          $outClean = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $UninstallScript -DryRun -Prefix $cleanPrefix 2>&1 | Out-String
+          Assert-True ($LASTEXITCODE -eq 0) "clean dry-run exited 0: $outClean"
+          Assert-True (Test-Path -LiteralPath $cleanPrefix) 'dry-run did not delete clean prefix'
+        }
 
         # Marked prefix with no ug binary: -SkipRevert dry-run exits 0 and preserves marker
         Set-Content -LiteralPath (Join-Path $cleanPrefix 'provisioned.json') -Value '{}'

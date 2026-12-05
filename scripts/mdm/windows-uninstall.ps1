@@ -99,17 +99,7 @@ function Test-HasProvisionedMarker([string]$CandidatePrefix) {
 
 function Test-HasDeploymentMarker([string]$CandidatePrefix) {
   if (-not $CandidatePrefix -or -not (Test-Path -LiteralPath $CandidatePrefix)) { return $false }
-  foreach ($marker in @(
-    (Join-Path $CandidatePrefix 'provisioned.json'),
-    (Join-Path $CandidatePrefix 'windows-provision.ps1'),
-    (Join-Path $CandidatePrefix 'tools\unity-gateway'),
-    (Join-Path $CandidatePrefix 'bin\ug.exe'),
-    (Join-Path $CandidatePrefix 'bin\ucode.exe'),
-    (Join-Path $CandidatePrefix 'claude-desktop-mdm\ownership.json')
-  )) {
-    if (Test-Path -LiteralPath $marker) { return $true }
-  }
-  return $false
+  return (Test-Path -LiteralPath (Join-Path $CandidatePrefix 'provisioned.json'))
 }
 
 function Test-TrustedWindowsPrincipal([string]$Sid) {
@@ -609,8 +599,9 @@ if (-not $selected.Count) { Warn 'No target users found; specify -User or -AllUs
 
 $ugProgramData = Join-Path $env:ProgramData 'UnityGateway'
 $claudePlugins = Join-Path $programFiles 'ClaudeCode\ucode-plugins'
+$systemUcode = Join-Path $env:SystemRoot 'System32\config\systemprofile\.ucode'
 $hasMachineState = $hasPrefixMarker
-foreach ($checkPath in @($ugProgramData, $claudePlugins, $desktopMdmRoot, $desktopOrgPlugin)) {
+foreach ($checkPath in @($ugProgramData, $claudePlugins, $desktopMdmRoot, $desktopOrgPlugin, $systemUcode)) {
   if (Test-Path -LiteralPath $checkPath) { $hasMachineState = $true; break }
 }
 $hasElevatedUserState = $false
@@ -774,6 +765,7 @@ if ($desktopPolicyCleaned) {
 
 $retainedMachineState = $false
 if ($elevatedRevertOk -or $PurgeAgentSettings) {
+  Remove-Owned $systemUcode
   Remove-Owned $claudePlugins
   foreach ($fileName in @('managed-settings.json', 'agents-state.json')) {
     Remove-Owned (Join-Path $ugProgramData $fileName)
@@ -783,7 +775,7 @@ if ($elevatedRevertOk -or $PurgeAgentSettings) {
     Remove-Owned $ugProgramData
   }
 } else {
-  foreach ($dep in @($claudePlugins, (Join-Path $ugProgramData 'managed-settings.json'), (Join-Path $ugProgramData 'agents-state.json'))) {
+  foreach ($dep in @($systemUcode, $claudePlugins, (Join-Path $ugProgramData 'managed-settings.json'), (Join-Path $ugProgramData 'agents-state.json'))) {
     if (Test-Path -LiteralPath $dep) {
       Warn "Keeping $dep because ug revert did not succeed."
       $retainedMachineState = $true
