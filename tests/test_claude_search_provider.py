@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.web_search_diagnostics import run_exchange
 from ucode.agents import LaunchOptions, claude
 from ucode.config_io import write_json_file
 from ucode.mcp_web_search import AUTOMATIC_PROVIDER, MANAGED_ENTRY_FLAG, PROVIDER_ENV
@@ -64,7 +65,7 @@ def _exchange(entry, *, provider="external", call=False):
                 "params": {"name": "web_search", "arguments": {"query": "q"}},
             }
         )
-    result = subprocess.run(
+    result = run_exchange(
         [entry["command"], *entry["args"]],
         input="".join(json.dumps({"jsonrpc": "2.0", **req}) + "\n" for req in requests),
         env={
@@ -73,10 +74,7 @@ def _exchange(entry, *, provider="external", call=False):
             PROVIDER_ENV: provider,
             **entry.get("env", {}),
         },
-        capture_output=True,
-        text=True,
         timeout=15,
-        check=True,
     )
     return [json.loads(line) for line in result.stdout.splitlines()]
 

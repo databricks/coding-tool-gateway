@@ -1,5 +1,10 @@
 # Test suites and user journeys
 
+Web-search provider subprocess timeouts retain bounded protocol-progress and process-state metadata
+in the failing unit shard's `web-search-diagnostics` artifact directory. The artifact omits command
+output and input. It distinguishes missing responses from an exited process with an open pipe, but
+cannot identify the exact startup stall; Windows capture still needs native CI verification.
+
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
 
 Pi launch CI uploads `pi-launch-diagnostics-<runner OS>` on failure or success. Its bounded

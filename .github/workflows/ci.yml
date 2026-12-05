@@ -301,6 +301,7 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/shard-report.json
+            ${{ runner.temp }}/web-search-diagnostics/
       - *budget-check
 
   unit-windows:
