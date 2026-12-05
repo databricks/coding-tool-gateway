@@ -361,28 +361,20 @@ function Remove-DesktopMdmPolicy($DesktopMdmRoot, $OrgPluginPath) {
   } finally { $baseKey.Dispose() }
 }
 
-function Invoke-UserContextCleanup(
-  [string]$Sid,
-  [string]$UserHome,
+function New-UserCleanupScriptBody(
   [string]$UgPath,
-  [ValidateSet('Interactive', 'S4U')][string]$LogonType = 'Interactive',
   [switch]$Purge,
   [switch]$SkipUserRevert
 ) {
-  if ($DryRun) {
-    Write-Output "[dry run] Run per-user revert and cleanup under limited user token ($LogonType) for $UserHome ($Sid)"
-    return $true
-  }
-  $taskName = "UnityGateway-UserCleanup-$([guid]::NewGuid().ToString('N'))"
-  $scriptPath = Join-Path $env:SystemRoot "Temp\$taskName.ps1"
   $escapedUg = if ($UgPath) { $UgPath.Replace("'", "''") } else { '' }
   $purgeFlag = if ($Purge) { '$true' } else { '$false' }
   $skipFlag = if ($SkipUserRevert) { '$true' } else { '$false' }
   $sidecarLiteral = ($script:UserSidecarFiles | ForEach-Object { "'$_'" }) -join ', '
   $stateLiteral = ($script:UserStatePaths | ForEach-Object { "'$_'" }) -join ', '
   $purgeLiteral = ($script:UserPurgeFiles | ForEach-Object { "'$_'" }) -join ', '
-  $body = @"
+  return @"
 `$ErrorActionPreference = 'Continue'
+`$deleteFailures = 0
 function Remove-UserPathSafely([string]`$Target) {
   if (-not (Test-Path -LiteralPath `$Target)) { return }
   `$stack = New-Object 'System.Collections.Generic.Stack[string]'
@@ -390,10 +382,10 @@ function Remove-UserPathSafely([string]`$Target) {
   `$stack.Push(`$Target)
   while (`$stack.Count -gt 0) {
     `$cur = `$stack.Pop()
-    try { `$a = [IO.File]::GetAttributes(`$cur) } catch { continue }
+    try { `$a = [IO.File]::GetAttributes(`$cur) } catch { `$script:deleteFailures++; continue }
     `$isDir = [bool](`$a -band [IO.FileAttributes]::Directory)
     if (`$a -band [IO.FileAttributes]::ReparsePoint) {
-      try { if (`$isDir) { [IO.Directory]::Delete(`$cur, `$false) } else { [IO.File]::Delete(`$cur) } } catch {}
+      try { if (`$isDir) { [IO.Directory]::Delete(`$cur, `$false) } else { [IO.File]::Delete(`$cur) } } catch { `$script:deleteFailures++ }
       continue
     }
     if (-not `$isDir) {
@@ -401,17 +393,18 @@ function Remove-UserPathSafely([string]`$Target) {
         try {
           if (`$a -band [IO.FileAttributes]::ReadOnly) { [IO.File]::SetAttributes(`$cur, (`$a -band (-bnot [IO.FileAttributes]::ReadOnly))) }
           [IO.File]::Delete(`$cur)
-        } catch {}
+        } catch { `$script:deleteFailures++ }
       }
       continue
     }
     `$dirs.Push(`$cur)
-    try { foreach (`$e in [IO.Directory]::GetFileSystemEntries(`$cur)) { `$stack.Push(`$e) } } catch {}
+    try { foreach (`$e in [IO.Directory]::GetFileSystemEntries(`$cur)) { `$stack.Push(`$e) } } catch { `$script:deleteFailures++ }
   }
   while (`$dirs.Count -gt 0) {
     `$d = `$dirs.Pop()
-    if (Test-Path -LiteralPath `$d) { try { [IO.Directory]::Delete(`$d, `$false) } catch {} }
+    if (Test-Path -LiteralPath `$d) { try { [IO.Directory]::Delete(`$d, `$false) } catch { `$script:deleteFailures++ } }
   }
+  if (Test-Path -LiteralPath `$Target) { `$script:deleteFailures++ }
 }
 `$ug = '$escapedUg'
 `$purge = $purgeFlag
@@ -472,9 +465,27 @@ if (`$revertOk -or `$purge) {
     }
   }
 }
+if (`$deleteFailures -gt 0) { exit 1 }
 if (`$revertOk -or `$purge -or `$skip) { exit 0 }
 exit 1
 "@
+}
+
+function Invoke-UserContextCleanup(
+  [string]$Sid,
+  [string]$UserHome,
+  [string]$UgPath,
+  [ValidateSet('Interactive', 'S4U')][string]$LogonType = 'Interactive',
+  [switch]$Purge,
+  [switch]$SkipUserRevert
+) {
+  if ($DryRun) {
+    Write-Output "[dry run] Run per-user revert and cleanup under limited user token ($LogonType) for $UserHome ($Sid)"
+    return $true
+  }
+  $taskName = "UnityGateway-UserCleanup-$([guid]::NewGuid().ToString('N'))"
+  $scriptPath = Join-Path $env:SystemRoot "Temp\$taskName.ps1"
+  $body = New-UserCleanupScriptBody -UgPath $UgPath -Purge:$Purge -SkipUserRevert:$SkipUserRevert
   try {
     [IO.File]::WriteAllText($scriptPath, $body, (New-Object Text.UTF8Encoding($false)))
     $oldAction = $ErrorActionPreference
@@ -693,6 +704,9 @@ foreach ($userProfile in $selected) {
       $logonType = if ($activeInteractiveSids -contains $userProfile.SID) { 'Interactive' } else { 'S4U' }
       Write-Output "Running user-context cleanup ($logonType) for profile $userHome"
       $ok = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userHome -UgPath $ug -LogonType $logonType -Purge:$PurgeAgentSettings -SkipUserRevert:$SkipRevert
+      if (-not $ok -and ($otherHasState -or $PurgeAgentSettings)) {
+        Failed "Per-user cleanup did not complete for $userHome."
+      }
       if ((-not $ok -and $otherHasState) -or ($SkipRevert -and -not $PurgeAgentSettings -and (Test-Path -LiteralPath (Join-Path $userHome '.ucode')))) {
         $retainedUserState = $true
       }
@@ -736,12 +750,23 @@ foreach ($userProfile in $selected) {
 $desktopPolicyCleaned = Remove-DesktopMdmPolicy $desktopMdmRoot $desktopOrgPlugin
 if ($desktopPolicyCleaned) {
   Remove-Owned $desktopOrgPlugin
-  foreach ($fileName in @('runtime.py', 'otel-headers.cmd', 'ownership.json')) {
+  foreach ($fileName in @('runtime.py', 'otel-headers.cmd')) {
     Remove-Owned (Join-Path $desktopMdmRoot $fileName)
   }
-  if ((Test-Path -LiteralPath $desktopMdmRoot) -and -not (Has-LinkInPath $desktopMdmRoot) -and
-      -not @(Get-ChildItem -LiteralPath $desktopMdmRoot -Force).Count) {
-    Remove-Owned $desktopMdmRoot
+  $helpersGone = $DryRun -or (
+    -not (Test-Path -LiteralPath $desktopOrgPlugin) -and
+    -not (Test-Path -LiteralPath (Join-Path $desktopMdmRoot 'runtime.py')) -and
+    -not (Test-Path -LiteralPath (Join-Path $desktopMdmRoot 'otel-headers.cmd'))
+  )
+  if ($helpersGone) {
+    Remove-Owned (Join-Path $desktopMdmRoot 'ownership.json')
+    if ((Test-Path -LiteralPath $desktopMdmRoot) -and -not (Has-LinkInPath $desktopMdmRoot) -and
+        -not @(Get-ChildItem -LiteralPath $desktopMdmRoot -Force).Count) {
+      Remove-Owned $desktopMdmRoot
+    }
+  } else {
+    $desktopPolicyCleaned = $false
+    Failed "Keeping $desktopMdmRoot\ownership.json because Desktop helper/plugin removal was incomplete."
   }
 } else {
   Warn "Keeping Desktop org plugin and $desktopMdmRoot until Desktop policy ownership is resolved."

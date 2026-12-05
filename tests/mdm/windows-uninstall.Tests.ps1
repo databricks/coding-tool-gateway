@@ -14,13 +14,23 @@ $helpers = @(
   'Update-MachinePathValue', 'Warn', 'Failed', 'Has-LinkInPath',
   'Test-TrustedElevatedBinary', 'Grant-AdminOwnership',
   'Remove-ItemWithAclFallback', 'Remove-TreeSafely', 'Strip-Profile',
-  'Remove-DesktopMdmPolicy'
+  'Remove-DesktopMdmPolicy', 'New-UserCleanupScriptBody'
 )
 foreach ($node in $ast.FindAll({ param($n)
   $n -is [System.Management.Automation.Language.FunctionDefinitionAst]
 }, $true)) {
   if ($node.Name -in $helpers) { Invoke-Expression $node.Extent.Text }
 }
+$script:UserSidecarFiles = @(
+  '.claude\ucode-settings.json', '.claude.json.ug.lock', '.codex\ucode.config.toml',
+  '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env'
+)
+$script:UserStatePaths = @('.ucode') + $script:UserSidecarFiles
+$script:UserPurgeFiles = @(
+  '.claude\settings.json', '.claude\settings.local.json', '.claude\skills', '.claude.json',
+  'AppData\Local\Claude-3p', '.codex\config.toml', '.copilot\mcp-config.json',
+  '.gemini\config\skills.json', '.gemini\config\mcp_config.json', '.cursor\mcp.json', '.agents\skills'
+)
 
 function Assert-Equal($Actual, $Expected) {
   if ($Actual -cne $Expected) { throw "Expected '$Expected', got '$Actual'" }
@@ -189,6 +199,54 @@ try {
     Assert-False (Test-TrustedElevatedBinary $userExe) 'user-writable temp binary rejected'
   }
   Write-Output 'PASS: Test-TrustedElevatedBinary accepts trusted Users:RX binaries and rejects untrusted paths'
+
+  # Execute generated user-context cleanup script body against an isolated temp USERPROFILE
+  if ($env:OS -eq 'Windows_NT') {
+  $oldProfile = $env:USERPROFILE
+  try {
+    # Case 1: clean profile with no UG state and missing ug exits 0
+    $cleanHome = Join-Path $dir 'user-clean'
+    New-Item -ItemType Directory -Path $cleanHome | Out-Null
+    $env:USERPROFILE = $cleanHome
+    $cleanBodyPath = Join-Path $dir 'user-clean.ps1'
+    [IO.File]::WriteAllText($cleanBodyPath, (New-UserCleanupScriptBody -UgPath (Join-Path $dir 'missing-ug.exe')), (New-Object Text.UTF8Encoding($false)))
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $cleanBodyPath | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) 'clean user-context script exits 0'
+
+    # Case 2: profile with .ucode and missing ug (no purge/skip) keeps .ucode and exits 1
+    $failHome = Join-Path $dir 'user-fail'
+    New-Item -ItemType Directory -Path (Join-Path $failHome '.ucode') | Out-Null
+    Set-Content -LiteralPath (Join-Path $failHome '.ucode\state.json') -Value '{}'
+    $env:USERPROFILE = $failHome
+    $failBodyPath = Join-Path $dir 'user-fail.ps1'
+    [IO.File]::WriteAllText($failBodyPath, (New-UserCleanupScriptBody -UgPath (Join-Path $dir 'missing-ug.exe')), (New-Object Text.UTF8Encoding($false)))
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $failBodyPath | Out-Null
+    Assert-True ($LASTEXITCODE -eq 1) 'missing ug with .ucode exits 1'
+    Assert-True (Test-Path -LiteralPath (Join-Path $failHome '.ucode\state.json')) '.ucode retained on failure'
+
+    # Case 3: purge removes user configs and a junctioned .claude\skills without touching its external target
+    $purgeHome = Join-Path $dir 'user-purge'
+    New-Item -ItemType Directory -Path (Join-Path $purgeHome '.ucode'), (Join-Path $purgeHome '.claude'), (Join-Path $purgeHome '.codex') | Out-Null
+    Set-Content -LiteralPath (Join-Path $purgeHome '.codex\config.toml') -Value 'user'
+    $extSkills = Join-Path $dir 'ext-skills'
+    New-Item -ItemType Directory -Path $extSkills | Out-Null
+    Set-Content -LiteralPath (Join-Path $extSkills 'keep.md') -Value 'keep'
+    $skillsLink = Join-Path $purgeHome '.claude\skills'
+    & cmd.exe /c mklink /J "`"$skillsLink`"" "`"$extSkills`"" | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) 'skills junction created'
+    $env:USERPROFILE = $purgeHome
+    $purgeBodyPath = Join-Path $dir 'user-purge.ps1'
+    [IO.File]::WriteAllText($purgeBodyPath, (New-UserCleanupScriptBody -UgPath (Join-Path $dir 'missing-ug.exe') -Purge -SkipUserRevert), (New-Object Text.UTF8Encoding($false)))
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $purgeBodyPath | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) 'purge user-context script exits 0'
+    Assert-False (Test-Path -LiteralPath (Join-Path $purgeHome '.ucode')) 'purge removed .ucode'
+    Assert-False (Test-Path -LiteralPath (Join-Path $purgeHome '.codex\config.toml')) 'purge removed codex config'
+    Assert-True (Test-Path -LiteralPath (Join-Path $extSkills 'keep.md')) 'purge did not delete through skills junction'
+    Write-Output 'PASS: New-UserCleanupScriptBody executes clean, fail-retention, and junction-safe purge cases'
+  } finally {
+    $env:USERPROFILE = $oldProfile
+  }
+  }
 
   # End-to-end -DryRun main-flow checks on Windows (read-only; never mutates machine state)
   if ($env:OS -eq 'Windows_NT') {
