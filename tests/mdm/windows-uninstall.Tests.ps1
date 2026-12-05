@@ -9,9 +9,9 @@ if ($errors.Count) { throw ($errors | Out-String) }
 
 # Load only pure helpers; never run the uninstaller or modify machine settings in this test
 $helpers = @(
-  'Test-AllowedPrefix', 'Test-HasDeploymentMarker', 'Test-TrustedWindowsPrincipal',
-  'Test-HasWriteRights', 'Update-MachinePathValue', 'Warn', 'Failed', 'Has-LinkInPath',
-  'Test-TrustedElevatedBinary', 'Grant-AdminOwnership',
+  'Test-AllowedPrefix', 'Test-ShouldRetainRuntime', 'Test-HasDeploymentMarker',
+  'Test-TrustedWindowsPrincipal', 'Test-HasWriteRights', 'Update-MachinePathValue',
+  'Warn', 'Failed', 'Has-LinkInPath', 'Test-TrustedElevatedBinary', 'Grant-AdminOwnership',
   'Remove-ItemWithAclFallback', 'Remove-TreeSafely', 'Strip-Profile',
   'Remove-DesktopMdmPolicy'
 )
@@ -42,7 +42,15 @@ Assert-False (Test-AllowedPrefix 'C:\Program Files' 'C:\Program Files' 'C:\Progr
 Assert-False (Test-AllowedPrefix 'C:\Windows' 'C:\Program Files' 'C:\Program Files (x86)' 'C:\Windows' 'C:\ProgramData' 'C:\Users' 'C:\Users\alice') 'Windows'
 Assert-False (Test-AllowedPrefix 'C:\Windows\System32' 'C:\Program Files' 'C:\Program Files (x86)' 'C:\Windows' 'C:\ProgramData' 'C:\Users' 'C:\Users\alice') 'System32 under Windows'
 Assert-False (Test-AllowedPrefix 'C:\Users\alice' 'C:\Program Files' 'C:\Program Files (x86)' 'C:\Windows' 'C:\ProgramData' 'C:\Users' 'C:\Users\alice') 'direct user profile'
-Write-Output 'PASS: Test-AllowedPrefix rejects unsafe system and profile roots'
+Assert-False (Test-AllowedPrefix 'C:\Users\bob\AppData\Local\UG' 'C:\Program Files' 'C:\Program Files (x86)' 'C:\Windows' 'C:\ProgramData' 'C:\Users' 'C:\Users\alice') 'nested path under Users'
+Write-Output 'PASS: Test-AllowedPrefix rejects unsafe system and user-profile roots'
+
+Assert-False (Test-ShouldRetainRuntime $true $false $false $false) 'clean uninstall removes runtime'
+Assert-True (Test-ShouldRetainRuntime $false $true $false $false) 'failed Desktop policy retains runtime even on purge'
+Assert-True (Test-ShouldRetainRuntime $true $false $true $false) 'retained machine state retains runtime'
+Assert-False (Test-ShouldRetainRuntime $true $true $true $false) 'purge overrides retained machine state'
+Assert-True (Test-ShouldRetainRuntime $true $true $false $true) 'uncleaned user profile retains runtime even on purge'
+Write-Output 'PASS: Test-ShouldRetainRuntime covers Desktop, machine, purge, and user retention'
 
 Assert-True (Test-TrustedWindowsPrincipal 'S-1-5-18') 'SYSTEM trusted'
 Assert-True (Test-TrustedWindowsPrincipal 'S-1-5-32-544') 'Administrators trusted'

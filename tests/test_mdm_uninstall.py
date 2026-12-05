@@ -203,6 +203,20 @@ def test_trusted_binary_rejects_writable_and_accepts_root_owned(tmp_path: Path) 
     )
     assert bad_owner.returncode != 0
 
+    # Writable unresolved intermediate symlink ancestor is rejected even if resolved target is 755.
+    writable_dir = tmp_path / "writable"
+    writable_dir.mkdir()
+    link_dir = writable_dir / "link_to_bin"
+    link_dir.symlink_to(target.parent)
+    _executable(
+        mocks / "stat",
+        f'if [ "$3" = {shlex.quote(str(writable_dir))} ]; then printf "0 777\\n"; else printf "0 755\\n"; fi\n',
+    )
+    bad_ancestor = _run_sourced(
+        f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_binary {shlex.quote(str(link_dir / 'ug'))}"
+    )
+    assert bad_ancestor.returncode != 0
+
 
 def test_remove_blocks_linked_parent_and_records_failure_on_rm_error(tmp_path: Path) -> None:
     real_dir = tmp_path / "real"
@@ -317,7 +331,7 @@ def test_sandboxed_user_failure_keeps_recovery_state_and_runtime(sandbox: dict[s
     (root / "etc/codex/requirements.toml").write_text("admin = true\n")
     (root / "usr/local/bin").mkdir(parents=True)
     ug_bin = root / "usr/local/bin/ug"
-    _executable(ug_bin, "exit 0\n")
+    _executable(ug_bin, f"rm -f {shlex.quote(str(etc_ug / 'agents-state.json'))}\nexit 0\n")
 
     _executable(
         mocks / "id", 'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; else echo 502; fi\n'
@@ -543,3 +557,43 @@ main --all-users
     )
     assert res.returncode == 0, res.stderr
     assert not ug_bin.exists()
+
+
+def test_sandboxed_revert_exit_zero_with_remaining_agents_state_retains_runtime_and_preserves_admin_file(
+    sandbox: dict[str, Path],
+) -> None:
+    """If ug revert exits 0 without removing agents-state.json, retain state/runtime; also preserve unowned Desktop files."""
+    root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
+    etc_ug = root / "etc/unitygateway"
+    etc_ug.mkdir(parents=True)
+    (etc_ug / "agents-state.json").write_text('{"version": 1}')
+    desktop_dir = root / "Library/Application Support/UnityGateway/claude-desktop-mdm"
+    desktop_dir.mkdir(parents=True)
+    (desktop_dir / "ug").write_text("helper")
+    admin_file = root / "Library/Application Support/UnityGateway/admin-note.txt"
+    admin_file.write_text("keep me")
+    ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
+    ug_target.parent.mkdir(parents=True)
+    _executable(ug_target, "exit 0\n")
+    (root / "usr/local/bin").mkdir(parents=True)
+    ug_bin = root / "usr/local/bin/ug"
+    ug_bin.symlink_to(ug_target)
+
+    _executable(mocks / "id", "echo 0\n")
+    _executable(mocks / "stat", "echo root\n")
+
+    snippet = f"""
+source {shlex.quote(str(test_script))}
+PATH={shlex.quote(str(mocks))}:$PATH
+trusted_binary() {{ [ "$1" = {shlex.quote(str(ug_target))} ]; }}
+main
+"""
+    res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
+    )
+    assert res.returncode == 1
+    assert (etc_ug / "agents-state.json").exists()
+    assert ug_bin.exists()
+    # Known UG Desktop helper was removed, but unowned admin file in UnityGateway dir survived.
+    assert not (desktop_dir / "ug").exists()
+    assert admin_file.exists()

@@ -113,8 +113,19 @@ user_has_ug_command() {
 
 # Do not execute a user-writable ug, uv, or npm executable as root.
 trusted_binary() {
-  local path=$1 dir info owner mode target count=0
+  local path=$1 raw_dir dir info owner mode target count=0
   while :; do
+    # Validate unresolved ancestor directories before resolving symlinks so a writable
+    # intermediate directory cannot redirect the chain.
+    raw_dir=${path%/*}
+    [ -n "$raw_dir" ] || raw_dir=/
+    while :; do
+      info=$(stat -f '%u %Lp' "$raw_dir" 2>/dev/null) || return 1
+      owner=${info%% *}; mode=${info#* }
+      [ "$owner" = 0 ] && [ $((8#$mode & 8#22)) -eq 0 ] || return 1
+      [ "$raw_dir" = / ] && break
+      raw_dir=${raw_dir%/*}; [ -n "$raw_dir" ] || raw_dir=/
+    done
     dir=$(cd -P "${path%/*}" 2>/dev/null && pwd) || return 1
     path=$dir/${path##*/}
     while :; do
@@ -219,8 +230,13 @@ main() {
   done
 
   local root_ug= candidate
-  for candidate in /usr/local/bin/ug /var/root/.local/bin/ug; do
-    if trusted_binary "$candidate"; then root_ug=$candidate; break; fi
+  for candidate in /usr/local/unity-gateway/tools/unity-gateway/bin/ug /usr/local/bin/ug /var/root/.local/bin/ug; do
+    if trusted_binary "$candidate"; then
+      root_ug=$candidate
+      break
+    elif [ -e "$candidate" ] || [ -L "$candidate" ]; then
+      warn "Skipping untrusted machine ug at $candidate (parent directory or binary is not root-owned and non-writable, e.g. Homebrew-owned /usr/local/bin)."
+    fi
   done
 
   local has_machine_state=0 check_path
@@ -276,7 +292,12 @@ main() {
     done
     if [ -n "$root_ug" ]; then
       if run /usr/bin/env -i HOME=/var/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "$root_ug" revert </dev/null; then
-        machine_revert_ok=1
+        if [ -e /etc/unitygateway/agents-state.json ] && [ "$purge" -eq 0 ]; then
+          machine_fallback=1
+          fail 'Machine ug revert exited 0 but /etc/unitygateway/agents-state.json still exists; retaining recovery state and runtime.'
+        else
+          machine_revert_ok=1
+        fi
       else
         machine_fallback=1
         if [ "$purge" -eq 1 ]; then
@@ -352,10 +373,18 @@ main() {
     fi
   done
 
-  # Remove owned Desktop MDM policy before deleting its helper directory.
+  # Remove owned Desktop MDM policy before deleting only known UG helper files.
   local desktop_policy_ok=1
   if remove_owned_desktop_plist; then
-    remove '/Library/Application Support/UnityGateway' '/Library/Application Support/Claude/org-plugins/ug'
+    remove '/Library/Application Support/UnityGateway/claude-desktop-mdm/ug' \
+      '/Library/Application Support/UnityGateway/claude-desktop-mdm/otel-headers.sh' \
+      '/Library/Application Support/Claude/org-plugins/ug'
+    if [ -d '/Library/Application Support/UnityGateway/claude-desktop-mdm' ] && [ ! -L '/Library/Application Support/UnityGateway/claude-desktop-mdm' ]; then
+      run rmdir '/Library/Application Support/UnityGateway/claude-desktop-mdm' 2>/dev/null || true
+    fi
+    if [ -d '/Library/Application Support/UnityGateway' ] && [ ! -L '/Library/Application Support/UnityGateway' ]; then
+      run rmdir '/Library/Application Support/UnityGateway' 2>/dev/null || true
+    fi
   else
     desktop_policy_ok=0
     warn 'Keeping /Library/Application Support/UnityGateway and Claude Desktop org plugin because Desktop policy could not be removed.'
@@ -439,7 +468,7 @@ main() {
     done
     remove "$prefix/tools" "$prefix/python" "$prefix"/.tmp-*
     if [ "$remove_tools" -eq 1 ]; then
-      for bin in codex codex-code-mode-host claude databricks uv; do
+      for bin in codex codex-code-mode-host claude; do
         link=/usr/local/bin/$bin
         if [ -L "$link" ]; then
           target=$(readlink "$link")

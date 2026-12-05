@@ -37,12 +37,21 @@ function Test-AllowedPrefix(
   }
   if ($UsersRootDir) {
     $usersFull = [IO.Path]::GetFullPath($UsersRootDir).TrimEnd('\')
-    if ($full.StartsWith($usersFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
-      $rest = $full.Substring($usersFull.Length + 1)
-      if ($rest -notlike '*\*') { return $false }
-    }
+    if ($full.StartsWith($usersFull + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
   }
   return $true
+}
+
+function Test-ShouldRetainRuntime(
+  [bool]$DesktopPolicyCleaned,
+  [bool]$Purge,
+  [bool]$RetainedMachineState,
+  [bool]$RetainedUserState
+) {
+  if (-not $DesktopPolicyCleaned) { return $true }
+  if ($RetainedUserState) { return $true }
+  if (-not $Purge -and $RetainedMachineState) { return $true }
+  return $false
 }
 
 function Update-MachinePathValue([string]$RawPath, [string[]]$RemoveDirs) {
@@ -336,6 +345,114 @@ function Remove-DesktopMdmPolicy($DesktopMdmRoot, $OrgPluginPath) {
   } finally { $baseKey.Dispose() }
 }
 
+function Invoke-UserContextCleanup(
+  [string]$Sid,
+  [string]$UserHome,
+  [string]$UgPath,
+  [switch]$Purge,
+  [switch]$SkipUserRevert
+) {
+  if ($DryRun) {
+    Write-Output "[dry run] Run per-user revert and cleanup under limited user token for $UserHome ($Sid)"
+    return $true
+  }
+  $taskName = "UnityGateway-UserCleanup-$([guid]::NewGuid().ToString('N'))"
+  $scriptPath = Join-Path $env:SystemRoot "Temp\$taskName.ps1"
+  $escapedUg = if ($UgPath) { $UgPath.Replace("'", "''") } else { '' }
+  $purgeFlag = if ($Purge) { '$true' } else { '$false' }
+  $skipFlag = if ($SkipUserRevert) { '$true' } else { '$false' }
+  $body = @"
+`$ErrorActionPreference = 'Continue'
+`$ug = '$escapedUg'
+`$purge = $purgeFlag
+`$skip = $skipFlag
+`$revertOk = `$false
+if (-not `$skip) {
+  if (-not `$ug -or -not (Test-Path -LiteralPath `$ug)) {
+    `$cmd = Get-Command ug.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (`$cmd) { `$ug = `$cmd.Source }
+  }
+  if (`$ug -and (Test-Path -LiteralPath `$ug)) {
+    `$null | & `$ug revert
+    if (`$LASTEXITCODE -eq 0) { `$revertOk = `$true }
+  } elseif (-not (Test-Path -LiteralPath (Join-Path `$env:USERPROFILE '.ucode'))) {
+    `$revertOk = `$true
+  }
+}
+if (`$revertOk -or `$purge) {
+  Remove-Item -LiteralPath (Join-Path `$env:USERPROFILE '.ucode') -Recurse -Force -ErrorAction SilentlyContinue
+}
+foreach (`$name in @('.claude\ucode-settings.json', '.claude.json.ug.lock', '.codex\ucode.config.toml',
+    '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env')) {
+  Remove-Item -LiteralPath (Join-Path `$env:USERPROFILE `$name) -Recurse -Force -ErrorAction SilentlyContinue
+}
+Get-ChildItem -LiteralPath (Join-Path `$env:USERPROFILE '.copilot') -Filter 'ug-providers-*.json' -Force -ErrorAction SilentlyContinue |
+  Remove-Item -Force -ErrorAction SilentlyContinue
+if (`$purge) {
+  `$code = Get-Command code.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (`$code) { & `$code.Source --uninstall-extension databricks.unity-gateway 2>`$null | Out-Null }
+  foreach (`$name in @('.claude\settings.json', '.claude\settings.local.json', '.claude\skills', '.claude.json',
+      'AppData\Local\Claude-3p', '.codex\config.toml', '.copilot\mcp-config.json',
+      '.gemini\config\skills.json', '.gemini\config\mcp_config.json', '.cursor\mcp.json', '.agents\skills')) {
+    Remove-Item -LiteralPath (Join-Path `$env:USERPROFILE `$name) -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  foreach (`$extDir in @('.vscode\extensions', '.vscode-insiders\extensions')) {
+    Get-ChildItem -LiteralPath (Join-Path `$env:USERPROFILE `$extDir) -Filter 'databricks.unity-gateway-*' -Force -ErrorAction SilentlyContinue |
+      Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+if (`$revertOk -or `$purge) {
+  `$uv = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (`$uv) {
+    `$env:UV_TOOL_DIR = `$null; `$env:UV_TOOL_BIN_DIR = `$null; `$env:UV_PYTHON_INSTALL_DIR = `$null
+    `$installed = @(& `$uv.Source tool list 2>`$null)
+    foreach (`$pkg in @('unity-gateway', 'ucode')) {
+      if (`$installed | Where-Object { `$_ -match "^`$([regex]::Escape(`$pkg))\s" }) {
+        & `$uv.Source tool uninstall `$pkg 2>`$null | Out-Null
+      }
+    }
+  }
+}
+if (`$revertOk -or `$purge -or `$skip) { exit 0 }
+exit 1
+"@
+  try {
+    [IO.File]::WriteAllText($scriptPath, $body, (New-Object Text.UTF8Encoding($false)))
+    $oldAction = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      & icacls.exe $scriptPath /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' '*S-1-5-32-545:RX' 2>$null | Out-Null
+    } finally { $ErrorActionPreference = $oldAction }
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`""
+    $principal = New-ScheduledTaskPrincipal -UserId $Sid -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+    Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+    Start-ScheduledTask -TaskName $taskName
+    $deadline = (Get-Date).AddSeconds(120)
+    do {
+      Start-Sleep -Milliseconds 500
+      $state = (Get-ScheduledTask -TaskName $taskName).State
+    } while ($state -eq 'Running' -and (Get-Date) -lt $deadline)
+    if ($state -eq 'Running') {
+      Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+      Warn "Timed out waiting for per-user cleanup in $UserHome."
+      return $false
+    }
+    $result = (Get-ScheduledTaskInfo -TaskName $taskName).LastTaskResult
+    if ($result -ne 0) {
+      Warn "Per-user cleanup task for $UserHome exited with code $result."
+      return $false
+    }
+    return $true
+  } catch {
+    Warn "Could not run per-user cleanup under user context for ${UserHome}: $_"
+    return $false
+  } finally {
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $scriptPath) { Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue }
+  }
+}
+
 function Invoke-UserUvUninstall($UvPath) {
   $oldTool = $env:UV_TOOL_DIR; $oldBin = $env:UV_TOOL_BIN_DIR; $oldPython = $env:UV_PYTHON_INSTALL_DIR; $oldAction = $ErrorActionPreference
   try {
@@ -381,6 +498,16 @@ $profileRecords = @(Get-CimInstance Win32_UserProfile | Where-Object {
   -not $_.Special -and $_.LocalPath -and (Test-Path -LiteralPath $_.LocalPath) -and
   (Split-Path -Leaf $_.LocalPath) -notin @('Public', 'Default', 'Default User', 'All Users')
 })
+$activeInteractiveSids = @()
+if ($identity.User.Value -eq 'S-1-5-18') {
+  foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'")) {
+    try {
+      $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwner
+      if ($owner.User) { $activeInteractiveSids += (New-Object Security.Principal.NTAccount($owner.Domain, $owner.User)).Translate([Security.Principal.SecurityIdentifier]).Value }
+    } catch { Warn "Could not resolve an interactive user: $_" }
+  }
+  $activeInteractiveSids = @($activeInteractiveSids | Select-Object -Unique)
+}
 $requestedSids = @()
 if ($User) {
   foreach ($name in $User) {
@@ -389,14 +516,7 @@ if ($User) {
   }
 } elseif (-not $AllUsers) {
   if ($identity.User.Value -ne 'S-1-5-18') { $requestedSids += $identity.User.Value }
-  else {
-    foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'")) {
-      try {
-        $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwner
-        if ($owner.User) { $requestedSids += (New-Object Security.Principal.NTAccount($owner.Domain, $owner.User)).Translate([Security.Principal.SecurityIdentifier]).Value }
-      } catch { Warn "Could not resolve an interactive user: $_" }
-    }
-  }
+  else { $requestedSids += $activeInteractiveSids }
 }
 $usersRoot = Join-Path $env:SystemDrive 'Users'
 $selected = @($profileRecords | Where-Object {
@@ -461,6 +581,9 @@ elseif ($DryRun) {
       if ($PurgeAgentSettings) { Warn "ug revert failed ($LASTEXITCODE); continuing with -PurgeAgentSettings." }
       else { Failed "ug revert failed ($LASTEXITCODE); using ownership-aware fallback." }
       $fallback = $true
+    } elseif ((-not $PurgeAgentSettings) -and (Test-Path -LiteralPath (Join-Path $ugProgramData 'agents-state.json'))) {
+      Failed "ug revert exited 0 but $ugProgramData\agents-state.json still exists; retaining recovery state and runtime."
+      $fallback = $true
     }
   } catch {
     if ($PurgeAgentSettings) { Warn "ug revert failed: $_; continuing with -PurgeAgentSettings." }
@@ -486,8 +609,8 @@ else {
   finally { $ErrorActionPreference = $previousAction }
 }
 
-# Only delete inside the invoking elevated user's own profile; never perform elevated path-based
-# deletion inside another user's writable profile tree (prevents cross-user junction swap attacks).
+# Never perform elevated path-based deletion inside another user's writable profile tree.
+# Under SYSTEM, delegate logged-on users to a one-shot Limited-token scheduled task running as that user.
 $retainedUserState = $false
 foreach ($userProfile in $selected) {
   $userHome = $userProfile.LocalPath
@@ -498,8 +621,16 @@ foreach ($userProfile in $selected) {
         '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env')) {
       if (Test-Path -LiteralPath (Join-Path $userHome $name)) { $otherHasState = $true; break }
     }
+    if ($identity.User.Value -eq 'S-1-5-18' -and ($activeInteractiveSids -contains $userProfile.SID)) {
+      Write-Output "Running user-context cleanup for interactive profile $userHome"
+      $ok = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userHome -UgPath $ug -Purge:$PurgeAgentSettings -SkipUserRevert:$SkipRevert
+      if (-not $ok -or ($SkipRevert -and -not $PurgeAgentSettings -and (Test-Path -LiteralPath (Join-Path $userHome '.ucode')))) {
+        $retainedUserState = $true
+      }
+      continue
+    }
     if ($otherHasState) {
-      Warn "Skipping direct elevated deletion inside other user profile $userHome (UG state still present); run 'ug revert' under that user's session or re-run with -PurgeAgentSettings."
+      Warn "Cannot clean other user profile $userHome from this session (UG state still present); run 'ug revert' or this script under that user's own session."
       $retainedUserState = $true
     } else {
       Warn "Skipping direct elevated deletion inside other user profile $userHome; clean per-user files under that user's own session."
@@ -535,11 +666,17 @@ foreach ($userProfile in $selected) {
   }
 }
 
-# Remove owned Desktop MDM HKLM policy before deleting its helper files and ownership record.
+# Remove owned Desktop MDM HKLM policy before deleting only known UG helper files and ownership record.
 $desktopPolicyCleaned = Remove-DesktopMdmPolicy $desktopMdmRoot $desktopOrgPlugin
 if ($desktopPolicyCleaned) {
   Remove-Owned $desktopOrgPlugin
-  Remove-Owned $desktopMdmRoot
+  foreach ($fileName in @('runtime.py', 'otel-headers.cmd', 'ownership.json')) {
+    Remove-Owned (Join-Path $desktopMdmRoot $fileName)
+  }
+  if ((Test-Path -LiteralPath $desktopMdmRoot) -and -not (Has-LinkInPath $desktopMdmRoot) -and
+      -not @(Get-ChildItem -LiteralPath $desktopMdmRoot -Force).Count) {
+    Remove-Owned $desktopMdmRoot
+  }
 } else {
   Warn "Keeping Desktop org plugin and $desktopMdmRoot until Desktop policy ownership is resolved."
 }
@@ -547,7 +684,13 @@ if ($desktopPolicyCleaned) {
 $retainedMachineState = $false
 if ($elevatedRevertOk -or $PurgeAgentSettings) {
   Remove-Owned $claudePlugins
-  Remove-Owned $ugProgramData
+  foreach ($fileName in @('managed-settings.json', 'agents-state.json')) {
+    Remove-Owned (Join-Path $ugProgramData $fileName)
+  }
+  if ((Test-Path -LiteralPath $ugProgramData) -and -not (Has-LinkInPath $ugProgramData) -and
+      -not @(Get-ChildItem -LiteralPath $ugProgramData -Force).Count) {
+    Remove-Owned $ugProgramData
+  }
 } else {
   foreach ($dep in @($claudePlugins, (Join-Path $ugProgramData 'managed-settings.json'), (Join-Path $ugProgramData 'agents-state.json'))) {
     if (Test-Path -LiteralPath $dep) {
@@ -578,13 +721,13 @@ foreach ($path in @((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\
     (Join-Path $programFiles 'PowerShell\7\profile.ps1'))) { Strip-Profile $path }
 
 # Keep the ug runtime if Desktop policy, shared policy, or any user recovery state still depends on it.
-$retainRuntime = (-not $desktopPolicyCleaned) -or ((-not $PurgeAgentSettings) -and ($retainedMachineState -or $retainedUserState))
+$retainRuntime = Test-ShouldRetainRuntime $desktopPolicyCleaned ([bool]$PurgeAgentSettings) $retainedMachineState $retainedUserState
 $removeFullPrefix = $false
 if ($retainRuntime) {
   if ($SkipRevert -and $desktopPolicyCleaned) {
     Warn "Keeping ug runtime in $Prefix because revert was skipped and policy or recovery state was retained; retry ug revert or re-run with -PurgeAgentSettings."
   } else {
-    Failed "Keeping ug runtime in $Prefix because Desktop policy, shared policy, or user UG state was retained; retry ug revert or re-run with -PurgeAgentSettings."
+    Failed "Keeping ug runtime in $Prefix because Desktop policy, shared policy, or user UG state was retained; resolve the warnings above and retry."
   }
 } else {
   foreach ($userProfile in $selected) {
