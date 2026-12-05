@@ -770,6 +770,7 @@ class TestGeminiLaunch:
         model_case,
         tmp_path,
         monkeypatch,
+        request,
         e2e_state,
         e2e_workspace,
         e2e_token,
@@ -824,7 +825,13 @@ class TestGeminiLaunch:
         env["GEMINI_CLI_CUSTOM_HEADERS"] += f",{AI_GATEWAY_REQUEST_TAGS_HEADER}:{tags}"
         try:
             result = run_with_diagnostics(
-                _run_agent, gemini.validate_cmd("gemini"), env, timeout_seconds, case_id, model
+                _run_agent,
+                gemini.validate_cmd("gemini"),
+                env,
+                timeout_seconds,
+                case_id,
+                model,
+                attempt=getattr(request.node, "execution_count", 1),
             )
         except subprocess.TimeoutExpired:
             pytest.fail(f"model={model} timed out after {timeout_seconds}s (ug_ci_case={case_id})")

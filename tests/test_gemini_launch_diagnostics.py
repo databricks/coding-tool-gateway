@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -40,7 +41,9 @@ with urllib.request.urlopen(req, timeout=2): pass
 time.sleep(30)
 """
     with pytest.raises(subprocess.TimeoutExpired):
-        run_with_diagnostics(_run, [sys.executable, "-c", script], dict(os.environ), 5, CASE, MODEL)
+        run_with_diagnostics(
+            _run, [sys.executable, "-c", script], dict(os.environ), 5, CASE, MODEL, attempt=2
+        )
     artifact = tmp_path / "artifacts" / f"{CASE}.json"
     text = artifact.read_text()
     data = json.loads(text)
@@ -65,7 +68,13 @@ time.sleep(30)
 def test_completed_process_and_missing_export_are_reported(tmp_path, monkeypatch):
     monkeypatch.setenv("UG_GEMINI_DIAGNOSTICS_DIR", str(tmp_path))
     result = run_with_diagnostics(
-        _run, [sys.executable, "-c", "raise SystemExit(7)"], dict(os.environ), 10, CASE, MODEL
+        _run,
+        [sys.executable, "-c", "raise SystemExit(7)"],
+        dict(os.environ),
+        10,
+        CASE,
+        MODEL,
+        attempt=2,
     )
     assert result.returncode == 7
     data = json.loads((tmp_path / f"{CASE}.json").read_text())
@@ -86,6 +95,51 @@ def test_diagnostics_disabled_preserves_environment(monkeypatch):
     assert seen == [(["cmd"], env, 3)]
 
 
+def test_first_attempt_keeps_original_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("UG_GEMINI_DIAGNOSTICS_DIR", str(tmp_path))
+    env = {"EXISTING": "value"}
+    calls = []
+
+    def run(cmd, *, env, timeout):
+        calls.append((cmd, env, timeout))
+        return "result"
+
+    assert run_with_diagnostics(run, ["cmd"], env, 3, CASE, MODEL, attempt=1) == "result"
+    assert calls == [(["cmd"], env, 3)]
+    assert not (tmp_path / f"{CASE}.json").exists()
+
+
+def test_real_pytest_retry_enables_only_the_second_attempt(tmp_path):
+    script = tmp_path / "test_retry.py"
+    script.write_text(
+        """import subprocess
+from tests.gemini_launch_diagnostics import run_with_diagnostics
+
+def test_retry(request):
+    attempt = getattr(request.node, "execution_count", 1)
+    def run(cmd, *, env, timeout):
+        assert ("GEMINI_TELEMETRY_OTLP_ENDPOINT" in env) == (attempt > 1)
+        if attempt == 1:
+            raise AssertionError("first attempt")
+        return subprocess.CompletedProcess(cmd, 0)
+    run_with_diagnostics(run, ["cmd"], {}, 1, "1234567890abcdef12345678", "system.ai.gemini-4-carbon", attempt=attempt)
+"""
+    )
+    env = {**os.environ, "UG_GEMINI_DIAGNOSTICS_DIR": str(tmp_path / "artifacts")}
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-c", os.devnull, str(script), "--reruns", "1", "-q"],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed" in result.stdout and "1 rerun" in result.stdout
+    artifact = json.loads((tmp_path / "artifacts" / f"{CASE}.json").read_text())
+    assert artifact["test_attempt"] == 2
+
+
 def test_collector_setup_failure_does_not_retry_the_process(tmp_path, monkeypatch):
     monkeypatch.setenv("UG_GEMINI_DIAGNOSTICS_DIR", str(tmp_path))
 
@@ -99,7 +153,7 @@ def test_collector_setup_failure_does_not_retry_the_process(tmp_path, monkeypatc
         calls.append((cmd, env, timeout))
         return "result"
 
-    assert run_with_diagnostics(run, ["cmd"], {}, 3, CASE, MODEL) == "result"
+    assert run_with_diagnostics(run, ["cmd"], {}, 3, CASE, MODEL, attempt=2) == "result"
     assert calls == [(["cmd"], {}, 3)]
 
 
@@ -112,7 +166,7 @@ def test_artifact_write_failure_does_not_replace_timeout(tmp_path, monkeypatch):
         raise subprocess.TimeoutExpired(cmd, timeout)
 
     with pytest.raises(subprocess.TimeoutExpired):
-        run_with_diagnostics(timeout, ["cmd"], {}, 1, CASE, MODEL)
+        run_with_diagnostics(timeout, ["cmd"], {}, 1, CASE, MODEL, attempt=2)
 
 
 def test_native_events_are_bounded_and_ignored_payloads_are_discarded():
@@ -147,7 +201,28 @@ def test_truncation_across_native_batches(tmp_path, monkeypatch, extra):
             connection.close()
         return subprocess.CompletedProcess(cmd, 0)
 
-    run_with_diagnostics(run, ["cmd"], {}, 3, CASE, MODEL)
+    run_with_diagnostics(run, ["cmd"], {}, 3, CASE, MODEL, attempt=2)
     artifact = json.loads((tmp_path / f"{CASE}.json").read_text())
     assert len(artifact["native_events"]) == 100
     assert artifact["events_truncated"] is bool(extra)
+
+
+def test_collector_error_does_not_hide_received_events(tmp_path, monkeypatch):
+    monkeypatch.setenv("UG_GEMINI_DIAGNOSTICS_DIR", str(tmp_path))
+    event = {"attributes": [{"key": "event.name", "value": {"stringValue": "gemini_cli.config"}}]}
+
+    def run(cmd, *, env, timeout):
+        endpoint = urlsplit(env["GEMINI_TELEMETRY_OTLP_ENDPOINT"])
+        good = json.dumps({"resourceLogs": [{"scopeLogs": [{"logRecords": [event]}]}]})
+        for body, status in (("invalid-json", 400), (good, 200)):
+            connection = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=2)
+            connection.request("POST", endpoint.path + "/v1/logs", body)
+            assert connection.getresponse().status == status
+            connection.close()
+        return subprocess.CompletedProcess(cmd, 0)
+
+    run_with_diagnostics(run, ["cmd"], {}, 3, CASE, MODEL, attempt=2)
+    artifact = json.loads((tmp_path / f"{CASE}.json").read_text())
+    assert artifact["native_capture"] == "received"
+    assert artifact["collector_error"] is True
+    assert len(artifact["native_events"]) == 1

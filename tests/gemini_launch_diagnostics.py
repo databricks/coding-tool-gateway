@@ -153,10 +153,10 @@ def _safe_env(name, pattern):
     return value if re.fullmatch(pattern, value) else None
 
 
-def run_with_diagnostics(run, cmd, env, timeout, case_id, model):
-    """Run once; capture only allowlisted metadata without changing failures or deadlines."""
+def run_with_diagnostics(run, cmd, env, timeout, case_id, model, *, attempt=1):
+    """Run once, capturing allowlisted metadata on an existing retry."""
     destination = os.environ.get("UG_GEMINI_DIAGNOSTICS_DIR")
-    if not destination:
+    if not destination or attempt < 2:
         return run(cmd, env=env, timeout=timeout)
     collector = None
     try:
@@ -208,6 +208,7 @@ def run_with_diagnostics(run, cmd, env, timeout, case_id, model):
                 "model": model if re.fullmatch(r"system\.ai\.[a-z0-9-]{1,80}", model) else None,
                 "run_id": _safe_env("GITHUB_RUN_ID", r"[0-9]{1,24}"),
                 "run_attempt": _safe_env("GITHUB_RUN_ATTEMPT", r"[0-9]{1,8}"),
+                "test_attempt": attempt,
                 "job": _safe_env("GITHUB_JOB", r"[A-Za-z0-9_-]{1,100}"),
                 "sha": _safe_env("GITHUB_SHA", r"[0-9a-f]{40}"),
                 "gemini_version": _safe_env("UG_GEMINI_CI_VERSION", r"[0-9]+\.[0-9]+\.[0-9]+"),
@@ -218,11 +219,8 @@ def run_with_diagnostics(run, cmd, env, timeout, case_id, model):
                 "returncode": returncode,
                 "timeout_seconds": timeout,
                 "unavailable": ["child_pid", "request_id", "trace_id", "first_response"],
-                "native_capture": "error"
-                if collector.failed
-                else "received"
-                if received
-                else "unavailable",
+                "native_capture": "received" if received else "unavailable",
+                "collector_error": collector.failed,
                 "events_truncated": truncated,
                 "native_events": events,
             }
