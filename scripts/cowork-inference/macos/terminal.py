@@ -106,8 +106,20 @@ def cleanup(private, failure, capability="inference"):
             try:
                 path = private / source
                 if path.exists():
-                    (evidence / destination).write_text(redact(path.read_text(errors="replace")))
-            except OSError as exc:
+                    offset_path = private / "native-offset.txt"
+                    offset = (
+                        int(offset_path.read_text())
+                        if source == "native.log"
+                        and capability != "inference"
+                        and offset_path.exists()
+                        else 0
+                    )
+                    data = path.read_bytes()
+                    if offset < 0 or offset > len(data):
+                        raise ValueError("Invalid native log phase offset")
+                    text = data[offset:].decode("utf-8", errors="replace")
+                    (evidence / destination).write_text(redact(text))
+            except (OSError, ValueError) as exc:
                 errors.append(str(exc))
         if failure or errors:
             with (evidence / "terminal.txt").open("a") as log:
@@ -172,6 +184,7 @@ def run_terminal(capability="inference"):
     status = private / "status.txt"
     command = private / "probe.command"
     failure = ""
+    file_started = False
     try:
         environment.write_text(
             json.dumps(
@@ -204,7 +217,6 @@ def run_terminal(capability="inference"):
             timeout=15,
         )
         deadline = time.monotonic() + TERMINAL_TIMEOUT_SECONDS
-        file_started = False
         reported = set()
         seen_lines = 0
         stages = {
@@ -254,7 +266,9 @@ def run_terminal(capability="inference"):
         errors = cleanup(
             private,
             failure,
-            "inference" if capability in {"inference-file", "inference-mcp"} else capability,
+            capability.removeprefix("inference-")
+            if file_started
+            else ("inference" if capability in {"inference-file", "inference-mcp"} else capability),
         )
     if errors:
         raise RuntimeError("Terminal probe cleanup failed; see diagnostics")

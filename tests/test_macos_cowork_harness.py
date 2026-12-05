@@ -346,7 +346,8 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
 @pytest.mark.parametrize(
-    "failure", [None, "inference", "mcp", "restore", "replacement", "desktop-still-live"]
+    "failure",
+    [None, "inference", "mcp", "restore", "replacement", "needs-kill", "desktop-still-live"],
 )
 def test_inference_and_mcp_apply_policy_before_launch_and_restore_after_exit(
     harness, tasks, monkeypatch, failure
@@ -398,8 +399,10 @@ def test_inference_and_mcp_apply_policy_before_launch_and_restore_after_exit(
             return subprocess.CompletedProcess(args, 0)
         if args[0] == "/usr/bin/pgrep":
             inspections[0] += 1
-            live = failure == "desktop-still-live" or (
-                failure == "replacement" and inspections[0] == 1
+            live = (
+                failure == "desktop-still-live"
+                or (failure == "needs-kill" and events.count("stop-bundle") == 1)
+                or (failure == "replacement" and inspections[0] == 1)
             )
             return subprocess.CompletedProcess(args, 0 if live else 1)
         if len(args) > 1 and str(args[1]).endswith("desktop-policy.py"):
@@ -475,7 +478,8 @@ def test_inference_and_mcp_apply_policy_before_launch_and_restore_after_exit(
     assert harness.probe.run_inference_task(private, "mcp") == (
         1 if failure in {"inference", "restore", "desktop-still-live"} else 0
     )
-    assert events == ["apply", "checkpoint", "launch", "terminate", "stop-bundle"] + (
+    stops = ["stop-bundle"] * (2 if failure in {"needs-kill", "desktop-still-live"} else 1)
+    assert events == ["apply", "checkpoint", "launch", "terminate"] + stops + (
         [] if failure == "desktop-still-live" else ["restore"]
     )
     if failure == "replacement":
@@ -489,7 +493,7 @@ def test_inference_and_mcp_apply_policy_before_launch_and_restore_after_exit(
         assert not (evidence / "mcp/result.json").exists()
     else:
         result = json.loads((evidence / "mcp/result.json").read_text())
-        assert result["responseAsserted"] is (failure in {None, "replacement"})
+        assert result["responseAsserted"] is (failure in {None, "replacement", "needs-kill"})
         if failure in {"restore", "desktop-still-live"}:
             assert "policyRestoreError" in result
 
@@ -1387,6 +1391,36 @@ def test_shared_terminal_reports_both_phase_results(harness, monkeypatch, capsys
     assert console.count("Cowork task screen ready") == 2
     assert console.count("Cowork inference passed") == 1
     assert console.count("Cowork file passed") == 1
+
+
+@pytest.mark.parametrize("capability", ["file", "mcp"])
+def test_shared_terminal_timeout_keeps_phase_evidence(harness, monkeypatch, capability):
+    clock = [0]
+    evidence = harness.root / "macos-cowork-evidence"
+    (evidence / "native.log").write_text("baseline\n")
+
+    def open_terminal(args, **kwargs):
+        private = Path(args[-1]).parent
+        (private / "output.txt").write_text("Cowork inference passed\n")
+        (private / "native.log").write_text("baseline\nphase\n")
+        (private / "native-offset.txt").write_text(str(len("baseline\n")))
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=open_terminal))
+    monkeypatch.setattr(harness.terminal, "TERMINAL_TIMEOUT_SECONDS", 4)
+    monkeypatch.setattr(
+        harness.terminal,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock[0],
+            sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+        ),
+    )
+    with pytest.raises(RuntimeError, match="did not finish"):
+        harness.terminal.run_terminal(f"inference-{capability}")
+    assert (evidence / "native.log").read_text() == "baseline\n"
+    assert (evidence / capability / "native.log").read_text() == "phase\n"
+    assert "did not finish" in (evidence / capability / "terminal.txt").read_text()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")

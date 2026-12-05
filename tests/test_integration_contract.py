@@ -3010,12 +3010,17 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
         + " }}\n"
     ) in step
     # `ug mcp add` and the connector proxy authenticate against the e2e workspace.
-    assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
-    assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in step
     if job_name.endswith("macos"):
+        inference = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
+            "      - name: ", 1
+        )[0]
+        assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in inference
+        assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in inference
         assert "--capability 'inference-${{ matrix.check }}'" in job
         assert "macos-cowork-evidence/mcp/result.json" in step
     else:
+        assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
+        assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in step
         assert "-Capability mcp" in step
     # The PAT minted for Desktop's connectors is revoked even when the job fails.
     revoke = job.split("      - name: Revoke the Desktop PAT\n", 1)[1].split("      - name: ", 1)[0]

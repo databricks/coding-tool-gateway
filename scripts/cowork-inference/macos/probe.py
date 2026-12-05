@@ -454,17 +454,20 @@ def stop_app(app):
 
 def stop_desktop_processes():
     pattern = r"^/Applications/Claude[.]app/Contents/"
-    result = process.run(["/usr/bin/pkill", "-f", pattern], capture_output=True, timeout=10)
-    if result.returncode not in (0, 1):
-        raise RuntimeError("Could not stop Claude Desktop processes")
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        result = process.run(["/usr/bin/pgrep", "-f", pattern], capture_output=True, timeout=10)
-        if result.returncode == 1:
-            return
-        if result.returncode != 0:
-            raise RuntimeError("Could not inspect Claude Desktop processes")
-        time.sleep(0.2)
+    for sig in ("TERM", "KILL"):
+        result = process.run(
+            ["/usr/bin/pkill", f"-{sig}", "-f", pattern], capture_output=True, timeout=10
+        )
+        if result.returncode not in (0, 1):
+            raise RuntimeError("Could not stop Claude Desktop processes")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            result = process.run(["/usr/bin/pgrep", "-f", pattern], capture_output=True, timeout=10)
+            if result.returncode == 1:
+                return
+            if result.returncode != 0:
+                raise RuntimeError("Could not inspect Claude Desktop processes")
+            time.sleep(0.2)
     raise RuntimeError("Claude Desktop processes did not exit")
 
 
@@ -489,6 +492,8 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
     policy_script = Path(__file__).parents[1] / "desktop-policy.py"
     raw_log = private / "native.log"
     native_log_offset = raw_log.stat().st_size if app is not None and raw_log.exists() else 0
+    if app is not None:
+        (private / "native-offset.txt").write_text(str(native_log_offset))
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     try:
@@ -694,6 +699,7 @@ def run_inference_task(private, capability):
             return result
         main(private, capability, shared_app, mcp_state)
         report = json.loads((BASE_EVIDENCE / capability / "result.json").read_text())
+        # The capability result is asserted separately; unsafe teardown must block later checks.
         return int(any(key in report for key in ("cleanupError", "logError", "policyRestoreError")))
     finally:
         if shared_app:

@@ -686,10 +686,6 @@ jobs:
       - name: Assert Cowork file read
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'file' }}
         timeout-minutes: 19
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
@@ -712,10 +708,6 @@ jobs:
       - name: Assert Cowork MCP web search
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'mcp' }}
         timeout-minutes: 19
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
@@ -743,14 +735,16 @@ jobs:
         id: cowork-stop
         if: always()
         run: |
-          pkill -f '^/Applications/Claude[.]app/Contents/' || test "$?" = 1
           status=0
-          for _ in $(seq 1 50); do
-            status=0
-            pgrep -f '^/Applications/Claude[.]app/Contents/' >/dev/null || status=$?
-            if [ "$status" = 1 ]; then break; fi
-            if [ "$status" != 0 ]; then exit "$status"; fi
-            sleep 0.2
+          for signal in TERM KILL; do
+            pkill -"$signal" -f '^/Applications/Claude[.]app/Contents/' || test "$?" = 1
+            for _ in $(seq 1 50); do
+              status=0
+              pgrep -f '^/Applications/Claude[.]app/Contents/' >/dev/null || status=$?
+              if [ "$status" = 1 ]; then break 2; fi
+              if [ "$status" != 0 ]; then exit "$status"; fi
+              sleep 0.2
+            done
           done
           if [ "$status" != 1 ]; then exit 1; fi
           pkill -x Terminal || test "$?" = 1
