@@ -1117,6 +1117,81 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
     )
 
 
+@pytest.mark.parametrize(
+    ("restart", "failures", "error", "status", "task_page", "recovers"),
+    [
+        (True, (2,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
+        (True, (3,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
+        (True, (2,), "Claude process is unavailable", "passed", "Invoice - Claude", True),
+        (True, (3,), "Claude process is unavailable", "passed", "Invoice - Claude", True),
+        (False, (2,), "Claude window is unavailable", "passed", "Invoice - Claude", False),
+        (False, (3,), "Claude process is unavailable", "passed", "Invoice - Claude", False),
+        (True, (2,), "Claude window is unavailable", "pending", "Invoice - Claude", False),
+        (True, (2,), "Accessibility permission denied", "passed", "Invoice - Claude", False),
+        (True, (2,), "Claude window is unavailable", "passed", None, False),
+        (True, (2, 3), "Claude window is unavailable", "passed", "Invoice - Claude", False),
+    ],
+)
+def test_completed_followup_recovers_a_snapshot_only_after_vm_restart(
+    harness, tasks, monkeypatch, restart, failures, error, status, task_page, recovers
+):
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text("{}\n")
+    router = harness.root / "router"
+    router.mkdir()
+    (router / "cowork-session.jsonl").write_text("{}\n")
+    page = "Invoice - Claude"
+    snapshot = json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
+    submitted = []
+    snapshots = []
+    display_checks = []
+    restart_count = [0]
+
+    def ui(operation, *args, **kwargs):
+        assert operation == "snapshot"
+        snapshots.append(operation)
+        if len(snapshots) in failures:
+            restart_count[0] = int(restart)
+            raise RuntimeError(error)
+        return snapshot
+
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=ui,
+        wait_for=lambda *args, **kwargs: snapshot,
+        vm_restarts=lambda: restart_count[0],
+        save=harness.probe.save,
+    )
+    task = {
+        "capability": "routing",
+        "routingEnabled": True,
+        "followup": True,
+        "taskPage": task_page,
+        "prompt": "read once",
+        "routerLogDirectory": str(router),
+    }
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: submitted.append(args[2]))
+    monkeypatch.setattr(tasks, "runtime_task", lambda *args: object())
+    monkeypatch.setattr(
+        tasks, "inspect_sessions", lambda *args: {"status": status, "transcript": str(transcript)}
+    )
+    monkeypatch.setattr(tasks, "capture_routing_activity", lambda *args: None)
+    monkeypatch.setattr(tasks, "assert_routing_display", lambda *args: display_checks.append(True))
+    report = {}
+    if recovers:
+        tasks.run_task(desktop, task, report)
+        assert report["passed"] and report["responseAsserted"]
+        assert report["routingDisplayVerified"]
+        assert display_checks == [True]
+        assert (desktop.EVIDENCE / "routing-live-1-ui.json").read_text() == snapshot
+    else:
+        with pytest.raises(RuntimeError, match=error):
+            tasks.run_task(desktop, task, report)
+        assert not report.get("passed", False)
+    assert submitted == ["Send message"]
+
+
 def test_task_timing_artifact_retains_correlated_failure_without_private_content(
     harness, tasks, monkeypatch
 ):
