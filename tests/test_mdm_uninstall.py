@@ -274,6 +274,12 @@ def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
     foreign_plist.write_text("foreign")
     corrupt_plist = tmp_path / "corrupt.plist"
     corrupt_plist.write_text("corrupt")
+    expected_helper = tmp_path / "ug-desktop-helper"
+    expected_helper.write_text("helper")
+    owned_plugin = tmp_path / "owned-org-plugin"
+    owned_plugin.mkdir()
+    foreign_plugin = tmp_path / "foreign-org-plugin"
+    foreign_plugin.mkdir()
 
     _executable(
         mocks / "plutil",
@@ -282,7 +288,7 @@ def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
         "  exit $?\n"
         "fi\n"
         f'if [ "$6" = {shlex.quote(str(owned_plist))} ]; then\n'
-        '  printf "/Library/Application Support/UnityGateway/claude-desktop-mdm/ug"\n'
+        f'  printf "%s" {shlex.quote(str(expected_helper))}\n'
         "else\n"
         '  printf "/opt/other-mdm/helper"\n'
         "fi\n",
@@ -290,23 +296,29 @@ def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
 
     res_owned = _run_sourced(
         f"PATH={shlex.quote(str(mocks))}:$PATH\n"
-        f"remove_owned_desktop_plist {shlex.quote(str(owned_plist))}\n"
+        f"remove_owned_desktop_plist {shlex.quote(str(owned_plist))} "
+        f"{shlex.quote(str(expected_helper))} {shlex.quote(str(owned_plugin))}\n"
     )
     assert res_owned.returncode == 0
     assert not owned_plist.exists()
+    assert not owned_plugin.exists()
 
+    # Foreign plist returns 2 so Desktop files stay untouched without blocking UG uninstall.
     res_foreign = _run_sourced(
         f"PATH={shlex.quote(str(mocks))}:$PATH\n"
-        f"remove_owned_desktop_plist {shlex.quote(str(foreign_plist))}\n"
+        f"remove_owned_desktop_plist {shlex.quote(str(foreign_plist))} "
+        f"{shlex.quote(str(expected_helper))} {shlex.quote(str(foreign_plugin))}\n"
     )
-    assert res_foreign.returncode == 1
+    assert res_foreign.returncode == 2
     assert foreign_plist.exists()
+    assert foreign_plugin.exists()
     assert "does not belong to Unity Gateway" in res_foreign.stderr
 
-    # Unparseable plist fails so Desktop helpers are NOT removed.
+    # Unparseable plist returns 1 so Desktop helpers and UG runtime are retained.
     res_corrupt = _run_sourced(
         f"PATH={shlex.quote(str(mocks))}:$PATH\n"
-        f"remove_owned_desktop_plist {shlex.quote(str(corrupt_plist))}\n"
+        f"remove_owned_desktop_plist {shlex.quote(str(corrupt_plist))} "
+        f"{shlex.quote(str(expected_helper))} {shlex.quote(str(foreign_plugin))}\n"
     )
     assert res_corrupt.returncode == 1
     assert corrupt_plist.exists()
@@ -314,24 +326,26 @@ def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
     # Immutable/undeletable owned plist returns 1 so Desktop helpers are NOT removed.
     sticky_plist = tmp_path / "owned.plist"
     sticky_plist.write_text("owned")
+    sticky_plugin = tmp_path / "sticky-org-plugin"
+    sticky_plugin.mkdir()
     _executable(mocks / "rm", "exit 1\n")
     res_sticky = _run_sourced(
         f"PATH={shlex.quote(str(mocks))}:$PATH\n"
-        f"remove_owned_desktop_plist {shlex.quote(str(sticky_plist))}\n"
+        f"remove_owned_desktop_plist {shlex.quote(str(sticky_plist))} "
+        f"{shlex.quote(str(expected_helper))} {shlex.quote(str(sticky_plugin))}\n"
     )
     assert res_sticky.returncode == 1
     assert sticky_plist.exists()
+    assert sticky_plugin.exists()
 
-    # Absent plist with an existing org-plugins/ug and no UG helper binary is treated as foreign (returns 1).
+    # Absent plist with an existing org-plugins/ug and no UG helper binary is treated as foreign (returns 2).
     absent_plist = tmp_path / "absent.plist"
     absent_helper = tmp_path / "absent-ug-helper"
-    foreign_plugin = tmp_path / "foreign-org-plugin"
-    foreign_plugin.mkdir()
     res_unowned_plugin = _run_sourced(
         f"remove_owned_desktop_plist {shlex.quote(str(absent_plist))} "
         f"{shlex.quote(str(absent_helper))} {shlex.quote(str(foreign_plugin))}\n"
     )
-    assert res_unowned_plugin.returncode == 1
+    assert res_unowned_plugin.returncode == 2
     assert foreign_plugin.exists()
 
 
@@ -802,6 +816,48 @@ main --user alice
     assert (alice_home / ".codex/ucode.config.toml").exists()
     assert ug_bin.is_symlink() and ug_bin.exists()
     assert (root / "usr/local/unity-gateway/tools").exists()
+
+
+def test_sandboxed_foreign_desktop_policy_succeeds_and_preserves_foreign_files(
+    sandbox: dict[str, Path],
+) -> None:
+    """An unrelated third-party Desktop plist is preserved while UG uninstall still succeeds (exit 0)."""
+    root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
+    prefs_dir = root / "Library/Managed Preferences"
+    prefs_dir.mkdir(parents=True)
+    foreign_plist = prefs_dir / "com.anthropic.claudefordesktop.plist"
+    foreign_plist.write_text("foreign")
+    foreign_plugin = root / "Library/Application Support/Claude/org-plugins/ug"
+    foreign_plugin.mkdir(parents=True)
+    (foreign_plugin / "custom.txt").write_text("keep")
+    ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
+    ug_target.parent.mkdir(parents=True)
+    _executable(ug_target, "exit 0\n")
+    (root / "usr/local/bin").mkdir(parents=True)
+    ug_bin = root / "usr/local/bin/ug"
+    ug_bin.symlink_to(ug_target)
+
+    _executable(mocks / "id", "echo 0\n")
+    _executable(mocks / "stat", "echo root\n")
+    _executable(
+        mocks / "plutil",
+        'if [ "$1" = -lint ]; then exit 0; fi\nprintf "/opt/other-mdm/helper"\n',
+    )
+
+    snippet = f"""
+source {shlex.quote(str(test_script))}
+PATH={shlex.quote(str(mocks))}:$PATH
+trusted_binary() {{ [ "$1" = {shlex.quote(str(ug_target))} ]; }}
+main
+"""
+    res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
+    )
+    assert res.returncode == 0, res.stderr
+    assert foreign_plist.exists()
+    assert (foreign_plugin / "custom.txt").exists()
+    assert not ug_bin.exists()
+    assert not (root / "usr/local/unity-gateway/tools").exists()
 
 
 def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:

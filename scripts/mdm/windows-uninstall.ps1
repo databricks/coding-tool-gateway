@@ -47,12 +47,26 @@ function Test-ShouldRetainRuntime(
   [bool]$Purge,
   [bool]$RetainedMachineState,
   [bool]$RetainedUserState,
-  [bool]$SkippedOtherProfile = $false
+  [bool]$SkippedOtherProfile = $false,
+  [bool]$RetainedActivePolicyRef = $false
 ) {
   if (-not $DesktopPolicyCleaned) { return $true }
-  if ($SkippedOtherProfile -or $RetainedUserState) { return $true }
+  if ($SkippedOtherProfile -or $RetainedUserState -or $RetainedActivePolicyRef) { return $true }
   if (-not $Purge -and $RetainedMachineState) { return $true }
   return $false
+}
+
+function Test-RuntimeFilesRemoved([string]$CandidatePrefix) {
+  $binDir = Join-Path $CandidatePrefix 'bin'
+  foreach ($p in @(
+    (Join-Path $binDir 'ug.exe'),
+    (Join-Path $binDir 'ucode.exe'),
+    (Join-Path $CandidatePrefix 'tools'),
+    (Join-Path $CandidatePrefix 'python')
+  )) {
+    if (Test-Path -LiteralPath $p) { return $false }
+  }
+  return $true
 }
 
 function Update-MachinePathValue([string]$RawPath, [string[]]$RemoveDirs) {
@@ -800,7 +814,11 @@ foreach ($userProfile in $selected) {
       Write-Output "Running user-context cleanup ($logonType) for profile $userHome"
       $ok = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userHome -UgPath $ug -LogonType $logonType -Purge:$PurgeAgentSettings -SkipUserRevert:$SkipRevert
       if (-not $ok) {
-        Failed "Per-user cleanup did not complete for $userHome."
+        if ($logonType -eq 'S4U') {
+          Failed "Per-user S4U cleanup did not complete for offline profile $userHome (offline Entra ID / domain-restricted accounts may block S4U; re-run while signed in or run 'ug revert' in that user's session)."
+        } else {
+          Failed "Per-user cleanup did not complete for $userHome."
+        }
         if ($otherHasState -or $PurgeAgentSettings) { $retainedUserState = $true }
       } elseif ($SkipRevert -and -not $PurgeAgentSettings -and (Test-UserProfileHasUgState $userHome)) {
         $retainedUserState = $true
@@ -938,8 +956,8 @@ foreach ($rec in $profileRecords) {
   }
 }
 
-# Keep the ug runtime if Desktop policy, shared policy, or any user recovery state still depends on it.
-$retainRuntime = Test-ShouldRetainRuntime $desktopPolicyCleaned ([bool]$PurgeAgentSettings) $retainedMachineState $retainedUserState ($skippedOtherProfile -or $retainedActivePolicyRef)
+# Keep the ug runtime if Desktop policy, active policy refs, uncleaned user state, or recovery state depends on it.
+$retainRuntime = Test-ShouldRetainRuntime $desktopPolicyCleaned ([bool]$PurgeAgentSettings) $retainedMachineState $retainedUserState $skippedOtherProfile $retainedActivePolicyRef
 $removeFullPrefix = $false
 if ($retainRuntime) {
   if ($SkipRevert -and $desktopPolicyCleaned -and -not $skippedOtherProfile -and -not $retainedActivePolicyRef) {
@@ -969,17 +987,27 @@ if ($retainRuntime) {
       }
     } else {
       foreach ($path in @((Join-Path $bin 'ug.exe'), (Join-Path $bin 'ucode.exe'), (Join-Path $Prefix 'tools'),
-          (Join-Path $Prefix 'python'), (Join-Path $Prefix 'windows-provision.ps1'), (Join-Path $Prefix 'provisioned.json'))) { Remove-Owned $path }
+          (Join-Path $Prefix 'python'), (Join-Path $Prefix 'windows-provision.ps1'))) { Remove-Owned $path }
       Remove-Pattern $Prefix '.tmp-*'
+
+      # Keep provisioned.json if any runtime executable/dir failed to delete (e.g. locked file) so a default retry still recognizes the prefix.
+      $runtimeRemoved = $DryRun -or (Test-RuntimeFilesRemoved $Prefix)
+      if ($runtimeRemoved) {
+        Remove-Owned (Join-Path $Prefix 'provisioned.json')
+      } else {
+        Failed "Keeping $Prefix\provisioned.json because runtime removal was incomplete; close running ug processes and retry."
+      }
 
       if ($RemoveMdmTools) {
         if ($hasProvisionedMarker) {
-          Remove-Owned $Prefix
-          $removeFullPrefix = $true
+          if ($runtimeRemoved) {
+            Remove-Owned $Prefix
+            $removeFullPrefix = $true
+          }
         } else {
           Failed "Refusing -RemoveMdmTools on ${Prefix}: provisioned.json marker not found."
         }
-      } elseif (Test-Path -LiteralPath $Prefix) {
+      } elseif ($runtimeRemoved -and (Test-Path -LiteralPath $Prefix)) {
         foreach ($dir in @($bin, $node, $npm)) { Remove-EmptyDirectory $dir }
         try { $remaining = @(Get-ChildItem -LiteralPath $Prefix -Force -ErrorAction Stop) }
         catch { Failed "Could not inspect ${Prefix}: $_"; $remaining = @('unknown') }

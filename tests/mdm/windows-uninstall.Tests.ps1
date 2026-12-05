@@ -9,13 +9,13 @@ if ($errors.Count) { throw ($errors | Out-String) }
 
 # Load only pure helpers; never run the uninstaller or modify machine settings in this test
 $helpers = @(
-  'Test-AllowedPrefix', 'Test-ShouldRetainRuntime', 'Test-UserProfileHasUgState',
-  'Test-PolicyFileHasUgMarker', 'Get-PublishedManagedPaths', 'Test-PolicyFileFullyOwnedByUg',
-  'Test-HasProvisionedMarker', 'Test-HasDeploymentMarker', 'Test-TrustedWindowsPrincipal',
-  'Test-HasWriteRights', 'Update-MachinePathValue', 'Warn', 'Failed', 'Has-LinkInPath',
-  'Test-TrustedElevatedBinary', 'Remove-ItemSafely', 'Remove-TreeSafely',
-  'Strip-Profile', 'Remove-DesktopMdmPolicy', 'New-UserCleanupScriptBody',
-  'Invoke-UserContextCleanup'
+  'Test-AllowedPrefix', 'Test-ShouldRetainRuntime', 'Test-RuntimeFilesRemoved',
+  'Test-UserProfileHasUgState', 'Test-PolicyFileHasUgMarker', 'Get-PublishedManagedPaths',
+  'Test-PolicyFileFullyOwnedByUg', 'Test-HasProvisionedMarker', 'Test-HasDeploymentMarker',
+  'Test-TrustedWindowsPrincipal', 'Test-HasWriteRights', 'Update-MachinePathValue',
+  'Warn', 'Failed', 'Has-LinkInPath', 'Test-TrustedElevatedBinary', 'Remove-ItemSafely',
+  'Remove-TreeSafely', 'Strip-Profile', 'Remove-DesktopMdmPolicy',
+  'New-UserCleanupScriptBody', 'Invoke-UserContextCleanup'
 )
 foreach ($node in $ast.FindAll({ param($n)
   $n -is [System.Management.Automation.Language.FunctionDefinitionAst]
@@ -61,8 +61,9 @@ Assert-True (Test-ShouldRetainRuntime $true $false $true $false) 'retained machi
 Assert-True (Test-ShouldRetainRuntime $true $false $false $true) 'uncleaned user profile retains runtime in default mode'
 Assert-False (Test-ShouldRetainRuntime $true $true $true $false) 'purge overrides retained machine state'
 Assert-True (Test-ShouldRetainRuntime $true $true $false $true) 'uncleaned user state retains runtime even under purge'
-Assert-True (Test-ShouldRetainRuntime $true $true $false $true $true) 'skipped other profile under admin purge retains runtime'
-Write-Output 'PASS: Test-ShouldRetainRuntime covers Desktop, machine, purge, and user retention'
+Assert-True (Test-ShouldRetainRuntime $true $true $false $false $true $false) 'skipped other profile alone retains runtime under admin purge'
+Assert-True (Test-ShouldRetainRuntime $true $true $false $false $false $true) 'retained active policy ref alone retains runtime under purge'
+Write-Output 'PASS: Test-ShouldRetainRuntime covers Desktop, machine, purge, user, skipped-profile, and active-policy retention'
 
 Assert-True (Test-TrustedWindowsPrincipal 'S-1-5-18') 'SYSTEM trusted'
 Assert-True (Test-TrustedWindowsPrincipal 'S-1-5-32-544') 'Administrators trusted'
@@ -104,7 +105,10 @@ try {
   Set-Content -LiteralPath (Join-Path $projectDir 'uninstalled-mdm-tools.json') -Value '{"uninstalled":true}'
   Assert-False (Test-HasDeploymentMarker $projectDir) 'follow-up marker does not count as active deployment'
   Assert-True (Test-HasProvisionedMarker $projectDir) 'follow-up marker authorizes subsequent RemoveMdmTools'
-  Write-Output 'PASS: Test-HasDeploymentMarker and Test-HasProvisionedMarker enforce prefix markers'
+  Assert-False (Test-RuntimeFilesRemoved $projectDir) 'surviving tools/python keeps provisioned.json for default retry'
+  Remove-Item -Recurse -Force -LiteralPath (Join-Path $projectDir 'tools'), (Join-Path $projectDir 'python')
+  Assert-True (Test-RuntimeFilesRemoved $projectDir) 'removed runtime allows provisioned.json removal'
+  Write-Output 'PASS: Test-HasDeploymentMarker, Test-HasProvisionedMarker, and Test-RuntimeFilesRemoved enforce retry markers'
 
   $ugPolicy = Join-Path $dir 'ug-policy.json'
   $otherPolicy = Join-Path $dir 'other-policy.toml'

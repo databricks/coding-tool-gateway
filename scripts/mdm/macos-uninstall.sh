@@ -18,7 +18,7 @@ usage() {
     'Usage: sudo macos-uninstall.sh [--dry-run] [--purge-agent-settings] [--skip-revert] [--remove-mdm-tools] [--user NAME ... | --all-users]' \
     'Default: revert selected users and machine settings, remove ug-owned files, and uninstall ug.' \
     '--purge-agent-settings deletes all listed agent settings on the device, including user-authored Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, .ucode backups, and machine-managed Claude/Codex configs.' \
-    '--skip-revert skips ug revert (preserving recovery state, shared managed files, and ug runtime unless --purge-agent-settings is also set).' \
+    '--skip-revert skips ug revert (preserving recovery state, shared managed files, and ug runtime unless --purge-agent-settings is also set; owned Desktop MDM policy is still cleaned up).' \
     '--remove-mdm-tools also removes MDM-installed companion tools (global npm @anthropic-ai/claude-code and @openai/codex under /usr/local, and symlinks into /usr/local/unity-gateway).'
 }
 
@@ -222,6 +222,7 @@ strip_rc_block() {
   fi
 }
 
+# Return codes: 0 = owned and cleaned (caller may remove helpers), 2 = foreign (leave Desktop files untouched, do not block ug uninstall), 1 = error (retain runtime).
 remove_owned_desktop_plist() {
   local plist=${1:-/Library/Managed Preferences/com.anthropic.claudefordesktop.plist}
   local expected_helper=${2:-/Library/Application Support/UnityGateway/claude-desktop-mdm/ug}
@@ -230,8 +231,8 @@ remove_owned_desktop_plist() {
   if [ ! -e "$plist" ] && [ ! -L "$plist" ]; then
     # Without a Desktop plist, only remove org-plugins/ug if UG's helper binary is present; otherwise treat as foreign.
     if [ -e "$org_plugin" ] && [ ! -e "$expected_helper" ]; then
-      warn "Existing $org_plugin has no Desktop policy or UG helper at $expected_helper; leaving Desktop files intact."
-      return 1
+      warn "Existing $org_plugin has no Desktop policy or UG helper at $expected_helper; leaving foreign Desktop files intact."
+      return 2
     fi
     return 0
   fi
@@ -261,7 +262,7 @@ remove_owned_desktop_plist() {
     return 0
   fi
   warn "Leaving $plist: inferenceCredentialHelper does not belong to Unity Gateway."
-  return 1
+  return 2
 }
 
 main() {
@@ -481,8 +482,9 @@ main() {
   done
 
   # Remove Desktop org plugin + owned policy before deleting known UG helper files.
-  local desktop_policy_ok=1
-  if remove_owned_desktop_plist; then
+  local desktop_policy_ok=1 desktop_rc=0
+  remove_owned_desktop_plist || desktop_rc=$?
+  if [ "$desktop_rc" -eq 0 ]; then
     remove '/Library/Application Support/Claude/org-plugins/ug'
     if [ "$dry_run" -eq 0 ] && { [ -e '/Library/Application Support/Claude/org-plugins/ug' ] || [ -L '/Library/Application Support/Claude/org-plugins/ug' ]; }; then
       desktop_policy_ok=0
@@ -497,6 +499,9 @@ main() {
         run rmdir '/Library/Application Support/UnityGateway' 2>/dev/null || true
       fi
     fi
+  elif [ "$desktop_rc" -eq 2 ]; then
+    # Foreign Desktop policy/plugin does not depend on UG; leave it intact and continue uninstalling UG.
+    warn 'Preserving foreign Claude Desktop policy and org plugin; continuing Unity Gateway uninstall.'
   else
     desktop_policy_ok=0
     warn 'Keeping /Library/Application Support/UnityGateway and Claude Desktop org plugin because Desktop policy could not be removed.'
