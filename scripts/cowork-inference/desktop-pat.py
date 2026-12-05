@@ -99,8 +99,9 @@ def _transport_failure(error):
     else:
         detail = type(error).__name__
         reason = error
-    # Runner DNS outages can surface as EAI_NONAME; keep retries scoped to PAT deletion.
-    return isinstance(reason, socket.gaierror) or _is_transient_transport(error), detail
+    # Runner DNS outages can surface as EAI_NONAME; other resolver errors stay fail-fast.
+    dns_outage = isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_NONAME
+    return dns_outage or _is_transient_transport(error), detail
 
 
 def _revoke_with_retries(token_id, deadline, progress):
