@@ -356,7 +356,9 @@ Malformed UTF-8 in diagnostic transcript copies does not lose the result report;
 session capture errors remain separate. Shared transcript-parser component tests reject
 malformed tool inputs, paths, and IDs without crashing or accepting invalid evidence.
 Navigation checks cover both Cowork and Claude task layouts, sidebar auto-opening,
-and failure when any required task control is missing.
+and failure when any required task control is missing. Completed task routing-live and response
+snapshots recover once after a recorded VM reinstall without resubmitting; pending tasks and unrelated UI
+errors remain failures.
 Those component tests control native boundaries and use an isolated subprocess for
 termination checks; they do not replace the native desktop inference jobs. Cleanup checks
 cover denied signals for vanished/zombie-only groups, rejection of live members, and
