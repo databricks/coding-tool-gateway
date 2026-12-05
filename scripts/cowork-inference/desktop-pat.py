@@ -11,6 +11,7 @@ import http.client
 import json
 import os
 import queue
+import socket
 import sys
 import threading
 import time
@@ -94,9 +95,12 @@ def _token_not_found(error, token_id):
 def _transport_failure(error):
     if isinstance(error, urllib.error.URLError):
         detail = f"URLError ({type(error.reason).__name__})"
+        reason = error.reason
     else:
         detail = type(error).__name__
-    return _is_transient_transport(error), detail
+        reason = error
+    # Runner DNS outages can surface as EAI_NONAME; keep retries scoped to PAT deletion.
+    return isinstance(reason, socket.gaierror) or _is_transient_transport(error), detail
 
 
 def _revoke_with_retries(token_id, deadline, progress):
