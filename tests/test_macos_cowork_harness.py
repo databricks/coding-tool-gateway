@@ -1725,7 +1725,11 @@ def test_session_command_timing_is_correlated_without_recording_arguments(
     calls = iter([[], [{"message": {}}]])
     monkeypatch.setitem(tasks.session_evidence, "read_records", lambda path: next(calls))
     monkeypatch.setitem(tasks.session_evidence, "command_output", lambda *args: "complete")
-    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+
+    def followup(*args, record, **kwargs):
+        record("navigation-start")
+
+    monkeypatch.setattr(tasks, "type_followup", followup)
     monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: None)
     desktop = SimpleNamespace(
         EVIDENCE=harness.probe.EVIDENCE,
@@ -1737,6 +1741,7 @@ def test_session_command_timing_is_correlated_without_recording_arguments(
     events = [json.loads(line) for line in text.splitlines()]
     assert [event["boundary"] for event in events] == [
         "start",
+        "navigation-start",
         "snapshot-start",
         "snapshot-finish",
         "send-start",
