@@ -51,16 +51,18 @@ In `helpers/evidence.py`, `ClaudeCujHelper` and `CodexCujHelper` implement
 
 CUJs assert model behavior, not answers. Each model turn needs only a successful (2xx)
 non-empty reply: an API error, an empty reply, or no reply fails. Never assert answer
-text, file reads, tool output, or task completion. Routing and delegation CUJs assert
-that the Smart Router call was made and that a subagent spawned with the router-selected
-model, read from UG's own records (`requested_model` decisions and the child's
-`turn_context`), never the backend response model name. A child that refuses or does
-partial work must not fail. Keep each CUJ's own setup checks (install/configure, model
-picker and discovery) and the negative controls: no router call, no spawned child, a
-model mismatch, an API error, and no reply all fail. Assert through the shared helpers
-in `tests/integration/utils/evidence.py` — `FileTask.turn_finished`/`spawned`,
-`assert_subagent_routed`, `assert_inference_evidence`, `assert_no_terminal_api_error` —
-rather than per-test assertions.
+text, file reads, tool output, or task completion. MCP CUJs additionally assert that the
+MCP tool was actually called (a verified tool receipt), but not the content of its
+output. Routing and delegation CUJs assert that the Smart Router call was made and that a
+subagent spawned with the router-selected model, read from UG's own records
+(`requested_model` decisions and the child's `turn_context`), never the backend response
+model name. A child that refuses or does partial work must not fail. Keep each CUJ's own
+setup checks (install/configure, model picker and discovery) and the negative controls:
+no router call, no spawned child, a model mismatch, an API error, and no reply all fail.
+Assert through the shared helpers in `tests/integration/utils/evidence.py` —
+`FileTask.turn_finished`/`spawned`, `assert_subagent_routed`,
+`assert_inference_evidence`, `assert_no_terminal_api_error` — rather than per-test
+assertions.
 
 Model evidence combines observed gateway requests/responses with native completed-turn
 records (a completed turn is any nonempty reply); neither routing banners nor native
