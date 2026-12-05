@@ -7,9 +7,12 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+
+from scripts.ci_time_budget import junit_has_retries
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -119,12 +122,21 @@ def test_job_over_budget_fails(tmp_path):
         ("integration", "managed-opencode", "Managed OpenCode self-managed", 240.001, 1),
     ],
 )
+@pytest.mark.parametrize("retried", [False, True])
+@pytest.mark.parametrize("report_count", [1, 2])
 def test_retry_budget_covers_recovered_runs_and_rejects_overruns(
-    tmp_path, workflow, job, name, seconds, exit_code
+    tmp_path, workflow, job, name, seconds, exit_code, retried, report_count
 ):
     # JUnit suite time includes failed attempts and retry delays, even after recovery.
-    report = tmp_path / "junit.xml"
-    report.write_text(f'<testsuites><testsuite time="{seconds}"/></testsuites>')
+    marker = '<property name="ug_retried" value="true"/>' if retried else ""
+    reports = []
+    for index in range(report_count):
+        report = tmp_path / f"junit-{index}.xml"
+        report.write_text(
+            f'<testsuites><testsuite time="{seconds / report_count}"><testcase>'
+            f"<properties>{marker}</properties></testcase></testsuite></testsuites>"
+        )
+        reports.extend(["--junit", str(report)])
     result = subprocess.run(
         [
             sys.executable,
@@ -145,16 +157,80 @@ def test_retry_budget_covers_recovered_runs_and_rejects_overruns(
             "1000",
             "--run-seconds",
             "0",
-            "--junit",
-            str(report),
+            *reports,
         ],
         text=True,
         capture_output=True,
     )
-    assert result.returncode == exit_code, result.stdout + result.stderr
+    expected = exit_code if retried else 1
+    assert result.returncode == expected, result.stdout + result.stderr
     assert f"run: {seconds:g}s /" in result.stdout
-    if exit_code:
+    if expected:
         assert "::error::Over budget" in result.stdout
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+@pytest.mark.parametrize("scenario", ["clean", "call", "setup", "teardown", "failed", "no_retry"])
+def test_real_pytest_retry_evidence_survives_junit_and_xdist(tmp_path, workers, scenario):
+    case = tmp_path / "test_attempt.py"
+    case.write_text(
+        textwrap.dedent(f"""\
+        import pytest
+        attempts = 0
+
+        @pytest.fixture
+        def attempt():
+            global attempts
+            attempts += 1
+            if {scenario!r} == 'setup':
+                assert attempts > 1
+            yield
+            if {scenario!r} == 'teardown':
+                assert attempts > 1
+
+        def test_attempt(attempt):
+            if {scenario!r} == 'call':
+                assert attempts > 1
+            assert {scenario!r} not in ('failed', 'no_retry')
+        """)
+    )
+    report = tmp_path / "junit.xml"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "tests.retry_budget",
+            "-o",
+            "addopts=",
+            "-n",
+            str(workers),
+            "--reruns",
+            "0" if scenario == "no_retry" else "1",
+            f"--confcutdir={tmp_path}",
+            f"--junitxml={report}",
+            str(case),
+        ],
+        cwd=ROOT,
+        env={**os.environ, "PYTEST_ADDOPTS": ""},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == (1 if scenario in ("failed", "no_retry") else 0), (
+        result.stdout + result.stderr
+    )
+    root = ET.parse(report).getroot()
+    assert junit_has_retries(root) == (scenario not in ("clean", "no_retry"))
+
+
+def test_duplicate_junit_cases_without_retry_marker_do_not_get_extra_time():
+    root = ET.fromstring(
+        '<testsuites><testsuite><testcase classname="a" name="b"><failure/></testcase>'
+        '<testcase classname="a" name="b"><error/></testcase></testsuite></testsuites>'
+    )
+    assert not junit_has_retries(root)
 
 
 def test_live_shard_setup_summary_shows_download_stalls_outside_test_budget(tmp_path):
@@ -381,9 +457,16 @@ def test_blocking_jobs_do_not_suppress_budget_failures():
         ({"setup": 10, "run": 20, "total": 19}, "total"),
     ],
 )
-def test_each_work_phase_independently_fails_when_over_budget(tmp_path, budget, phase):
+@pytest.mark.parametrize("retried", [False, True])
+def test_each_work_phase_independently_fails_when_over_budget(tmp_path, budget, phase, retried):
     budgets = tmp_path / "budgets.json"
     budgets.write_text(json.dumps({"ci": {"sample": {"sample": budget}}}))
+    report = tmp_path / "junit.xml"
+    marker = '<property name="ug_retried" value="true"/>' if retried else ""
+    report.write_text(
+        f'<testsuites><testsuite time="999"><testcase><properties>{marker}'
+        "</properties></testcase></testsuite></testsuites>"
+    )
     result = subprocess.run(
         [
             sys.executable,
@@ -401,7 +484,9 @@ def test_each_work_phase_independently_fails_when_over_budget(tmp_path, budget, 
             "--run-started",
             "110",
             "--ended",
-            "130",
+            "150" if retried else "130",
+            "--retry-junit",
+            str(report),
         ],
         text=True,
         capture_output=True,
@@ -409,6 +494,8 @@ def test_each_work_phase_independently_fails_when_over_budget(tmp_path, budget, 
     )
     assert result.returncode != 0
     assert f"{phase} " in result.stdout.split("::error::", 1)[1]
+    assert f"run: {40 if retried else 20}s /" in result.stdout
+    assert "setup: 10s / 10s" in result.stdout
 
 
 def test_every_dynamic_ci_shard_has_a_budget():
