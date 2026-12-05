@@ -6,6 +6,7 @@ on:
     types: [opened, synchronize, reopened]
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -23,6 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         id: python
@@ -59,10 +61,24 @@ jobs:
           path: ${{ runner.temp }}/macos-desktop-runtime
           key: cowork-runtime-v2-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
           fail-on-cache-miss: true
-      - name: Install checkout without network
-        env:
-          PIP_NO_INDEX: '1'
-        run: bash scripts/cowork-inference/macos/install-dependencies.sh
+      - name: Restore the trusted main installation artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: integration-installation
+          path: ${{ runner.temp }}/trusted-install
+          github-token: ${{ github.token }}
+          run-id: 47534907724
+      - name: Install the verified main wheel without network
+        run: |
+          test "$(git rev-parse HEAD:src)" = 9f5396b3af38b21eed0b9aed72a4cee6c3136adf
+          test "$(git rev-parse HEAD:pyproject.toml)" = a769f5814b4d309ac753f450c486c646606ca417
+          wheel="$RUNNER_TEMP/trusted-install/wheels/unity_gateway-0.2.1+438.gdedb92e6-py3-none-any.whl"
+          printf '%s  %s\n' cd1d623a89185989710ea1b32d3e99419ab391c9be0acc9091354aef0beea086 "$wheel" | shasum -a 256 --check
+          runtime="$RUNNER_TEMP/macos-desktop-runtime"
+          "$runtime/bin/python" -m pip install --no-index --no-deps "$wheel"
+          "$RUNNER_TEMP/cowork-claude-2.1.290/node_modules/.bin/claude" --version
+          printf '%s\n' "$RUNNER_TEMP/cowork-claude-2.1.290/node_modules/.bin" "$runtime/bin" >> "$GITHUB_PATH"
+          printf 'UG_COWORK_PYTHON=%s\n' "$runtime/bin/python" >> "$GITHUB_ENV"
       - name: Complete baseline and inventory the VM bundle
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
