@@ -75,8 +75,10 @@ Native retesting is separate from these component checks.
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
 same-task recovery refuses duplicate Recents titles. Component checks cover returning through
-Recents and failure before input if the original task is unavailable or ambiguous. This does not
-establish fresh macOS UI coverage. Follow-up timing component checks distinguish navigation,
+Recents and failure before input if the original task is unavailable or ambiguous. An exact
+window/process matcher distinguishes kinds, covers bare and AX-annotated errors, and rejects
+unrelated errors. This does not establish fresh macOS UI coverage. Follow-up timing component
+checks distinguish navigation,
 composer readiness/focus and keyboard input without recording prompts; command checks retain
 snapshot/Send boundaries. The already-open-page fast path still requires composer/page readiness.
 
@@ -2830,7 +2832,10 @@ collaboration receipts, disabled turns, first-prompt baselines,
 nested spawns, model changes while children run, extra cost, workspace/session isolation,
 absent child events, cold-resume suppression, malformed snapshots, recovery after
 collector startup failures, footer write failures and queue overflow, delayed controls
-reads, and missing/expired rates. `test_codex_metadata.py` checks registered hook receipts, opt-in raw events,
+reads, and missing/expired rates. Asynchronous footer polls retry transient read-sharing errors
+within their unchanged four-second deadline, preserve persistent permission errors, and still fail
+invalid JSON immediately. Fresh-session checks use one polled snapshot for both identity and values.
+`test_codex_metadata.py` checks registered hook receipts, opt-in raw events,
 preserved native subscriptions, colliding server-request IDs, invalid startup requests
 and continued forwarding while accounting or its controls read stalls. Auto coverage retains
 real served/baseline models and prices GPT cache writes while the TUI displays Auto,

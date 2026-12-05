@@ -218,9 +218,10 @@ pre-send snapshot and Send boundaries. These separate UI overhead from native co
 without recording prompt text. PID lookups still validate the process and window but do not
 walk the Accessibility tree; an already-open task reuses its navigation snapshot and still
 requires the original page with an enabled composer before input.
-Submission does not prove a network request was dispatched. macOS window lookup failures also
-record the timestamp, UI operation and native AX status in `accessibility-failures.jsonl` (status
-zero means the lookup returned no windows). The bounded artifact excludes control labels and text;
+Submission does not prove a network request was dispatched. macOS window and process unavailability
+failures also record the timestamp, UI operation, kind (`window` or `process`), and native AX status
+in `accessibility-failures.jsonl` (status zero means no AX code was provided or the reported code
+was zero). The bounded artifact excludes control labels and text;
 a capture failure preserves the original error. Windows checks model-label ambiguity using the
 same matching rule as the picker.
 

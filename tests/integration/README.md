@@ -65,8 +65,9 @@ stale rejection and fresh pending/completed sessions, not a new native Desktop p
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
 same-task recovery refuses duplicate Recents titles. Component checks cover returning through
-Recents and failure before input if the original task is unavailable or ambiguous. This does not
-establish fresh macOS UI coverage.
+Recents and failure before input if the original task is unavailable or ambiguous. An exact
+window/process matcher distinguishes kinds, covers bare and AX-annotated errors, and rejects
+unrelated errors. This does not establish fresh macOS UI coverage.
 
 Claude Desktop's shared macOS and Windows CI installers disable automatic updates through
 the documented managed policy before any launch, preserving other policy values and
@@ -3007,6 +3008,8 @@ and native color recording are required for live savings evidence; the ordinary
 routing journeys alone do not establish it. See the
 [footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
 Component collector cleanup joins the worker before fixture-owned accounting closes.
+Footer polling tolerates transient Windows read-sharing errors within the existing four-second
+deadline; persistent permissions and invalid JSON remain failures. Thread/value checks share one snapshot.
 The selected-credential catalog component case controls its clock; the separate
 deadline case still verifies lookup suppression after the shared budget expires.
 

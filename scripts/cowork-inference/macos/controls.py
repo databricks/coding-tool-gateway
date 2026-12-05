@@ -1,6 +1,17 @@
 import json
+import re
 
 NEW_TASK_PAGE = "New task - Claude"
+CLAUDE_UNAVAILABLE = re.compile(
+    r"Claude (?P<kind>window|process) is unavailable(?: \(AX error (?P<ax_status>-?\d{1,11})\))?"
+)
+
+
+def claude_unavailable_details(error: str) -> tuple[str, int] | None:
+    match = CLAUDE_UNAVAILABLE.fullmatch(error)
+    if match is None:
+        return None
+    return match.group("kind"), int(match.group("ax_status") or 0)
 
 
 def matches_labels(snapshot, labels, *, require_all=False, enabled=False, role=None):
