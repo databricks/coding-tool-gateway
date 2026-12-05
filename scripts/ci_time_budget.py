@@ -18,6 +18,22 @@ def main() -> int:
         elapsed = time.monotonic() - float(sys.argv[2])
         if elapsed < 0:
             raise ValueError("CI budget clock moved backwards")
+        if len(sys.argv) > 3:
+            if len(sys.argv) != 5 or sys.argv[3] != "--vm-warmup-report":
+                raise ValueError("Invalid CI budget clock arguments")
+            try:
+                report = json.loads(Path(sys.argv[4]).read_text())
+            except FileNotFoundError:
+                report = {}
+            wait = report.get("vmWarmupWaitSeconds", 0)
+            if (
+                type(wait) not in (int, float)
+                or not math.isfinite(wait)
+                or not 0 <= wait <= elapsed
+            ):
+                raise ValueError("Invalid VM warm-up wait duration")
+            elapsed -= wait
+            print(f"VM warm-up wait excluded from test-work budget: {wait:g}s")
         elapsed += float(os.environ.get("BUDGET_RUN_SECONDS", "0"))
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
             output.write(f"BUDGET_RUN_SECONDS={elapsed}\n")

@@ -18,6 +18,19 @@ def log_checkpoint(log):
     return len(data), base64.b64encode(hashlib.sha256(data).digest()).decode()
 
 
+def log_since_checkpoint(log, offset, prefix_hash):
+    try:
+        data = log.read_bytes()
+    except FileNotFoundError:
+        data = b""
+    if len(data) < offset or (
+        prefix_hash
+        and base64.b64encode(hashlib.sha256(data[:offset]).digest()).decode() != prefix_hash
+    ):
+        offset = 0
+    return data[offset:], offset
+
+
 def wait_for_connector(log, offset, prefix_hash, deadline):
     # Desktop parks a failed connect and retries it lazily (observed in a passing run:
     # connect failed at 22:07:10, lazy reconnect, connected again at 22:09:01), so a
@@ -25,19 +38,13 @@ def wait_for_connector(log, offset, prefix_hash, deadline):
     if not log.exists() and not offset and not prefix_hash:
         # An empty checkpoint means the log was already absent before the launch; Desktop
         # logs startup well before its window opens, so it will never appear at this path.
-        raise RuntimeError(f"Desktop log not found at {log}; cannot observe the web_search connector")
+        raise RuntimeError(
+            f"Desktop log not found at {log}; cannot observe the web_search connector"
+        )
     last_failure = ""
     while time.monotonic() < deadline:
-        try:
-            data = log.read_bytes()
-        except FileNotFoundError:
-            data = b""
-        if len(data) < offset or (
-            prefix_hash
-            and base64.b64encode(hashlib.sha256(data[:offset]).digest()).decode() != prefix_hash
-        ):
-            offset = 0
-        for line in data[offset:].decode("utf-8", errors="replace").splitlines():
+        data, offset = log_since_checkpoint(log, offset, prefix_hash)
+        for line in data.decode("utf-8", errors="replace").splitlines():
             if "[custom3p-mcp]" not in line or "name: 'web_search'" not in line:
                 continue
             if "connect failed" in line:
