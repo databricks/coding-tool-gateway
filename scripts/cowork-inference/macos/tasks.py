@@ -547,10 +547,7 @@ def _run_task(desktop, task, report, deadline, record):
             task_page = task.get("taskPage") or report.get("taskPage")
             error = str(exc)
             if (
-                (
-                    error != "Claude process is unavailable"
-                    and "Claude window is unavailable" not in error
-                )
+                "is unavailable" not in error
                 or result["status"] != "passed"
                 or not task_page
                 or recovered_window
