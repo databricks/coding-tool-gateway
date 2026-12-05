@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import math
 import ntpath
 import posixpath
 import re
@@ -500,7 +499,8 @@ def read_lifecycle(directory, session_id):
             not isinstance(phase, str)
             or phase not in COWORK_LIFECYCLE_PHASES
             or type(at) not in (int, float)
-            or not math.isfinite(at)
+            # The native writer uses JavaScript Date, which is bounded to ±8.64e12 seconds.
+            or not -8_640_000_000_000 <= at <= 8_640_000_000_000
         ):
             continue
         event = {"type": "cowork_lifecycle", "session_id": session_id, "phase": phase, "at": at}

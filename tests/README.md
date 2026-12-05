@@ -41,7 +41,8 @@ completion/error, closure and spawn-return diagnostics. Native-host regressions 
 pre/post-first-chunk errors, early consumer return, disabled routing, parent exclusion,
 and capture failures without logging model output. The controlled native Messages
 journey checks local file capture separately in each on/off/on phase. Pending task
-artifacts retain lifecycle rows. These are component/protocol checks, not live Desktop
+artifacts retain lifecycle rows; malformed and out-of-range timestamps are ignored. These are
+component/protocol checks, not live Desktop
 coverage; native stream entry does not prove HTTP request dispatch.
 
 Cowork session controls have on/off/on component journeys checking routing decisions,

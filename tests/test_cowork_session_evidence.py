@@ -1371,7 +1371,18 @@ def test_session_inspector_failure_has_nonzero_exit_and_stderr(tmp_path):
 
 @pytest.mark.parametrize(
     "invalid",
-    ["wrong-session", "bad-phase", "bad-time", "partial", "unknown-fields", "bad-identifiers"],
+    [
+        "wrong-session",
+        "bad-phase",
+        "bad-time",
+        "huge-time",
+        "negative-huge-time",
+        "outside-time",
+        "negative-outside-time",
+        "partial",
+        "unknown-fields",
+        "bad-identifiers",
+    ],
 )
 def test_lifecycle_artifacts_exclude_untrusted_content_and_keep_pending_diagnostics(
     tmp_path, invalid
@@ -1392,6 +1403,14 @@ def test_lifecycle_artifacts_exclude_untrusted_content_and_keep_pending_diagnost
             row["phase"] = ["private phase"]
         case "bad-time":
             row["at"] = float("nan")
+        case "huge-time":
+            row["at"] = 10**400
+        case "negative-huge-time":
+            row["at"] = -(10**400)
+        case "outside-time":
+            row["at"] = 8_640_000_000_001
+        case "negative-outside-time":
+            row["at"] = -8_640_000_000_001
         case "unknown-fields":
             row.update(prompt="private prompt", headers="private bearer", error="private response")
         case "bad-identifiers":
@@ -1410,6 +1429,17 @@ def test_lifecycle_artifacts_exclude_untrusted_content_and_keep_pending_diagnost
     else:
         assert events == []
     assert session_evidence["read_lifecycle"](tmp_path, "../current") == []
+
+
+@pytest.mark.parametrize("at", [-8_640_000_000_000, 0, 8_640_000_000_000])
+def test_lifecycle_accepts_javascript_date_boundaries(tmp_path, at):
+    directory = tmp_path / "lifecycle/current"
+    directory.mkdir(parents=True)
+    (directory / "event.json").write_text(
+        json.dumps({"session_id": "current", "phase": "step-entered", "at": at})
+    )
+    events = session_evidence["read_lifecycle"](tmp_path, "current")
+    assert len(events) == 1 and events[0]["at"] == at
 
 
 def test_lifecycle_same_millisecond_has_deterministic_phase_order(tmp_path):
