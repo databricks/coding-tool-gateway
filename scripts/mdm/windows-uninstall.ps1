@@ -238,13 +238,23 @@ function Remove-Owned($Path, [switch]$NoTakeOwnership) {
 function Remove-Pattern($Directory, $Pattern, [switch]$NoTakeOwnership) {
   if (-not (Test-Path -LiteralPath $Directory)) { return }
   if (Has-LinkInPath $Directory) { Failed "Leaving linked directory $Directory"; return }
-  foreach ($item in @(Get-ChildItem -LiteralPath $Directory -Filter $Pattern -Force)) { Remove-Owned $item.FullName -NoTakeOwnership:$NoTakeOwnership }
+  try { $items = @(Get-ChildItem -LiteralPath $Directory -Filter $Pattern -Force -ErrorAction Stop) }
+  catch { Failed "Could not enumerate ${Directory}: $_"; return }
+  foreach ($item in $items) { Remove-Owned $item.FullName -NoTakeOwnership:$NoTakeOwnership }
+}
+
+function Remove-EmptyDirectory($Path) {
+  if (-not (Test-Path -LiteralPath $Path) -or (Has-LinkInPath $Path)) { return }
+  try { $items = @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop) }
+  catch { Failed "Could not inspect ${Path}: $_"; return }
+  if (-not $items.Count) { Remove-Owned $Path }
 }
 
 function Strip-Profile($Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
   if (Has-LinkInPath $Path) { Failed "Leaving linked profile $Path"; return }
-  $bytes = [IO.File]::ReadAllBytes($Path)
+  try { $bytes = [IO.File]::ReadAllBytes($Path) }
+  catch { Failed "Could not read ${Path}: $_"; return }
   $encoding = $null
   $offset = 0
   if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
@@ -275,7 +285,10 @@ function Strip-Profile($Path) {
   if ($begin -ne $end -or $begin -ne $blockCount) { Failed "Malformed markers in $Path; left unchanged."; return }
   if ($blockCount) {
     if ($DryRun) { Write-Output "[dry run] Strip unity-gateway block from $Path" }
-    else { [IO.File]::WriteAllText($Path, [regex]::Replace($text, $pattern, ''), $encoding) }
+    else {
+      try { [IO.File]::WriteAllText($Path, [regex]::Replace($text, $pattern, ''), $encoding) }
+      catch { Failed "Could not update ${Path}: $_" }
+    }
   }
 }
 
@@ -485,12 +498,12 @@ function Invoke-UserContextCleanup(
     } finally { $ErrorActionPreference = $oldAction }
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`""
     $principal = New-ScheduledTaskPrincipal -UserId $Sid -LogonType $LogonType -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 90)
     Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
     $startedAt = (Get-Date).AddSeconds(-2)
     $startDeadline = (Get-Date).AddSeconds(15)
     Start-ScheduledTask -TaskName $taskName
-    $deadline = (Get-Date).AddSeconds(310)
+    $deadline = (Get-Date).AddSeconds(100)
     do {
       Start-Sleep -Milliseconds 500
       $state = (Get-ScheduledTask -TaskName $taskName).State
@@ -751,10 +764,7 @@ if ($desktopPolicyCleaned) {
   )
   if ($helpersGone) {
     Remove-Owned (Join-Path $desktopMdmRoot 'ownership.json')
-    if ((Test-Path -LiteralPath $desktopMdmRoot) -and -not (Has-LinkInPath $desktopMdmRoot) -and
-        -not @(Get-ChildItem -LiteralPath $desktopMdmRoot -Force).Count) {
-      Remove-Owned $desktopMdmRoot
-    }
+    Remove-EmptyDirectory $desktopMdmRoot
   } else {
     $desktopPolicyCleaned = $false
     Failed "Keeping $desktopMdmRoot\ownership.json because Desktop helper/plugin removal was incomplete."
@@ -770,10 +780,7 @@ if ($elevatedRevertOk -or $PurgeAgentSettings) {
   foreach ($fileName in @('managed-settings.json', 'agents-state.json')) {
     Remove-Owned (Join-Path $ugProgramData $fileName)
   }
-  if ((Test-Path -LiteralPath $ugProgramData) -and -not (Has-LinkInPath $ugProgramData) -and
-      -not @(Get-ChildItem -LiteralPath $ugProgramData -Force).Count) {
-    Remove-Owned $ugProgramData
-  }
+  Remove-EmptyDirectory $ugProgramData
 } else {
   foreach ($dep in @($systemUcode, $claudePlugins, (Join-Path $ugProgramData 'managed-settings.json'), (Join-Path $ugProgramData 'agents-state.json'))) {
     if (Test-Path -LiteralPath $dep) {
@@ -856,11 +863,9 @@ if ($retainRuntime) {
           Failed "Refusing -RemoveMdmTools on ${Prefix}: provisioned.json marker not found."
         }
       } elseif (Test-Path -LiteralPath $Prefix) {
-        foreach ($dir in @($bin, $node, $npm)) {
-          if ((Test-Path -LiteralPath $dir) -and -not (Has-LinkInPath $dir) -and
-              -not @(Get-ChildItem -LiteralPath $dir -Force).Count) { Remove-Owned $dir }
-        }
-        $remaining = @(Get-ChildItem -LiteralPath $Prefix -Force)
+        foreach ($dir in @($bin, $node, $npm)) { Remove-EmptyDirectory $dir }
+        try { $remaining = @(Get-ChildItem -LiteralPath $Prefix -Force -ErrorAction Stop) }
+        catch { Failed "Could not inspect ${Prefix}: $_"; $remaining = @('unknown') }
         if (-not $remaining.Count) { Remove-Owned $Prefix }
         else {
           # Keep an ownership marker when MDM companion tools stay so a later -RemoveMdmTools run succeeds,
@@ -868,7 +873,10 @@ if ($retainRuntime) {
           if ($hasProvisionedMarker -and -not (Test-Path -LiteralPath (Join-Path $Prefix 'uninstalled-mdm-tools.json'))) {
             $markerPath = Join-Path $Prefix 'uninstalled-mdm-tools.json'
             if ($DryRun) { Write-Output "[dry run] Record $markerPath for follow-up -RemoveMdmTools" }
-            else { [IO.File]::WriteAllText($markerPath, "{`"uninstalled`":true}`r`n", (New-Object Text.UTF8Encoding($false))) }
+            else {
+              try { [IO.File]::WriteAllText($markerPath, "{`"uninstalled`":true}`r`n", (New-Object Text.UTF8Encoding($false))) }
+              catch { Failed "Could not write ${markerPath}: $_" }
+            }
           }
           Write-Output "Keeping remaining files in $Prefix (empty directories are removed after cleanup)."
         }

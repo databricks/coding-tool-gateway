@@ -445,7 +445,7 @@ main() {
 
   # Also check unselected local homes so removing ug does not strand another user's ~/.ucode.
   if [ "$purge" -eq 0 ]; then
-    local other_home other_user is_selected j
+    local other_home other_user other_uid other_resolved is_selected j
     for other_home in /Users/*; do
       [ -d "$other_home" ] && [ ! -L "$other_home" ] || continue
       other_user=${other_home##*/}
@@ -456,8 +456,14 @@ main() {
       done
       [ "$is_selected" -eq 0 ] || continue
       if user_has_ug_state "$other_home"; then
-        warn "Unselected user profile $other_home still has UG state; keeping ug runtime (re-run with --all-users to clean all profiles)."
-        retained_user_state=1
+        other_uid=$(id -u "$other_user" 2>/dev/null || true)
+        other_resolved=$(resolve_user_home "$other_user")
+        if [ -n "$other_uid" ] && [ "$other_uid" -ge 500 ] && [ "$other_resolved" = "$other_home" ]; then
+          warn "Unselected user profile $other_home still has UG state; keeping ug runtime (re-run with --all-users to clean all profiles)."
+          retained_user_state=1
+        else
+          warn "Orphaned directory $other_home contains UG state (no matching local account); leaving it untouched."
+        fi
       fi
     done
   fi

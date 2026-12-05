@@ -616,7 +616,11 @@ def test_sandboxed_unselected_user_with_ucode_retains_runtime(
     ug_bin = root / "usr/local/bin/ug"
     ug_bin.symlink_to(ug_target)
 
-    _executable(mocks / "id", "echo 0\n")
+    _executable(
+        mocks / "id",
+        'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; elif [ "$2" = otheruser ]; then echo 504; else exit 1; fi\n',
+    )
+    _executable(mocks / "dscacheutil", f"printf 'name: otheruser\\ndir: {other_home}\\n'\n")
     _executable(mocks / "stat", "echo root\n")
 
     snippet = f"""
