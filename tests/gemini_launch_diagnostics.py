@@ -84,6 +84,8 @@ def _read_body(handler):
         while True:
             line = handler.rfile.readline(128)
             size = int(line.split(b";", 1)[0].strip(), 16)
+            if size < 0:
+                raise ValueError("invalid chunk size")
             if size == 0:
                 if handler.rfile.readline(128) != b"\r\n":
                     raise ValueError("unexpected trailer")

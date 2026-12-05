@@ -1,11 +1,13 @@
 """Gemini launch telemetry is bounded, private and preserves process outcomes."""
 
 import http.client
+import io
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
@@ -167,6 +169,16 @@ def test_artifact_write_failure_does_not_replace_timeout(tmp_path, monkeypatch):
 
     with pytest.raises(subprocess.TimeoutExpired):
         run_with_diagnostics(timeout, ["cmd"], {}, 1, CASE, MODEL, attempt=2)
+
+
+def test_negative_chunk_size_is_rejected_before_reading_a_body():
+    class Reader(io.BytesIO):
+        def read(self, size=-1):
+            pytest.fail("negative chunk must not trigger a body read")
+
+    handler = SimpleNamespace(headers={"Transfer-Encoding": "chunked"}, rfile=Reader(b"-1\r\n"))
+    with pytest.raises(ValueError):
+        gemini_launch_diagnostics._read_body(handler)
 
 
 def test_native_events_are_bounded_and_ignored_payloads_are_discarded():
