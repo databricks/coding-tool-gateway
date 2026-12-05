@@ -116,7 +116,8 @@ text passes; reply wording and file reads are not asserted. With routing on, a c
 must match a routing decision. An explicitly failed or incomplete extra delegation, including
 one whose transcript records an API error, does not invalidate a completed routed child.
 Missing outcomes, invalid decisions, mismatched UG requested/selected models and native receipt
-mismatches still fail; backend response model names remain diagnostic only.
+mismatches still fail. Claude parent/child responses must equal observed literal constants;
+non-Claude responses must pass the expected-model keyword and catalog-variant checks.
 Pending-session checks retain child transcripts and history for timeout capture. macOS
 component checks cover partial/BOM transcripts and preservation of the original task error.
 The Windows PowerShell preparation check covers model-label ambiguity and verifies that both
@@ -1439,8 +1440,9 @@ or prove which model backs a service.
 `requested_model` must match `selected_model`, and the native receipt must resolve to that
 selection. Component regressions reject mismatched or missing UG requests and retain
 completed-reply, assignment and receipt checks.
-Pinned Claude file/skill/MCP lanes require exact observed-model equality with a hard-coded
-response constant, matching CLI checks. Non-Claude explicit tasks and routed children require
+Pinned Claude file/skill/MCP lanes and Claude routing parents/children require exact observed-model
+equality with hard-coded response constants, matching CLI checks. Unrecognized Claude constants
+fail clearly rather than entering the OSS path. Non-Claude explicit tasks and routed OSS children require
 an expected-model response keyword with case/digit-version equivalence and token boundaries.
 Longer matching model IDs from the configured inventory prevent confusing base and Flash variants.
 Component cases cover GLM/Kimi, cross-family and Claude fallback rejection, both platform profile

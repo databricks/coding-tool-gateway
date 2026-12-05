@@ -11,8 +11,9 @@ The child's backend response name differed from that service ID.
 
 Use UG's own routing record instead: `requested_model` must equal `selected_model`,
 as in the CLI hook integration tests, and completed native receipts must resolve
-to the selection. Known pinned Claude lanes retain exact singleton equality with
-hard-coded response constants. Non-Claude explicit tasks and routed children require
+to the selection. Pinned Claude lanes and Claude routing parents/children retain
+exact equality with observed literal response constants; unknown constants fail clearly.
+Non-Claude explicit tasks and routed OSS children require
 the expected base model as a case-insensitive keyword, without removing deployment
 suffixes. Longer matching model IDs from the configured inventory distinguish
 variants; missing or unreadable inventory fails clearly. Regressions cover matching

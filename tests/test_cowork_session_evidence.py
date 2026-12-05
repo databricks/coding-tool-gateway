@@ -196,16 +196,36 @@ def test_native_routing_requires_the_requested_model_to_match_the_selected_route
 ):
     parent, children, decisions, task = routed_evidence
     decisions[0]["requested_model"] = requested
-    # Provider response names are diagnostic, not UG's model-selection evidence.
-    for row in [*parent, *children["child"]]:
-        if row["message"].get("role") == "assistant":
-            row["message"]["model"] = "provider-response-name"
     result = evaluate_routing(parent, children, decisions, task)
     if requested == decisions[0]["selected_model"]:
         assert result["status"] == "passed"
     else:
         assert result["status"] == "failed"
         assert result["error"] == "UG requested model differs from the selected route"
+
+
+@pytest.mark.parametrize("where", ["parent", "child"])
+@pytest.mark.parametrize("reported", ["system.ai.gpt-6-luna", "claude-sonnet-4-6"])
+def test_claude_routing_requires_exact_parent_and_child_response_constants(
+    routed_evidence, where, reported
+):
+    parent, children, decisions, task = routed_evidence
+    records = parent if where == "parent" else children["child"]
+    for row in records:
+        if row["message"].get("role") == "assistant":
+            row["message"]["model"] = reported
+    result = evaluate_routing(parent, children, decisions, task)
+    assert result["status"] == "failed"
+    assert f"{where.title()} response differs" in result["error"]
+
+
+def test_unrecognized_claude_response_constant_fails_clearly(evidence):
+    records, task = evidence
+    task["expectedModel"] = "system.ai.claude-new-model"
+    assert evaluate(records, task) == {
+        "status": "failed",
+        "error": "No exact Claude response constant for the pinned model",
+    }
 
 
 @pytest.mark.parametrize(
@@ -594,6 +614,7 @@ def evidence():
     ("expected", "reported", "status"),
     [
         ("system.ai.claude-haiku-4-5", "system.ai.claude-haiku-4-5", "passed"),
+        ("system.ai.claude-haiku-5-5", "system.ai.claude-haiku-5-5", "passed"),
         ("system.ai.claude-sonnet-4-6", "system.ai.claude-sonnet-4-6", "passed"),
         ("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", "passed"),
         ("system.ai.claude-haiku-4-5", "claude-haiku-4-5", "failed"),
@@ -608,6 +629,16 @@ def test_pinned_claude_task_requires_the_exact_response_model_set(
     records[1]["message"]["model"] = expected
     records[-1]["message"]["model"] = reported
     assert evaluate(records, task)["status"] == status
+
+
+def test_pinned_claude_rejects_missing_model_on_an_earlier_response(evidence):
+    records, task = evidence
+    task["expectedModel"] = "system.ai.claude-haiku-4-5"
+    records[1]["message"]["model"] = None
+    records[-1]["message"]["model"] = task["expectedModel"]
+    result = evaluate(records, task)
+    assert result["status"] == "failed"
+    assert "pinned Claude model" in result["error"]
 
 
 @pytest.mark.parametrize("kind", ["explicit", "routed"])

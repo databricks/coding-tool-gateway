@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import unquote_plus, urlparse
 
+from ucode.agents.desktop.claude_config import PROFILE_ID
+
 DATABRICKS_HOSTS = {"databricks.com", "www.databricks.com"}
 
 
@@ -158,8 +160,9 @@ def matches_task_prompt(records, task):
     )
 
 
-PINNED_CLAUDE_RESPONSE_MODELS = {
+CLAUDE_RESPONSE_MODELS = {
     "system.ai.claude-haiku-4-5",
+    "system.ai.claude-haiku-5-5",
     "system.ai.claude-sonnet-4-6",
     "claude-haiku-4-5-20251001",
 }
@@ -214,6 +217,14 @@ def evaluate(records, task):
     answer = answers[-1].strip()
     expected_model = task.get("expectedModel")
     if expected_model:
+        if (
+            model_keyword(expected_model).startswith("claude-")
+            and expected_model not in CLAUDE_RESPONSE_MODELS
+        ):
+            return {
+                "status": "failed",
+                "error": "No exact Claude response constant for the pinned model",
+            }
         assistant_models = [
             message.get("model")
             for message in messages
@@ -225,7 +236,7 @@ def evaluate(records, task):
                 "error": "No completed non-empty native assistant reply",
                 "assistantModels": assistant_models,
             }
-        if expected_model in PINNED_CLAUDE_RESPONSE_MODELS and (
+        if expected_model in CLAUDE_RESPONSE_MODELS and (
             any(not isinstance(model, str) for model in assistant_models)
             or set(assistant_models) != {expected_model}
         ):
@@ -235,7 +246,7 @@ def evaluate(records, task):
                 "expectedModel": expected_model,
                 "assistantModels": assistant_models,
             }
-        if expected_model not in PINNED_CLAUDE_RESPONSE_MODELS and any(
+        if expected_model not in CLAUDE_RESPONSE_MODELS and any(
             not response_matches_model(model, expected_model, task.get("candidates", []))
             for model in assistant_models
         ):
@@ -363,6 +374,16 @@ def evaluate_routing(records, children, decisions, task):
         return {"status": "pending"}
     failure = {"status": "failed"}
     models = {message["model"] for message in replies}
+    parent_model = task["parentModel"]
+    if model_keyword(parent_model).startswith("claude-"):
+        if parent_model not in CLAUDE_RESPONSE_MODELS:
+            return {**failure, "error": "No exact Claude response constant for the parent model"}
+        if models != {parent_model}:
+            return {**failure, "error": "Parent response differs from the expected Claude model"}
+    elif any(
+        not response_matches_model(model, parent_model, task["candidates"]) for model in models
+    ):
+        return {**failure, "error": "Parent response does not match the expected non-Claude model"}
     calls = {
         block["id"]: block
         for message in messages
@@ -456,7 +477,12 @@ def evaluate_routing(records, children, decisions, task):
         assistant = model_replies(row.get("message", {}) for row in rows)
         if not completed_reply(assistant):
             return {**failure, "error": "Child has no completed non-empty assistant reply"}
-        if not model_keyword(expected_model).startswith("claude-") and any(
+        if model_keyword(expected_model).startswith("claude-"):
+            if expected_model not in CLAUDE_RESPONSE_MODELS:
+                return {**failure, "error": "No exact Claude response constant for the child model"}
+            if any(message.get("model") != expected_model for message in assistant):
+                return {**failure, "error": "Child response differs from the expected Claude model"}
+        elif any(
             not response_matches_model(message.get("model"), expected_model, task["candidates"])
             for message in assistant
         ):
@@ -498,10 +524,10 @@ def inspect_sessions(root, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
     if (
         task.get("expectedModel")
-        and task["expectedModel"] not in PINNED_CLAUDE_RESPONSE_MODELS
+        and not model_keyword(task["expectedModel"]).startswith("claude-")
         and not task.get("candidates")
     ):
-        profile = root.parent / "configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+        profile = root.parent / "configLibrary" / f"{PROFILE_ID}.json"
         try:
             inventory = json.loads(profile.read_text(encoding="utf-8-sig"))["inferenceModels"]
             candidates = [entry["name"] for entry in inventory]

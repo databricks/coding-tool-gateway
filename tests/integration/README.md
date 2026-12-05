@@ -200,7 +200,8 @@ Desktop shows a single 1M picker row remains outstanding. Native GPT/OSS inferen
 model correlation require the real Desktop runner checks; component passes do not establish them.
 Cowork selection evidence follows the CLI hook contract in `test_ug_smart_routing_hooks.py`:
 UG's recorded `requested_model` must equal `selected_model`, with a matching completed native
-receipt. Known pinned Claude lanes require exact singleton response-model equality. Explicit
+receipt. Pinned and routed Claude responses require exact equality with observed literal
+constants, including the routing parent; unknown constants fail clearly. Explicit
 non-Claude tasks and routed OSS children require the expected response keyword; longer matching
 IDs from the UG catalog reject model-variant confusion. Missing/unreadable explicit-task catalogs
 fail clearly. Component checks cover these contracts on both profile layouts, completed replies,
