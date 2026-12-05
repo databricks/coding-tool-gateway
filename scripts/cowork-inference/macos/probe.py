@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import runpy
 import signal
 import subprocess
@@ -10,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from controls import NEW_TASK_PAGE, first_label_with_prefix, matches_labels, model_option_label
-from diagnostics import ProbeStopped, redact
+from diagnostics import WINDOW_UNAVAILABLE, ProbeStopped, redact
 from terminal import PROBE_TIMEOUT_SECONDS
 
 from ucode.os_compatibility import subprocess_cross_os as process
@@ -68,7 +67,7 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     )
     if result.returncode:
         error = result.stderr.strip()
-        match = re.fullmatch(r"Claude window is unavailable(?: \(AX error (-?\d{1,11})\))?", error)
+        match = WINDOW_UNAVAILABLE.fullmatch(error)
         if match:
             path = EVIDENCE / "accessibility-failures.jsonl"
             try:

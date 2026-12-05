@@ -1,6 +1,8 @@
 import os
 import re
 
+WINDOW_UNAVAILABLE = re.compile(r"Claude window is unavailable(?: \(AX error (-?\d{1,11})\))?")
+
 
 class ProbeStopped(TimeoutError):
     pass
