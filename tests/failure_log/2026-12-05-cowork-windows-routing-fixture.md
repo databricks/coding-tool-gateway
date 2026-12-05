@@ -12,4 +12,6 @@ Use the ordinary invoice-style value already used by the macOS routing fixture,
 while retaining a fresh hidden ID, the same prompt, and all completion and routing
 checks. This removes the observed probe-like token but cannot guarantee a parent
 will stop delegating or fix the unknown child stall. The Windows preparation
-self-check covers both routing modes; live Windows validation is still needed.
+self-check covers both routing modes. [Windows CI run 47483032002](https://github.com/databricks/unity-gateway/actions/runs/47483032002/job/145558626734)
+passed both routing phases with one delegation each; a single pass does not prove
+the flake is fixed.
