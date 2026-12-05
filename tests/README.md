@@ -254,7 +254,9 @@ Gemini endpoints get no thinking field: captured default requests show OpenCode 
 thinking for Claude and OSS models, which is already the lowest level, and some models reject
 budget thinking outright. Both launch suites use the private helpers in `test_e2e.py`
 (`_configure_gemini_minimal_thinking` and `_configure_opencode_minimal_thinking`, sharing
-`_GEMINI_MINIMAL_MODELS`), which cover both OpenCode launch paths.
+`_GEMINI_MINIMAL_MODELS`), which cover both OpenCode launch paths. `test_gemini_minimum_thinking.py`
+checks the Gemini CLI settings and preservation of unrelated values; `test_opencode_minimal_thinking.py`
+checks the OpenCode cap offline (low vs minimal, image-only skip, other providers untouched).
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
