@@ -1,7 +1,7 @@
 - date: 2026-12-05
 - test: Windows Cowork routing-on, run 47455141561 job 145466809503
 - kind: pending investigation
-- PR: #2120
+- PR: #2122
 
 During validation of PR2120, a second routed child produced a prompt snapshot but
 no assistant response before the task deadline. One targeted retry passed. The
