@@ -13,10 +13,12 @@ When the [legacy MCP subprocess check](test_e2e.py) runs, Gateway API CI uploads
 `web-search-mcp-phases-<matrix.os>` (for example, `web-search-mcp-phases-windows-latest`),
 including after failure. Setup failures or skips can leave no phase file. Bounded events mark
 start/spawn, observed initialize/list/call replies and exit/timeout, without payloads or credentials.
-These separate initialization, tool-call and exit delay, not HTTP dispatch.
-`test_mcp_subprocess_diagnostics.py` covers exchanges, bounded observer drain, child exits and privacy.
-Protocol assertions, the process deadline and job budgets are unchanged; native evidence is recorded
-in the diagnostics PR rather than treating a healthy capture as a fix for the original delay.
+These separate initialization, tool-call and exit delay, not HTTP dispatch. Phase snapshots stay
+in memory during stdio; bounded best-effort persistence cannot hold up the child result and can
+leave no file if its sink stalls. `test_mcp_subprocess_diagnostics.py` covers blocked input,
+stalled persistence, child exits and privacy. Protocol assertions, deadlines and budgets are unchanged.
+Validation receipts are recorded in [PR 2147](https://github.com/databricks/unity-gateway/pull/2147),
+without treating a healthy capture as a fix for the original delay.
 
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable
 command. The component journey in `test_cowork_routing.py` checks real plugin generation,

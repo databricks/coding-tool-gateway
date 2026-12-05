@@ -28,7 +28,7 @@ import pytest
 
 from tests.conftest import e2e_state_for
 from tests.e2e_diagnostics import sanitize
-from tests.mcp_subprocess_diagnostics import run_mcp
+from tests.mcp_subprocess_diagnostics import run_web_search_mcp
 from tests.pi_timeout_diagnostics import run_pi
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
@@ -1303,7 +1303,7 @@ class TestWebSearchMcpSubprocess:
                 '{"query":"latest anthropic announcement"}}}'
             ),
         ]
-        proc = run_mcp(
+        proc = run_web_search_mcp(
             [binary, "mcp", "web-search"],
             input="\n".join(requests) + "\n",
             env=env,
