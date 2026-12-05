@@ -244,12 +244,16 @@ def test_opencode_dependency_setup_reports_safe_npm_failure(
 
 
 @pytest.mark.parametrize(
-    ("code", "failures"), [("ENOTFOUND", 1), ("EAI_AGAIN", 1), ("ENOTFOUND", 3)]
+    ("code", "exhaust"), [("ENOTFOUND", False), ("EAI_AGAIN", False), ("ENOTFOUND", True)]
 )
 def test_opencode_dependency_setup_retries_dns_failure(
-    tmp_path, opencode_dependency_setup, monkeypatch, code, failures
+    tmp_path, opencode_dependency_setup, monkeypatch, code, exhaust
 ):
     npm, base, factory = opencode_dependency_setup
+    delays = runpy.run_path(str(Path(__file__).parents[1] / "scripts/ci_npm_install.py"))[
+        "DNS_RETRY_DELAYS_SECONDS"
+    ]
+    failures = len(delays) + 1 if exhaust else 1
     counter = tmp_path / "attempts"
     script = tmp_path / "npm_stub.py"
     script.write_text(
@@ -268,15 +272,15 @@ def test_opencode_dependency_setup_retries_dns_failure(
         npm.chmod(0o755)
     sleeps = []
     monkeypatch.setattr(time, "sleep", sleeps.append)
-    if failures == 3:
+    if exhaust:
         with pytest.raises(RuntimeError, match=code):
             opencode_dependencies.__wrapped__(factory, "master")
         directory = base / "opencode-dependencies"
         assert code in (directory / "setup-result").read_text()
-        assert counter.read_text() == "3" and sleeps == [2, 4]
+        assert int(counter.read_text()) == len(delays) + 1 and sleeps == list(delays)
     else:
         directory = opencode_dependencies.__wrapped__(factory, "master")
-        assert counter.read_text() == "2" and sleeps == [2]
+        assert counter.read_text() == "2" and sleeps == list(delays[:1])
         assert (directory / "setup-result").read_text() == "ok"
 
 

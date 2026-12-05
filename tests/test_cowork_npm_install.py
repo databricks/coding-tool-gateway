@@ -51,6 +51,8 @@ def test_cowork_npm_install_retries_only_dns_failure(
     if failures:
         assert f"{prefix} code {error}" in output
         assert f"network attempt {min(failures, attempts)} previous ENOTFOUND" in output
+    if attempts > 1:
+        assert f"attempt 2/{len(retry['DNS_RETRY_DELAYS_SECONDS']) + 1}" in output
     if status == 0:
         assert "installed" in output
 

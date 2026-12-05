@@ -42,7 +42,7 @@ def install(command):
         if attempt == len(DNS_RETRY_DELAYS_SECONDS) or not dns_error:
             return status
         print(
-            f"npm DNS lookup failed; retrying install ({attempt + 1}/{len(DNS_RETRY_DELAYS_SECONDS) + 1})",
+            f"npm DNS lookup failed; retrying install (attempt {attempt + 2}/{len(DNS_RETRY_DELAYS_SECONDS) + 1})",
             flush=True,
         )
         time.sleep(DNS_RETRY_DELAYS_SECONDS[attempt])
