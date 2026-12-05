@@ -66,6 +66,16 @@ parse_args() {
         [ "$#" -ge 2 ] && [ -n "$2" ] && [[ "$2" != -* ]] || { usage >&2; exit 2; }
         users+=("$2"); user_count=$((user_count + 1)); shift
         ;;
+      --user=*)
+        local val=${1#--user=}
+        [ -n "$val" ] && [[ "$val" != -* ]] || { usage >&2; exit 2; }
+        users+=("$val"); user_count=$((user_count + 1))
+        ;;
+      '--user '*)
+        local val=${1#--user }
+        [ -n "$val" ] && [[ "$val" != -* ]] && [[ "$val" != *[[:space:]]* ]] || { usage >&2; exit 2; }
+        users+=("$val"); user_count=$((user_count + 1))
+        ;;
       *) printf 'Unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
     esac
     shift
@@ -148,9 +158,17 @@ remove_owned_desktop_plist() {
     fail "Cannot inspect $plist without plutil; leaving it untouched."
     return 1
   fi
+  if ! plutil -lint "$plist" >/dev/null 2>&1; then
+    fail "Cannot parse $plist with plutil; leaving Desktop helpers intact."
+    return 1
+  fi
   helper=$(plutil -extract inferenceCredentialHelper raw -o - "$plist" 2>/dev/null || true)
   if [ "$helper" = "$expected_helper" ]; then
     remove "$plist"
+    if [ "$dry_run" -eq 0 ] && { [ -e "$plist" ] || [ -L "$plist" ]; }; then
+      fail "Desktop policy $plist still exists after removal; leaving Desktop helpers intact."
+      return 1
+    fi
     return 0
   fi
   warn "Leaving $plist: inferenceCredentialHelper does not belong to Unity Gateway."
@@ -299,20 +317,32 @@ main() {
     remove '/Library/Application Support/UnityGateway' '/Library/Application Support/Claude/org-plugins/ug'
   else
     desktop_policy_ok=0
-    warn 'Keeping /Library/Application Support/UnityGateway and Claude Desktop org plugin because Desktop policy could not be checked.'
+    warn 'Keeping /Library/Application Support/UnityGateway and Claude Desktop org plugin because Desktop policy could not be removed.'
   fi
-  remove /etc/unitygateway/managed-settings.json /etc/codex/ug-model-catalog.json \
-    '/Library/Application Support/ClaudeCode/ucode-plugins'
   local retained_machine_state=0
   if [ "$machine_revert_ok" -eq 1 ] || [ "$purge" -eq 1 ]; then
-    remove /var/root/.ucode /etc/unitygateway/agents-state.json
+    remove /var/root/.ucode /etc/unitygateway/managed-settings.json /etc/unitygateway/agents-state.json \
+      /etc/codex/ug-model-catalog.json '/Library/Application Support/ClaudeCode/ucode-plugins'
   else
+    # Keep ug-model-catalog.json, ucode-plugins, and managed-settings.json alongside preserved shared policies.
     if [ -e /var/root/.ucode ]; then
       warn 'Keeping /var/root/.ucode because machine ug revert did not succeed.'
       retained_machine_state=1
     fi
     if [ -e /etc/unitygateway/agents-state.json ]; then
       warn 'Keeping /etc/unitygateway/agents-state.json because machine ug revert did not succeed.'
+      retained_machine_state=1
+    fi
+    if [ -e /etc/unitygateway/managed-settings.json ]; then
+      warn 'Keeping /etc/unitygateway/managed-settings.json because machine ug revert did not succeed.'
+      retained_machine_state=1
+    fi
+    if [ -e /etc/codex/ug-model-catalog.json ]; then
+      warn 'Keeping /etc/codex/ug-model-catalog.json because shared Codex policy may still reference it.'
+      retained_machine_state=1
+    fi
+    if [ -e '/Library/Application Support/ClaudeCode/ucode-plugins' ]; then
+      warn 'Keeping /Library/Application Support/ClaudeCode/ucode-plugins because shared Claude policy may still reference it.'
       retained_machine_state=1
     fi
   fi

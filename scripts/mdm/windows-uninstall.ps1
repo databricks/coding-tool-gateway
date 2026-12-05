@@ -1,8 +1,4 @@
-# Uninstall Unity Gateway and clean up its settings (run as administrator or SYSTEM in 64-bit PowerShell).
-# Default: revert the elevated account and machine, remove ug-owned files, and uninstall ug.
-# -PurgeAgentSettings deletes all listed agent settings on the device, including user-authored
-# Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, .ucode backups,
-# and machine-managed Claude/Codex configs.
+# Run as administrator or SYSTEM in 64-bit PowerShell.
 [CmdletBinding()]
 param(
   [switch]$DryRun,
@@ -79,31 +75,40 @@ function Has-LinkInPath($Path) {
 function Test-TrustedElevatedBinary([string]$Path) {
   if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
   if (Has-LinkInPath $Path) { return $false }
-  $trustedOwners = @('S-1-5-18', 'S-1-5-32-544')
-  $unprivilegedSids = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545')
+  $trustedSids = @('S-1-5-18', 'S-1-5-32-544')
   $writeMask = [int](
-    [Security.AccessControl.FileSystemRights]::Write -bor
-    [Security.AccessControl.FileSystemRights]::Modify -bor
-    [Security.AccessControl.FileSystemRights]::FullControl -bor
+    [Security.AccessControl.FileSystemRights]::WriteData -bor
+    [Security.AccessControl.FileSystemRights]::AppendData -bor
+    [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+    [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+    [Security.AccessControl.FileSystemRights]::Delete -bor
+    [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
     [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
     [Security.AccessControl.FileSystemRights]::TakeOwnership
   )
-  foreach ($target in @($Path, (Split-Path -Parent $Path))) {
+  $full = [IO.Path]::GetFullPath($Path)
+  $driveRoot = [IO.Path]::GetPathRoot($full).TrimEnd('\')
+  $target = $full
+  while ($target -and -not $target.TrimEnd('\').Equals($driveRoot, [StringComparison]::OrdinalIgnoreCase)) {
     try {
       $acl = Get-Acl -LiteralPath $target
       $ownerSid = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-      if ($trustedOwners -notcontains $ownerSid -and -not $ownerSid.StartsWith('S-1-5-80-', [StringComparison]::OrdinalIgnoreCase)) {
+      if ($trustedSids -notcontains $ownerSid -and -not $ownerSid.StartsWith('S-1-5-80-', [StringComparison]::OrdinalIgnoreCase)) {
         return $false
       }
       foreach ($rule in $acl.Access) {
         if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        if (-not (([int]$rule.FileSystemRights) -band $writeMask)) { continue }
         try { $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
-        catch { continue }
-        if ($unprivilegedSids -contains $sid -and (([int]$rule.FileSystemRights) -band $writeMask)) {
+        catch { return $false }
+        if ($trustedSids -notcontains $sid -and -not $sid.StartsWith('S-1-5-80-', [StringComparison]::OrdinalIgnoreCase)) {
           return $false
         }
       }
     } catch { return $false }
+    $parent = Split-Path -Parent $target
+    if ($parent -eq $target) { break }
+    $target = $parent
   }
   return $true
 }
@@ -117,7 +122,7 @@ function Grant-AdminOwnership($Path) {
   } finally { $ErrorActionPreference = $oldAction }
 }
 
-function Remove-ItemWithAclFallback($Path, [switch]$IsDir) {
+function Remove-ItemWithAclFallback($Path, [switch]$IsDir, [switch]$NoTakeOwnership) {
   try {
     if ($IsDir) { [IO.Directory]::Delete($Path, $false) }
     else { [IO.File]::Delete($Path) }
@@ -132,6 +137,10 @@ function Remove-ItemWithAclFallback($Path, [switch]$IsDir) {
       return
     }
   } catch {}
+  if ($NoTakeOwnership) {
+    Failed "Could not remove $Path without taking ownership."
+    return
+  }
   Grant-AdminOwnership $Path
   try {
     if ($IsDir) { [IO.Directory]::Delete($Path, $false) }
@@ -139,7 +148,7 @@ function Remove-ItemWithAclFallback($Path, [switch]$IsDir) {
   } catch { Failed "Could not remove ${Path}: $_" }
 }
 
-function Remove-TreeSafely($Root) {
+function Remove-TreeSafely($Root, [switch]$NoTakeOwnership) {
   $stack = New-Object 'System.Collections.Generic.Stack[string]'
   $dirs = New-Object 'System.Collections.Generic.Stack[string]'
   $stack.Push($Root)
@@ -147,23 +156,25 @@ function Remove-TreeSafely($Root) {
     $current = $stack.Pop()
     try { $attrs = [IO.File]::GetAttributes($current) }
     catch {
+      if ($NoTakeOwnership) { Failed "Could not inspect ${current}: $_"; continue }
       Grant-AdminOwnership $current
       try { $attrs = [IO.File]::GetAttributes($current) }
       catch { Failed "Could not inspect ${current}: $_"; continue }
     }
     $isDir = [bool]($attrs -band [IO.FileAttributes]::Directory)
     if ($attrs -band [IO.FileAttributes]::ReparsePoint) {
-      Remove-ItemWithAclFallback $current -IsDir:$isDir
+      Remove-ItemWithAclFallback $current -IsDir:$isDir -NoTakeOwnership:$NoTakeOwnership
       continue
     }
     if (-not $isDir) {
-      Remove-ItemWithAclFallback $current
+      Remove-ItemWithAclFallback $current -NoTakeOwnership:$NoTakeOwnership
       continue
     }
     $dirs.Push($current)
     try {
       foreach ($entry in [IO.Directory]::GetFileSystemEntries($current)) { $stack.Push($entry) }
     } catch {
+      if ($NoTakeOwnership) { Failed "Could not enumerate ${current}: $_"; continue }
       Grant-AdminOwnership $current
       try {
         foreach ($entry in [IO.Directory]::GetFileSystemEntries($current)) { $stack.Push($entry) }
@@ -172,21 +183,21 @@ function Remove-TreeSafely($Root) {
   }
   while ($dirs.Count -gt 0) {
     $dir = $dirs.Pop()
-    if (Test-Path -LiteralPath $dir) { Remove-ItemWithAclFallback $dir -IsDir }
+    if (Test-Path -LiteralPath $dir) { Remove-ItemWithAclFallback $dir -IsDir -NoTakeOwnership:$NoTakeOwnership }
   }
 }
 
-function Remove-Owned($Path) {
+function Remove-Owned($Path, [switch]$NoTakeOwnership) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
   if (Has-LinkInPath $Path) { Failed "Leaving linked path $Path"; return }
   if ($DryRun) { Write-Output "[dry run] Remove $Path"; return }
-  Remove-TreeSafely $Path
+  Remove-TreeSafely $Path -NoTakeOwnership:$NoTakeOwnership
 }
 
-function Remove-Pattern($Directory, $Pattern) {
+function Remove-Pattern($Directory, $Pattern, [switch]$NoTakeOwnership) {
   if (-not (Test-Path -LiteralPath $Directory)) { return }
   if (Has-LinkInPath $Directory) { Failed "Leaving linked directory $Directory"; return }
-  foreach ($item in @(Get-ChildItem -LiteralPath $Directory -Filter $Pattern -Force)) { Remove-Owned $item.FullName }
+  foreach ($item in @(Get-ChildItem -LiteralPath $Directory -Filter $Pattern -Force)) { Remove-Owned $item.FullName -NoTakeOwnership:$NoTakeOwnership }
 }
 
 function Strip-Profile($Path) {
@@ -249,8 +260,12 @@ function Remove-DesktopMdmPolicy($DesktopMdmRoot, $OrgPluginPath) {
   if ($state.version -ne 1) { Failed "Unsupported Desktop ownership record version in $ownershipPath"; return $false }
   $recorded = @{}
   foreach ($field in @('registry', 'pending_registry')) {
-    $section = $state.$field
-    if (-not $section) { continue }
+    $propObj = $state.PSObject.Properties[$field]
+    if (-not $propObj -or -not ($propObj.Value -is [PSCustomObject])) {
+      Failed "Missing or invalid '$field' section in $ownershipPath"
+      return $false
+    }
+    $section = $propObj.Value
     foreach ($prop in $section.PSObject.Properties) {
       if ($policyNames -notcontains $prop.Name) { Failed "Unexpected Desktop policy key $($prop.Name) in $ownershipPath"; return $false }
       $val = @($prop.Value)
@@ -431,22 +446,22 @@ else {
   finally { $ErrorActionPreference = $previousAction }
 }
 
-$retainedElevatedUserState = $false
+$retainedUserState = $false
 foreach ($userProfile in $selected) {
   $userHome = $userProfile.LocalPath
   $isElevatedUser = ($userProfile.SID -eq $identity.User.Value)
   Write-Output "Cleaning profile $userHome"
   if (($isElevatedUser -and $elevatedRevertOk) -or $PurgeAgentSettings) {
-    Remove-Owned (Join-Path $userHome '.ucode')
+    Remove-Owned (Join-Path $userHome '.ucode') -NoTakeOwnership
   } elseif (Test-Path -LiteralPath (Join-Path $userHome '.ucode')) {
     Warn "Keeping $userHome\.ucode because ug revert did not run for this user."
-    if ($isElevatedUser) { $retainedElevatedUserState = $true }
+    $retainedUserState = $true
   }
   foreach ($name in @('.claude\ucode-settings.json', '.claude.json.ug.lock',
       '.codex\ucode.config.toml', '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env')) {
-    Remove-Owned (Join-Path $userHome $name)
+    Remove-Owned (Join-Path $userHome $name) -NoTakeOwnership
   }
-  Remove-Pattern (Join-Path $userHome '.copilot') 'ug-providers-*.json'
+  Remove-Pattern (Join-Path $userHome '.copilot') 'ug-providers-*.json' -NoTakeOwnership
   if ($PurgeAgentSettings) {
     if ($isElevatedUser) {
       $code = Get-Command code.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -458,10 +473,10 @@ foreach ($userProfile in $selected) {
     foreach ($name in @('.claude\settings.json', '.claude\settings.local.json', '.claude\skills', '.claude.json',
         'AppData\Local\Claude-3p', '.codex\config.toml', '.copilot\mcp-config.json',
         '.gemini\config\skills.json', '.gemini\config\mcp_config.json', '.cursor\mcp.json', '.agents\skills')) {
-      Remove-Owned (Join-Path $userHome $name)
+      Remove-Owned (Join-Path $userHome $name) -NoTakeOwnership
     }
     foreach ($name in @('.vscode\extensions', '.vscode-insiders\extensions')) {
-      Remove-Pattern (Join-Path $userHome $name) 'databricks.unity-gateway-*'
+      Remove-Pattern (Join-Path $userHome $name) 'databricks.unity-gateway-*' -NoTakeOwnership
     }
   }
 }
@@ -476,19 +491,20 @@ if ($desktopPolicyCleaned) {
 }
 
 $ugProgramData = Join-Path $env:ProgramData 'UnityGateway'
-Remove-Owned (Join-Path $programFiles 'ClaudeCode\ucode-plugins')
-Remove-Owned (Join-Path $env:ProgramData 'OpenAI\Codex\ug-model-catalog.json')
+$claudePlugins = Join-Path $programFiles 'ClaudeCode\ucode-plugins'
+$codexCatalog = Join-Path $env:ProgramData 'OpenAI\Codex\ug-model-catalog.json'
 $retainedMachineState = $false
 if ($elevatedRevertOk -or $PurgeAgentSettings) {
+  Remove-Owned $claudePlugins
+  Remove-Owned $codexCatalog
   Remove-Owned $ugProgramData
 } else {
-  Remove-Owned (Join-Path $ugProgramData 'managed-settings.json')
-  if (Test-Path -LiteralPath (Join-Path $ugProgramData 'agents-state.json')) {
-    Warn "Keeping $ugProgramData\agents-state.json because ug revert did not succeed."
-    $retainedMachineState = $true
-  } elseif ((Test-Path -LiteralPath $ugProgramData) -and -not (Has-LinkInPath $ugProgramData) -and
-      -not @(Get-ChildItem -LiteralPath $ugProgramData -Force).Count) {
-    Remove-Owned $ugProgramData
+  # Keep policy dependencies (plugins, catalog, workspace policy, agents-state) alongside preserved shared policies.
+  foreach ($dep in @($claudePlugins, $codexCatalog, (Join-Path $ugProgramData 'managed-settings.json'), (Join-Path $ugProgramData 'agents-state.json'))) {
+    if (Test-Path -LiteralPath $dep) {
+      Warn "Keeping $dep because ug revert did not succeed."
+      $retainedMachineState = $true
+    }
   }
 }
 
@@ -512,8 +528,8 @@ if ($PurgeAgentSettings) {
 foreach ($path in @((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\profile.ps1'),
     (Join-Path $programFiles 'PowerShell\7\profile.ps1'))) { Strip-Profile $path }
 
-# Keep the ug runtime if Desktop policy, shared policy, or recovery state still depends on it.
-$retainRuntime = (-not $desktopPolicyCleaned) -or ((-not $PurgeAgentSettings) -and ($retainedMachineState -or $retainedElevatedUserState))
+# Keep the ug runtime if Desktop policy, shared policy, or any user recovery state still depends on it.
+$retainRuntime = (-not $desktopPolicyCleaned) -or ((-not $PurgeAgentSettings) -and ($retainedMachineState -or $retainedUserState))
 $removeFullPrefix = $false
 if ($retainRuntime) {
   Warn "Keeping ug runtime in $Prefix because Desktop policy, shared policy, or recovery state was retained; retry ug revert or re-run with -PurgeAgentSettings."

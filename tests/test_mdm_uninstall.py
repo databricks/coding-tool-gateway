@@ -90,12 +90,21 @@ def test_jamf_positional_args_and_empty_params() -> None:
 
 
 def test_user_rejects_option_token() -> None:
-    res = subprocess.run(
-        [str(SCRIPT), "--user", "--dry-run"],
-        capture_output=True,
-        text=True,
+    for args in (
+        ["--user", "--dry-run"],
+        ["--user=--dry-run"],
+        ["--user --dry-run"],
+    ):
+        res = subprocess.run([str(SCRIPT), *args], capture_output=True, text=True)
+        assert res.returncode == 2, args
+
+
+def test_user_equals_and_jamf_single_slot_parsing() -> None:
+    res = _run_sourced(
+        'parse_args / MacBook alice "--user bob" --user=carol; printf "%s" "${users[*]}"'
     )
-    assert res.returncode == 2
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == "bob carol"
 
 
 def test_conflicting_user_and_all_users_rejected() -> None:
@@ -232,9 +241,15 @@ def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
     owned_plist.write_text("owned")
     foreign_plist = tmp_path / "foreign.plist"
     foreign_plist.write_text("foreign")
+    corrupt_plist = tmp_path / "corrupt.plist"
+    corrupt_plist.write_text("corrupt")
 
     _executable(
         mocks / "plutil",
+        f'if [ "$1" = -lint ]; then\n'
+        f'  [ "$2" != {shlex.quote(str(corrupt_plist))} ]\n'
+        "  exit $?\n"
+        "fi\n"
         f'if [ "$6" = {shlex.quote(str(owned_plist))} ]; then\n'
         '  printf "/Library/Application Support/UnityGateway/claude-desktop-mdm/ug"\n'
         "else\n"
@@ -258,6 +273,25 @@ def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
     assert foreign_plist.exists()
     assert "does not belong to Unity Gateway" in res_foreign.stderr
     assert "warnings=1" in res_foreign.stdout
+
+    # Unparseable plist fails so Desktop helpers are NOT removed.
+    res_corrupt = _run_sourced(
+        f"PATH={shlex.quote(str(mocks))}:$PATH\n"
+        f"remove_owned_desktop_plist {shlex.quote(str(corrupt_plist))}\n"
+    )
+    assert res_corrupt.returncode == 1
+    assert corrupt_plist.exists()
+
+    # Immutable/undeletable owned plist returns 1 so Desktop helpers are NOT removed.
+    sticky_plist = tmp_path / "owned.plist"
+    sticky_plist.write_text("owned")
+    _executable(mocks / "rm", "exit 1\n")
+    res_sticky = _run_sourced(
+        f"PATH={shlex.quote(str(mocks))}:$PATH\n"
+        f"remove_owned_desktop_plist {shlex.quote(str(sticky_plist))}\n"
+    )
+    assert res_sticky.returncode == 1
+    assert sticky_plist.exists()
 
 
 def test_sandboxed_user_failure_keeps_recovery_state_and_runtime(sandbox: dict[str, Path]) -> None:
@@ -356,17 +390,16 @@ main
         ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
     )
     assert res.returncode == 1
-    # Shared policy files, recovery state, and ug runtime are preserved.
+    # Shared policy files, their dependencies (plugins/catalog/policy), recovery state, and ug runtime are preserved.
     assert (shared_claude / "managed-settings.json").exists()
+    assert (shared_claude / "ucode-plugins").exists()
     assert (root / "etc/codex/requirements.toml").exists()
+    assert (root / "etc/codex/ug-model-catalog.json").exists()
+    assert (etc_ug / "managed-settings.json").exists()
     assert (etc_ug / "agents-state.json").exists()
     assert (root / "var/root/.ucode/state.json").exists()
     assert ug_bin.exists()
     assert (root / "usr/local/unity-gateway/tools").exists()
-    # Strictly ug-owned files removed.
-    assert not (shared_claude / "ucode-plugins").exists()
-    assert not (root / "etc/codex/ug-model-catalog.json").exists()
-    assert not (etc_ug / "managed-settings.json").exists()
     assert "Leaving shared policy file" in res.stderr
 
 

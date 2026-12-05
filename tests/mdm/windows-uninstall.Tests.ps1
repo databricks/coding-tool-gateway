@@ -64,6 +64,14 @@ try {
   Assert-False ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) 'no BOM added'
   Assert-Equal ([Text.Encoding]::UTF8.GetString($rawBytes)) "# keep`r`n# tail`r`n"
 
+  # UTF-8 with BOM (written by Windows PowerShell provisioning) keeps its BOM
+  $bomProfile = Join-Path $dir 'profile-bom.ps1'
+  [IO.File]::WriteAllText($bomProfile, $utf8Text, (New-Object Text.UTF8Encoding($true)))
+  Strip-Profile $bomProfile
+  $bomBytes = [IO.File]::ReadAllBytes($bomProfile)
+  Assert-True ($bomBytes.Length -ge 3 -and $bomBytes[0] -eq 0xEF -and $bomBytes[1] -eq 0xBB -and $bomBytes[2] -eq 0xBF) 'BOM preserved'
+  Assert-Equal ([Text.Encoding]::UTF8.GetString($bomBytes, 3, $bomBytes.Length - 3)) "# keep`r`n# tail`r`n"
+
   # Malformed markers warn and leave profile untouched
   $badProfile = Join-Path $dir 'profile-bad.ps1'
   $badText = "# BEGIN unity-gateway`r`nfunction claude {}`r`n"
@@ -72,7 +80,7 @@ try {
   Strip-Profile $badProfile
   Assert-True ($failures -eq ($beforeFailures + 1)) 'malformed marker increments failure'
   Assert-Equal ([IO.File]::ReadAllText($badProfile)) $badText
-  Write-Output 'PASS: Strip-Profile preserves encoding without BOM and rejects malformed markers'
+  Write-Output 'PASS: Strip-Profile preserves BOM/no-BOM UTF-8 and rejects malformed markers'
 
   # Remove-DesktopMdmPolicy preserves foreign Desktop files without ownership.json
   $absentRoot = Join-Path $dir 'absent-desktop-mdm'
@@ -81,6 +89,14 @@ try {
   $foreignPlugin = Join-Path $dir 'foreign-org-plugin'
   New-Item -ItemType Directory -Path $foreignPlugin | Out-Null
   Assert-False (Remove-DesktopMdmPolicy $absentRoot $foreignPlugin) 'foreign plugin without ownership.json returns false'
+
+  # Missing registry / pending_registry sections fail validation
+  $missingSecRoot = Join-Path $dir 'missing-section-ownership'
+  New-Item -ItemType Directory -Path $missingSecRoot | Out-Null
+  '{"version":1}' | Set-Content -LiteralPath (Join-Path $missingSecRoot 'ownership.json') -Encoding UTF8
+  $beforeFailures = $failures
+  Assert-False (Remove-DesktopMdmPolicy $missingSecRoot $absentPlugin) 'missing sections return false'
+  Assert-True ($failures -eq ($beforeFailures + 1)) 'missing sections increment failure'
 
   # Non-numeric kind value in ownership.json reports failure without throwing
   $badOwnerRoot = Join-Path $dir 'bad-ownership'
@@ -108,14 +124,15 @@ try {
   Assert-True (Test-Path -LiteralPath (Join-Path $external 'keep.txt')) 'external junction target untouched'
   Write-Output 'PASS: Remove-TreeSafely removes tree and junctions without touching target'
 
-  # Test-TrustedElevatedBinary rejects missing or user-owned temp files
+  # Test-TrustedElevatedBinary accepts admin-only-writable binaries with Users:RX and rejects user-writable paths
   $userExe = Join-Path $dir 'fake.exe'
   Set-Content -LiteralPath $userExe -Value 'stub'
   Assert-False (Test-TrustedElevatedBinary (Join-Path $dir 'missing.exe')) 'missing binary rejected'
   if ($env:OS -eq 'Windows_NT') {
-    Assert-False (Test-TrustedElevatedBinary $userExe) 'user temp binary rejected'
+    Assert-True (Test-TrustedElevatedBinary (Join-Path $env:SystemRoot 'System32\cmd.exe')) 'system binary with Users:RX accepted'
+    Assert-False (Test-TrustedElevatedBinary $userExe) 'user-writable temp binary rejected'
   }
-  Write-Output 'PASS: Test-TrustedElevatedBinary rejects untrusted paths'
+  Write-Output 'PASS: Test-TrustedElevatedBinary accepts trusted Users:RX binaries and rejects untrusted paths'
 } finally {
   if (Test-Path -LiteralPath $dir) { Remove-Item -Recurse -Force -LiteralPath $dir -ErrorAction SilentlyContinue }
 }
