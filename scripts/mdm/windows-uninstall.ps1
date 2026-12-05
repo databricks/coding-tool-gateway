@@ -851,19 +851,23 @@ if ($retainRuntime) {
   }
 
   if ($removeFullPrefix -or ($hasPrefixMarker -and -not (Test-Path -LiteralPath $Prefix))) {
-    $envKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
-      'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', (-not $DryRun))
-    if ($envKey) {
-      try {
-        $machinePath = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        $kind = $envKey.GetValueKind('Path')
-        $updated = Update-MachinePathValue $machinePath @($bin, $node, $npm)
-        if ($updated -ne $machinePath) {
-          if ($DryRun) { Write-Output "[dry run] Remove $bin, $node and $npm from Machine PATH" }
-          else { $envKey.SetValue('Path', $updated, $kind) }
-        }
-      } finally { $envKey.Dispose() }
-    }
+    try {
+      $envKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+        'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', (-not $DryRun))
+      if ($envKey) {
+        try {
+          if ($envKey.GetValueNames() -contains 'Path') {
+            $machinePath = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $kind = $envKey.GetValueKind('Path')
+            $updated = Update-MachinePathValue $machinePath @($bin, $node, $npm)
+            if ($updated -ne $machinePath) {
+              if ($DryRun) { Write-Output "[dry run] Remove $bin, $node and $npm from Machine PATH" }
+              else { $envKey.SetValue('Path', $updated, $kind) }
+            }
+          }
+        } finally { $envKey.Dispose() }
+      }
+    } catch { Failed "Could not update Machine PATH: $_" }
   }
 }
 

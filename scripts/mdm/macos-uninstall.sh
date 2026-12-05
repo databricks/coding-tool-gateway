@@ -467,7 +467,11 @@ main() {
 
   local prefix=/usr/local/unity-gateway installed package bin link target pkg
   if [ "$retain_runtime" -eq 1 ]; then
-    warn 'Keeping ug runtime (/usr/local/bin/ug and /usr/local/unity-gateway) because shared policy or recovery state was retained; retry ug revert or re-run with --purge-agent-settings.'
+    if [ "$skip" -eq 1 ] && [ "$desktop_policy_ok" -eq 1 ]; then
+      warn 'Keeping ug runtime (/usr/local/bin/ug and /usr/local/unity-gateway) because revert was skipped and policy or recovery state was retained; retry ug revert or re-run with --purge-agent-settings.'
+    else
+      fail 'Keeping ug runtime (/usr/local/bin/ug and /usr/local/unity-gateway) because Desktop policy, shared policy, or user UG state was retained; resolve the warnings above and retry.'
+    fi
   else
     if trusted_binary /usr/local/bin/uv; then
       installed=$(/usr/bin/env UV_TOOL_DIR="$prefix/tools" UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR="$prefix/python" /usr/local/bin/uv tool list 2>/dev/null || true)

@@ -630,7 +630,7 @@ main
     res = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
     )
-    assert res.returncode == 0, res.stderr
+    assert res.returncode == 1
     assert ug_bin.is_symlink() and ug_bin.exists()
     assert (root / "usr/local/unity-gateway/tools").exists()
     assert "Unselected user profile" in res.stderr

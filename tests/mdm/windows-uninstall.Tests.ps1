@@ -186,6 +186,43 @@ try {
     Assert-False (Test-TrustedElevatedBinary $userExe) 'user-writable temp binary rejected'
   }
   Write-Output 'PASS: Test-TrustedElevatedBinary accepts trusted Users:RX binaries and rejects untrusted paths'
+
+  # End-to-end -DryRun main-flow checks on Windows (read-only; never mutates machine state)
+  if ($env:OS -eq 'Windows_NT') {
+    $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    if ([Environment]::Is64BitProcess -and $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+      $cleanPrefix = Join-Path $env:ProgramData "ug-uninstall-e2e-$([guid]::NewGuid().ToString('N'))"
+      New-Item -ItemType Directory -Path $cleanPrefix | Out-Null
+      try {
+        # Unmarked custom prefix: dry-run succeeds cleanly without deleting anything
+        $outClean = & $UninstallScript -DryRun -Prefix $cleanPrefix 2>&1 | Out-String
+        Assert-True ($LASTEXITCODE -eq 0 -or $null -eq $LASTEXITCODE) "clean dry-run exited 0: $outClean"
+        Assert-True ($outClean -match 'Unity Gateway uninstall previewed') 'clean dry-run printed summary'
+        Assert-True (Test-Path -LiteralPath $cleanPrefix) 'dry-run did not delete clean prefix'
+
+        # Marked prefix with no ug binary: fallback retains runtime in default dry-run, while -SkipRevert warns
+        Set-Content -LiteralPath (Join-Path $cleanPrefix 'provisioned.json') -Value '{}'
+        $outSkip = & $UninstallScript -DryRun -SkipRevert -Prefix $cleanPrefix 2>&1 | Out-String
+        Assert-True ($outSkip -match 'Unity Gateway uninstall previewed') 'skip-revert dry-run printed summary'
+        Assert-True (Test-Path -LiteralPath (Join-Path $cleanPrefix 'provisioned.json')) 'skip-revert dry-run preserved marker'
+
+        # Conflicting -User and -AllUsers throws
+        $threwConflict = $false
+        try { & $UninstallScript -DryRun -User 'alice' -AllUsers -Prefix $cleanPrefix | Out-Null }
+        catch { if ($_.Exception.Message -like '*not both*') { $threwConflict = $true } }
+        Assert-True $threwConflict 'conflicting -User and -AllUsers rejected'
+
+        # Unsafe system prefix throws
+        $threwPrefix = $false
+        try { & $UninstallScript -DryRun -Prefix (Join-Path $env:SystemRoot 'System32') | Out-Null }
+        catch { if ($_.Exception.Message -like '*Refusing*') { $threwPrefix = $true } }
+        Assert-True $threwPrefix 'unsafe System32 prefix rejected by main entry point'
+        Write-Output 'PASS: windows-uninstall.ps1 main-flow dry-run and guard checks'
+      } finally {
+        if (Test-Path -LiteralPath $cleanPrefix) { Remove-Item -Recurse -Force -LiteralPath $cleanPrefix -ErrorAction SilentlyContinue }
+      }
+    }
+  }
 } finally {
   if (Test-Path -LiteralPath $dir) { Remove-Item -Recurse -Force -LiteralPath $dir -ErrorAction SilentlyContinue }
 }
