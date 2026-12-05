@@ -3012,7 +3012,11 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     # `ug mcp add` and the connector proxy authenticate against the e2e workspace.
     assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
     assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in step
-    assert ("-Capability mcp" in step) or ("--capability mcp" in step)
+    if job_name.endswith("macos"):
+        assert "--capability 'inference-${{ matrix.check }}'" in job
+        assert "macos-cowork-evidence/mcp/result.json" in step
+    else:
+        assert "-Capability mcp" in step
     # The PAT minted for Desktop's connectors is revoked even when the job fails.
     revoke = job.split("      - name: Revoke the Desktop PAT\n", 1)[1].split("      - name: ", 1)[0]
     assert "        if: always()\n" in revoke
@@ -4392,7 +4396,10 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         in job
     )
     inference = job.index("      - name: Configure and assert Cowork inference")
-    assert "timeout-minutes: ${{ matrix.check == 'file' && 38 || 19 }}" in job
+    assert (
+        "timeout-minutes: ${{ (matrix.check == 'file' || matrix.check == 'mcp') && 38 || 19 }}"
+        in job
+    )
     for capability, name in (
         ("file", "file read"),
         ("skill", "skill execution"),
@@ -4406,17 +4413,20 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
             f"        if: ${{{{ !cancelled() && {inference_condition} && "
             f"matrix.check == '{capability}' }}}}\n"
         ) in step
-        if capability == "file":
-            assert "macos-cowork-evidence/file/result.json" in step
-            assert "--capability inference-file" in job
+        if capability in {"file", "mcp"}:
+            assert f"macos-cowork-evidence/{capability}/result.json" in step
+            assert "--capability 'inference-${{ matrix.check }}'" in job
         else:
             assert f"--capability {capability}\n" in step
         assert "timeout-minutes: 19" in step
     assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 1
-    routing = job.split("      - name: Assert Cowork Smart Routing on then off\n", 1)[1].split(
+    routing = job.split("      - name: Assert Cowork global Smart Routing\n", 1)[1].split(
         "      - name: ", 1
     )[0]
     assert "steps.cowork-inference.outcome == 'success'" in routing
+    assert "matrix.check == 'routing-on' || matrix.check == 'routing-off'" in routing
+    assert "cowork-smart-routing on" in routing
+    assert "--capability '${{ matrix.check }}'" in routing
     assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" in job
     assert (
         "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}\n"
@@ -4683,7 +4693,12 @@ def test_cowork_tasks_enable_expected_response_model_checks():
     jobs = _integration_jobs()
     for name in ("cowork-inference-windows", "cowork-inference-macos"):
         assert "UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}" in jobs[name]
-        routing = jobs[name].split("      - name: Assert Cowork Smart Routing on then off\n", 1)[1]
+        routing_name = (
+            "Assert Cowork global Smart Routing"
+            if name.endswith("macos")
+            else "Assert Cowork Smart Routing on then off"
+        )
+        routing = jobs[name].split(f"      - name: {routing_name}\n", 1)[1]
         assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in routing
     assert "UG_COWORK_VERIFY_MODEL: claude-haiku-4-5-20251001" in jobs["cowork-inference-staging"]
     macos = jobs["cowork-inference-macos"]

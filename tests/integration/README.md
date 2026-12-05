@@ -106,11 +106,12 @@ results retain child transcript paths and routing history for timeout artifacts.
 capture tolerates partial transcript records. The disabled phase requires the same completed task
 with no routing decision or UG routing role
 in either the call or native receipt. Artifacts retain parent/child transcripts,
-decision details, UI snapshots and configuration output. The macOS hosted-model file leg
-runs the same on-then-off journey through `macos/terminal.py --capability routing-on`
-followed by `routing-off`, selecting Sonnet 4.6 in the native picker. Both platforms restart
-Desktop between baseline workspace-control phases and retain separate evidence. The macOS
-routing-on leg additionally verifies off/on within the same task without a restart.
+decision details, UI snapshots and configuration output. The macOS hosted-model routing-on
+and routing-off legs each bootstrap a native account, configure routing, then restart Desktop
+and select Sonnet 4.6. The off leg runs the on then off configuration commands before its
+second launch; the live on and off checks are on separate runners. The routing-on leg also
+verifies off/on within the same task without a restart. Each new leg retains the existing
+per-job budget, so splitting adds bootstrap work and increases aggregate permitted CI time.
 Wait conditions, elapsed time and redacted observations appear in CI logs and
 `wait-state.json`; pending session details and failed toggle-phase results remain in evidence.
 Recent Desktop logs are captured for routing failures too; unreadable logs do not fail a task.
@@ -395,8 +396,10 @@ PAT revocation, and the existing blocking source budget. PAT creation retries on
 resolution failures, at most three attempts; ambiguous request/response failures remain
 fatal. Component checks cover recovery/exhaustion, not a live resolver outage. Workflow contracts are local
 checks, not live macOS validation.
-The file leg keeps Desktop open between inference and a new file task, with separate
-results and evidence; skill, MCP, and global routing changes still start Desktop afresh.
+The file and MCP legs keep Desktop open between inference and the capability task, with
+separate results and evidence. The MCP leg applies its temporary search policy before
+the first launch and restores it after Desktop exits. Skill and global routing checks
+still need a native account before their plugin changes, then start Desktop afresh.
 The file/skill assertions require real native tool results and completed answers;
 UC skill downloads remain uncovered. All capability checks remain blocking. The job
 budget includes task timeouts and artifact collection; CLI stderr is logged separately

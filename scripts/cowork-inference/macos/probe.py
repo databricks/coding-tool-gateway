@@ -452,7 +452,23 @@ def stop_app(app):
     return app.poll()
 
 
-def main(private, capability="inference", shared_app=None):
+def stop_desktop_processes():
+    pattern = r"^/Applications/Claude[.]app/Contents/"
+    result = process.run(["/usr/bin/pkill", "-f", pattern], capture_output=True, timeout=10)
+    if result.returncode not in (0, 1):
+        raise RuntimeError("Could not stop Claude Desktop processes")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        result = process.run(["/usr/bin/pgrep", "-f", pattern], capture_output=True, timeout=10)
+        if result.returncode == 1:
+            return
+        if result.returncode != 0:
+            raise RuntimeError("Could not inspect Claude Desktop processes")
+        time.sleep(0.2)
+    raise RuntimeError("Claude Desktop processes did not exit")
+
+
+def main(private, capability="inference", shared_app=None, mcp_state=None):
     global EVIDENCE
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
@@ -468,16 +484,32 @@ def main(private, capability="inference", shared_app=None):
     }
     app = shared_app[0] if shared_app else None
     task = None
-    policy_backup = private / "desktop-profile.backup"
+    policy_backup = TEMP / "cowork-desktop-policy.backup"
     profile_path = Path.home() / DESKTOP_PROFILE
     policy_script = Path(__file__).parents[1] / "desktop-policy.py"
     raw_log = private / "native.log"
+    native_log_offset = raw_log.stat().st_size if app is not None and raw_log.exists() else 0
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     try:
         if capability == "inference":
             model_label = configure()
             print("UG gateway profile configured", flush=True)
+            if mcp_state is not None:
+                import tasks
+
+                process.run(
+                    [
+                        sys.executable,
+                        str(policy_script),
+                        "apply",
+                        str(profile_path),
+                        str(policy_backup),
+                    ],
+                    check=True,
+                )
+                desktop_log = Path.home() / "Library/Logs/Claude-3p/main.log"
+                mcp_state["checkpoint"] = tasks.log_checkpoint(desktop_log)
         else:
             import tasks
 
@@ -486,7 +518,7 @@ def main(private, capability="inference", shared_app=None):
             ]
             if capability.startswith("routing-"):
                 model_label = configured_model_label(json.loads(profile_path.read_text()))
-            if capability == "mcp":
+            if capability == "mcp" and mcp_state is None:
                 process.run(
                     [
                         sys.executable,
@@ -502,7 +534,11 @@ def main(private, capability="inference", shared_app=None):
             report.update(capability=capability, passed=False, submitted=False)
         if capability == "mcp":
             desktop_log = Path.home() / "Library/Logs/Claude-3p/main.log"
-            log_offset, log_prefix = tasks.log_checkpoint(desktop_log)
+            log_offset, log_prefix = (
+                mcp_state["checkpoint"]
+                if mcp_state is not None
+                else tasks.log_checkpoint(desktop_log)
+            )
         if app is None:
             with os.fdopen(
                 os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
@@ -581,20 +617,37 @@ def main(private, capability="inference", shared_app=None):
                 else:
                     try:
                         report["exitCode"] = stop_app(app)
-                    except (OSError, subprocess.TimeoutExpired) as exc:
+                        if policy_backup.exists():
+                            stop_desktop_processes()
+                    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                         report["cleanupError"] = str(exc)
                         report["responseAsserted"] = False
                     if shared_app:
                         shared_app.clear()
             try:
                 if raw_log.exists():
-                    save("native.log", raw_log.read_text(errors="replace"))
+                    save(
+                        "native.log",
+                        raw_log.read_bytes()[native_log_offset:].decode("utf-8", errors="replace"),
+                    )
                     if not shared_app:
                         raw_log.unlink()
             except OSError as exc:
                 report["logError"] = str(exc)
                 report["responseAsserted"] = False
-            if policy_backup.exists():
+            if capability == "inference" and shared_app and not report["responseAsserted"]:
+                try:
+                    report["exitCode"] = stop_app(shared_app[0])
+                    if policy_backup.exists():
+                        stop_desktop_processes()
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                    report["cleanupError"] = str(exc)
+                shared_app.clear()
+            if policy_backup.exists() and "cleanupError" in report:
+                report["policyRestoreError"] = "Desktop may still be running; backup retained"
+            elif policy_backup.exists() and not (
+                capability == "inference" and shared_app and report["responseAsserted"]
+            ):
                 try:
                     process.run(
                         [
@@ -606,7 +659,7 @@ def main(private, capability="inference", shared_app=None):
                         ],
                         check=True,
                     )
-                except (OSError, subprocess.SubprocessError) as exc:
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                     report["policyRestoreError"] = str(exc)
                     report["responseAsserted"] = False
             if task:
@@ -615,19 +668,16 @@ def main(private, capability="inference", shared_app=None):
                     tasks.capture_sessions(sys.modules[__name__], task)
                 except OSError as exc:
                     report["sessionCaptureError"] = str(exc)
-            if capability == "inference" and shared_app and not report["responseAsserted"]:
-                try:
-                    report["exitCode"] = stop_app(shared_app[0])
-                except (OSError, subprocess.TimeoutExpired) as exc:
-                    report["cleanupError"] = str(exc)
-                shared_app.clear()
             save("result.json", json.dumps(report, indent=2))
-            print(
-                "Cowork inference passed"
-                if report["responseAsserted"]
-                else "Cowork probe failed; see evidence",
-                flush=True,
-            )
+            if report["responseAsserted"]:
+                message = (
+                    f"Cowork {capability} passed"
+                    if shared_app is not None
+                    else "Cowork inference passed"
+                )
+            else:
+                message = "Cowork probe failed; see evidence"
+            print(message, flush=True)
         finally:
             EVIDENCE = baseline_evidence
             for sig, handler in handlers.items():
@@ -635,29 +685,52 @@ def main(private, capability="inference", shared_app=None):
     return 0 if report["responseAsserted"] else 1
 
 
-def run_inference_file(private):
+def run_inference_task(private, capability):
     shared_app = []
+    mcp_state = {} if capability == "mcp" else None
     try:
-        result = main(private, "inference", shared_app)
+        result = main(private, "inference", shared_app, mcp_state)
         if result:
             return result
-        main(private, "file", shared_app)
-        report = json.loads((BASE_EVIDENCE / "file/result.json").read_text())
-        return int(any(key in report for key in ("cleanupError", "logError")))
+        main(private, capability, shared_app, mcp_state)
+        report = json.loads((BASE_EVIDENCE / capability / "result.json").read_text())
+        return int(any(key in report for key in ("cleanupError", "logError", "policyRestoreError")))
     finally:
         if shared_app:
             pending = sys.exception()
+            errors = []
             try:
                 stop_app(shared_app[0])
             except (OSError, subprocess.TimeoutExpired) as exc:
+                errors.append(str(exc))
+            backup = TEMP / "cowork-desktop-policy.backup"
+            if backup.exists() and not errors:
+                try:
+                    stop_desktop_processes()
+                    process.run(
+                        [
+                            sys.executable,
+                            str(Path(__file__).parents[1] / "desktop-policy.py"),
+                            "restore",
+                            str(Path.home() / DESKTOP_PROFILE),
+                            str(backup),
+                        ],
+                        check=True,
+                    )
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    errors.append(str(exc))
+            if errors:
+                message = redact("Cowork cleanup failed: " + "; ".join(errors))
                 if pending is None:
-                    raise
-                print("Cowork cleanup failed: " + redact(str(exc)), file=sys.stderr, flush=True)
+                    raise RuntimeError(message)
+                print(message, file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
     private = Path(sys.argv[1])
     capability = sys.argv[2] if len(sys.argv) > 2 else "inference"
-    sys.exit(
-        run_inference_file(private) if capability == "inference-file" else main(private, capability)
-    )
+    if capability in {"inference-file", "inference-mcp"}:
+        result = run_inference_task(private, capability.removeprefix("inference-"))
+    else:
+        result = main(private, capability)
+    sys.exit(result)

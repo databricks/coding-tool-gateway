@@ -222,6 +222,7 @@ def harness(monkeypatch, tmp_path):
         "inference-log-cleanup",
         "inference-result-cleanup",
         "file",
+        "file-stop",
         "file-setup",
         "file-log",
         "cleanup",
@@ -255,6 +256,7 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
 
     def launch(*args, **kwargs):
         events.append("launch")
+        kwargs["stdout"].write("inference-only\n")
         return App()
 
     def configure():
@@ -272,6 +274,10 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     def run_task(desktop, task, report, deadline):
         assert events == ["launch"]
         assert Path(task["expectedFile"]).read_text() == task["expected"]
+        with (private / "native.log").open("a") as log:
+            log.write("file-only\n")
+        if failure == "file-stop":
+            raise harness.probe.ProbeStopped("probe stopped by SIGALRM")
         if failure == "file":
             raise RuntimeError("file failed")
         report["responseAsserted"] = True
@@ -309,10 +315,10 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
 
     if failure == "inference-result-cleanup":
         with pytest.raises(IsADirectoryError):
-            harness.probe.run_inference_file(private)
+            harness.probe.run_inference_task(private, "file")
         assert events == ["launch", "terminate"]
         return
-    assert harness.probe.run_inference_file(private) == (
+    assert harness.probe.run_inference_task(private, "file") == (
         1
         if failure in {"inference", "inference-log", "inference-log-cleanup", "file-log", "cleanup"}
         else 0
@@ -327,12 +333,165 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     if failure not in {"inference", "inference-log", "inference-log-cleanup"}:
         second = json.loads((evidence / "file/result.json").read_text())
         assert second["responseAsserted"] is (failure is None)
+        if failure not in {"file-setup", "file-log"}:
+            assert (evidence / "native.log").read_text() == "inference-only\n"
+            assert (evidence / "file/native.log").read_text() == "file-only\n"
         if failure == "cleanup":
             assert second["cleanupError"] == "termination failed"
         if failure == "file-log":
             assert second["logError"]
     else:
         assert not (evidence / "file/result.json").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
+@pytest.mark.parametrize(
+    "failure", [None, "inference", "mcp", "restore", "replacement", "desktop-still-live"]
+)
+def test_inference_and_mcp_apply_policy_before_launch_and_restore_after_exit(
+    harness, tasks, monkeypatch, failure
+):
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    evidence = harness.probe.EVIDENCE
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
+    profile.parent.mkdir(parents=True)
+    original = json.dumps(
+        {
+            "managedMcpServers": [
+                {
+                    "name": tasks.FIXTURE["mcpServer"],
+                    "transport": "stdio",
+                    "args": [
+                        "mcp-proxy",
+                        "--url",
+                        "https://workspace.example/ai-gateway/mcp-services/"
+                        + tasks.FIXTURE["mcpService"],
+                    ],
+                }
+            ]
+        }
+    ).encode()
+    events = []
+    clock = [0.0]
+    inspections = [0]
+
+    class App:
+        def terminate(self):
+            events.append("terminate")
+            assert "WebSearch" in json.loads(profile.read_text())["disabledBuiltinTools"]
+
+        def wait(self, **kwargs):
+            return 0
+
+        def poll(self):
+            return 0
+
+    def configure():
+        profile.write_bytes(original)
+        (evidence / "configuration.json").write_text(json.dumps({"label": "model"}))
+        return "model"
+
+    def native_run(args, **kwargs):
+        if args[0] == "/usr/bin/pkill":
+            events.append("stop-bundle")
+            return subprocess.CompletedProcess(args, 0)
+        if args[0] == "/usr/bin/pgrep":
+            inspections[0] += 1
+            live = failure == "desktop-still-live" or (
+                failure == "replacement" and inspections[0] == 1
+            )
+            return subprocess.CompletedProcess(args, 0 if live else 1)
+        if len(args) > 1 and str(args[1]).endswith("desktop-policy.py"):
+            events.append(args[2])
+            if args[2] == "restore" and failure == "restore":
+                raise subprocess.CalledProcessError(1, args)
+            return subprocess.run(args, **kwargs)
+        return subprocess.CompletedProcess(args, 0, stdout="{}", stderr="")
+
+    def launch(*args, **kwargs):
+        assert events == ["apply", "checkpoint"]
+        assert "WebSearch" in json.loads(profile.read_text())["disabledBuiltinTools"]
+        events.append("launch")
+        return App()
+
+    def checkpoint(path):
+        events.append("checkpoint")
+        return 42, "before launch"
+
+    def wait_connector(path, offset, prefix, deadline):
+        assert (offset, prefix) == (42, "before launch")
+        assert events == ["apply", "checkpoint", "launch"]
+
+    def wait_for(*args, **kwargs):
+        if failure == "inference" and args[0] == (
+            "Claude responded: 48213",
+            "Claude finished the response",
+        ):
+            raise RuntimeError("inference failed")
+        return "[]"
+
+    def run_task(desktop, task, report, deadline):
+        assert task["mcpServer"] == tasks.FIXTURE["mcpServer"]
+        if failure == "mcp":
+            raise RuntimeError("MCP failed")
+        report["responseAsserted"] = True
+
+    # Native app/Accessibility and live connector are external; policy and phase lifecycle remain real.
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_run, popen=launch))
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_run))
+    monkeypatch.setattr(
+        harness.probe,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock[0],
+            sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+        ),
+    )
+    monkeypatch.setattr(
+        harness.probe,
+        "sys",
+        SimpleNamespace(
+            platform="darwin",
+            modules=sys.modules,
+            executable=sys.executable,
+            exception=sys.exception,
+            stderr=sys.stderr,
+        ),
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
+    monkeypatch.setattr(harness.probe, "configure", configure)
+    monkeypatch.setattr(harness.probe, "wait_for", wait_for)
+    monkeypatch.setattr(harness.probe, "ui", lambda *a, **k: "[]")
+    monkeypatch.setattr(harness.probe, "open_cowork", lambda: "[]")
+    monkeypatch.setattr(harness.probe, "select_model", lambda *a: "model")
+    monkeypatch.setattr(tasks, "log_checkpoint", checkpoint)
+    monkeypatch.setattr(tasks, "wait_for_connector", wait_connector)
+    monkeypatch.setattr(tasks, "new_task", lambda desktop: "[]")
+    monkeypatch.setattr(tasks, "run_task", run_task)
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *a: None)
+    assert harness.probe.run_inference_task(private, "mcp") == (
+        1 if failure in {"inference", "restore", "desktop-still-live"} else 0
+    )
+    assert events == ["apply", "checkpoint", "launch", "terminate", "stop-bundle"] + (
+        [] if failure == "desktop-still-live" else ["restore"]
+    )
+    if failure == "replacement":
+        assert inspections[0] == 2
+    if failure not in {"restore", "desktop-still-live"}:
+        assert profile.read_bytes() == original
+        assert not (harness.root / "cowork-desktop-policy.backup").exists()
+    else:
+        assert (harness.root / "cowork-desktop-policy.backup").exists()
+    if failure == "inference":
+        assert not (evidence / "mcp/result.json").exists()
+    else:
+        result = json.loads((evidence / "mcp/result.json").read_text())
+        assert result["responseAsserted"] is (failure in {None, "replacement"})
+        if failure in {"restore", "desktop-still-live"}:
+            assert "policyRestoreError" in result
 
 
 @pytest.mark.parametrize(
@@ -1217,7 +1376,7 @@ def test_shared_terminal_reports_both_phase_results(harness, monkeypatch, capsys
         private = Path(args[-1]).parent
         (private / "output.txt").write_text(
             "Cowork task screen ready\nCowork inference passed\n"
-            "Cowork task screen ready\nCowork inference passed\n"
+            "Cowork task screen ready\nCowork file passed\n"
         )
         (private / "status.txt").write_text("0")
         return subprocess.CompletedProcess(args, 0)
@@ -1226,7 +1385,8 @@ def test_shared_terminal_reports_both_phase_results(harness, monkeypatch, capsys
     assert harness.terminal.run_terminal("inference-file") == 0
     console = capsys.readouterr().out
     assert console.count("Cowork task screen ready") == 2
-    assert console.count("Cowork inference passed") == 2
+    assert console.count("Cowork inference passed") == 1
+    assert console.count("Cowork file passed") == 1
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
@@ -2408,6 +2568,10 @@ def test_mcp_task_restricts_native_search_only_while_desktop_runs(harness, tasks
     def native_run(args, **kwargs):
         if len(args) > 1 and str(args[1]).endswith("desktop-policy.py"):
             return subprocess.run(args, **kwargs)
+        if args[0] == "/usr/bin/pkill":
+            return subprocess.CompletedProcess(args, 0)
+        if args[0] == "/usr/bin/pgrep":
+            return subprocess.CompletedProcess(args, 1)
         raise OSError("Accessibility unavailable")
 
     def launch_native(*args, **kwargs):

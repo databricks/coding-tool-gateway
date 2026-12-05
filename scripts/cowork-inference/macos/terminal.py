@@ -134,6 +134,7 @@ def main():
         choices=(
             "inference",
             "inference-file",
+            "inference-mcp",
             "file",
             "skill",
             "mcp",
@@ -213,6 +214,8 @@ def run_terminal(capability="inference"):
             "Cowork model selected",
             "Start task requested",
             "Cowork inference passed",
+            "Cowork file passed",
+            "Cowork mcp passed",
             "Cowork probe failed; see evidence",
         }
         while time.monotonic() < deadline:
@@ -221,7 +224,7 @@ def run_terminal(capability="inference"):
                 lines = [line.rstrip("\r\n") for line in lines if line.endswith("\n")]
                 for line in lines[seen_lines:]:
                     starts_file = (
-                        capability == "inference-file"
+                        capability in {"inference-file", "inference-mcp"}
                         and line == "Cowork inference passed"
                         and not file_started
                     )
@@ -249,7 +252,9 @@ def run_terminal(capability="inference"):
         raise
     finally:
         errors = cleanup(
-            private, failure, "inference" if capability == "inference-file" else capability
+            private,
+            failure,
+            "inference" if capability in {"inference-file", "inference-mcp"} else capability,
         )
     if errors:
         raise RuntimeError("Terminal probe cleanup failed; see diagnostics")
