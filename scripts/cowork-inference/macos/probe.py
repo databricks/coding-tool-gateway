@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import runpy
 import signal
 import subprocess
@@ -442,6 +443,50 @@ def stop_probe(signum, _frame):
     raise ProbeStopped(f"Cowork probe stopped by {signal.Signals(signum).name}")
 
 
+def capture_startup_events(started):
+    path = Path.home() / "Library/Logs/Claude-3p/main.log"
+    markers = {
+        "Starting app {": "app_started",
+        "[a11y] accessibility support enabled at startup": "accessibility_enabled",
+        "[startup-perf] main window created": "main_window_created",
+        "[custom-3p] 3P mode active": "gateway_mode_active",
+    }
+    events = []
+    status = "unavailable"
+    try:
+        if path.stat().st_mtime >= started:
+            with path.open("rb") as log:
+                log.seek(max(0, path.stat().st_size - 200_000))
+                lines = log.read(200_000).decode("utf-8", errors="replace").splitlines()
+            status = "available"
+            for line in lines:
+                if "Starting app {" in line:
+                    events.clear()
+                timestamp = re.match(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", line)
+                for marker, name in markers.items():
+                    if timestamp and marker in line:
+                        events.append({"event": name, "at_local": timestamp.group()})
+            events = events[-20:]
+        else:
+            status = "stale"
+    except OSError:
+        pass
+    save(
+        "startup-events.json",
+        json.dumps(
+            {
+                "status": status,
+                "run_id": os.environ.get("GITHUB_RUN_ID"),
+                "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+                "job": os.environ.get("GITHUB_JOB"),
+                "commit": os.environ.get("GITHUB_SHA"),
+                "start_marker_seen": any(event["event"] == "app_started" for event in events),
+                "events": events,
+            }
+        ),
+    )
+
+
 def main(private, capability="inference"):
     global EVIDENCE
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
@@ -462,6 +507,7 @@ def main(private, capability="inference"):
     profile_path = Path.home() / DESKTOP_PROFILE
     policy_script = Path(__file__).parents[1] / "desktop-policy.py"
     raw_log = private / "native.log"
+    started = datetime.now(UTC).timestamp()
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     try:
@@ -598,6 +644,11 @@ def main(private, capability="inference"):
                     tasks.capture_sessions(sys.modules[__name__], task)
                 except OSError as exc:
                     report["sessionCaptureError"] = str(exc)
+            elif not report["responseAsserted"]:
+                try:
+                    capture_startup_events(started)
+                except OSError:
+                    pass
             save("result.json", json.dumps(report, indent=2))
             print(
                 "Cowork inference passed"

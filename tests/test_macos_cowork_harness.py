@@ -212,6 +212,31 @@ def harness(monkeypatch, tmp_path):
     return SimpleNamespace(**modules, root=tmp_path)
 
 
+def test_startup_events_capture_only_bounded_lifecycle_metadata(harness, monkeypatch):
+    log = harness.root / "Library/Logs/Claude-3p/main.log"
+    log.parent.mkdir(parents=True)
+    log.write_text(
+        "2026-12-05 20:18:00 [info] Starting app { secret=old }\n"
+        "2026-12-05 20:18:01 [info] [startup-perf] main window created old\n"
+        "2026-12-05 20:19:00 [info] Starting app { secret=private }\n"
+        "2026-12-05 20:19:01 [info] [a11y] accessibility support enabled at startup private-prompt\n"
+        "2026-12-05 20:19:02 [info] [startup-perf] main window created private-prompt\n"
+        "2026-12-05 20:19:03 [error] private-prompt private-token\n"
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    harness.probe.capture_startup_events(0)
+    text = (harness.probe.EVIDENCE / "startup-events.json").read_text()
+    result = json.loads(text)
+    assert result["status"] == "available" and result["run_id"] == "123"
+    assert [event["event"] for event in result["events"]] == [
+        "app_started",
+        "accessibility_enabled",
+        "main_window_created",
+    ]
+    assert "private" not in text and "20:18" not in text
+
+
 @pytest.mark.parametrize(
     ("operation", "error", "ax_status", "recorded_operation"),
     [
@@ -866,7 +891,9 @@ def test_target_model_must_appear_exactly_once(harness, target_count):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals and permissions")
-@pytest.mark.parametrize("failure", ["launch", "cleanup", "native_log", "result"])
+@pytest.mark.parametrize(
+    "failure", ["launch", "cleanup", "native_log", "startup_capture", "result"]
+)
 def test_probe_failures_preserve_evidence_and_restore_signals(harness, monkeypatch, failure):
     private = harness.root / "private"
     private.mkdir(mode=0o700)
@@ -884,10 +911,24 @@ def test_probe_failures_preserve_evidence_and_restore_signals(harness, monkeypat
             }
         )
     )
+    if failure == "launch":
+        log = harness.root / "Library/Logs/Claude-3p/main.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(
+            "2026-12-05 20:18:48 [info] Starting app {\n"
+            "2026-12-05 20:18:49 [info] [startup-perf] main window created 2282 ms after launch\n"
+        )
+        os.utime(log, (log.stat().st_mtime + 60, log.stat().st_mtime + 60))
     if failure == "native_log":
         (evidence / "native.log").mkdir()
     if failure == "result":
         (evidence / "result.json").mkdir()
+    if failure == "startup_capture":
+
+        def fail_capture(started):
+            raise OSError("capture failed")
+
+        monkeypatch.setattr(harness.probe, "capture_startup_events", fail_capture)
 
     def run_native(args, **kwargs):
         if Path(args[0]).name == "desktop-ui":
@@ -920,6 +961,16 @@ def test_probe_failures_preserve_evidence_and_restore_signals(harness, monkeypat
         assert harness.probe.main(private) == 1
         report = json.loads((evidence / "result.json").read_text())
         assert report["responseAsserted"] is False
+        if failure != "startup_capture":
+            startup = json.loads((evidence / "startup-events.json").read_text())
+            if failure == "launch":
+                assert startup["start_marker_seen"]
+                assert startup["events"][-1] == {
+                    "event": "main_window_created",
+                    "at_local": "2026-12-05 20:18:49",
+                }
+            else:
+                assert startup["status"] == "unavailable"
         if failure == "cleanup":
             assert report["error"] == "Accessibility unavailable"
             assert report["cleanupError"] == "Cannot terminate Claude [REDACTED]"
