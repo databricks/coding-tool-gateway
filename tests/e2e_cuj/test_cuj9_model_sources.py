@@ -11,7 +11,6 @@ from tests.integration.utils.constants import COPILOT_HEADLESS_FLAGS
 from tests.integration.utils.evidence import (
     FileTask,
     agent_sessions,
-    assert_completed_task_model,
     assert_no_session_registry_left,
     assert_no_terminal_api_error,
 )
@@ -352,7 +351,8 @@ class TestModelSources(BaseCujTest):
 
             tui.wait_for(completed, "completed native Copilot reply", timeout=240)
             tui.exit_normally()
-        assert_completed_task_model(session, COPILOT, None, SOURCE_COPILOT_DEFAULT_MODEL)
+        # The parametrizations share the class session home; the recorder-based
+        # exact-model evidence below covers this task alone.
         _assert_copilot_selection(
             session,
             SOURCE_COPILOT_DEFAULT_MODEL,

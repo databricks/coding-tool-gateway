@@ -306,10 +306,12 @@ def completed_turn(agent, records, task):
 
 
 def prompt_reply_completed(session, agent, task, *, exclude=frozenset()) -> bool:
-    """A parent session answered this exact prompt with any nonempty reply.
+    """A parent session answered this exact prompt with a completed turn.
 
-    The prompt is unique per task, so earlier scenarios sharing the session
-    home cannot satisfy this check."""
+    The completed answer must match the task (`_answer_matches`): any
+    nonempty reply when ``task.value`` is None, otherwise the value. The
+    prompt is unique per task, so earlier scenarios sharing the session home
+    cannot satisfy this check."""
     return any(
         not is_child_session(agent, path, records)
         and completed_turn(agent, records, task) is not None

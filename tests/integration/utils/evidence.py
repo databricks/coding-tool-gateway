@@ -264,20 +264,19 @@ def _claude_turn_ended(records) -> bool:
 
 
 def _copilot_turn_ended(records) -> bool:
-    """Whether Copilot finished a turn with a nonempty assistant message."""
-    messages = [
-        row for row in records if row.get("type") in {"assistant.message", "assistant.turn_end"}
-    ]
-    replies = [
-        (row.get("data") or {}).get("content") or ""
-        for row in messages
-        if row.get("type") == "assistant.message"
-    ]
-    return (
-        bool(replies)
-        and any(reply.strip() for reply in replies)
-        and any(row.get("type") == "assistant.turn_end" for row in messages)
-    )
+    """Whether Copilot finished a turn with a nonempty assistant message.
+
+    The `assistant.turn_end` must follow the latest nonempty reply, so an
+    earlier turn's end cannot finish a still-running one."""
+    last_reply, last_end = None, None
+    for index, row in enumerate(records):
+        if row.get("type") == "assistant.message":
+            content = (row.get("data") or {}).get("content") or ""
+            if isinstance(content, str) and content.strip():
+                last_reply = index
+        elif row.get("type") == "assistant.turn_end":
+            last_end = index
+    return last_reply is not None and last_end is not None and last_end > last_reply
 
 
 class FileTask:
@@ -538,6 +537,10 @@ def assert_subagent_routed(
     that refuses or does partial work must not fail them."""
     assert not file_read_evidence or (agent == "codex" and isinstance(task, FileTask)), (
         "file_read_evidence requires a Codex FileTask"
+    )
+    assert not child_answer or task.value is not None, (
+        "child_answer=True requires the task's value; pass child_answer=False for "
+        "the CUJs' reply-only spawn/model check"
     )
     root = session.home / ".ucode"
     decisions = read_jsonl(root / f"{agent}-smart-routing-decisions.jsonl")

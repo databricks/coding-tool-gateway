@@ -783,6 +783,10 @@ class AgentTerminal(TerminalProcess):
         not asserted for them.
         """
         permission_in_progress = False
+        assert task.value is not None or completion is not None, (
+            "A relaxed task (value=None) must supply a completion predicate; "
+            "its completed-reply check cannot use the file's value."
+        )
 
         def completed(screen):
             nonlocal permission_in_progress

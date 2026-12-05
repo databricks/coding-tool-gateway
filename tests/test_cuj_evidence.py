@@ -712,6 +712,35 @@ def test_cuj_codex_plaintext_child_inference_matches_routed_task(lite):
             task_inference_request([request], CODEX, prompt, after=2)
 
 
+def test_prompt_reply_completed_scopes_to_parent_sessions_and_excludes(tmp_path):
+    from tests.e2e_cuj.helpers.evidence import prompt_reply_completed
+
+    task = SimpleNamespace(prompt="Read the fixture", value=None)
+    answered_parent = records(CODEX, SimpleNamespace(prompt=task.prompt, value="done"), "model")
+    child = [
+        {"type": "session_meta", "payload": {"id": "c", "source": {"subagent": {}}}},
+        *answered_parent[1:],
+    ]
+    session = SimpleNamespace(home=tmp_path)
+    for name, rows in {
+        "old-parent.jsonl": answered_parent,
+        "child.jsonl": child,
+        "new-parent.jsonl": answered_parent,
+    }.items():
+        write_rows(tmp_path / ".codex/sessions" / name, rows)
+    # The fresh parent's matching turn satisfies the wait.
+    assert prompt_reply_completed(session, CODEX, task)
+    # Excluding it leaves the earlier scenario's parent, which matches too.
+    assert prompt_reply_completed(session, CODEX, task, exclude={"new-parent.jsonl"})
+    # A child session never satisfies the parent-reply wait, excluded or not.
+    assert (
+        prompt_reply_completed(
+            session, CODEX, task, exclude=frozenset({"old-parent.jsonl", "new-parent.jsonl"})
+        )
+        is False
+    )
+
+
 def test_cuj_evidence_ignores_existing_session(tmp_path):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
     first = SessionEvidence(tmp_path, CLAUDE)
