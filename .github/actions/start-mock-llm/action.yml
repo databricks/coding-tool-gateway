@@ -21,7 +21,7 @@ runs:
         MOCK_LLM_MODE: ${{ inputs.mode }}
       run: |
         set -euo pipefail
-        state_dir="$RUNNER_TEMP/ug-mock-llm"
+        state_dir="$RUNNER_TEMP/ug-integration/ug-mock-llm"
         if command -v uv >/dev/null 2>&1; then
           uv run --no-project --python 3.12 python scripts/mock_llm/start_loopback.py \
             --upstream "$MOCK_LLM_UPSTREAM" --mode "$MOCK_LLM_MODE" --state-dir "$state_dir"
