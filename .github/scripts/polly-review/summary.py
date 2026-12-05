@@ -169,6 +169,7 @@ def compose_review(review: str, stats: dict) -> str:
             if (
                 case
                 and paths
+                and any(other.strip("* ").startswith(f"`{case.group(1)}`") for other in rows)
                 and all(
                     not re.search(r"(?:^|/)tests?(?:/|$)|\.[A-Za-z0-9]+$", path) for path in paths
                 )

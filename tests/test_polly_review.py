@@ -278,6 +278,15 @@ def test_compose_accepts_support_row_with_slash_and_test_reference():
     assert "queue/thread" in summary.compose_review(review, STATS)
 
 
+def test_compose_rejects_support_row_without_an_assessed_case():
+    review = REVIEW.replace(
+        "| `test_one` | helper output | unit | keep | covers the happy path |",
+        "| queue/thread in `test_one` | helper output | unit | keep | support only |",
+    )
+    with pytest.raises(ValueError, match="unassessed test files"):
+        summary.compose_review(review, STATS)
+
+
 def test_compose_rejects_other_test_path_with_test_reference():
     review = REVIEW.replace(
         "### Scope",
