@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -54,6 +55,8 @@ time.sleep(30)
     assert data["case_id"] == CASE and data["model"] == MODEL
     assert data["run_id"] == "123" and data["run_attempt"] == "2"
     assert data["native_capture"] == "received"
+    assert data["collector_drained"] is True
+    assert data["native_events"][0]["timestamp"] == "2026-12-05T10:00:00+00:00"
     assert [event["event"] for event in data["native_events"]] == [
         "gemini_cli.config",
         "gemini_cli.api_request",
@@ -197,6 +200,33 @@ def test_native_events_are_bounded_and_ignored_payloads_are_discarded():
         assert "secret" not in json.dumps(events)
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ({"intValue": "200"}, 200),
+        ({"stringValue": "503"}, 503),
+        ({"intValue": "600"}, None),
+        ({"stringValue": "secret"}, None),
+    ],
+)
+def test_status_metadata_accepts_only_http_codes(value, expected):
+    event = {
+        "attributes": [
+            {"key": "event.name", "value": {"stringValue": "gemini_cli.api_error"}},
+            {"key": "status_code", "value": value},
+        ]
+    }
+    events, _ = _events({"resourceLogs": [{"scopeLogs": [{"logRecords": [event]}]}]})
+    assert events[0]["status_code"] == expected
+
+
+def test_timestamp_requires_timezone():
+    assert (
+        gemini_launch_diagnostics._timestamp("2026-12-05T10:00:00Z") == "2026-12-05T10:00:00+00:00"
+    )
+    assert gemini_launch_diagnostics._timestamp("2026-12-05T10:00:00") is None
+
+
 @pytest.mark.parametrize("extra", [0, 1])
 def test_truncation_across_native_batches(tmp_path, monkeypatch, extra):
     monkeypatch.setenv("UG_GEMINI_DIAGNOSTICS_DIR", str(tmp_path))
@@ -218,6 +248,55 @@ def test_truncation_across_native_batches(tmp_path, monkeypatch, extra):
     artifact = json.loads((tmp_path / f"{CASE}.json").read_text())
     assert len(artifact["native_events"]) == 100
     assert artifact["events_truncated"] is bool(extra)
+
+
+@pytest.mark.parametrize("finish_before_deadline", [True, False])
+def test_timeout_drains_inflight_events_with_a_bound(tmp_path, monkeypatch, finish_before_deadline):
+    monkeypatch.setenv("UG_GEMINI_DIAGNOSTICS_DIR", str(tmp_path))
+    entered = threading.Event()
+    release = threading.Event()
+    original_events = gemini_launch_diagnostics._events
+    workers = []
+
+    def delayed_events(payload):
+        entered.set()
+        assert release.wait(5)
+        return original_events(payload)
+
+    monkeypatch.setattr(gemini_launch_diagnostics, "_events", delayed_events)
+
+    def run(cmd, *, env, timeout):
+        endpoint = urlsplit(env["GEMINI_TELEMETRY_OTLP_ENDPOINT"])
+        event = {
+            "attributes": [{"key": "event.name", "value": {"stringValue": "gemini_cli.config"}}]
+        }
+        body = json.dumps({"resourceLogs": [{"scopeLogs": [{"logRecords": [event]}]}]})
+
+        def post():
+            connection = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=8)
+            connection.request("POST", endpoint.path + "/v1/logs", body)
+            connection.getresponse().read()
+            connection.close()
+
+        worker = threading.Thread(target=post)
+        workers.append(worker)
+        worker.start()
+        assert entered.wait(5)
+        if finish_before_deadline:
+            threading.Timer(0.2, release.set).start()
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            run_with_diagnostics(run, ["cmd"], {}, 1, CASE, MODEL, attempt=2)
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(timeout=8)
+            assert not worker.is_alive()
+    artifact = json.loads((tmp_path / f"{CASE}.json").read_text())
+    assert artifact["collector_drained"] is finish_before_deadline
+    assert len(artifact["native_events"]) == int(finish_before_deadline)
 
 
 def test_collector_closes_incomplete_headers(tmp_path, monkeypatch):

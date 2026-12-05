@@ -220,7 +220,9 @@ Gemini launch CI lanes retain allowlisted native lifecycle events in
 first attempt is unchanged and has no native telemetry. Prompts, bodies, errors and credentials
 are not archived. Gemini's `api_request` event occurs before HTTP dispatch and `api_response`
 after the stream completes; missing events may be buffered or never emitted, and do not prove
-a request was not sent. A failure that does not recur on retry remains undiagnosed.
+a request was not sent. A one-second post-exit drain retains in-flight exports where possible;
+`collector_drained=false` marks a potentially incomplete snapshot. A failure that does not recur
+on retry remains undiagnosed.
 `test_gemini_launch_diagnostics.py` covers timeout capture, redaction and failure isolation.
 These component checks do not exercise live agent or gateway inference.
 

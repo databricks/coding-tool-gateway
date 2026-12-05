@@ -59,9 +59,15 @@ def _events(payload):
                     continue
                 if len(result) == _MAX_EVENTS:
                     return result, True
-                status = attrs.get("status_code", {}).get("intValue")
+                status_value = attrs.get("status_code", {})
+                status = str(status_value.get("intValue", status_value.get("stringValue", "")))
                 status = (
-                    int(status) if str(status).isdigit() and 100 <= int(status) <= 599 else None
+                    int(status)
+                    if len(status) == 3
+                    and status.isascii()
+                    and status.isdigit()
+                    and 100 <= int(status) <= 599
+                    else None
                 )
                 result.append(
                     {
@@ -110,10 +116,31 @@ class _Collector(ThreadingHTTPServer):
         self.token = secrets.token_urlsafe(24)
         self.events = []
         self.lock = threading.Lock()
+        self.condition = threading.Condition(self.lock)
+        self.inflight = 0
         self.received = False
         self.failed = False
         self.truncated = False
         super().__init__(("127.0.0.1", 0), _Handler)
+
+    def process_request(self, request, client_address):
+        with self.condition:
+            self.inflight += 1
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            with self.condition:
+                self.inflight -= 1
+                self.condition.notify_all()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self.condition:
+                self.inflight -= 1
+                self.condition.notify_all()
 
     def handle_error(self, request, client_address):
         # Never print telemetry bodies or errors from the native exporter.
@@ -204,7 +231,8 @@ def run_with_diagnostics(run, cmd, env, timeout, case_id, model, *, attempt=1):
         try:
             collector.shutdown()
             collector.server_close()
-            with collector.lock:
+            with collector.condition:
+                drained = collector.condition.wait_for(lambda: not collector.inflight, timeout=1)
                 events = collector.events.copy()
                 received = collector.received
                 truncated = collector.truncated
@@ -226,6 +254,7 @@ def run_with_diagnostics(run, cmd, env, timeout, case_id, model, *, attempt=1):
                 "unavailable": ["child_pid", "request_id", "trace_id", "first_response"],
                 "native_capture": "received" if received else "unavailable",
                 "collector_error": collector.failed,
+                "collector_drained": drained,
                 "events_truncated": truncated,
                 "native_events": events,
             }
