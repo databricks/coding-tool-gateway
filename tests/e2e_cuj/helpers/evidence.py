@@ -203,7 +203,7 @@ class ClaudeCujHelper(BaseCujHelper):
             not _answer_matches(task, answer)
             or not last.get("id")
             or any(part.get("type") == "tool_use" for part in last.get("content", []))
-            or last.get("stop_reason") not in (None, "end_turn", "stop_sequence")
+            or last.get("stop_reason") not in ("end_turn", "stop_sequence")
         ):
             return None
         assert all(msg.get("model") for msg in responses), "Missing inference model metadata"

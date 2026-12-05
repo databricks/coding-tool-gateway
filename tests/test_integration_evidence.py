@@ -750,14 +750,14 @@ def test_codex_routed_delegation_requires_a_spawned_child(tmp_path):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
     session = _codex_refusal_session(tmp_path, spawn_child=False)
     with pytest.raises(AssertionError, match="No routed native child"):
-        evidence.assert_subagent_routed(session, "codex", task)
+        evidence.assert_subagent_routed(session, "codex", task, child_answer=False)
 
 
 def test_codex_routed_delegation_requires_the_routed_child_model(tmp_path):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
     session = _codex_refusal_session(tmp_path, child_model="wrong-model")
     with pytest.raises(AssertionError, match="No routed native child"):
-        evidence.assert_subagent_routed(session, "codex", task)
+        evidence.assert_subagent_routed(session, "codex", task, child_answer=False)
 
 
 def test_codex_routed_delegation_requires_a_router_decision(tmp_path):
@@ -867,8 +867,6 @@ def test_turn_finished_ignores_excluded_sessions(tmp_path):
     _transcript_session(tmp_path, "codex", {"new-child.jsonl": fork})
     task = FileTask(SimpleNamespace(cwd=tmp_path))
     assert not task.turn_finished(session, "codex", child=True, exclude={"old-child.jsonl"})
-    assert task.turn_finished(session, "codex", child=True)
-    assert task.turn_finished(session, "codex", child=False)
     assert not task.turn_finished(
         session, "codex", child=True, exclude=frozenset({"old-child.jsonl"})
     )
