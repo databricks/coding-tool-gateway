@@ -13,6 +13,7 @@ This is not the updater restart fixed by #2118. The hosted Intel runner never co
 VM's guest connection (the passing run 47460123744 shows the same unfinished waits); the
 journey only fails when it outlives that 60-second timeout.
 
-`wait_for` now extends its deadline once per new VM-restart marker, by 120 seconds, so the
-caller resumes on the relaunched app. Waits without that marker keep their deadlines. No task
+`wait_for` now extends its deadline, at most once by 120 seconds, when a VM-restart marker
+appears that no earlier wait in the probe handled, so the caller resumes on the relaunched
+app. Waits without that marker keep their deadlines. No task
 is replayed; assertions are unchanged.

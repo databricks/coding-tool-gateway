@@ -321,26 +321,44 @@ def test_accessibility_timeout_uses_remaining_wait_budget(harness, monkeypatch, 
         assert "timed out" in state["lastObservation"]
 
 
-@pytest.mark.parametrize("restart", ["during", "before", None])
-def test_wait_outlasts_desktop_relaunch_after_vm_startup_failure(harness, monkeypatch, restart):
+@pytest.mark.parametrize(
+    ("restart", "relaunched_at"),
+    [
+        ("during", 100),
+        # The marker landed after an earlier wait, e.g. during a click.
+        ("between", 100),
+        ("handled", 60),
+        # The log rotated below the handled count before this restart.
+        ("rotated", 100),
+        (None, 60),
+        # Repeated failures get one grace period, not an unbounded wait.
+        ("looping", 180),
+    ],
+)
+def test_wait_outlasts_desktop_relaunch_after_vm_startup_failure(
+    harness, monkeypatch, restart, relaunched_at
+):
     now = 0
     ready = json.dumps([["AXButton", "Show sidebar", "", "", "", "1", "0"]])
+    marker = f"2026-12-05 00:42:50 [info] {harness.probe.VM_RESTART_MARKER}\n"
     vm_log = harness.root / harness.probe.VM_LOG
     vm_log.parent.mkdir(parents=True)
-    vm_log.write_text(
-        harness.probe.VM_RESTART_MARKER + "\n" if restart == "before" else "[VM:start] memory=4GB\n"
-    )
+    vm_log.write_text(marker if restart in ("between", "handled") else "[VM:start] memory=4GB\n")
+    handled = {"handled": 1, "rotated": 3}.get(restart, 0)
+    monkeypatch.setattr(harness.probe, "handled_vm_restarts", handled)
 
     def advance(seconds):
         nonlocal now
         now += seconds
 
     def snapshot(*args, **kwargs):
-        if restart == "during" and now == 10:
+        if restart == "rotated" and now == 10:
+            vm_log.write_text("rotated\n")
+        if (restart in ("during", "rotated") and now == 20) or restart == "looping":
             with vm_log.open("a") as log:
-                log.write(f"2026-12-05 00:42:50 [info] {harness.probe.VM_RESTART_MARKER}\n")
+                log.write(marker)
         # Desktop drains its VM for a minute, then relaunches on its home page.
-        if now < 100:
+        if restart == "looping" or now < 100:
             raise RuntimeError("Claude process is unavailable")
         return ready
 
@@ -349,13 +367,12 @@ def test_wait_outlasts_desktop_relaunch_after_vm_startup_failure(harness, monkey
     monkeypatch.setattr(
         harness.probe, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance)
     )
-    if restart == "during":
+    if restart in ("during", "between", "rotated"):
         assert harness.probe.wait_for("Show sidebar", timeout=60) == ready
-        assert now == 100
     else:
         with pytest.raises(RuntimeError, match="Timed out waiting for Show sidebar"):
             harness.probe.wait_for("Show sidebar", timeout=60)
-        assert now == 60
+    assert now == relaunched_at
 
 
 def test_short_successful_wait_does_not_overwrite_wait_evidence(harness, monkeypatch):

@@ -105,10 +105,14 @@ def vm_restarts():
         return 0
 
 
+# Probe-wide, so a restart that starts between two waits still extends the next one.
+handled_vm_restarts = vm_restarts()
+
+
 def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
+    global handled_vm_restarts
     started = time.monotonic()
     deadline = started + timeout
-    restarts = vm_restarts()
     next_log = started + 30
     condition = {
         "labels": sorted(label) if not isinstance(label, str) else label,
@@ -125,9 +129,14 @@ def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
-        if (count := vm_restarts()) > restarts:
-            restarts = count
-            deadline = max(deadline, time.monotonic() + VM_RESTART_GRACE_SECONDS)
+        count = vm_restarts()
+        restarted = count > handled_vm_restarts
+        # A rotated log lowers the count; rebase so the next marker still registers.
+        handled_vm_restarts = count
+        if restarted:
+            grace = VM_RESTART_GRACE_SECONDS
+            # One grace period per wait, even if Desktop keeps failing VM startup.
+            deadline = max(deadline, min(time.monotonic() + grace, started + timeout + grace))
             print(
                 "Cowork wait extended: Desktop is relaunching after a VM startup failure",
                 flush=True,
