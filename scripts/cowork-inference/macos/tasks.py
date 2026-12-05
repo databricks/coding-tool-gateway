@@ -70,6 +70,19 @@ def phase_timing(desktop, phase, capability=None, session_id=None):
                 run_url = f"{server}/{repo}/actions/runs/{run_id}"
                 if attempt:
                     run_url += f"/attempts/{attempt}"
+            try:
+                desktop_version = (
+                    (Path(os.environ["RUNNER_TEMP"]) / "macos-cowork-evidence" / "version.txt")
+                    .read_text(encoding="utf-8")
+                    .strip()
+                )
+            except (KeyError, OSError, UnicodeError):
+                desktop_version = ""
+            desktop_version = (
+                desktop_version
+                if re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,4}", desktop_version)
+                else None
+            )
             event = {
                 "phase": phase,
                 "boundary": boundary,
@@ -79,6 +92,11 @@ def phase_timing(desktop, phase, capability=None, session_id=None):
                 if capability in {"file", "skill", "mcp", "routing"}
                 else None,
                 "session_id": session,
+                "child_id": None,
+                "request_id": None,
+                "trace_id": None,
+                "python_version": ".".join(str(part) for part in sys.version_info[:3]),
+                "desktop_version": desktop_version,
                 "run_id": run_id,
                 "run_attempt": attempt,
                 "job": job,

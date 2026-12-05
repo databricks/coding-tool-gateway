@@ -1133,6 +1133,7 @@ def test_task_timing_artifact_retains_correlated_failure_without_private_content
         "sessionId": "12345678-1234-1234-1234-123456789abc",
     }
     desktop = SimpleNamespace(EVIDENCE=harness.probe.EVIDENCE)
+    (desktop.EVIDENCE / "version.txt").write_text("4.23118.0\n")
     monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
     desktop.ui = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("private UI failure"))
     desktop.save = harness.probe.save
@@ -1151,6 +1152,13 @@ def test_task_timing_artifact_retains_correlated_failure_without_private_content
         for event in events
     )
     assert all(event["job_url"] is None for event in events)
+    assert all(event["desktop_version"] == "4.23118.0" for event in events)
+    assert all(
+        event["python_version"] == ".".join(map(str, sys.version_info[:3])) for event in events
+    )
+    assert all(
+        event[key] is None for event in events for key in ("child_id", "request_id", "trace_id")
+    )
     assert "private" not in text and "test-bearer" not in text
 
 
