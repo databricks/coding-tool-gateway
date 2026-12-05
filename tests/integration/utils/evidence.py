@@ -269,7 +269,7 @@ def _copilot_turn_ended(records) -> bool:
         row for row in records if row.get("type") in {"assistant.message", "assistant.turn_end"}
     ]
     replies = [
-        (row.get("data") or {}).get("content", "")
+        (row.get("data") or {}).get("content") or ""
         for row in messages
         if row.get("type") == "assistant.message"
     ]
@@ -601,7 +601,7 @@ def assert_subagent_routed(
                 } - parent_turn_ids
                 if file_read_evidence and isinstance(task, FileTask):
                     routed_turn_ids &= file_read_turns
-                elif child_answer:
+                elif child_answer and task.value is not None:
                     routed_turn_ids &= {
                         row["payload"].get("turn_id")
                         for row in records

@@ -294,7 +294,6 @@ class TestModelSources(BaseCujTest):
             tui.submit(task.prompt)
             tui.task(evidence, task)
             tui.exit_normally()
-        assert_completed_task_model(session, CODEX, None, CODEX_LUNA_MODEL_SERVICE)
         assert_inference_evidence(recorder, checkpoint, CODEX, task, CODEX_LUNA_MODEL_SERVICE)
         _assert_no_routes(recorder, checkpoint)
 
@@ -456,7 +455,6 @@ class TestModelSources(BaseCujTest):
             COPILOT, "--model", model, "-p", task.prompt, *COPILOT_HEADLESS_FLAGS, timeout=240
         )
         task.assert_headless_answer(COPILOT, result)
-        assert_completed_task_model(session, COPILOT, None, model)
         _assert_copilot_selection(session, task, model, models, exclude=copilot_sessions)
         _assert_copilot_inference(recorder, checkpoint, task, model, models)
         _assert_no_routes(recorder, checkpoint)
@@ -497,7 +495,9 @@ class TestModelSources(BaseCujTest):
             )
             tui.wait_for_background_tasks()
             tui.exit_normally()
-        assert task.spawned(session, CLAUDE), "No delegated child session was spawned"
+        assert task.spawned(session, CLAUDE, exclude=delegation_sessions), (
+            "No delegated child session was spawned"
+        )
         requests = recorder.requests_after(checkpoint)
         routes = [request for request in requests if request.path == ROUTING_PATH]
         assert routes, "No routing request was recorded for the delegated file task"

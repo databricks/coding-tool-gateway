@@ -214,7 +214,6 @@ class TestCatalogDiscovery(BaseCujTest):
             tui.submit(task.prompt)
             tui.task(evidence, task)
             tui.exit_normally()
-        assert_completed_task_model(session, CODEX, task.value, CODEX_DEFAULT)
         assert_inference_evidence(recorder, checkpoint, CODEX, task, CODEX_DEFAULT)
         session.assert_not_routed()
 

@@ -401,6 +401,7 @@ def test_headless_answer_accepts_a_refusal_reply(tmp_path):
 )
 def test_claude_headless_answer_requires_a_successful_nonempty_reply(tmp_path, stdout):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
+    task.value = None
     with pytest.raises(AssertionError):
         task.assert_headless_answer("claude", SimpleNamespace(returncode=0, stdout=stdout))
 
