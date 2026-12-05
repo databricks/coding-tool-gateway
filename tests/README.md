@@ -2537,6 +2537,12 @@ checks, not native Cowork invocation or live provider sign-in.
 
 `test_mcp_proxy.py` also runs the real SDK HTTP transport against a mock HTTP boundary
 to check server-negotiated protocol headers, malformed negotiation, and preserved metadata.
+Modern stdio envelopes supply per-request HTTP version/method/name headers without a
+legacy initialize handshake. Header checks cover mixed-case stale overrides, invalid
+metadata and safe name encoding. The real relay/backend/HTTP journeys in
+`test_mcp_proxy_shared.py` exercise discovery and named tool/resource/prompt/event requests
+with changing versions, foreign metadata, Unicode/control characters and literal encoding
+sentinels. These local protocol checks do not establish a latest Desktop or gateway pass.
 
 Proxy startup has component coverage in `test_mcp_proxy_cli.py`: both console-script
 entry points bypass MCP and CLI imports, preserve saved workspace/profile/PAT
