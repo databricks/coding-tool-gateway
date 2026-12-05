@@ -231,14 +231,31 @@ def fresh_session_id():
     return str(uuid.uuid4())
 
 
+def _claude_prompt_started(row) -> bool:
+    """A user row that begins a turn, not a tool result continuing one."""
+    if row.get("type") != "user":
+        return False
+    content = row.get("message", {}).get("content")
+    if isinstance(content, str):
+        return True
+    return isinstance(content, list) and any(
+        isinstance(part, dict) and part.get("type") != "tool_result" for part in content
+    )
+
+
 def _claude_turn_ended(records) -> bool:
     """Whether Claude's latest turn in this session ended.
 
-    A turn ends with a nonempty text reply, or — for a delegated child — with
-    the SubagentHandback call that delivers its final report. `stop_reason` is
+    Only assistant rows after the latest user prompt count, so a follow-up
+    prompt in the same session file restarts the wait. A turn ends with a
+    nonempty text reply, or — for a delegated child — with the
+    SubagentHandback call that delivers its final report. `stop_reason` is
     null per in-flight content block, so only an explicit end reason or a
     handback counts."""
-    replies = [row for row in records if row.get("type") == "assistant"]
+    last_prompt = max(
+        (index for index, row in enumerate(records) if _claude_prompt_started(row)), default=-1
+    )
+    replies = [row for row in records[last_prompt + 1 :] if row.get("type") == "assistant"]
     if not replies:
         return False
     parts = replies[-1].get("message", {}).get("content") or []
@@ -266,10 +283,18 @@ def _claude_turn_ended(records) -> bool:
 def _copilot_turn_ended(records) -> bool:
     """Whether Copilot finished a turn with a nonempty assistant message.
 
-    The `assistant.turn_end` must follow the latest nonempty reply, so an
-    earlier turn's end cannot finish a still-running one."""
+    The `assistant.turn_end` must follow the latest nonempty reply, which must
+    itself follow the latest user prompt, so a follow-up prompt in the same
+    session file restarts the wait and an earlier turn's end cannot finish a
+    still-running one."""
+    last_prompt = None
+    for index, row in enumerate(records):
+        if row.get("type") in {"user.message", "user"}:
+            last_prompt = index
     last_reply, last_end = None, None
     for index, row in enumerate(records):
+        if last_prompt is not None and index <= last_prompt:
+            continue
         if row.get("type") == "assistant.message":
             content = (row.get("data") or {}).get("content") or ""
             if isinstance(content, str) and content.strip():

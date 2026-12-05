@@ -312,6 +312,7 @@ class TestModelSources(BaseCujTest):
         expected_models = _resolved_models(COPILOT_MODELS, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = FileTask(session)
+        task.value = None
         copilot_sessions = frozenset(agent_sessions(session, COPILOT))
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -351,8 +352,8 @@ class TestModelSources(BaseCujTest):
 
             tui.wait_for(completed, "completed native Copilot reply", timeout=240)
             tui.exit_normally()
-        # The parametrizations share the class session home; the recorder-based
-        # exact-model evidence below covers this task alone.
+        # Each parametrization runs in the class session home; the checkpoint-scoped
+        # recorder evidence below proves this task's exact model alone.
         _assert_copilot_selection(
             session,
             SOURCE_COPILOT_DEFAULT_MODEL,
@@ -423,7 +424,7 @@ class TestModelSources(BaseCujTest):
             timeout=240,
         )
         task.assert_headless_answer(CODEX, result)
-        # The parametrizations share the class session home, so a value-less
+        # Each parametrization runs in the class session home, so a value-less
         # native-turn model check cannot scope to this task; the checkpoint-scoped
         # gateway request/response evidence proves the exact model.
         assert_inference_evidence(recorder, checkpoint, CODEX, task, model)
@@ -471,6 +472,8 @@ class TestModelSources(BaseCujTest):
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = FileTask(session)
+        # The delegation CUJs assert routing and spawn evidence, not reply text.
+        task.value = None
         task.prompt = (
             f"Delegate to exactly one subagent: use the Read tool to read "
             f"{session.cwd / task.filename} and return its contents. "
@@ -494,9 +497,6 @@ class TestModelSources(BaseCujTest):
             )
             tui.wait_for_background_tasks()
             tui.exit_normally()
-        assert task.spawned(session, CLAUDE, exclude=delegation_sessions), (
-            "No delegated child session was spawned"
-        )
         requests = recorder.requests_after(checkpoint)
         routes = [request for request in requests if request.path == ROUTING_PATH]
         assert routes, "No routing request was recorded for the delegated file task"

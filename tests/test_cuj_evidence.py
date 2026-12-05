@@ -717,21 +717,29 @@ def test_prompt_reply_completed_scopes_to_parent_sessions_and_excludes(tmp_path)
 
     task = SimpleNamespace(prompt="Read the fixture", value=None)
     answered_parent = records(CODEX, SimpleNamespace(prompt=task.prompt, value="done"), "model")
+    # The earlier scenario answered a different prompt, so only its exclusion
+    # from this scenario's prompt keeps the wait unsatisfied.
+    other_parent = records(
+        CODEX, SimpleNamespace(prompt="Answer a different question", value="done"), "model"
+    )
     child = [
         {"type": "session_meta", "payload": {"id": "c", "source": {"subagent": {}}}},
         *answered_parent[1:],
     ]
     session = SimpleNamespace(home=tmp_path)
     for name, rows in {
-        "old-parent.jsonl": answered_parent,
+        "old-parent.jsonl": other_parent,
         "child.jsonl": child,
         "new-parent.jsonl": answered_parent,
     }.items():
         write_rows(tmp_path / ".codex/sessions" / name, rows)
     # The fresh parent's matching turn satisfies the wait.
     assert prompt_reply_completed(session, CODEX, task)
-    # Excluding it leaves the earlier scenario's parent, which matches too.
-    assert prompt_reply_completed(session, CODEX, task, exclude={"new-parent.jsonl"})
+    # Excluding it leaves only the earlier scenario's parent, which cannot match.
+    assert (
+        prompt_reply_completed(session, CODEX, task, exclude=frozenset({"new-parent.jsonl"}))
+        is False
+    )
     # A child session never satisfies the parent-reply wait, excluded or not.
     assert (
         prompt_reply_completed(

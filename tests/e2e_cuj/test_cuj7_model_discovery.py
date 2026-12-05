@@ -526,7 +526,5 @@ def _assert_saved_provider_routing(
     for request in inference:
         assert request.headers[PROVIDER_HEADER] == provider
         served_inference_request(recorder, inference, request, agent)
-    assert task.spawned(session, agent, exclude=task_sessions), (
-        "No delegated child session was spawned for the task"
-    )
+    # assert_subagent_routed already fails when no child was spawned.
     assert_subagent_routed(session, agent, task, child_answer=False)
