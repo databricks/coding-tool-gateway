@@ -473,15 +473,15 @@ main() {
           case "$target" in
             "$prefix"/*) remove "$link" ;;
             ../lib/node_modules/@anthropic-ai/claude-code/*|*/lib/node_modules/@anthropic-ai/claude-code/*)
-              if trusted_binary /usr/local/bin/npm; then
-                run /usr/bin/env npm_config_prefix=/usr/local /usr/local/bin/npm uninstall -g @anthropic-ai/claude-code || fail 'Could not uninstall global npm @anthropic-ai/claude-code.'
+              if trusted_binary /usr/local/bin/npm && trusted_binary /usr/local/bin/node; then
+                run /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin npm_config_prefix=/usr/local /usr/local/bin/npm uninstall -g @anthropic-ai/claude-code || fail 'Could not uninstall global npm @anthropic-ai/claude-code.'
               else
                 remove "$link" /usr/local/lib/node_modules/@anthropic-ai/claude-code
               fi
               ;;
             ../lib/node_modules/@openai/codex/*|*/lib/node_modules/@openai/codex/*)
-              if trusted_binary /usr/local/bin/npm; then
-                run /usr/bin/env npm_config_prefix=/usr/local /usr/local/bin/npm uninstall -g @openai/codex || fail 'Could not uninstall global npm @openai/codex.'
+              if trusted_binary /usr/local/bin/npm && trusted_binary /usr/local/bin/node; then
+                run /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin npm_config_prefix=/usr/local /usr/local/bin/npm uninstall -g @openai/codex || fail 'Could not uninstall global npm @openai/codex.'
               else
                 remove "$link" /usr/local/lib/node_modules/@openai/codex
               fi

@@ -134,10 +134,10 @@ By default the scripts run `ug revert`, sweep ug-owned files and the Codex telem
 `ug` and legacy `ucode`, and leave companion tools installed. macOS reverts each selected user and
 also runs a separate root revert. Windows reverts and cleans the machine plus the invoking elevated
 user's own profile; when running as `SYSTEM` (for example via Intune), it delegates per-user revert
-and cleanup for active interactive users to a one-shot Limited-token scheduled task running as that
-user. Offline user profiles are never modified under an elevated token — if an offline profile still
-holds UG state, the `ug` runtime is retained (unless `-PurgeAgentSettings` is set) so that user
-can revert under their own session.
+and cleanup to a one-shot Limited-token scheduled task running as each target user (`Interactive`
+for logged-on users, `S4U` for logged-off users). If a user-context task cannot run and the profile
+still holds UG state, the `ug` runtime is retained (unless `-PurgeAgentSettings` is set) so that
+user can revert under their own session.
 
 If `ug` is missing, revert fails, or `--skip-revert` / `-SkipRevert` is passed, the scripts fall
 back to ownership-aware direct cleanup:

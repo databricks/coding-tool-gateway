@@ -363,6 +363,7 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
             ./tests/mdm/windows-provision.Tests.ps1
+            if (-not $LASTEXITCODE) { ./tests/mdm/windows-uninstall.Tests.ps1 }
           } finally {
             if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
               $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
@@ -375,30 +376,7 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
             ./tests/mdm/windows-provision.Tests.ps1
-          } finally {
-            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
-              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-      - name: Windows uninstall helpers (Windows PowerShell 5.1)
-        shell: powershell
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
-          try {
-            ./tests/mdm/windows-uninstall.Tests.ps1
-          } finally {
-            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
-              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-      - name: Windows uninstall helpers (PowerShell 7)
-        shell: pwsh
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
-          try {
-            ./tests/mdm/windows-uninstall.Tests.ps1
+            if (-not $LASTEXITCODE) { ./tests/mdm/windows-uninstall.Tests.ps1 }
           } finally {
             if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
               $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)

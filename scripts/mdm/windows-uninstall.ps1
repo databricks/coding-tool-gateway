@@ -348,11 +348,12 @@ function Invoke-UserContextCleanup(
   [string]$Sid,
   [string]$UserHome,
   [string]$UgPath,
+  [ValidateSet('Interactive', 'S4U')][string]$LogonType = 'Interactive',
   [switch]$Purge,
   [switch]$SkipUserRevert
 ) {
   if ($DryRun) {
-    Write-Output "[dry run] Run per-user revert and cleanup under limited user token for $UserHome ($Sid)"
+    Write-Output "[dry run] Run per-user revert and cleanup under limited user token ($LogonType) for $UserHome ($Sid)"
     return $true
   }
   $taskName = "UnityGateway-UserCleanup-$([guid]::NewGuid().ToString('N'))"
@@ -362,9 +363,44 @@ function Invoke-UserContextCleanup(
   $skipFlag = if ($SkipUserRevert) { '$true' } else { '$false' }
   $body = @"
 `$ErrorActionPreference = 'Continue'
+function Remove-UserPathSafely([string]`$Target) {
+  if (-not (Test-Path -LiteralPath `$Target)) { return }
+  `$stack = New-Object 'System.Collections.Generic.Stack[string]'
+  `$dirs = New-Object 'System.Collections.Generic.Stack[string]'
+  `$stack.Push(`$Target)
+  while (`$stack.Count -gt 0) {
+    `$cur = `$stack.Pop()
+    try { `$a = [IO.File]::GetAttributes(`$cur) } catch { continue }
+    `$isDir = [bool](`$a -band [IO.FileAttributes]::Directory)
+    if (`$a -band [IO.FileAttributes]::ReparsePoint) {
+      try { if (`$isDir) { [IO.Directory]::Delete(`$cur, `$false) } else { [IO.File]::Delete(`$cur) } } catch {}
+      continue
+    }
+    if (-not `$isDir) {
+      try { [IO.File]::Delete(`$cur) } catch {
+        try {
+          if (`$a -band [IO.FileAttributes]::ReadOnly) { [IO.File]::SetAttributes(`$cur, (`$a -band (-bnot [IO.FileAttributes]::ReadOnly))) }
+          [IO.File]::Delete(`$cur)
+        } catch {}
+      }
+      continue
+    }
+    `$dirs.Push(`$cur)
+    try { foreach (`$e in [IO.Directory]::GetFileSystemEntries(`$cur)) { `$stack.Push(`$e) } } catch {}
+  }
+  while (`$dirs.Count -gt 0) {
+    `$d = `$dirs.Pop()
+    if (Test-Path -LiteralPath `$d) { try { [IO.Directory]::Delete(`$d, `$false) } catch {} }
+  }
+}
 `$ug = '$escapedUg'
 `$purge = $purgeFlag
 `$skip = $skipFlag
+`$userHasState = `$false
+foreach (`$p in @('.ucode', '.claude\ucode-settings.json', '.codex\ucode.config.toml',
+    '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env')) {
+  if (Test-Path -LiteralPath (Join-Path `$env:USERPROFILE `$p)) { `$userHasState = `$true; break }
+}
 `$revertOk = `$false
 if (-not `$skip) {
   if (-not `$ug -or -not (Test-Path -LiteralPath `$ug)) {
@@ -373,31 +409,39 @@ if (-not `$skip) {
   }
   if (`$ug -and (Test-Path -LiteralPath `$ug)) {
     `$null | & `$ug revert
-    if (`$LASTEXITCODE -eq 0) { `$revertOk = `$true }
-  } elseif (-not (Test-Path -LiteralPath (Join-Path `$env:USERPROFILE '.ucode'))) {
+    if (`$LASTEXITCODE -eq 0 -or -not `$userHasState) { `$revertOk = `$true }
+  } elseif (-not `$userHasState) {
     `$revertOk = `$true
   }
 }
 if (`$revertOk -or `$purge) {
-  Remove-Item -LiteralPath (Join-Path `$env:USERPROFILE '.ucode') -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-UserPathSafely (Join-Path `$env:USERPROFILE '.ucode')
 }
 foreach (`$name in @('.claude\ucode-settings.json', '.claude.json.ug.lock', '.codex\ucode.config.toml',
     '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env')) {
-  Remove-Item -LiteralPath (Join-Path `$env:USERPROFILE `$name) -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-UserPathSafely (Join-Path `$env:USERPROFILE `$name)
 }
-Get-ChildItem -LiteralPath (Join-Path `$env:USERPROFILE '.copilot') -Filter 'ug-providers-*.json' -Force -ErrorAction SilentlyContinue |
-  Remove-Item -Force -ErrorAction SilentlyContinue
+`$copilotDir = Join-Path `$env:USERPROFILE '.copilot'
+if (Test-Path -LiteralPath `$copilotDir) {
+  foreach (`$f in @(Get-ChildItem -LiteralPath `$copilotDir -Filter 'ug-providers-*.json' -Force -ErrorAction SilentlyContinue)) {
+    Remove-UserPathSafely `$f.FullName
+  }
+}
 if (`$purge) {
   `$code = Get-Command code.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if (`$code) { & `$code.Source --uninstall-extension databricks.unity-gateway 2>`$null | Out-Null }
   foreach (`$name in @('.claude\settings.json', '.claude\settings.local.json', '.claude\skills', '.claude.json',
       'AppData\Local\Claude-3p', '.codex\config.toml', '.copilot\mcp-config.json',
       '.gemini\config\skills.json', '.gemini\config\mcp_config.json', '.cursor\mcp.json', '.agents\skills')) {
-    Remove-Item -LiteralPath (Join-Path `$env:USERPROFILE `$name) -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-UserPathSafely (Join-Path `$env:USERPROFILE `$name)
   }
   foreach (`$extDir in @('.vscode\extensions', '.vscode-insiders\extensions')) {
-    Get-ChildItem -LiteralPath (Join-Path `$env:USERPROFILE `$extDir) -Filter 'databricks.unity-gateway-*' -Force -ErrorAction SilentlyContinue |
-      Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    `$extPath = Join-Path `$env:USERPROFILE `$extDir
+    if (Test-Path -LiteralPath `$extPath) {
+      foreach (`$e in @(Get-ChildItem -LiteralPath `$extPath -Filter 'databricks.unity-gateway-*' -Force -ErrorAction SilentlyContinue)) {
+        Remove-UserPathSafely `$e.FullName
+      }
+    }
   }
 }
 if (`$revertOk -or `$purge) {
@@ -423,12 +467,12 @@ exit 1
       & icacls.exe $scriptPath /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' '*S-1-5-32-545:RX' 2>$null | Out-Null
     } finally { $ErrorActionPreference = $oldAction }
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`""
-    $principal = New-ScheduledTaskPrincipal -UserId $Sid -LogonType Interactive -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+    $principal = New-ScheduledTaskPrincipal -UserId $Sid -LogonType $LogonType -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
     Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
     $startedAt = (Get-Date).AddSeconds(-2)
     Start-ScheduledTask -TaskName $taskName
-    $deadline = (Get-Date).AddSeconds(120)
+    $deadline = (Get-Date).AddSeconds(180)
     do {
       Start-Sleep -Milliseconds 500
       $state = (Get-ScheduledTask -TaskName $taskName).State
@@ -447,7 +491,7 @@ exit 1
     }
     return $true
   } catch {
-    Warn "Could not run per-user cleanup under user context for ${UserHome}: $_"
+    Warn "Could not run per-user cleanup under user context ($LogonType) for ${UserHome}: $_"
     return $false
   } finally {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
@@ -623,9 +667,10 @@ foreach ($userProfile in $selected) {
         '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env')) {
       if (Test-Path -LiteralPath (Join-Path $userHome $name)) { $otherHasState = $true; break }
     }
-    if ($identity.User.Value -eq 'S-1-5-18' -and ($activeInteractiveSids -contains $userProfile.SID)) {
-      Write-Output "Running user-context cleanup for interactive profile $userHome"
-      $ok = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userHome -UgPath $ug -Purge:$PurgeAgentSettings -SkipUserRevert:$SkipRevert
+    if ($identity.User.Value -eq 'S-1-5-18') {
+      $logonType = if ($activeInteractiveSids -contains $userProfile.SID) { 'Interactive' } else { 'S4U' }
+      Write-Output "Running user-context cleanup ($logonType) for profile $userHome"
+      $ok = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userHome -UgPath $ug -LogonType $logonType -Purge:$PurgeAgentSettings -SkipUserRevert:$SkipRevert
       if (-not $ok -or ($SkipRevert -and -not $PurgeAgentSettings -and (Test-Path -LiteralPath (Join-Path $userHome '.ucode')))) {
         $retainedUserState = $true
       }
