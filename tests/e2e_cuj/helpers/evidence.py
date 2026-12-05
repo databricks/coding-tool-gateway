@@ -190,7 +190,13 @@ class ClaudeCujHelper(BaseCujHelper):
         responses = []
         for row in records[prompts[0] + 1 :]:
             msg = row.get("message", {})
-            if row.get("type") == "user" and isinstance(msg.get("content"), str):
+            # A meta user row (local-command output, a peer's delivered message)
+            # continues this turn; the next real user prompt ends it.
+            if (
+                row.get("type") == "user"
+                and not row.get("isMeta")
+                and isinstance(msg.get("content"), str)
+            ):
                 break
             if row.get("type") == "assistant":
                 assert row.get("sessionId") == session_id and session_id

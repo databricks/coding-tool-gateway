@@ -709,6 +709,44 @@ def test_cuj_codex_plaintext_child_inference_matches_routed_task(lite):
             task_inference_request([request], CODEX, prompt, after=2)
 
 
+def test_claude_completed_turn_survives_a_meta_peer_delivery_row():
+    from tests.e2e_cuj.helpers.evidence import ClaudeCujHelper
+
+    task = SimpleNamespace(prompt="Delegate reading the fixture", value=None)
+    rows = [
+        {"type": "user", "sessionId": "s", "message": {"content": task.prompt}},
+        {
+            "type": "assistant",
+            "sessionId": "s",
+            "message": {
+                "role": "assistant",
+                "model": "system.ai.claude-sonnet-5-5",
+                "content": [{"type": "tool_use", "id": "t"}],
+            },
+        },
+        {"type": "user", "sessionId": "s", "message": {"content": [{"type": "tool_result"}]}},
+        {
+            "type": "user",
+            "isMeta": True,
+            "sessionId": "s",
+            "message": {"content": "Message from @general-purpose: done"},
+        },
+        {
+            "type": "assistant",
+            "sessionId": "s",
+            "message": {
+                "role": "assistant",
+                "id": "final",
+                "model": "system.ai.claude-sonnet-5-5",
+                "content": [{"type": "text", "text": "done"}],
+                "stop_reason": "end_turn",
+            },
+        },
+    ]
+    turn = ClaudeCujHelper._completed_turn(rows, task)
+    assert turn is not None and turn.answer == "done"
+
+
 def test_prompt_reply_completed_scopes_to_parent_sessions_and_excludes(tmp_path):
     from tests.e2e_cuj.helpers.evidence import prompt_reply_completed
 
