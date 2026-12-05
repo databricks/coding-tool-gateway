@@ -208,9 +208,14 @@ def _extract_async_subagent_handback(text: str) -> str | None:
                 if raw:
                     return raw
     if "<agent_message" in text:
-        m_am = re.search(r"<agent_message[^>]*>(.*?)</agent_message>", text, flags=re.DOTALL)
-        if m_am:
-            body = m_am.group(1).strip()
+        am_matches = list(
+            re.finditer(r"<agent_message[^>]*>(.*?)</agent_message>", text, flags=re.DOTALL)
+        )
+        if am_matches:
+            body = am_matches[-1].group(1).strip()
+            payload_m = re.search(r"(?m)^Payload:\s*\n(.+)$", body, flags=re.DOTALL)
+            if payload_m and payload_m.group(1).strip():
+                return payload_m.group(1).strip()
             if body:
                 return body
     if "<agent-message" not in text and "<task-notification>" not in text:
@@ -520,7 +525,12 @@ def _parse_openai_responses(
                 author = str(item.get("author") or item.get("from") or "")
                 recipient = str(item.get("recipient") or item.get("to") or "")
                 if am_text.strip():
-                    if author and author != "/root" and recipient == "/root":
+                    is_child_handback = (
+                        "Message Type: FINAL_ANSWER" in am_text
+                        or (bool(author) and bool(recipient) and author.startswith(f"{recipient}/"))
+                        or (bool(author) and author != "/root" and recipient == "/root")
+                    )
+                    if is_child_handback:
                         user_messages.append(
                             f'<agent_message from="{author}">{am_text.strip()}</agent_message>'
                         )

@@ -182,7 +182,16 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
         self._seq = 0
         self._seen_sample_signatures: set[tuple[str, str, int]] = set()
         self._pat_valid_until: dict[tuple[str, str], float] = {}
+        self._seen_upstreams: list[str] = [self.default_upstream] if self.default_upstream else []
         super().__init__(server_address, _LoopbackHandler)
+
+    def remember_upstream(self, upstream_url: str) -> None:
+        cleaned = upstream_url.rstrip("/")
+        if not cleaned:
+            return
+        with self._lock:
+            if cleaned not in self._seen_upstreams:
+                self._seen_upstreams.append(cleaned)
 
     def server_bind(self) -> None:
         """Bind without calling socket.getfqdn('127.0.0.1'), which stalls 30s+ on macOS runners."""
@@ -191,21 +200,7 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
         self.server_name = str(host)
         self.server_port = int(port)
 
-    def verify_pat_if_needed(self, upstream_url: str, headers: dict[str, str]) -> int | None:
-        """For short-lived `dapi...` PATs on inference calls, verify not revoked (5s cache)."""
-        auth = headers.get("authorization", "")
-        token = ""
-        if auth.lower().startswith("bearer "):
-            token = auth.split(None, 1)[1].strip()
-        elif headers.get("x-databricks-ai-gateway-token"):
-            token = headers["x-databricks-ai-gateway-token"].strip()
-        if not token.startswith("dapi") or not upstream_url:
-            return None
-        cache_key = (upstream_url, token)
-        now = time.monotonic()
-        with self._lock:
-            if self._pat_valid_until.get(cache_key, 0.0) > now:
-                return None
+    def _check_pat_on_upstream(self, upstream_url: str, token: str) -> int | None:
         parsed = urlsplit(upstream_url)
         if not parsed.hostname:
             return None
@@ -227,11 +222,7 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
             )
             resp = conn.getresponse()
             resp.read()
-            if resp.status in (401, 403):
-                return resp.status
-            if 200 <= resp.status < 300:
-                with self._lock:
-                    self._pat_valid_until[cache_key] = now + 5.0
+            return resp.status
         except Exception:
             return None
         finally:
@@ -240,7 +231,35 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
                     conn.close()
                 except Exception:
                     pass
-        return None
+
+    def verify_pat_if_needed(self, upstream_url: str, headers: dict[str, str]) -> int | None:
+        """For short-lived `dapi...` PATs on inference calls, verify not revoked (5s cache)."""
+        auth = headers.get("authorization", "")
+        token = ""
+        if auth.lower().startswith("bearer "):
+            token = auth.split(None, 1)[1].strip()
+        elif headers.get("x-databricks-ai-gateway-token"):
+            token = headers["x-databricks-ai-gateway-token"].strip()
+        if not token.startswith("dapi") or not upstream_url:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            candidates = [upstream_url] + [u for u in self._seen_upstreams if u != upstream_url]
+            for cand in candidates:
+                if self._pat_valid_until.get((cand, token), 0.0) > now:
+                    return None
+        last_rejected: int | None = None
+        for cand in candidates:
+            status = self._check_pat_on_upstream(cand, token)
+            if status is None:
+                return None
+            if 200 <= status < 300:
+                with self._lock:
+                    self._pat_valid_until[(cand, token)] = now + 5.0
+                return None
+            if status in (401, 403):
+                last_rejected = status
+        return last_rejected
 
     @property
     def url(self) -> str:
@@ -329,6 +348,8 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
             "",
         )
         upstream_url = (override or self.server.default_upstream).rstrip("/")
+        if override:
+            self.server.remember_upstream(override)
         upstream_host = urlsplit(upstream_url).hostname or ""
 
         req_encoding = next((v for k, v in req_headers if k.lower() == "content-encoding"), None)
@@ -360,6 +381,20 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
                     self.wfile.write(err_body)
                     self.wfile.flush()
                     self.close_connection = True
+                    self.server.record_network_call(
+                        {
+                            "seq": seq,
+                            "ts": datetime.now(UTC).isoformat(),
+                            "source": "loopback_proxy",
+                            "upstream_host": upstream_host,
+                            "method": method,
+                            "path": normalize_path_for_report(path),
+                            "endpoint_group": group,
+                            "handled_by": "mock_pat_rejected",
+                            "status": rejected_status,
+                            "duration_ms": int((time.monotonic() - started) * 1000),
+                        }
+                    )
                     return
             if mock_resp is not None:
                 self._write_mock_response(

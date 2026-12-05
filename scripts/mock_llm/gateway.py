@@ -336,13 +336,30 @@ class MockGateway:
         services = qs.get("databricks_hosted_model_services") or []
         rates = []
         for svc in services:
-            is_expensive = any(tag in svc.lower() for tag in ("opus", "sol", "fable"))
+            lower = svc.lower()
+            if any(tag in lower for tag in ("opus", "fable")):
+                in_r, out_r, c5_r, c1h_r, cr_r = "15.0", "75.0", "18.75", "30.0", "1.5"
+            elif any(tag in lower for tag in ("sol", "astra")):
+                in_r, out_r, c5_r, c1h_r, cr_r = "10.0", "40.0", "12.5", "20.0", "1.0"
+            elif any(tag in lower for tag in ("sonnet", "terra")):
+                in_r, out_r, c5_r, c1h_r, cr_r = "3.0", "15.0", "3.75", "6.0", "0.3"
+            else:
+                in_r, out_r, c5_r, c1h_r, cr_r = "1.0", "5.0", "1.25", "2.0", "0.1"
             rates.append(
                 {
                     "model_service": svc,
-                    "input_token_rate_usd_per_million": "15.0" if is_expensive else "1.0",
-                    "output_token_rate_usd_per_million": "75.0" if is_expensive else "5.0",
-                    "cached_input_token_rate_usd_per_million": "1.5" if is_expensive else "0.1",
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [
+                                {"token_type": "TOKEN_TYPE_INPUT", "cost": in_r},
+                                {"token_type": "TOKEN_TYPE_OUTPUT", "cost": out_r},
+                                {"token_type": "TOKEN_TYPE_CACHE_CREATION", "cost": c5_r},
+                                {"token_type": "TOKEN_TYPE_CACHE_CREATION_1H", "cost": c1h_r},
+                                {"token_type": "TOKEN_TYPE_CACHE_READ", "cost": cr_r},
+                            ],
+                        }
+                    ],
                 }
             )
         return _json_response(
