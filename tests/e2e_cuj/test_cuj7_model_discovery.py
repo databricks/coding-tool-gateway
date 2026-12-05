@@ -288,12 +288,10 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         )
         assert session.workspace_state()["provider_services"][CLAUDE] == provider
         request_recorder.prepare_launch()
-        task = FileTask(session)
+        task = FileTask(session, reply_only=True)
         task.prompt = task.delegate_prompt + (
             " Use a fresh general-purpose Agent subagent; do not fork or resume."
         )
-        # The delegation CUJs assert routing and spawn evidence, not reply text.
-        task.value = None
         task_sessions = frozenset(agent_sessions(session, CLAUDE))
         checkpoint = request_recorder.checkpoint()
         with Terminal(
@@ -330,10 +328,8 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         )
         assert session.workspace_state()["provider_services"][CODEX] == provider
         request_recorder.prepare_launch()
-        task = FileTask(session)
+        task = FileTask(session, reply_only=True)
         task.prompt = task.delegate_prompt
-        # The delegation CUJs assert routing and spawn evidence, not reply text.
-        task.value = None
         task_sessions = frozenset(agent_sessions(session, CODEX))
         checkpoint = request_recorder.checkpoint()
         # TODO: remove once the latest recipe supports codex

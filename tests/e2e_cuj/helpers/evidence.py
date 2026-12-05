@@ -105,9 +105,9 @@ def assert_inference_evidence(recorder, checkpoint, agent, task, expected, *, pa
         assert_served(recorder, served, expected_wire_model)
 
 
-def claude_file_task(session):
+def claude_file_task(session, *, reply_only: bool = False):
     """A FileTask naming its absolute path, so Claude reads it without a `find` permission prompt."""
-    task = FileTask(session)
+    task = FileTask(session, reply_only=reply_only)
     task.prompt = (
         f"Use the Read tool to read {session.cwd / task.filename}. Reply with only its contents."
     )

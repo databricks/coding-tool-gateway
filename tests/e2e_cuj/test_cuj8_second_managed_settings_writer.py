@@ -370,9 +370,8 @@ class TestSecondManagedSettingsWriter(BaseCujTest):
                 before = MANAGED_SETTINGS.read_text()
                 if number == 1:
                     writer_file = json.loads(before)
-                task = claude_file_task(session)
+                task = claude_file_task(session, reply_only=True)
                 task.prompt += " Do not delegate."
-                task.value = None
                 evidence = SessionEvidence(session.home, CLAUDE)
                 checkpoint = recorder.checkpoint()
                 args = [CLAUDE, "--workspace", recorder.url, "--", *claude_args()]

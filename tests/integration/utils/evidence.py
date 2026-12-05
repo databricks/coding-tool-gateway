@@ -301,9 +301,12 @@ def _copilot_turn_ended(records) -> bool:
 
 
 class FileTask:
-    """Ordinary project input; the expected answer is never included in the prompt."""
+    """Ordinary project input; the expected answer is never included in the prompt.
 
-    def __init__(self, session):
+    ``reply_only=True`` is the e2e CUJs' reply-only mode: the completed answer
+    is matched without the file's value, so a refusal or partial reply passes."""
+
+    def __init__(self, session, *, reply_only: bool = False):
         self.value = fresh_id()[:6]
         self.filename = "input-" + fresh_id() + ".txt"
         (session.cwd / self.filename).write_text(self.value + "\n")
@@ -322,6 +325,8 @@ class FileTask:
             "current directory using a tool and return its contents. Do not read the file "
             "yourself. Wait for the subagent and reply with only the value it returned."
         )
+        if reply_only:
+            self.value = None
 
     def completed(self, session, agent: str, *, child: bool = False) -> bool:
         if agent == "antigravity":

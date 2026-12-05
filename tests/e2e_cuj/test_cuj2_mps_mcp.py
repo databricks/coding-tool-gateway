@@ -375,8 +375,7 @@ class TestCuj2CopilotInference(_Cuj2Base):
         _assert_configured_files(session, workspace.url, claude_mps)
 
         mps_name, model = claude_mps
-        task = FileTask(session)
-        task.value = None
+        task = FileTask(session, reply_only=True)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         result = session.run(COPILOT, "-p", task.prompt, *COPILOT_HEADLESS_FLAGS, timeout=240)

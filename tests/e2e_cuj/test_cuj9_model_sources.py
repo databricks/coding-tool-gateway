@@ -245,9 +245,8 @@ class TestModelSources(BaseCujTest):
         session, _, recorder = cuj
         models = _resolved_models(CLAUDE_MODELS, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        task = claude_file_task(session)
+        task = claude_file_task(session, reply_only=True)
         task.prompt += " Do not delegate."
-        task.value = None
         evidence = SessionEvidence(session.home, CLAUDE)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -277,8 +276,7 @@ class TestModelSources(BaseCujTest):
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         models = session.codex_model_ids(["app-server", "--listen", "stdio://"])
         assert len(models) == len(set(models)) and set(models) == set(CODEX_MODELS), models
-        task = FileTask(session)
-        task.value = None
+        task = FileTask(session, reply_only=True)
         evidence = SessionEvidence(session.home, CODEX)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -312,8 +310,7 @@ class TestModelSources(BaseCujTest):
         _, provider_targets = source_contract
         expected_models = _resolved_models(COPILOT_MODELS, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        task = FileTask(session)
-        task.value = None
+        task = FileTask(session, reply_only=True)
         copilot_sessions = frozenset(agent_sessions(session, COPILOT))
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -378,7 +375,7 @@ class TestModelSources(BaseCujTest):
         session, _, recorder = cuj
         model = _resolved_model(model, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        task = claude_file_task(session)
+        task = claude_file_task(session, reply_only=True)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         result = session.run(
@@ -409,8 +406,7 @@ class TestModelSources(BaseCujTest):
         """
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        task = FileTask(session)
-        task.value = None
+        task = FileTask(session, reply_only=True)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         result = session.run(
@@ -448,7 +444,6 @@ class TestModelSources(BaseCujTest):
         model = _resolved_model(model, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = FileTask(session)
-        task.value = None
         copilot_sessions = frozenset(agent_sessions(session, COPILOT))
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -472,9 +467,7 @@ class TestModelSources(BaseCujTest):
         """
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        task = FileTask(session)
-        # The delegation CUJs assert routing and spawn evidence, not reply text.
-        task.value = None
+        task = FileTask(session, reply_only=True)
         task.prompt = (
             f"Delegate to exactly one subagent: use the Read tool to read "
             f"{session.cwd / task.filename} and return its contents. "

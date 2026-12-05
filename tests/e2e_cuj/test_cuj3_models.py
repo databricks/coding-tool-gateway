@@ -149,8 +149,7 @@ class TestCatalogDiscovery(BaseCujTest):
             mcp_services=(FIXTURE_METADATA_MCP_SERVICE_NAME, FIXTURE_READER_MCP_SERVICE_NAME),
         )
 
-        task = claude_file_task(session)
-        task.value = None
+        task = claude_file_task(session, reply_only=True)
         evidence = SessionEvidence(session.home, CLAUDE)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -194,8 +193,7 @@ class TestCatalogDiscovery(BaseCujTest):
         assert set(models) == CODEX_MODELS, models
         display_names = parent_catalog
 
-        task = FileTask(session)
-        task.value = None
+        task = FileTask(session, reply_only=True)
         evidence = SessionEvidence(session.home, CODEX)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -229,8 +227,7 @@ class TestCatalogDiscovery(BaseCujTest):
         default_display_name = _catalog_display_names(workspace, CLAUDE, MODEL_SCHEMA)[
             claude.discovery_model_id(CLAUDE_DEFAULT)
         ]
-        task = claude_file_task(session)
-        task.value = None
+        task = claude_file_task(session, reply_only=True)
         evidence = SessionEvidence(session.home, CLAUDE)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -255,8 +252,7 @@ class TestCatalogDiscovery(BaseCujTest):
         default_display_name = _catalog_display_names(workspace, CLAUDE, MODEL_SCHEMA)[
             claude.discovery_model_id(CLAUDE_DEFAULT)
         ]
-        task = claude_file_task(session)
-        task.value = None
+        task = claude_file_task(session, reply_only=True)
         evidence = SessionEvidence(session.home, CLAUDE)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -299,7 +295,7 @@ class TestCatalogDiscovery(BaseCujTest):
         """
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        task = claude_file_task(session)
+        task = claude_file_task(session, reply_only=True)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         result = session.run(
@@ -410,7 +406,6 @@ class TestCatalogDiscovery(BaseCujTest):
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = FileTask(session)
-        task.value = None
         copilot_sessions = frozenset(agent_sessions(session, COPILOT))
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()

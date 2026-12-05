@@ -709,6 +709,29 @@ def test_cuj_codex_plaintext_child_inference_matches_routed_task(lite):
             task_inference_request([request], CODEX, prompt, after=2)
 
 
+@pytest.mark.parametrize("stop_reason,matched", [("end_turn", True), (None, False)])
+def test_claude_completed_turn_requires_an_explicit_end_reason(stop_reason, matched):
+    from tests.e2e_cuj.helpers.evidence import ClaudeCujHelper
+
+    task = SimpleNamespace(prompt="Read the fixture", value=None)
+    rows = [
+        {"type": "user", "sessionId": "s", "message": {"content": task.prompt}},
+        {
+            "type": "assistant",
+            "sessionId": "s",
+            "message": {
+                "role": "assistant",
+                "id": "final",
+                "model": "system.ai.claude-sonnet-5-5",
+                "content": [{"type": "text", "text": "done"}],
+                "stop_reason": stop_reason,
+            },
+        },
+    ]
+    turn = ClaudeCujHelper._completed_turn(rows, task)
+    assert (turn is not None) is matched
+
+
 def test_claude_completed_turn_survives_a_meta_peer_delivery_row():
     from tests.e2e_cuj.helpers.evidence import ClaudeCujHelper
 

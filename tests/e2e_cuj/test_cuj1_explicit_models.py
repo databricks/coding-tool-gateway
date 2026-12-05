@@ -493,9 +493,7 @@ class TestCujManagedClaude(BaseCujTest):
         assert settings["env"]["ANTHROPIC_BASE_URL"] == configured_base_url, settings
         run_id = claude_headers[RUN_HEADER]
 
-        root_task = FileTask(session)
-        # CUJs assert a successful reply and its model, not the answer text.
-        root_task.value = None
+        root_task = FileTask(session, reply_only=True)
         root_marker = f"ug-managed-claude-{fresh_id()}-root"
         root_task.prompt += f" Inference marker: {root_marker}"
         session.env["OTEL_RESOURCE_ATTRIBUTES"] = f"ug_integration_marker={root_marker}"
@@ -522,8 +520,7 @@ class TestCujManagedClaude(BaseCujTest):
             CLAUDE_DEFAULTS["default_model"],
         )
 
-        claude_opus_task = FileTask(session)
-        claude_opus_task.value = None
+        claude_opus_task = FileTask(session, reply_only=True)
         claude_opus_marker = f"ug-managed-claude-{fresh_id()}-opus"
         claude_opus_task.prompt += f" Inference marker: {claude_opus_marker}"
         session.env["OTEL_RESOURCE_ATTRIBUTES"] = f"ug_integration_marker={claude_opus_marker}"
@@ -554,8 +551,7 @@ class TestCujManagedClaude(BaseCujTest):
             CLAUDE_DEFAULTS["default_opus_model"] + "[1m]",
         )
 
-        claude_sonnet_task = FileTask(session)
-        claude_sonnet_task.value = None
+        claude_sonnet_task = FileTask(session, reply_only=True)
         claude_sonnet_marker = f"ug-managed-claude-{fresh_id()}-sonnet"
         claude_sonnet_task.prompt += f" Inference marker: {claude_sonnet_marker}"
         session.env["OTEL_RESOURCE_ATTRIBUTES"] = f"ug_integration_marker={claude_sonnet_marker}"
@@ -586,8 +582,7 @@ class TestCujManagedClaude(BaseCujTest):
             CLAUDE_DEFAULTS["default_sonnet_model"] + "[1m]",
         )
 
-        claude_haiku_task = FileTask(session)
-        claude_haiku_task.value = None
+        claude_haiku_task = FileTask(session, reply_only=True)
         claude_haiku_marker = f"ug-managed-claude-{fresh_id()}-haiku"
         claude_haiku_task.prompt += f" Inference marker: {claude_haiku_marker}"
         session.env["OTEL_RESOURCE_ATTRIBUTES"] = f"ug_integration_marker={claude_haiku_marker}"
@@ -657,8 +652,7 @@ class TestCujManagedCodex(BaseCujTest):
         run_id = claude_headers[RUN_HEADER]
         session.env.pop("OTEL_RESOURCE_ATTRIBUTES", None)
 
-        codex_default_task = FileTask(session)
-        codex_default_task.value = None
+        codex_default_task = FileTask(session, reply_only=True)
         codex_default_marker = f"ug-managed-codex-{fresh_id()}-default"
         codex_default_task.prompt += f" Inference marker: {codex_default_marker}"
         evidence = SessionEvidence(session.home, CODEX)
@@ -694,8 +688,7 @@ class TestCujManagedCodex(BaseCujTest):
             CODEX_DEFAULT,
         )
 
-        codex_luna_task = FileTask(session)
-        codex_luna_task.value = None
+        codex_luna_task = FileTask(session, reply_only=True)
         codex_luna_marker = f"ug-managed-codex-{fresh_id()}-luna"
         codex_luna_task.prompt += f" Inference marker: {codex_luna_marker}"
         evidence = SessionEvidence(session.home, CODEX)
@@ -766,8 +759,7 @@ class TestCujManagedTracing(BaseCujTest):
         run_id = fresh_id()
         trace_pairs: list[tuple[str, str, str]] = []
 
-        claude_task = FileTask(session)
-        claude_task.value = None
+        claude_task = FileTask(session, reply_only=True)
         claude_marker = f"ug-managed-trace-{run_id}-claude"
         claude_task.prompt = f"{claude_task.prompt} Trace marker: {claude_marker}"
         trace_pairs.append((claude_marker, CLAUDE_DEFAULTS["default_model"], "resource"))
@@ -781,8 +773,7 @@ class TestCujManagedTracing(BaseCujTest):
             )
             tui.exit_normally()
 
-        codex_task = FileTask(session)
-        codex_task.value = None
+        codex_task = FileTask(session, reply_only=True)
         codex_marker = f"ug-managed-trace-{run_id}-codex"
         codex_task.prompt = f"{codex_task.prompt} Trace marker: {codex_marker}"
         trace_pairs.append((codex_marker, CODEX_DEFAULT, "span"))

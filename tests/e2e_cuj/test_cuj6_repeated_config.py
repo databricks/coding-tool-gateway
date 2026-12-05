@@ -343,7 +343,6 @@ class Journey:
         recorder.prepare_launch()
         evidence = SessionEvidence(self.home, agent)
         task = FileTask(self.session)
-        task.value = None
         checkpoint = recorder.checkpoint()
         if agent == CLAUDE:
             env = dict(self.session.env)
@@ -404,7 +403,6 @@ class Journey:
         recorder.prepare_launch()
         evidence = SessionEvidence(self.home, CODEX)
         task = FileTask(self.session)
-        task.value = None
         checkpoint = recorder.checkpoint()
         with Terminal(self.session, f"phase-{phase}-bare-ug", [], agent=CODEX) as tui:
             tui.boot()

@@ -700,9 +700,7 @@ class TestCujSmartRouting(BaseCujTest):
                     if path not in existing_sessions
                 ), agent
 
-                child_task = FileTask(session)
-                # The delegation CUJs assert routing and spawn evidence, not reply text.
-                child_task.value = None
+                child_task = FileTask(session, reply_only=True)
                 child_task.prompt = child_task.delegate_prompt
                 decision_count = len(read_jsonl(decisions_path))
                 checkpoint = recorder.checkpoint()
