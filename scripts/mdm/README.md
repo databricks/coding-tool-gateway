@@ -162,7 +162,7 @@ back to ownership-aware direct cleanup:
 | `--dry-run` | `-DryRun` | Preview without executing changes. |
 | `--user NAME` (repeatable) | `-User NAME[,NAME...]` | Select user profiles. |
 | `--all-users` | `-AllUsers` | Select all real local user profiles. |
-| `--purge-agent-settings` | `-PurgeAgentSettings` | Delete all listed agent settings on the device: user-authored Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, `.ucode` backups, VS Code extension, and machine-managed Claude/Codex policy files. |
+| `--purge-agent-settings` | `-PurgeAgentSettings` | Delete all listed user-authored agent settings (Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, `.ucode` backups, VS Code extension) and any **fully UG-owned** machine-managed Claude/Codex policy files (mixed policies with non-UG admin keys are preserved and reported as failures so the runtime stays intact). |
 | `--skip-revert` | `-SkipRevert` | Do not run `ug revert`. |
 | `--remove-mdm-tools` | `-RemoveMdmTools` | Also remove MDM companion tools (on macOS, symlinks into `/usr/local/unity-gateway` and global npm `@anthropic-ai/claude-code`/`@openai/codex` under `/usr/local`; on Windows, requires a ug deployment marker inside `-Prefix`). |
 | `--help`, `-h` | — | Show macOS usage. |

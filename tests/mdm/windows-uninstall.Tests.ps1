@@ -10,11 +10,12 @@ if ($errors.Count) { throw ($errors | Out-String) }
 # Load only pure helpers; never run the uninstaller or modify machine settings in this test
 $helpers = @(
   'Test-AllowedPrefix', 'Test-ShouldRetainRuntime', 'Test-RuntimeFilesRemoved',
-  'Test-UserProfileHasUgState', 'Test-PolicyFileHasUgMarker', 'Get-PublishedManagedPaths',
+  'Test-UserProfileHasUgState', 'Test-UserProfileHasLocalUgInstall', 'Test-UserProfileHasPurgeTargets',
+  'Test-PolicyFileHasUgMarker', 'Get-PublishedManagedPaths',
   'Test-PolicyFileFullyOwnedByUg', 'Test-HasProvisionedMarker', 'Test-HasDeploymentMarker',
   'Test-TrustedWindowsPrincipal', 'Test-HasWriteRights', 'Update-MachinePathValue',
-  'Warn', 'Failed', 'Has-LinkInPath', 'Test-TrustedElevatedBinary', 'Remove-ItemSafely',
-  'Remove-TreeSafely', 'Strip-Profile', 'Remove-DesktopMdmPolicy',
+  'Warn', 'Failed', 'Has-LinkInPath', 'Has-LinkInAncestors', 'Test-TrustedElevatedBinary',
+  'Remove-ItemSafely', 'Remove-TreeSafely', 'Strip-Profile', 'Remove-DesktopMdmPolicy',
   'New-UserCleanupScriptBody', 'Invoke-UserContextCleanup'
 )
 foreach ($node in $ast.FindAll({ param($n)
@@ -133,16 +134,25 @@ try {
   Assert-False (Test-PolicyFileFullyOwnedByUg $otherPolicy $published) 'unlisted merged policy is not fully owned'
   Write-Output 'PASS: Test-PolicyFileHasUgMarker and Test-PolicyFileFullyOwnedByUg distinguish UG-owned policy'
 
-  # Test-UserProfileHasUgState detects sidecar-only profiles (no .ucode), and DryRun helpers return pure [bool]
+  # Test-UserProfileHasUgState, Test-UserProfileHasLocalUgInstall, Test-UserProfileHasPurgeTargets, and scalar [bool] DryRun
   $sidecarOnly = Join-Path $dir 'sidecar-user'
   New-Item -ItemType Directory -Path (Join-Path $sidecarOnly '.codex') | Out-Null
   Set-Content -LiteralPath (Join-Path $sidecarOnly '.codex\ucode.config.toml') -Value 'ug = true'
   Assert-True (Test-UserProfileHasUgState $sidecarOnly) 'sidecar-only profile detected'
+  Assert-False (Test-UserProfileHasLocalUgInstall $sidecarOnly) 'no local ug install'
+  $localOnlyUser = Join-Path $dir 'local-ug-user'
+  New-Item -ItemType Directory -Path (Join-Path $localOnlyUser '.local\bin') | Out-Null
+  Set-Content -LiteralPath (Join-Path $localOnlyUser '.local\bin\ug.exe') -Value 'stub'
+  Assert-False (Test-UserProfileHasUgState $localOnlyUser) 'unconfigured user has no state'
+  Assert-True (Test-UserProfileHasLocalUgInstall $localOnlyUser) 'unconfigured user local ug.exe detected'
+  $emptyUser = Join-Path $dir 'empty-user'
+  New-Item -ItemType Directory -Path $emptyUser | Out-Null
+  Assert-False (Test-UserProfileHasPurgeTargets $emptyUser) 'empty profile has no purge targets'
   $DryRun = $true
   $dryTaskRes = Invoke-UserContextCleanup -Sid 'S-1-5-21-0-0-0-1001' -UserHome $sidecarOnly -UgPath '' -LogonType 'S4U'
   Assert-True ($dryTaskRes -is [bool] -and $dryTaskRes) 'Invoke-UserContextCleanup -DryRun returns scalar [bool] $true'
   $DryRun = $false
-  Write-Output 'PASS: Test-UserProfileHasUgState detects sidecars and DryRun helpers return scalar booleans'
+  Write-Output 'PASS: User profile state/install/purge detectors and scalar DryRun booleans verified'
 
   # UTF-8 without BOM stays UTF-8 without BOM
   $utf8Profile = Join-Path $dir 'profile-utf8.ps1'
@@ -185,18 +195,17 @@ try {
   Assert-Equal ([IO.File]::ReadAllText($badProfile)) $badText
   Write-Output 'PASS: Strip-Profile preserves BOM, no-BOM UTF-8, and ANSI bytes and rejects malformed markers'
 
-  # Remove-DesktopMdmPolicy preserves foreign Desktop files without ownership.json,
-  # while allowing an unrelated admin file left in claude-desktop-mdm after an earlier clean uninstall
+  # Remove-DesktopMdmPolicy returns 'Cleaned', 'Foreign', or 'Failed'
   $absentRoot = Join-Path $dir 'absent-desktop-mdm'
   $absentPlugin = Join-Path $dir 'absent-org-plugin'
-  Assert-True (Remove-DesktopMdmPolicy $absentRoot $absentPlugin) 'absent Desktop MDM returns true'
+  Assert-Equal (Remove-DesktopMdmPolicy $absentRoot $absentPlugin) 'Cleaned'
   $adminOnlyRoot = Join-Path $dir 'admin-only-desktop-mdm'
   New-Item -ItemType Directory -Path $adminOnlyRoot | Out-Null
   Set-Content -LiteralPath (Join-Path $adminOnlyRoot 'admin-note.txt') -Value 'keep'
-  Assert-True (Remove-DesktopMdmPolicy $adminOnlyRoot $absentPlugin) 'admin-only file without UG artifacts returns true'
+  Assert-Equal (Remove-DesktopMdmPolicy $adminOnlyRoot $absentPlugin) 'Cleaned'
   $foreignPlugin = Join-Path $dir 'foreign-org-plugin'
   New-Item -ItemType Directory -Path $foreignPlugin | Out-Null
-  Assert-False (Remove-DesktopMdmPolicy $absentRoot $foreignPlugin) 'foreign plugin without ownership.json returns false'
+  Assert-Equal (Remove-DesktopMdmPolicy $absentRoot $foreignPlugin) 'Foreign'
 
   # Real Windows registry reconciliation test against a temporary HKCU subkey (never touches HKLM)
   if ($env:OS -eq 'Windows_NT') {
@@ -213,7 +222,7 @@ try {
       New-Item -ItemType Directory -Path $validOwnerRoot | Out-Null
       '{"version":1,"registry":{"inferenceProvider":["databricks",1]},"pending_registry":{}}' |
         Set-Content -LiteralPath (Join-Path $validOwnerRoot 'ownership.json') -Encoding UTF8
-      Assert-True (Remove-DesktopMdmPolicy $validOwnerRoot $absentPlugin ([Microsoft.Win32.RegistryHive]::CurrentUser) $regSubKey) 'owned registry value removed cleanly'
+      Assert-Equal (Remove-DesktopMdmPolicy $validOwnerRoot $absentPlugin ([Microsoft.Win32.RegistryHive]::CurrentUser) $regSubKey) 'Cleaned'
 
       $checkRk = $hkcuBase.OpenSubKey($regSubKey, $true)
       try {
@@ -222,7 +231,7 @@ try {
         # Externally edited value blocks cleanup and stays intact
         $checkRk.SetValue('inferenceProvider', 'edited-by-admin', [Microsoft.Win32.RegistryValueKind]::String)
       } finally { $checkRk.Dispose() }
-      Assert-False (Remove-DesktopMdmPolicy $validOwnerRoot $absentPlugin ([Microsoft.Win32.RegistryHive]::CurrentUser) $regSubKey) 'externally edited registry value blocks cleanup'
+      Assert-Equal (Remove-DesktopMdmPolicy $validOwnerRoot $absentPlugin ([Microsoft.Win32.RegistryHive]::CurrentUser) $regSubKey) 'Failed'
       $checkRk2 = $hkcuBase.OpenSubKey($regSubKey, $false)
       try {
         Assert-Equal ($checkRk2.GetValue('inferenceProvider')) 'edited-by-admin'
@@ -239,7 +248,7 @@ try {
   New-Item -ItemType Directory -Path $missingSecRoot | Out-Null
   '{"version":1}' | Set-Content -LiteralPath (Join-Path $missingSecRoot 'ownership.json') -Encoding UTF8
   $beforeFailures = $failures
-  Assert-False (Remove-DesktopMdmPolicy $missingSecRoot $absentPlugin) 'missing sections return false'
+  Assert-Equal (Remove-DesktopMdmPolicy $missingSecRoot $absentPlugin) 'Failed'
   Assert-True ($failures -eq ($beforeFailures + 1)) 'missing sections increment failure'
 
   # Non-numeric kind value in ownership.json reports failure without throwing
@@ -248,7 +257,7 @@ try {
   '{"version":1,"registry":{"inferenceProvider":["databricks","not-a-number"]},"pending_registry":{}}' |
     Set-Content -LiteralPath (Join-Path $badOwnerRoot 'ownership.json') -Encoding UTF8
   $beforeFailures = $failures
-  Assert-False (Remove-DesktopMdmPolicy $badOwnerRoot $absentPlugin) 'non-numeric kind returns false without throwing'
+  Assert-Equal (Remove-DesktopMdmPolicy $badOwnerRoot $absentPlugin) 'Failed'
   Assert-True ($failures -eq ($beforeFailures + 1)) 'non-numeric kind increments failure'
   Write-Output 'PASS: Remove-DesktopMdmPolicy preserves foreign plugins and handles invalid ownership records safely'
 
@@ -398,3 +407,4 @@ try {
 } finally {
   if (Test-Path -LiteralPath $dir) { Remove-Item -Recurse -Force -LiteralPath $dir -ErrorAction SilentlyContinue }
 }
+$global:LASTEXITCODE = 0

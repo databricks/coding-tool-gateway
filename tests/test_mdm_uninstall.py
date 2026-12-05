@@ -63,6 +63,7 @@ def sandbox(tmp_path: Path) -> dict[str, Path]:
     _executable(mocks / "launchctl", "exit 1\n")
     _executable(mocks / "pkgutil", "exit 1\n")
     _executable(mocks / "plutil", "exit 1\n")
+    _executable(mocks / "dscl", "exit 1\n")
     return {"root": root, "mocks": mocks, "script": test_script}
 
 
@@ -663,6 +664,25 @@ main
     assert not (desktop_dir / "ug").exists()
     assert admin_file.exists()
 
+    # After removing agents-state.json and ug, a second default run with only admin-note.txt left exits 0.
+    (etc_ug / "agents-state.json").unlink()
+    ug_bin.unlink()
+    (root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug").unlink()
+    import shutil
+
+    shutil.rmtree(root / "usr/local/unity-gateway/tools")
+    rerun_snippet = f"""
+source {shlex.quote(str(test_script))}
+PATH={shlex.quote(str(mocks))}:$PATH
+trusted_binary() {{ return 1; }}
+main
+"""
+    rerun = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", rerun_snippet], capture_output=True, text=True
+    )
+    assert rerun.returncode == 0, rerun.stderr
+    assert admin_file.exists()
+
 
 def test_sandboxed_unselected_user_with_ucode_retains_runtime(
     sandbox: dict[str, Path],
@@ -751,6 +771,10 @@ def test_sandboxed_zero_exit_revert_with_residual_policy_ref_retains_runtime(
     assert (
         _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(local_ug_policy))}").returncode == 0
     )
+    # Linked policy files cannot be trusted as non-UG; policy_file_has_ug_ref returns 0 conservatively.
+    linked_policy = root / "etc/codex/linked-policy.toml"
+    linked_policy.symlink_to(announcement)
+    assert _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(linked_policy))}").returncode == 0
 
     snippet = f"""
 source {shlex.quote(str(test_script))}
