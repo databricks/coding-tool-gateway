@@ -204,7 +204,13 @@ recognition still needs validation. CUJ1 requires `prefer1m: true` on its hinted
 component checks also require it in local profiles and MDM policy. Native verification that
 Desktop shows a single 1M picker row remains outstanding. Native GPT/OSS inference and parent/child
 model correlation require the real Desktop runner checks; component passes do not establish them.
-Native file/skill evidence accepts dotted provider versions while rejecting other model identities.
+Cowork selection evidence follows the CLI hook contract in `test_ug_smart_routing_hooks.py`:
+UG's recorded `requested_model` must equal `selected_model`, with a matching completed native
+receipt. All explicit tasks, routing parents and routed children use the same response-keyword
+and catalog-variant guard, including dated/provider-prefixed Claude replies. No model-specific
+constants or branches remain. Missing/unreadable explicit-task catalogs fail clearly. Component
+checks cover both profile layouts, completed replies, correlated tool results and errors; they
+do not establish new live coverage.
 
 CUJ7's `test_ug_claude_saved_provider_smart_routing` and
 `test_ug_codex_saved_provider_smart_routing` configure a saved provider in the unmanaged

@@ -1318,7 +1318,7 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
                 {
                     "message": {
                         "role": "assistant",
-                        "model": "parent",
+                        "model": "system.ai.claude-sonnet-4-6",
                         "stop_reason": "end_turn",
                         "content": "wrong",
                     }
@@ -1334,7 +1334,8 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
         "folder": "selected-folder",
         "prompt": prompt,
         "expected": "hidden-value",
-        "parentModel": "parent",
+        "parentModel": "system.ai.claude-sonnet-4-6",
+        "candidates": ["system.ai.claude-sonnet-4-6"],
         "startedAfter": "2020-01-01T00:00:00+00:00",
         "routerLogDirectory": str(harness.root / "routing-logs"),
     }

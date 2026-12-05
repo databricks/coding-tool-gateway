@@ -179,6 +179,7 @@ def routed_evidence():
         {
             "tool_use_id": "spawn",
             "selected_model": sonnet,
+            "requested_model": sonnet,
             "prompt": {"sha256": hashlib.sha256(assignment.encode()).hexdigest()},
         }
     ]
@@ -189,80 +190,41 @@ def test_native_routing_requires_correlated_models_and_a_completed_child(routed_
     assert evaluate_routing(*routed_evidence)["status"] == "passed"
 
 
-@pytest.mark.parametrize(
-    ("selected", "child_model"),
-    [
-        (
-            "anthropic-aigw-115121115116101109.097105.103108109045053045051045102108097115104",
-            "glm-5-3-flash-on-sp-v1",
-        ),
-        (
-            "anthropic-aigw-115121115116101109.097105.103112116045054045049045115111108[1m]",
-            "system.ai.gpt-6-1-sol",
-        ),
-        (
-            "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash",
-            "glm-5-3-flash-on-sp-v1",
-        ),
-    ],
-    ids=["numeric-glm-alias", "numeric-gpt-alias-with-hint", "checksum-alias"],
-)
-def test_native_routing_accepts_deployment_ids_for_routed_non_claude_children(
-    routed_evidence, selected, child_model
+@pytest.mark.parametrize("requested", ["system.ai.claude-sonnet-4-6", "system.ai.gpt-6-luna", None])
+def test_native_routing_requires_the_requested_model_to_match_the_selected_route(
+    routed_evidence, requested
 ):
     parent, children, decisions, task = routed_evidence
-    task["candidates"] = [task["candidates"][0], selected]
-    parent[1]["toolUseResult"]["resolvedModel"] = selected
-    decisions[0]["selected_model"] = selected
-    for message in children["child"]:
-        if message["message"].get("role") == "assistant":
-            message["message"]["model"] = child_model
-    assert evaluate_routing(parent, children, decisions, task)["status"] == "passed"
-
-
-def test_native_routing_rejects_a_non_claude_child_from_a_different_model(routed_evidence):
-    parent, children, decisions, task = routed_evidence
-    selected = "anthropic-aigw-115121115116101109.097105.103108109045053045051045102108097115104"
-    task["candidates"] = [task["candidates"][0], selected]
-    parent[1]["toolUseResult"]["resolvedModel"] = selected
-    decisions[0]["selected_model"] = selected
-    for message in children["child"]:
-        if message["message"].get("role") == "assistant":
-            message["message"]["model"] = "system.ai.gpt-6-1-sol"
-    assert (
-        evaluate_routing(parent, children, decisions, task)["error"]
-        == "Child transcript differs from resolved model"
-    )
-
-
-def test_native_routing_keeps_plain_model_children_strict(routed_evidence):
-    parent, children, decisions, task = routed_evidence
-    for message in children["child"]:
-        if message["message"].get("role") == "assistant":
-            message["message"]["model"] = "system.ai.claude-sonnet-4-6[1m]"
-    assert (
-        evaluate_routing(parent, children, decisions, task)["error"]
-        == "Child transcript differs from resolved model"
-    )
+    decisions[0]["requested_model"] = requested
+    result = evaluate_routing(parent, children, decisions, task)
+    if requested == decisions[0]["selected_model"]:
+        assert result["status"] == "passed"
+    else:
+        assert result["status"] == "failed"
+        assert result["error"] == "UG requested model differs from the selected route"
 
 
 @pytest.mark.parametrize(
-    "selected",
-    ["main.models.custom[1m]", encode_anthropic_gateway_model("main.models.custom[1m]")],
-    ids=["raw", "numeric-encoded"],
+    ("where", "reported", "status"),
+    [
+        ("parent", "anthropic.claude-haiku-4-5-20251001", "passed"),
+        ("child", "anthropic.claude-sonnet-4-6-20260101", "passed"),
+        ("parent", "system.ai.gpt-6-luna", "failed"),
+        ("child", "system.ai.gpt-6-luna", "failed"),
+    ],
 )
-def test_native_routing_rejects_a_custom_hint_as_a_different_model(routed_evidence, selected):
+def test_parent_and_child_share_generic_response_family_checks(
+    routed_evidence, where, reported, status
+):
     parent, children, decisions, task = routed_evidence
-    task["candidates"] = [task["candidates"][0], selected]
-    parent[1]["toolUseResult"]["resolvedModel"] = selected
-    decisions[0]["selected_model"] = selected
-    for message in children["child"]:
-        if message["message"].get("role") == "assistant":
-            message["message"]["model"] = "main.models.custom"
-    assert (
-        evaluate_routing(parent, children, decisions, task)["error"]
-        == "Child transcript differs from resolved model"
-    )
+    records = parent if where == "parent" else children["child"]
+    for row in records:
+        if row["message"].get("role") == "assistant":
+            row["message"]["model"] = reported
+    result = evaluate_routing(parent, children, decisions, task)
+    assert result["status"] == status
+    if status == "failed":
+        assert f"{where.title()} response does not match" in result["error"]
 
 
 @pytest.mark.parametrize(
@@ -591,7 +553,6 @@ def test_native_routing_ignores_synthetic_models_but_requires_real_model_evidenc
     "defect",
     [
         "fallback",
-        "parent",
         "blank_child_answer",
         "incomplete_child",
         "failed_child_call",
@@ -606,8 +567,6 @@ def test_native_routing_rejects_false_success(routed_evidence, defect):
     parent, children, decisions, task = routed_evidence
     if defect == "fallback":
         parent[1]["toolUseResult"]["resolvedModel"] = task["parentModel"]
-    elif defect == "parent":
-        parent[-1]["message"]["model"] = decisions[0]["selected_model"]
     elif defect == "blank_child_answer":
         children["child"][-1]["message"]["content"] = ""
     elif defect == "incomplete_child":
@@ -703,62 +662,150 @@ def evidence():
     return records, task
 
 
+def test_pinned_task_rejects_missing_model_on_an_earlier_response(evidence):
+    records, task = evidence
+    task.update(
+        expectedModel="system.ai.claude-haiku-4-5", candidates=["system.ai.claude-haiku-4-5"]
+    )
+    records[1]["message"]["model"] = None
+    records[-1]["message"]["model"] = task["expectedModel"]
+    result = evaluate(records, task)
+    assert result["status"] == "failed"
+    assert "pinned model" in result["error"]
+
+
+@pytest.mark.parametrize("kind", ["explicit", "routed"])
 @pytest.mark.parametrize(
-    ("expected_model", "model", "status"),
+    ("expected", "reported", "status"),
     [
-        ("system.ai.gpt-6-luna", "system.ai.gpt-6-luna", "passed"),
-        ("system.ai.gpt-6-luna", "gpt-6-luna", "passed"),
-        ("system.ai.gpt-6-luna", None, "failed"),
-        ("system.ai.gpt-6-luna", "claude-haiku-4-5", "failed"),
-        ("system.ai.gpt-6-luna", "system.ai.glm-5-2", "failed"),
+        ("system.ai.glm-5-3", "GLM-5.3-worker-7", "passed"),
+        ("system.ai.glm-5-3-flash", "glm-5-3-flash-worker-7", "passed"),
+        ("system.ai.glm-5-3", "glm-5-3-flash-worker-7", "failed"),
+        ("system.ai.glm-5-3-flash", "glm-5-3-worker-7", "failed"),
+        ("system.ai.kimi-k3", "provider_KIMI-K3_worker-2", "passed"),
+        ("system.ai.gpt-6-luna", "glm-5-3-worker-7", "failed"),
+        ("system.ai.glm-5-3", "claude-haiku-4-5", "failed"),
+        ("system.ai.glm-5-3", "glm-5-30-worker-7", "failed"),
+        ("system.ai.glm-5-3", "otherglm-5-3-worker-7", "failed"),
+        ("system.ai.glm-5-3", None, "failed"),
         ("system.ai.claude-haiku-4-5", "claude-haiku-4-5-20251001", "passed"),
-        ("system.ai.claude-haiku-4-5", "claude-haiku-4-6-20251001", "failed"),
-        ("system.ai.claude-haiku-4-5", "claude-haiku-4-5-20251002", "passed"),
-        ("system.ai.glm-5-3-flash", "glm-5.3-flash", "passed"),
-        ("system.ai.glm-5-3-flash", "system.ai.glm-5-3-flash", "passed"),
-        ("system.ai.glm-5-3-flash", "glm-5-3-flash-on-sp-v1", "passed"),
-        ("system.ai.glm-5-3-flash", "glm-5-3-on-sp-v1", "failed"),
-        ("system.ai.glm-5-3-flash", "glm-5-3-flash-on-sp-v2", "failed"),
-        ("system.ai.gpt-6-luna", "glm-5-3-flash-on-sp-v1", "failed"),
-        ("system.ai.glm-5-3-flash", "glm-5.3", "failed"),
-        ("system.ai.glm-5-3-flash", "glm-5.2-flash", "failed"),
+        ("system.ai.claude-haiku-4-5", "anthropic.claude-haiku-4-5-20251001", "passed"),
+        ("system.ai.claude-haiku-4-5", "system.ai.claude-haiku-4-5", "passed"),
+        ("system.ai.claude-haiku-4-5", "system.ai.gpt-6-luna", "failed"),
+        ("system.ai.future-model-7", "provider.future-model-7-r2", "passed"),
     ],
 )
-def test_completed_tool_task_requires_requested_response_model(
-    evidence, expected_model, model, status
+def test_model_response_requires_the_catalog_keyword(
+    evidence, routed_evidence, kind, expected, reported, status
+):
+    candidates = [
+        encode_anthropic_gateway_model(model)
+        for model in (
+            "system.ai.glm-5-3",
+            "system.ai.glm-5-3-flash",
+            "system.ai.kimi-k3",
+            "system.ai.gpt-6-luna",
+            "system.ai.claude-haiku-4-5",
+            "system.ai.claude-sonnet-4-6",
+            "system.ai.future-model-7",
+        )
+    ]
+    if kind == "explicit":
+        records, task = evidence
+        task.update(expectedModel=expected, candidates=candidates)
+        for record in records:
+            if record["message"]["role"] == "assistant":
+                record["message"]["model"] = reported
+        result = evaluate(records, task)
+    else:
+        parent, children, decisions, task = routed_evidence
+        selected = encode_anthropic_gateway_model(expected)
+        task["candidates"] = candidates
+        decisions[0].update(selected_model=selected, requested_model=selected)
+        parent[1]["toolUseResult"]["resolvedModel"] = selected
+        for row in children["child"]:
+            if row["message"]["role"] == "assistant":
+                row["message"]["model"] = reported
+        result = evaluate_routing(parent, children, decisions, task)
+    assert result["status"] == status
+
+
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+@pytest.mark.parametrize(
+    ("expected", "reported", "status"),
+    [
+        ("system.ai.glm-5-3", "GLM-5.3-worker-7", "passed"),
+        ("system.ai.glm-5-3", "glm-5-3-flash-worker-7", "failed"),
+        ("system.ai.claude-haiku-4-5", "anthropic.claude-haiku-4-5-20251001", "passed"),
+    ],
+)
+def test_explicit_task_loads_ug_profile_inventory_for_variant_checks(
+    evidence, tmp_path, platform, expected, reported, status
 ):
     records, task = evidence
-    task["expectedModel"] = expected_model
-    for record in records:
-        if record["message"]["role"] == "assistant":
-            record["message"]["model"] = model
-    result = evaluate(records, task)
-    assert result["status"] == status
-    assert result["assistantModels"] == [model, model]
+    application = tmp_path / (
+        "Library/Application Support/Claude-3p"
+        if platform == "macos"
+        else "AppData/Local/Claude-3p"
+    )
+    root = application / "local-agent-mode-sessions"
+    transcript = root / "account/org/run/.claude/projects/session/current.jsonl"
+    transcript.parent.mkdir(parents=True)
+    task.update(expectedModel=expected, startedAfter="2020-01-01T00:00:00+00:00")
+    for row in records:
+        if row["message"]["role"] == "assistant":
+            row["message"]["model"] = reported
+    transcript.write_text("\n".join(map(json.dumps, records)))
+    profile = application / "configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+    profile.parent.mkdir()
+    profile.write_text(
+        json.dumps(
+            {
+                "inferenceModels": [
+                    {"name": encode_anthropic_gateway_model(name)}
+                    for name in (
+                        "system.ai.glm-5-3",
+                        "system.ai.glm-5-3-flash",
+                        "system.ai.claude-haiku-4-5",
+                    )
+                ]
+            }
+        )
+    )
+    assert inspect_sessions(root, task)["status"] == status
 
 
-@pytest.mark.parametrize("other_model", ["claude-haiku-4-5", None])
-@pytest.mark.parametrize("wrong_index", [0, 1])
-def test_every_real_response_must_match_requested_model(evidence, other_model, wrong_index):
-    records, task = evidence
-    task["expectedModel"] = "system.ai.gpt-6-luna"
-    assistant = [
-        record["message"] for record in records if record["message"]["role"] == "assistant"
-    ]
-    for message in assistant:
-        message["model"] = "gpt-6-luna"
-    assistant[wrong_index]["model"] = other_model
+@pytest.mark.parametrize("defect", ["missing", "unreadable", "invalid", "empty"])
+def test_missing_or_unreadable_inventory_cannot_skip_model_variant_checks(
+    tmp_path, monkeypatch, defect
+):
+    root = tmp_path / "local-agent-mode-sessions"
+    root.mkdir()
+    profile = tmp_path / "configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+    if defect != "missing":
+        profile.parent.mkdir()
+        profile.write_text("invalid" if defect == "invalid" else '{"inferenceModels": []}')
+    if defect == "unreadable":
+        read_text = Path.read_text
 
-    result = evaluate(records, task)
+        def denied(path, *args, **kwargs):
+            if path == profile:
+                raise PermissionError("profile is unreadable")
+            return read_text(path, *args, **kwargs)
 
+        # File-access denial is external; inventory loading and error propagation stay real.
+        monkeypatch.setattr(Path, "read_text", denied)
+    result = inspect_sessions(
+        root, {"expectedModel": "system.ai.glm-5-3", "startedAfter": "2020-01-01T00:00:00+00:00"}
+    )
     assert result["status"] == "failed"
-    assert result["assistantModels"][wrong_index] == other_model
+    assert "model inventory" in result["error"]
 
 
 @pytest.mark.parametrize("real_model", ["gpt-6-luna", "claude-haiku-4-5", None, "<synthetic>"])
-def test_response_identity_ignores_synthetic_recovery_records(evidence, real_model):
+def test_completed_tool_task_requires_a_real_reply_despite_synthetic_records(evidence, real_model):
     records, task = evidence
-    task["expectedModel"] = "system.ai.gpt-6-luna"
+    task.update(expectedModel="system.ai.gpt-6-luna", candidates=["system.ai.gpt-6-luna"])
     for record in records:
         if record["message"]["role"] == "assistant":
             record["message"]["model"] = real_model
@@ -1023,9 +1070,9 @@ def test_mcp_search_requires_a_shared_official_databricks_url(mcp_evidence):
 
 
 @pytest.mark.parametrize("model", ["gpt-6-luna", "claude-haiku-4-5", None])
-def test_mcp_search_records_verified_response_models(mcp_evidence, model):
+def test_mcp_search_requires_the_expected_non_claude_keyword(mcp_evidence, model):
     records, task = mcp_evidence
-    task["expectedModel"] = "system.ai.gpt-6-luna"
+    task.update(expectedModel="system.ai.gpt-6-luna", candidates=["system.ai.gpt-6-luna"])
     for record in records:
         if record["message"]["role"] == "assistant":
             record["message"]["model"] = model
