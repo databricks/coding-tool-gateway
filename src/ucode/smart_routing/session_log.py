@@ -156,12 +156,6 @@ def _append(path: Path, record: dict[str, Any]) -> None:
                         old.unlink()
                 except OSError:
                     pass
-            for old in (LOG_DIR / "lifecycle").glob("*"):
-                try:
-                    if old.is_dir() and old.stat().st_mtime < time.time() - RETENTION_SECONDS:
-                        shutil.rmtree(old, ignore_errors=True)
-                except OSError:
-                    pass
         acquire_exclusive_file_lock(log, timeout=0.1)
         try:
             os.write(log.fileno(), line)

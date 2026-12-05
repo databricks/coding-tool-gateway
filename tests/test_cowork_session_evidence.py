@@ -371,7 +371,6 @@ def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp
     )
     old = {
         "uuid": "checkpoint",
-        "timestamp": "2026-12-04T00:00:00Z",
         "message": {
             "role": "assistant",
             "model": task["parentModel"],
@@ -391,23 +390,7 @@ def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp
     logs.mkdir()
     history = logs / f"cowork-{path.stem}.jsonl"
     history.write_text(json.dumps({"type": "decision", **decisions[0]}) + "\n")
-    lifecycle = logs / "lifecycle/session-id/event.json"
-    lifecycle.parent.mkdir(parents=True)
-    event = {
-        "session_id": "session-id",
-        "phase": "step-entered",
-        "at": 1796342399,
-        "agent_id": "child",
-        "turn_id": "turn",
-        "tool_use_id": None,
-        "step": 0,
-    }
-    lifecycle.write_text(json.dumps(event))
-    result = inspect_sessions(root, task)
-    assert result["status"] == "passed" and result["lifecycle"] == []
-    event["at"] = 1796342401
-    lifecycle.write_text(json.dumps(event))
-    assert len(inspect_sessions(root, task)["lifecycle"]) == 1
+    assert inspect_sessions(root, task)["status"] == "passed"
     history.write_text(
         history.read_text() + json.dumps({"type": "decision", **decisions[0]}) + "\n"
     )
@@ -438,33 +421,18 @@ def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path
     child = root.parent / "current/subagents/agent-child.jsonl"
     unrelated = root.parent / "previous/subagents/agent-other.jsonl"
     log = tmp_path / "logs/cowork-current.jsonl"
-    lifecycle = {
-        "type": "cowork_lifecycle",
-        "session_id": "current",
-        "at": 1600000000,
-        "phase": "step-entered",
-        "agent_id": "child",
-        "tool_use_id": None,
-        "turn_id": "turn-one",
-        "step": 0,
-    }
-    history = [{**row, "type": "decision"} for row in decisions]
-    event_path = log.parent / "lifecycle/current/step-entered.json"
-    event_path.parent.mkdir(parents=True)
-    event_path.write_text(json.dumps(lifecycle))
     for path, records in [
         (root, parent),
         (child, [{**row, "agentId": "child"} for row in children["child"]]),
         (unrelated, [{"agentId": "other", "message": {"role": "assistant", "model": "unrelated"}}]),
-        (log, history),
+        (log, [{**row, "type": "decision"} for row in decisions]),
     ]:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(json.dumps(row) for row in records) + "\n")
     result = inspect_sessions(tmp_path, task)
     assert result["status"] == ("passed" if finished else "pending")
     assert result["childTranscripts"] == [str(child)]
-    assert result["routingHistory"] == history
-    assert result["lifecycle"] == [lifecycle]
+    assert result["routingHistory"] == [{**row, "type": "decision"} for row in decisions]
 
 
 @pytest.mark.parametrize("outcome", ["denied", "failed", "running", "missing"])
@@ -1367,98 +1335,3 @@ def test_session_inspector_failure_has_nonzero_exit_and_stderr(tmp_path):
     )
     assert result.returncode != 0
     assert "FileNotFoundError" in result.stderr
-
-
-@pytest.mark.parametrize(
-    "invalid",
-    [
-        "wrong-session",
-        "bad-phase",
-        "bad-time",
-        "huge-time",
-        "negative-huge-time",
-        "outside-time",
-        "negative-outside-time",
-        "partial",
-        "unknown-fields",
-        "bad-identifiers",
-    ],
-)
-def test_lifecycle_artifacts_exclude_untrusted_content_and_keep_pending_diagnostics(
-    tmp_path, invalid
-):
-    row = {
-        "session_id": "current",
-        "phase": "step-entered",
-        "at": 1.0,
-        "agent_id": "child",
-        "turn_id": "turn",
-        "tool_use_id": None,
-        "step": 0,
-    }
-    match invalid:
-        case "wrong-session":
-            row["session_id"] = "unrelated"
-        case "bad-phase":
-            row["phase"] = ["private phase"]
-        case "bad-time":
-            row["at"] = float("nan")
-        case "huge-time":
-            row["at"] = 10**400
-        case "negative-huge-time":
-            row["at"] = -(10**400)
-        case "outside-time":
-            row["at"] = 8_640_000_000_001
-        case "negative-outside-time":
-            row["at"] = -8_640_000_000_001
-        case "unknown-fields":
-            row.update(prompt="private prompt", headers="private bearer", error="private response")
-        case "bad-identifiers":
-            row.update(agent_id="private id", turn_id="x" * 129, tool_use_id=[], step=True)
-    path = tmp_path / "lifecycle/current/event.json"
-    path.parent.mkdir(parents=True)
-    path.write_text("{" if invalid == "partial" else json.dumps(row))
-    events = session_evidence["read_lifecycle"](tmp_path, "current")
-    assert "private" not in json.dumps(events)
-    if invalid in {"unknown-fields", "bad-identifiers"}:
-        assert len(events) == 1 and events[0]["phase"] == "step-entered"
-        if invalid == "bad-identifiers":
-            assert all(
-                events[0][key] is None for key in ("agent_id", "turn_id", "tool_use_id", "step")
-            )
-    else:
-        assert events == []
-    assert session_evidence["read_lifecycle"](tmp_path, "../current") == []
-
-
-@pytest.mark.parametrize("at", [-8_640_000_000_000, 0, 8_640_000_000_000])
-def test_lifecycle_accepts_javascript_date_boundaries(tmp_path, at):
-    directory = tmp_path / "lifecycle/current"
-    directory.mkdir(parents=True)
-    (directory / "event.json").write_text(
-        json.dumps({"session_id": "current", "phase": "step-entered", "at": at})
-    )
-    events = session_evidence["read_lifecycle"](tmp_path, "current")
-    assert len(events) == 1 and events[0]["at"] == at
-
-
-def test_lifecycle_same_millisecond_has_deterministic_phase_order(tmp_path):
-    phases = ["step-entered", "step-first-chunk", "step-completed", "step-closed"]
-    directory = tmp_path / "lifecycle/current"
-    directory.mkdir(parents=True)
-    for phase in reversed(phases):
-        (directory / f"{phase}.json").write_text(
-            json.dumps(
-                {
-                    "session_id": "current",
-                    "at": 1,
-                    "phase": phase,
-                    "agent_id": "child",
-                    "turn_id": "turn",
-                    "step": 0,
-                }
-            )
-        )
-    assert [
-        event["phase"] for event in session_evidence["read_lifecycle"](tmp_path, "current")
-    ] == phases

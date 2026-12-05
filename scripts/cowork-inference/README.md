@@ -193,20 +193,20 @@ Disabled evidence requires the same completed file task with no routing decision
 UG routing roles in either the call or native receipt. Native recovery can create additional children; no exact call count
 is assumed. Artifacts retain parent/child transcripts and routing history.
 Pending results retain child transcript paths and routing history so timeouts still
-capture useful evidence. The `session.lifecycle` rows record child step
-entry, first streamed chunk, completion/error, closure, and spawn return with bounded session,
-child, tool and turn identifiers (unavailable identifiers are null). Match the child ID
-to the native transcript and the spawn's tool-use ID to its routing decision. Windows
-retains these rows in `routing-on/result.json` under `session.lifecycle`; macOS retains the same field in the phase's `result.json`.
-The native filesystem writes each event directly under
-`~/.ucode/smart-router/sessions/lifecycle/<session-id>/`, so pending diagnostics
-survive an app exit without spawning Python hooks or delaying parent streams. The containing
-workflow run/job/attempt and pinned CLI/Desktop versions identify the CI execution.
-Step entry is not HTTP dispatch, and a first chunk is not proof of an HTTP response:
-these hooks surround the native stream, not the HTTP client. A step entered with no
-first chunk narrows a stall to the native stream before any emitted chunk; transport
-or provider attribution still requires native request/trace evidence. No prompt,
-model output, headers or exception text is included in the lifecycle rows. macOS activity capture tolerates partial transcript lines
+capture useful evidence. Before routing-on, CI installs a separate `cowork-ci-observer`
+test plugin through the native plugin commands already used by the skill fixture.
+Its child-only hooks write bounded entry/first-chunk/completion/error/closure and
+spawn-return metadata directly into `routing-on/observer/events/<native-session-id>/`.
+It remains installed for routing-off and same-session toggles: correlate files with
+the existing native transcript and routing receipt IDs, rather than treating directory
+placement or timestamps as task ownership. `observer/installation.json` records safe
+setup status and workflow context; its GITHUB_SHA can describe the calling workflow,
+so use the checkout log to establish the tested commit. Setup/capture failures do
+not replace task assertions. No prompts, output, headers or exception text are captured.
+The observer lives only under the test harness, has no shipped configuration or
+persistent product storage, and expires with the disposable runner/artifact.
+Native step entry does not prove HTTP dispatch, and first chunk does not prove an
+HTTP response. Provider/transport attribution still needs native request traces. macOS activity capture tolerates partial transcript lines
 and preserves the original task error if diagnostic collection fails. Windows checks
 model-label ambiguity using the same matching rule as the picker.
 

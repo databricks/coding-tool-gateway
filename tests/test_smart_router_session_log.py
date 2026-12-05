@@ -99,29 +99,14 @@ def test_retention_only_on_new_file(log_dir, decision):
     write({"session_id": "s1"}, decision)
     old = log_dir / "old.jsonl"
     recent = log_dir / "recent.jsonl"
-    cowork = log_dir / "cowork-expired.jsonl"
-    cowork.write_text("old")
-    lifecycle = log_dir / "lifecycle/expired"
-    lifecycle.mkdir(parents=True)
-    (lifecycle / "step.json").write_text("{}")
-    retained = log_dir / "lifecycle/recent"
-    retained.mkdir()
     old.write_text("old")
     recent.write_text("recent")
     expired = time.time() - session_log.RETENTION_SECONDS - 10
     os.utime(old, (expired, expired))
-    os.utime(cowork, (expired, expired))
-    os.utime(lifecycle, (expired, expired))
-    orphan = log_dir / "lifecycle/orphan"
-    orphan.mkdir()
-    os.utime(orphan, (expired, expired))
     write({"session_id": "s1"}, decision)
     assert old.exists()
     write({"session_id": "s2"}, decision)
     assert not old.exists()
-    assert not lifecycle.exists()
-    assert not orphan.exists()
-    assert retained.exists()
     assert recent.exists()
     assert len((log_dir / "claude-s1.jsonl").read_text().splitlines()) == 2
 

@@ -11,10 +11,11 @@ transcript contains only its prompt and attachments. The UI was still running;
 there is no evidence attributing the stall to request dispatch, provider latency,
 or a native scheduling problem.
 
-Diagnostics only: retain correlated native stream entry, first chunk, completion
-or error and spawn-return events in native local event files, collected as `session.lifecycle` in result artifacts.
-The shared module covers both Desktop platforms and routed model variants.
-Routing-off and parent steps emit no lifecycle events. Assertions, deadlines, retries, model choices
-and assignments are unchanged. Native-host failure/privacy checks, a controlled
-native Messages journey and pending-artifact checks validate capture; a fresh
-Windows/Desktop run is still required. This does not establish a flake repair.
+Diagnostics only: the CI harness creates and installs a separate native observer
+plugin before routing-on. Its child lifecycle metadata goes directly to disposable
+CI artifacts and is correlated using native session/child/tool/turn IDs. Product
+code, generated UG configuration and product retention remain unchanged. The
+observer also sees children while routing is off; task assertions do not consume
+its output. Native-host controlled failures/privacy and installer tests cover the
+harness. Native request dispatch remains outside the available hook boundary;
+this does not establish a flake repair.

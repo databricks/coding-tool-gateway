@@ -86,6 +86,24 @@ def prepare_task(capability, desktop):
             desktop.save("routing-configure.txt", result.stdout + result.stderr)
             if result.returncode:
                 raise RuntimeError("Could not configure Cowork Smart Routing")
+            if enabled:
+                try:
+                    process.run(
+                        [
+                            sys.executable,
+                            str(Path(__file__).parents[1] / "install-observer.py"),
+                            "--sessions-root",
+                            str(session_root()),
+                            "--evidence",
+                            str(desktop.EVIDENCE / "observer"),
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        timeout=300,
+                    )
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    desktop.save(
+                        "observer-error.json", json.dumps({"errorType": type(error).__name__})
+                    )
             profile = json.loads((Path.home() / desktop.DESKTOP_PROFILE).read_text())
             task.update(
                 capability="routing",

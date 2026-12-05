@@ -1,7 +1,6 @@
 """Exercise the generated Cowork display module in the real native extension host."""
 
 import json
-import runpy
 import shutil
 import subprocess
 from pathlib import Path
@@ -12,7 +11,6 @@ from tests.native_claude.messages_api import messages_api
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork_routing
-from ucode.smart_routing import session_log
 
 
 def test_native_cowork_stream_display(native_binary, tmp_path):
@@ -39,16 +37,13 @@ def test_native_cowork_stream_display(native_binary, tmp_path):
         assert "(fail)" not in result.stdout + result.stderr, result.stdout + result.stderr
 
 
-def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_path, monkeypatch):
+def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_path):
     """Inspect native parent and child requests across local off/on commands.
 
     The upstream model is controlled; this is protocol coverage, not Desktop UI
     or live gateway inference. The managed mod runs in an isolated policy directory.
     An inherited CLI routing flag must not override Cowork controls.
     """
-    read_lifecycle = runpy.run_path(
-        str(Path(__file__).parents[2] / "scripts/cowork-inference/session-evidence.py")
-    )["read_lifecycle"]
     selected = "claude-haiku-4-5"
     parent = "claude-sonnet-4-6"
     usage = {"input_tokens": 10, "output_tokens": 2}
@@ -68,7 +63,6 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
 
     with messages_api(replies, route=choose_route) as (base, requests):
         root = tmp_path / "session"
-        monkeypatch.setattr(session_log, "LOG_DIR", root / ".ucode/smart-router/sessions")
         plugin = tmp_path / "cowork"
         (plugin / ".claude-plugin").mkdir(parents=True)
         (plugin / ".claude-plugin/plugin.json").write_text(
@@ -159,8 +153,6 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                         reply("parent done"),
                     ]
                 )
-                directory = app / "smart-router/sessions/lifecycle"
-                before = set(directory.glob("*/*.json"))
                 result = session.send("Delegate to the child, then say parent done.")
                 assert result["result"] == "parent done", result
                 assert [request["model"] for request in requests[-3:]] == [parent, selected, parent]
@@ -171,30 +163,6 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                     for line in path.read_text().splitlines()
                     if json.loads(line).get("type") == "decision"
                 ]
-                lifecycle = [
-                    json.loads(path.read_text())
-                    for path in set(directory.glob("*/*.json")) - before
-                ]
-                if phase == 1:
-                    assert lifecycle == []
-                else:
-                    spawn = [row for row in lifecycle if row["phase"] == "spawn-returned"]
-                    assert len(spawn) == 1 and spawn[0]["tool_use_id"] == f"toolu_phase_{phase}"
-                    child_events = [
-                        row for row in lifecycle if row["agent_id"] == spawn[0]["agent_id"]
-                    ]
-                    assert {row["phase"] for row in child_events} >= {
-                        "spawn-returned",
-                        "step-entered",
-                        "step-first-chunk",
-                        "step-completed",
-                        "step-closed",
-                    }
-                    assert all(row["session_id"] == spawn[0]["session_id"] for row in child_events)
-                    captured = read_lifecycle(directory.parent, spawn[0]["session_id"])
-                    assert {
-                        row["phase"] for row in captured if row["agent_id"] == spawn[0]["agent_id"]
-                    } >= {row["phase"] for row in child_events}
                 assert len(records) == (2 if phase == 2 else 1)
                 assert records[-1]["selected_model"] == selected
                 assert records[-1]["tool_use_id"] == f"toolu_phase_{2 if phase == 2 else 0}"

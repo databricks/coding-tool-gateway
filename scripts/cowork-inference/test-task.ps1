@@ -245,6 +245,9 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Could not restrict native web search for the MCP task' }
     }
     $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence -RoutingEnabled (-not $RoutingDisabled) -RoutingParentModel $RoutingParentModel
+    if ($Capability -eq 'routing' -and -not $RoutingDisabled) {
+        & $python "$PSScriptRoot/install-observer.py" --sessions-root (Join-Path $env:LOCALAPPDATA 'Claude-3p/local-agent-mode-sessions') --evidence (Join-Path $evidence 'observer')
+    }
     $task.startedAfter = $started.ToUniversalTime().ToString('o')
     $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
     Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' | Out-Null

@@ -1006,8 +1006,9 @@ def tasks(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("returncode", [0, 1])
+@pytest.mark.parametrize("observer_error", [False, True])
 def test_routing_task_uses_cli_controls_and_a_hidden_file(
-    harness, tasks, monkeypatch, enabled, returncode
+    harness, tasks, monkeypatch, enabled, returncode, observer_error
 ):
     profile = harness.root / harness.probe.DESKTOP_PROFILE
     profile.parent.mkdir(parents=True)
@@ -1015,8 +1016,21 @@ def test_routing_task_uses_cli_controls_and_a_hidden_file(
     profile.write_text(json.dumps({"inferenceModels": [{"name": model} for model in models]}))
     mode = "on" if enabled else "off"
 
+    observer_calls = []
+
     # The native CLI installation is external; task preparation and its file stay real.
     def configure(args, **kwargs):
+        if len(args) > 1 and args[1].endswith("install-observer.py"):
+            assert args[2:] == [
+                "--sessions-root",
+                str(tasks.session_root()),
+                "--evidence",
+                str(harness.probe.EVIDENCE / "observer"),
+            ]
+            observer_calls.append(args)
+            if observer_error:
+                raise subprocess.TimeoutExpired(args, 300)
+            return SimpleNamespace(returncode=0)
         assert args == [str(Path(sys.executable).parent / "ug"), "cowork-smart-routing", mode]
         return subprocess.run(
             [sys.executable, "-c", f"print('test-bearer', end=''); raise SystemExit({returncode})"],
@@ -1036,6 +1050,11 @@ def test_routing_task_uses_cli_controls_and_a_hidden_file(
     assert Path(task["expectedFile"]).read_text() == task["expected"]
     assert task["expected"] not in task["prompt"]
     assert (harness.probe.EVIDENCE / "routing-configure.txt").read_text() == "[REDACTED]"
+    assert bool(observer_calls) is enabled
+    if enabled and observer_error:
+        assert json.loads((harness.probe.EVIDENCE / "observer-error.json").read_text()) == {
+            "errorType": "TimeoutExpired"
+        }
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])

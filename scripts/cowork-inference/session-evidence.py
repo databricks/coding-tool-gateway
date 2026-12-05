@@ -471,59 +471,6 @@ def transcript_checkpoint(path):
     raise RuntimeError("Native transcript has no valid UUID checkpoint")
 
 
-COWORK_LIFECYCLE_PHASES = (
-    "step-entered",
-    "step-first-chunk",
-    "step-completed",
-    "step-error",
-    "step-closed",
-    "spawn-returned",
-)
-COWORK_LIFECYCLE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
-
-
-def read_lifecycle(directory, session_id):
-    if not COWORK_LIFECYCLE_ID.fullmatch(session_id):
-        return []
-    events = []
-    for path in (directory / "lifecycle" / session_id).glob("*.json"):
-        try:
-            row = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(row, dict) or row.get("session_id") != session_id:
-            continue
-        phase = row.get("phase")
-        at = row.get("at")
-        if (
-            not isinstance(phase, str)
-            or phase not in COWORK_LIFECYCLE_PHASES
-            or type(at) not in (int, float)
-            # The native writer uses JavaScript Date, which is bounded to ±8.64e12 seconds.
-            or not -8_640_000_000_000 <= at <= 8_640_000_000_000
-        ):
-            continue
-        event = {"type": "cowork_lifecycle", "session_id": session_id, "phase": phase, "at": at}
-        for key in ("agent_id", "tool_use_id", "turn_id"):
-            value = row.get(key)
-            event[key] = (
-                value if isinstance(value, str) and COWORK_LIFECYCLE_ID.fullmatch(value) else None
-            )
-        step = row.get("step")
-        event["step"] = step if type(step) is int and 0 <= step <= 1000000 else None
-        events.append(event)
-    return sorted(
-        events,
-        key=lambda event: (
-            event["at"],
-            event["turn_id"] or "",
-            event["step"] if event["step"] is not None else -1,
-            event["agent_id"] or "",
-            COWORK_LIFECYCLE_PHASES.index(event["phase"]),
-        ),
-    )
-
-
 def inspect_sessions(root, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
     paths = []
@@ -542,7 +489,6 @@ def inspect_sessions(root, task):
             continue
         if task.get("sessionId") and path.stem != task["sessionId"]:
             continue
-        lifecycle_started = started
         if anchor := task.get("afterParentUuid"):
             index = next((i for i, row in enumerate(records) if row.get("uuid") == anchor), None)
             if index is None:
@@ -551,8 +497,6 @@ def inspect_sessions(root, task):
                     "error": "Follow-up transcript checkpoint is missing",
                     "transcript": str(path),
                 }
-            if checkpoint_time := _timestamp(records[index].get("timestamp")):
-                lifecycle_started = max(started, checkpoint_time.timestamp())
             records = records[index + 1 :]
         if task["capability"] == "routing" and matches_task_prompt(records, task):
             children = {}
@@ -574,11 +518,6 @@ def inspect_sessions(root, task):
             result = evaluate_routing(records, children, decisions, task)
             result["childTranscripts"] = child_paths
             result["routingHistory"] = history
-            result["lifecycle"] = [
-                event
-                for event in read_lifecycle(log.parent, path.stem)
-                if event["at"] >= lifecycle_started
-            ]
         else:
             result = evaluate(records, task)
         if result["status"] != "pending":

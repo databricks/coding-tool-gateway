@@ -35,15 +35,11 @@ bounded preview in list and detail views. JSON detail coverage across Claude Cod
 Codex and Cowork verifies that history stores only the preview, digest and length,
 without the full assignment.
 
-Component checks in `test_cowork_session_evidence.py` and the native-host/process
-`native_claude/test_cowork_display.py` retain child step entry, first chunk,
-completion/error, closure and spawn-return diagnostics. Native-host regressions cover
-pre/post-first-chunk errors, early consumer return, disabled routing, parent exclusion,
-and capture failures without logging model output. The controlled native Messages
-journey checks local file capture separately in each on/off/on phase. Pending task
-artifacts retain lifecycle rows; malformed and out-of-range timestamps are ignored. These are
-component/protocol checks, not live Desktop
-coverage; native stream entry does not prove HTTP request dispatch.
+CI-only Cowork diagnostics install a test-created observer plugin through native
+plugin commands before routing-on. `native_claude/test_cowork_observer.py` checks
+stream/error preservation and privacy in the native host; `test_cowork_observer.py`
+checks account-scoped installation and safe setup failure. Real Desktop CI must
+verify the resulting artifact files; these component checks do not prove HTTP dispatch.
 
 Cowork session controls have on/off/on component journeys checking routing decisions,
 prompt/compaction context, workspace/session isolation and no authentication for off.

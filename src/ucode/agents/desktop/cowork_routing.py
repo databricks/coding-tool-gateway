@@ -131,7 +131,6 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
         plugin_root / "hooks/cowork-display.json",
         {
             "routeCommand": hook_argv(config["workspace"]),
-            "lifecycleDirectory": str(session_log.LOG_DIR / "lifecycle"),
             "logsCommand": [
                 sys.executable,
                 "-m",
