@@ -136,11 +136,13 @@ def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
         if restarted:
             grace = VM_RESTART_GRACE_SECONDS
             # One grace period per wait, even if Desktop keeps failing VM startup.
-            deadline = max(deadline, min(time.monotonic() + grace, started + timeout + grace))
-            print(
-                "Cowork wait extended: Desktop is relaunching after a VM startup failure",
-                flush=True,
-            )
+            extended = min(time.monotonic() + grace, started + timeout + grace)
+            if extended > deadline:
+                deadline = extended
+                print(
+                    "Cowork wait extended: Desktop is relaunching after a VM startup failure",
+                    flush=True,
+                )
         if time.monotonic() >= next_log:
             record_wait(condition, started, last)
             next_log = time.monotonic() + 30
