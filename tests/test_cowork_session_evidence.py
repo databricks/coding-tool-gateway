@@ -198,6 +198,10 @@ def test_native_routing_requires_correlated_models_and_a_completed_child(routed_
             "glm-5-3-flash-on-sp-v1",
         ),
         (
+            "anthropic-aigw-115121115116101109.097105.103108109045053045051",
+            "glm-5-3-on-sp-v1",
+        ),
+        (
             "anthropic-aigw-115121115116101109.097105.103112116045054045049045115111108[1m]",
             "system.ai.gpt-6-1-sol",
         ),
@@ -206,7 +210,12 @@ def test_native_routing_requires_correlated_models_and_a_completed_child(routed_
             "glm-5-3-flash-on-sp-v1",
         ),
     ],
-    ids=["numeric-glm-alias", "numeric-gpt-alias-with-hint", "checksum-alias"],
+    ids=[
+        "numeric-glm-flash-alias",
+        "numeric-glm-alias",
+        "numeric-gpt-alias-with-hint",
+        "checksum-alias",
+    ],
 )
 def test_native_routing_accepts_deployment_ids_for_routed_non_claude_children(
     routed_evidence, selected, child_model
@@ -659,6 +668,9 @@ def evidence():
         ("system.ai.glm-5-3-flash", "glm-5.3-flash", "passed"),
         ("system.ai.glm-5-3-flash", "system.ai.glm-5-3-flash", "passed"),
         ("system.ai.glm-5-3-flash", "glm-5-3-flash-on-sp-v1", "passed"),
+        ("system.ai.glm-5-3", "glm-5-3-on-sp-v1", "passed"),
+        ("system.ai.glm-5-3", "glm-5-3-flash-on-sp-v1", "failed"),
+        ("system.ai.glm-5-3", "glm-5-3-on-sp-v2", "failed"),
         ("system.ai.glm-5-3-flash", "glm-5-3-on-sp-v1", "failed"),
         ("system.ai.glm-5-3-flash", "glm-5-3-flash-on-sp-v2", "failed"),
         ("system.ai.gpt-6-luna", "glm-5-3-flash-on-sp-v1", "failed"),

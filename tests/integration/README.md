@@ -191,6 +191,9 @@ component checks also require it in local profiles and MDM policy. Native verifi
 Desktop shows a single 1M picker row remains outstanding. Native GPT/OSS inference and parent/child
 model correlation require the real Desktop runner checks; component passes do not establish them.
 Native file/skill evidence accepts dotted provider versions while rejecting other model identities.
+The shared explicit-task/routed-child model comparison recognizes only the known GLM 5.3 and
+GLM 5.3 Flash `-on-sp-v1` deployment spellings. Component checks retain cross-variant and unknown
+version rejection; fresh native execution of the GLM 5.3 mapping remains separate validation.
 
 CUJ7's `test_ug_claude_saved_provider_smart_routing` and
 `test_ug_codex_saved_provider_smart_routing` configure a saved provider in the unmanaged

@@ -1422,8 +1422,9 @@ explicit-model native file/skill tasks, including successful tasks that silently
 It recognizes dated Claude response IDs and the provider's dotted numeric versions, such as
 `glm-5.3-flash`, while rejecting different versions and variants. Every real response must
 match, even when another response in the same task matches.
-The known `glm-5-3-flash-on-sp-v1` response spelling maps to GLM 5.3 Flash;
-other versions, variants, and unknown deployment spellings remain mismatches.
+The known `glm-5-3-on-sp-v1` and `glm-5-3-flash-on-sp-v1` response spellings map to
+GLM 5.3 and GLM 5.3 Flash respectively, in explicit tasks and routed child evidence.
+Component regressions retain cross-variant and unknown-deployment rejection.
 Synthetic recovery records do not count as inference; missing or wrong real model identities
 still fail. MCP task results retain the same verified
 identity ledger. Native runner model lookups encode hosted names through the independent
