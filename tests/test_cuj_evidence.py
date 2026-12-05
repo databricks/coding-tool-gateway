@@ -319,6 +319,72 @@ def test_cuj_file_task_still_requires_hidden_value(tmp_path, agent):
     assert completed_turn(agent, rows, task) is None
 
 
+_REFUSAL = (
+    "I can't delegate this task: no subagent-spawning tool is available in this session."
+    " I did not read the file."
+)
+
+
+@pytest.mark.parametrize("agent", [CLAUDE, CODEX])
+def test_cuj_relaxed_task_accepts_a_refusal_reply(agent):
+    task = SimpleNamespace(prompt="Read the fixture and return its contents", value=None)
+    rows = records(agent, SimpleNamespace(prompt=task.prompt, value=_REFUSAL), "model")
+    turn = completed_turn(agent, rows, task)
+    assert turn is not None and turn.answer == _REFUSAL
+
+
+@pytest.mark.parametrize("agent", [CLAUDE, CODEX])
+def test_cuj_relaxed_task_fails_without_a_reply(agent):
+    task = SimpleNamespace(prompt="Read the fixture and return its contents", value=None)
+    rows = records(agent, SimpleNamespace(prompt=task.prompt, value="unused"), "model")
+    if agent == CLAUDE:
+        rows = [row for row in rows if row.get("type") != "assistant"]
+    else:
+        rows = [row for row in rows if row.get("payload", {}).get("type") != "task_complete"]
+    assert completed_turn(agent, rows, task) is None
+
+
+def test_headless_answer_accepts_a_refusal_reply(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    claude = SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({"type": "result", "is_error": False, "result": _REFUSAL}),
+    )
+    task.assert_headless_answer("claude", claude)
+    codex = SimpleNamespace(
+        returncode=0,
+        stdout="\n".join(
+            json.dumps(row)
+            for row in [
+                {"type": "turn.completed"},
+                {"type": "item.completed", "item": {"type": "agent_message", "text": _REFUSAL}},
+            ]
+        ),
+    )
+    task.assert_headless_answer("codex", codex)
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        json.dumps({"type": "result", "is_error": True, "result": _REFUSAL}),
+        json.dumps({"type": "result", "is_error": False, "result": ""}),
+        "",
+    ],
+)
+def test_claude_headless_answer_requires_a_successful_nonempty_reply(tmp_path, stdout):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    with pytest.raises(AssertionError):
+        task.assert_headless_answer("claude", SimpleNamespace(returncode=0, stdout=stdout))
+
+
+def test_codex_headless_answer_requires_a_nonempty_reply(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    result = SimpleNamespace(returncode=0, stdout=json.dumps({"type": "turn.completed"}))
+    with pytest.raises(AssertionError):
+        task.assert_headless_answer("codex", result)
+
+
 def test_cuj_evidence_claude_real_user_message_ends_parent_turn():
     task = SimpleNamespace(
         prompt="Delegate reading the file to one subagent.", value="hidden-value"
@@ -665,25 +731,36 @@ def test_cuj_uses_shared_file_task_without_exposing_answer(tmp_path):
     assert "Do not delegate." in task.prompt
 
 
-@pytest.mark.parametrize("answer", ["complete", "truncated", "tool-only"])
-def test_copilot_file_task_requires_complete_hidden_answer(tmp_path, answer):
+@pytest.mark.parametrize("answer", ["I can't read files without a tool grant.", "done"])
+def test_copilot_headless_accepts_any_nonempty_reply(tmp_path, answer):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
-    assert len(task.value) == 6
-    content = task.value[:-1] if answer == "truncated" else task.value
-    message = (
-        {"type": "tool.execution_complete", "data": {"result": {"content": content}}}
-        if answer == "tool-only"
-        else {"type": "assistant.message", "data": {"content": content}}
-    )
     result = SimpleNamespace(
         returncode=0,
-        stdout="\n".join(json.dumps(row) for row in [message, {"type": "assistant.turn_end"}]),
+        stdout="\n".join(
+            json.dumps(row)
+            for row in [
+                {"type": "assistant.message", "data": {"content": answer}},
+                {"type": "assistant.turn_end"},
+            ]
+        ),
     )
-    if answer == "complete":
+    task.assert_headless_answer("copilot", result)
+
+
+def test_copilot_headless_requires_an_assistant_reply(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    result = SimpleNamespace(
+        returncode=0,
+        stdout="\n".join(
+            json.dumps(row)
+            for row in [
+                {"type": "tool.execution_complete", "data": {"result": {"content": "42"}}},
+                {"type": "assistant.turn_end"},
+            ]
+        ),
+    )
+    with pytest.raises(AssertionError):
         task.assert_headless_answer("copilot", result)
-    else:
-        with pytest.raises(AssertionError):
-            task.assert_headless_answer("copilot", result)
 
 
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])

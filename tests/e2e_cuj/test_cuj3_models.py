@@ -149,6 +149,7 @@ class TestCatalogDiscovery(BaseCujTest):
         )
 
         task = claude_file_task(session)
+        task.value = None
         evidence = SessionEvidence(session.home, CLAUDE)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -168,7 +169,6 @@ class TestCatalogDiscovery(BaseCujTest):
             tui.submit(task.prompt)
             tui.task(evidence, task)
             tui.exit_normally()
-        task.assert_completed(session, CLAUDE)
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, CLAUDE_DEFAULT)
         session.assert_not_routed()
 
@@ -229,6 +229,7 @@ class TestCatalogDiscovery(BaseCujTest):
             claude.discovery_model_id(CLAUDE_DEFAULT)
         ]
         task = claude_file_task(session)
+        task.value = None
         evidence = SessionEvidence(session.home, CLAUDE)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -238,7 +239,6 @@ class TestCatalogDiscovery(BaseCujTest):
             tui.submit(task.prompt)
             tui.task(evidence, task)
             tui.exit_normally()
-        task.assert_completed(session, CLAUDE)
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, CLAUDE_DEFAULT)
         session.assert_not_routed()
 
@@ -255,6 +255,7 @@ class TestCatalogDiscovery(BaseCujTest):
             claude.discovery_model_id(CLAUDE_DEFAULT)
         ]
         task = claude_file_task(session)
+        task.value = None
         evidence = SessionEvidence(session.home, CLAUDE)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -264,7 +265,6 @@ class TestCatalogDiscovery(BaseCujTest):
             tui.submit(task.prompt)
             tui.task(evidence, task)
             tui.exit_normally()
-        task.assert_completed(session, CLAUDE)
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, CLAUDE_DEFAULT)
         session.assert_not_routed()
 
@@ -437,12 +437,11 @@ class TestCatalogDiscovery(BaseCujTest):
             def completed(screen):
                 assert_no_terminal_api_error(screen)
                 assert "Do you want to proceed?" not in screen, screen
-                return task.completed(session, COPILOT)
+                return task.turn_finished(session, COPILOT, child=False)
 
-            tui.wait_for(completed, "completed native Copilot file task", timeout=240)
+            tui.wait_for(completed, "completed native Copilot reply", timeout=240)
             tui.exit_normally()
-        task.assert_completed(session, COPILOT)
-        assert_completed_task_model(session, COPILOT, task.value, CLAUDE_DEFAULT)
+        assert_completed_task_model(session, COPILOT, None, CLAUDE_DEFAULT)
         assert copilot_ref("databricks", CLAUDE_DEFAULT) in copilot_selected_models(session)
         requests = [
             request

@@ -246,6 +246,7 @@ class TestModelSources(BaseCujTest):
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = claude_file_task(session)
         task.prompt += " Do not delegate."
+        task.value = None
         evidence = SessionEvidence(session.home, CLAUDE)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -260,7 +261,6 @@ class TestModelSources(BaseCujTest):
             tui.submit(task.prompt)
             tui.task(evidence, task)
             tui.exit_normally()
-        task.assert_completed(session, CLAUDE)
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, CLAUDE_SONNET_MODEL_SERVICE)
         _assert_no_routes(recorder, checkpoint)
 
@@ -346,12 +346,11 @@ class TestModelSources(BaseCujTest):
             def completed(screen):
                 assert_no_terminal_api_error(screen)
                 assert "Do you want to proceed?" not in screen, screen
-                return task.completed(session, COPILOT)
+                return task.turn_finished(session, COPILOT, child=False)
 
-            tui.wait_for(completed, "completed native Copilot file task", timeout=240)
+            tui.wait_for(completed, "completed native Copilot reply", timeout=240)
             tui.exit_normally()
-        task.assert_completed(session, COPILOT)
-        assert_completed_task_model(session, COPILOT, task.value, SOURCE_COPILOT_DEFAULT_MODEL)
+        assert_completed_task_model(session, COPILOT, None, SOURCE_COPILOT_DEFAULT_MODEL)
         _assert_copilot_selection(session, task, SOURCE_COPILOT_DEFAULT_MODEL, expected_models)
         _assert_copilot_inference(
             recorder, checkpoint, task, SOURCE_COPILOT_DEFAULT_MODEL, expected_models

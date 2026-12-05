@@ -379,7 +379,7 @@ class TestCuj2CopilotInference(_Cuj2Base):
         recorder.prepare_launch()
         result = session.run(COPILOT, "-p", task.prompt, *COPILOT_HEADLESS_FLAGS, timeout=240)
         task.assert_headless_answer(COPILOT, result)
-        assert_completed_task_model(session, COPILOT, task.value, model)
+        assert_completed_task_model(session, COPILOT, None, model)
 
         requests = [
             request

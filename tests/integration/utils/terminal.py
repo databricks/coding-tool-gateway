@@ -778,7 +778,9 @@ class AgentTerminal(TerminalProcess):
         """Wait for task evidence while handling the usual permissions and API errors.
 
         A caller may supply a different evidence predicate for a specific journey;
-        the default still requires and asserts the parent's completed answer.
+        the default still requires and asserts the parent's completed answer. Relaxed
+        tasks (``value=None``) must supply a ``completion`` predicate: answer text is
+        not asserted for them.
         """
         permission_in_progress = False
 
