@@ -204,10 +204,17 @@ def test_native_routing_requires_the_requested_model_to_match_the_selected_route
         assert result["error"] == "UG requested model differs from the selected route"
 
 
-@pytest.mark.parametrize("where", ["parent", "child"])
-@pytest.mark.parametrize("reported", ["system.ai.gpt-6-luna", "claude-sonnet-4-6"])
-def test_claude_routing_requires_exact_parent_and_child_response_constants(
-    routed_evidence, where, reported
+@pytest.mark.parametrize(
+    ("where", "reported", "status"),
+    [
+        ("parent", "anthropic.claude-haiku-4-5-20251001", "passed"),
+        ("child", "anthropic.claude-sonnet-4-6-20260101", "passed"),
+        ("parent", "system.ai.gpt-6-luna", "failed"),
+        ("child", "system.ai.gpt-6-luna", "failed"),
+    ],
+)
+def test_parent_and_child_share_generic_response_family_checks(
+    routed_evidence, where, reported, status
 ):
     parent, children, decisions, task = routed_evidence
     records = parent if where == "parent" else children["child"]
@@ -215,17 +222,9 @@ def test_claude_routing_requires_exact_parent_and_child_response_constants(
         if row["message"].get("role") == "assistant":
             row["message"]["model"] = reported
     result = evaluate_routing(parent, children, decisions, task)
-    assert result["status"] == "failed"
-    assert f"{where.title()} response differs" in result["error"]
-
-
-def test_unrecognized_claude_response_constant_fails_clearly(evidence):
-    records, task = evidence
-    task["expectedModel"] = "system.ai.claude-new-model"
-    assert evaluate(records, task) == {
-        "status": "failed",
-        "error": "No exact Claude response constant for the pinned model",
-    }
+    assert result["status"] == status
+    if status == "failed":
+        assert f"{where.title()} response does not match" in result["error"]
 
 
 @pytest.mark.parametrize(
@@ -610,35 +609,16 @@ def evidence():
     return records, task
 
 
-@pytest.mark.parametrize(
-    ("expected", "reported", "status"),
-    [
-        ("system.ai.claude-haiku-4-5", "system.ai.claude-haiku-4-5", "passed"),
-        ("system.ai.claude-haiku-5-5", "system.ai.claude-haiku-5-5", "passed"),
-        ("system.ai.claude-sonnet-4-6", "system.ai.claude-sonnet-4-6", "passed"),
-        ("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", "passed"),
-        ("system.ai.claude-haiku-4-5", "claude-haiku-4-5", "failed"),
-        ("system.ai.claude-haiku-4-5", "another-provider-model", "failed"),
-    ],
-)
-def test_pinned_claude_task_requires_the_exact_response_model_set(
-    evidence, expected, reported, status
-):
+def test_pinned_task_rejects_missing_model_on_an_earlier_response(evidence):
     records, task = evidence
-    task["expectedModel"] = expected
-    records[1]["message"]["model"] = expected
-    records[-1]["message"]["model"] = reported
-    assert evaluate(records, task)["status"] == status
-
-
-def test_pinned_claude_rejects_missing_model_on_an_earlier_response(evidence):
-    records, task = evidence
-    task["expectedModel"] = "system.ai.claude-haiku-4-5"
+    task.update(
+        expectedModel="system.ai.claude-haiku-4-5", candidates=["system.ai.claude-haiku-4-5"]
+    )
     records[1]["message"]["model"] = None
     records[-1]["message"]["model"] = task["expectedModel"]
     result = evaluate(records, task)
     assert result["status"] == "failed"
-    assert "pinned Claude model" in result["error"]
+    assert "pinned model" in result["error"]
 
 
 @pytest.mark.parametrize("kind", ["explicit", "routed"])
@@ -655,9 +635,14 @@ def test_pinned_claude_rejects_missing_model_on_an_earlier_response(evidence):
         ("system.ai.glm-5-3", "glm-5-30-worker-7", "failed"),
         ("system.ai.glm-5-3", "otherglm-5-3-worker-7", "failed"),
         ("system.ai.glm-5-3", None, "failed"),
+        ("system.ai.claude-haiku-4-5", "claude-haiku-4-5-20251001", "passed"),
+        ("system.ai.claude-haiku-4-5", "anthropic.claude-haiku-4-5-20251001", "passed"),
+        ("system.ai.claude-haiku-4-5", "system.ai.claude-haiku-4-5", "passed"),
+        ("system.ai.claude-haiku-4-5", "system.ai.gpt-6-luna", "failed"),
+        ("system.ai.future-model-7", "provider.future-model-7-r2", "passed"),
     ],
 )
-def test_non_claude_response_requires_the_catalog_model_keyword(
+def test_model_response_requires_the_catalog_keyword(
     evidence, routed_evidence, kind, expected, reported, status
 ):
     candidates = [
@@ -667,6 +652,9 @@ def test_non_claude_response_requires_the_catalog_model_keyword(
             "system.ai.glm-5-3-flash",
             "system.ai.kimi-k3",
             "system.ai.gpt-6-luna",
+            "system.ai.claude-haiku-4-5",
+            "system.ai.claude-sonnet-4-6",
+            "system.ai.future-model-7",
         )
     ]
     if kind == "explicit":
@@ -691,11 +679,15 @@ def test_non_claude_response_requires_the_catalog_model_keyword(
 
 @pytest.mark.parametrize("platform", ["macos", "windows"])
 @pytest.mark.parametrize(
-    ("reported", "status"),
-    [("GLM-5.3-worker-7", "passed"), ("glm-5-3-flash-worker-7", "failed")],
+    ("expected", "reported", "status"),
+    [
+        ("system.ai.glm-5-3", "GLM-5.3-worker-7", "passed"),
+        ("system.ai.glm-5-3", "glm-5-3-flash-worker-7", "failed"),
+        ("system.ai.claude-haiku-4-5", "anthropic.claude-haiku-4-5-20251001", "passed"),
+    ],
 )
 def test_explicit_task_loads_ug_profile_inventory_for_variant_checks(
-    evidence, tmp_path, platform, reported, status
+    evidence, tmp_path, platform, expected, reported, status
 ):
     records, task = evidence
     application = tmp_path / (
@@ -706,7 +698,7 @@ def test_explicit_task_loads_ug_profile_inventory_for_variant_checks(
     root = application / "local-agent-mode-sessions"
     transcript = root / "account/org/run/.claude/projects/session/current.jsonl"
     transcript.parent.mkdir(parents=True)
-    task.update(expectedModel="system.ai.glm-5-3", startedAfter="2020-01-01T00:00:00+00:00")
+    task.update(expectedModel=expected, startedAfter="2020-01-01T00:00:00+00:00")
     for row in records:
         if row["message"]["role"] == "assistant":
             row["message"]["model"] = reported
@@ -718,7 +710,11 @@ def test_explicit_task_loads_ug_profile_inventory_for_variant_checks(
             {
                 "inferenceModels": [
                     {"name": encode_anthropic_gateway_model(name)}
-                    for name in ("system.ai.glm-5-3", "system.ai.glm-5-3-flash")
+                    for name in (
+                        "system.ai.glm-5-3",
+                        "system.ai.glm-5-3-flash",
+                        "system.ai.claude-haiku-4-5",
+                    )
                 ]
             }
         )

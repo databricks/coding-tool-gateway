@@ -1286,6 +1286,7 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
         "prompt": prompt,
         "expected": "hidden-value",
         "parentModel": "system.ai.claude-sonnet-4-6",
+        "candidates": ["system.ai.claude-sonnet-4-6"],
         "startedAfter": "2020-01-01T00:00:00+00:00",
         "routerLogDirectory": str(harness.root / "routing-logs"),
     }

@@ -11,13 +11,12 @@ The child's backend response name differed from that service ID.
 
 Use UG's own routing record instead: `requested_model` must equal `selected_model`,
 as in the CLI hook integration tests, and completed native receipts must resolve
-to the selection. Pinned Claude lanes and Claude routing parents/children retain
-exact equality with observed literal response constants; unknown constants fail clearly.
-Non-Claude explicit tasks and routed OSS children require
-the expected base model as a case-insensitive keyword, without removing deployment
-suffixes. Longer matching model IDs from the configured inventory distinguish
-variants; missing or unreadable inventory fails clearly. Regressions cover matching
-UG records, exact Claude responses, GLM/Kimi family checks, cross-family and Claude
-fallback rejection, profile loading and unavailable catalogs. Completion, assignment,
+to the selection. All explicit tasks, routing parents and routed children use the
+same case-insensitive base-model keyword and catalog-variant guard, without
+per-model constants, special cases or deployment-suffix removal. Dated and
+provider-prefixed Claude names follow that generic rule too. Longer matching model
+IDs distinguish variants; missing or unreadable inventory fails clearly. Regressions
+cover UG records, Claude/GLM/Kimi family checks, cross-family/fallback rejection,
+profile loading and unavailable catalogs. Completion, assignment,
 tool-result and API-error checks remain in place.
 This intentionally changes the test contract, not product routing or inference.

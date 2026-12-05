@@ -160,14 +160,6 @@ def matches_task_prompt(records, task):
     )
 
 
-CLAUDE_RESPONSE_MODELS = {
-    "system.ai.claude-haiku-4-5",
-    "system.ai.claude-haiku-5-5",
-    "system.ai.claude-sonnet-4-6",
-    "claude-haiku-4-5-20251001",
-}
-
-
 def model_keyword(model):
     if not isinstance(model, str):
         return ""
@@ -180,8 +172,8 @@ def model_keyword(model):
 
 
 def response_matches_model(response, expected, candidates):
-    # Cowork filters out OSS models; verify the response family so an OSS lane cannot
-    # pass after silently running a Claude model.
+    # This matters especially for OSS models that Cowork filters out: the lane must
+    # not pass after silently running a different model.
     response = model_keyword(response)
     expected = model_keyword(expected)
     known = {model_keyword(candidate) for candidate in candidates}
@@ -217,14 +209,6 @@ def evaluate(records, task):
     answer = answers[-1].strip()
     expected_model = task.get("expectedModel")
     if expected_model:
-        if (
-            model_keyword(expected_model).startswith("claude-")
-            and expected_model not in CLAUDE_RESPONSE_MODELS
-        ):
-            return {
-                "status": "failed",
-                "error": "No exact Claude response constant for the pinned model",
-            }
         assistant_models = [
             message.get("model")
             for message in messages
@@ -236,23 +220,13 @@ def evaluate(records, task):
                 "error": "No completed non-empty native assistant reply",
                 "assistantModels": assistant_models,
             }
-        if expected_model in CLAUDE_RESPONSE_MODELS and (
-            any(not isinstance(model, str) for model in assistant_models)
-            or set(assistant_models) != {expected_model}
-        ):
-            return {
-                "status": "failed",
-                "error": "Native assistant response model differs from the pinned Claude model",
-                "expectedModel": expected_model,
-                "assistantModels": assistant_models,
-            }
-        if expected_model not in CLAUDE_RESPONSE_MODELS and any(
+        if any(
             not response_matches_model(model, expected_model, task.get("candidates", []))
             for model in assistant_models
         ):
             return {
                 "status": "failed",
-                "error": "Native assistant response does not match the pinned non-Claude model",
+                "error": "Native assistant response does not match the pinned model",
                 "assistantModels": assistant_models,
             }
     blocks = [block for message in messages for block in content_blocks(message.get("content"))]
@@ -375,15 +349,8 @@ def evaluate_routing(records, children, decisions, task):
     failure = {"status": "failed"}
     models = {message["model"] for message in replies}
     parent_model = task["parentModel"]
-    if model_keyword(parent_model).startswith("claude-"):
-        if parent_model not in CLAUDE_RESPONSE_MODELS:
-            return {**failure, "error": "No exact Claude response constant for the parent model"}
-        if models != {parent_model}:
-            return {**failure, "error": "Parent response differs from the expected Claude model"}
-    elif any(
-        not response_matches_model(model, parent_model, task["candidates"]) for model in models
-    ):
-        return {**failure, "error": "Parent response does not match the expected non-Claude model"}
+    if any(not response_matches_model(model, parent_model, task["candidates"]) for model in models):
+        return {**failure, "error": "Parent response does not match the expected model"}
     calls = {
         block["id"]: block
         for message in messages
@@ -477,18 +444,13 @@ def evaluate_routing(records, children, decisions, task):
         assistant = model_replies(row.get("message", {}) for row in rows)
         if not completed_reply(assistant):
             return {**failure, "error": "Child has no completed non-empty assistant reply"}
-        if model_keyword(expected_model).startswith("claude-"):
-            if expected_model not in CLAUDE_RESPONSE_MODELS:
-                return {**failure, "error": "No exact Claude response constant for the child model"}
-            if any(message.get("model") != expected_model for message in assistant):
-                return {**failure, "error": "Child response differs from the expected Claude model"}
-        elif any(
+        if any(
             not response_matches_model(message.get("model"), expected_model, task["candidates"])
             for message in assistant
         ):
             return {
                 **failure,
-                "error": "Child response does not match the selected non-Claude model",
+                "error": "Child response does not match the selected model",
             }
         child_models.append(expected_model)
     return {
@@ -522,11 +484,7 @@ def transcript_checkpoint(path):
 
 def inspect_sessions(root, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
-    if (
-        task.get("expectedModel")
-        and not model_keyword(task["expectedModel"]).startswith("claude-")
-        and not task.get("candidates")
-    ):
+    if task.get("expectedModel") and not task.get("candidates"):
         profile = root.parent / "configLibrary" / f"{PROFILE_ID}.json"
         try:
             inventory = json.loads(profile.read_text(encoding="utf-8-sig"))["inferenceModels"]
