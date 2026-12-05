@@ -39,11 +39,12 @@ def configure_gemini_test_thinking(settings_path: Path) -> None:
 def configure_opencode_thinking(config_path: Path) -> None:
     """Set the lowest thinking level for every managed OpenCode model in its config.
 
-    Gemini gets ``thinkingLevel`` (MINIMAL only where the gateway accepts it) and Claude
-    gets Anthropic's minimum thinking budget. The ``databricks-oss`` provider (the
-    OpenAI-compatible Responses provider, used for GPT and open-weight models) and
-    image-only Gemini endpoints get no thinking field: those models reject one shape or
-    another, so the launch tests leave OpenCode's defaults in place there.
+    Gemini gets ``thinkingLevel`` (MINIMAL only where the gateway accepts it). The
+    ``databricks-anthropic`` and ``databricks-oss`` providers (the Anthropic Messages
+    provider for Claude, and the OpenAI-compatible Responses provider for GPT and
+    open-weight models) get no thinking field: captured default requests show OpenCode
+    sends no thinking there, which is already the lowest level, and some Claude models
+    reject budget thinking outright — so OpenCode's defaults stay in place.
     """
     config = json.loads(config_path.read_text(encoding="utf-8"))
     providers = config.get("provider", {})
@@ -52,7 +53,4 @@ def configure_opencode_thinking(config_path: Path) -> None:
             continue
         thinking = entry.setdefault("options", {}).setdefault("thinkingConfig", {})
         thinking["thinkingLevel"] = "minimal" if model_id in GEMINI_MINIMAL_MODELS else "low"
-    for entry in providers.get("databricks-anthropic", {}).get("models", {}).values():
-        thinking = entry.setdefault("options", {}).setdefault("thinking", {})
-        thinking.update({"type": "enabled", "budgetTokens": 1024})
     config_path.write_text(json.dumps(config), encoding="utf-8")

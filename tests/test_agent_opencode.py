@@ -721,8 +721,10 @@ class TestLowestThinkingCap:
         }
         # Image-only Gemini endpoints reject thinkingLevel, so the field is skipped.
         assert "options" not in google["system.ai.gemini-3-6-flash-image"]
+        # The databricks-anthropic provider gets no thinking field: OpenCode sends none
+        # by default, which is the lowest level, and Haiku 5+ rejects budget thinking.
         anthropic = providers["databricks-anthropic"]["models"]["claude-sonnet"]
-        assert anthropic["options"]["thinking"] == {"type": "enabled", "budgetTokens": 1024}
+        assert "thinking" not in anthropic["options"]
         assert anthropic["options"]["toolStreaming"] is False
         # The databricks-oss provider (OpenAI-compatible Responses, used for GPT and
         # open-weight models) gets no reasoning field at all.

@@ -247,14 +247,14 @@ models also use LOW and fail the launch test if they reject it. `test_gemini_min
 checks the settings and preservation of unrelated values. These component checks do not exercise
 live agent or gateway inference.
 
-`TestOpencodeLaunch` sets the lowest thinking level on every managed Gemini and Claude model
-before it runs the agent: `thinkingLevel` LOW/MINIMAL for Gemini (MINIMAL only where the
-gateway accepts it) and a 1024-token Anthropic thinking budget for Claude. The `databricks-oss`
-provider (the OpenAI-compatible Responses provider, used for GPT and open-weight models) and
-image-only Gemini endpoints get no thinking field, because those models reject one; the launch
-tests leave OpenCode's defaults in place there. `TestLowestThinkingCap` in
-`test_agent_opencode.py` checks the per-provider caps and the skips, and that both OpenCode
-launch paths apply them.
+`TestOpencodeLaunch` sets the lowest thinking level on every managed Gemini model before it
+runs the agent: `thinkingLevel` LOW/MINIMAL for Gemini (MINIMAL only where the gateway accepts
+it). The `databricks-anthropic` provider (Claude), the `databricks-oss` provider (the
+OpenAI-compatible Responses provider, used for GPT and open-weight models), and image-only
+Gemini endpoints get no thinking field: captured default requests show OpenCode sends no
+thinking for Claude and OSS models, which is already the lowest level, and some models reject
+budget thinking outright. `TestLowestThinkingCap` in `test_agent_opencode.py` checks the
+per-provider caps and the skips, and that both OpenCode launch paths apply them.
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
