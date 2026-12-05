@@ -324,6 +324,18 @@ def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
     assert res_sticky.returncode == 1
     assert sticky_plist.exists()
 
+    # Absent plist with an existing org-plugins/ug and no UG helper binary is treated as foreign (returns 1).
+    absent_plist = tmp_path / "absent.plist"
+    absent_helper = tmp_path / "absent-ug-helper"
+    foreign_plugin = tmp_path / "foreign-org-plugin"
+    foreign_plugin.mkdir()
+    res_unowned_plugin = _run_sourced(
+        f"remove_owned_desktop_plist {shlex.quote(str(absent_plist))} "
+        f"{shlex.quote(str(absent_helper))} {shlex.quote(str(foreign_plugin))}\n"
+    )
+    assert res_unowned_plugin.returncode == 1
+    assert foreign_plugin.exists()
+
 
 def test_sandboxed_user_failure_keeps_recovery_state_and_runtime(sandbox: dict[str, Path]) -> None:
     """One user failing ug revert keeps their ~/.ucode and ug runtime, exits nonzero, and does not trigger machine fallback."""
@@ -706,6 +718,11 @@ def test_sandboxed_zero_exit_revert_with_residual_policy_ref_retains_runtime(
     (shared_claude / "managed-settings.json").write_text(
         '{"extraKnownMarketplaces": {"ucode-plugins": {}}}'
     )
+    (shared_claude / "ucode-plugins").mkdir()
+    # Unrelated admin announcement mentioning "unity-gateway" must not false-match policy_file_has_ug_ref.
+    announcement = root / "etc/codex/requirements.toml"
+    announcement.parent.mkdir(parents=True)
+    announcement.write_text('motd = "See unity-gateway docs"\n')
     ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
     ug_target.parent.mkdir(parents=True)
     _executable(ug_target, "exit 0\n")
@@ -715,6 +732,8 @@ def test_sandboxed_zero_exit_revert_with_residual_policy_ref_retains_runtime(
 
     _executable(mocks / "id", "echo 0\n")
     _executable(mocks / "stat", "echo root\n")
+
+    assert _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(announcement))}").returncode != 0
 
     snippet = f"""
 source {shlex.quote(str(test_script))}
@@ -730,7 +749,7 @@ main
     assert (root / "usr/local/unity-gateway/tools").exists()
 
     # Also verify under --purge-agent-settings: a merged policy NOT listed in agents-state.json
-    # that still references UG retains the runtime and exits 1 instead of breaking agents.
+    # that still references UG retains both ucode-plugins and the runtime and exits 1.
     purge_snippet = f"""
 source {shlex.quote(str(test_script))}
 PATH={shlex.quote(str(mocks))}:$PATH
@@ -743,6 +762,7 @@ main --purge-agent-settings
     assert purge_res.returncode == 1
     assert ug_bin.is_symlink() and ug_bin.exists()
     assert (shared_claude / "managed-settings.json").exists()
+    assert (shared_claude / "ucode-plugins").exists()
 
 
 def test_sandboxed_sidecar_only_user_failure_retains_runtime(sandbox: dict[str, Path]) -> None:
