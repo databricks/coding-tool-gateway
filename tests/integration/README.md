@@ -3007,6 +3007,8 @@ and native color recording are required for live savings evidence; the ordinary
 routing journeys alone do not establish it. See the
 [footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
 Component collector cleanup joins the worker before fixture-owned accounting closes.
+Footer polling tolerates transient Windows read-sharing errors within the existing four-second
+deadline; persistent permissions and invalid JSON remain failures. Thread/value checks share one snapshot.
 The selected-credential catalog component case controls its clock; the separate
 deadline case still verifies lookup suppression after the shared budget expires.
 
