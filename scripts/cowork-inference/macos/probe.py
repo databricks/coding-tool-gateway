@@ -68,8 +68,12 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     )
     if result.returncode:
         error = result.stderr.strip()
-        match = re.fullmatch(r"Claude window is unavailable(?: \(AX error (-?\d{1,11})\))?", error)
-        if match:
+        if "is unavailable" in error:
+            match = re.search(r"AX error (-?\d+)", error)
+            try:
+                ax_status = int(match.group(1)) if match else 0
+            except ValueError:
+                ax_status = 0
             path = EVIDENCE / "accessibility-failures.jsonl"
             try:
                 if not path.exists() or path.stat().st_size < 16_384:
@@ -78,7 +82,7 @@ def ui(*args, wait_until_enabled=True, timeout=45):
                         "operation": args[0]
                         if args[0] in {"pid", "snapshot", "click", "click-last", "type"}
                         else "other",
-                        "ax_status": int(match.group(1)) if match.group(1) else 0,
+                        "ax_status": ax_status,
                     }
                     with path.open("a", encoding="utf-8") as output:
                         output.write(json.dumps(event) + "\n")
@@ -189,7 +193,7 @@ def open_cowork():
         try:
             ui("click", "Show sidebar", wait_until_enabled=False)
         except RuntimeError as exc:
-            if str(exc) != "Control unavailable: Show sidebar":
+            if "unavailable" not in str(exc):
                 raise
         navigation = wait_for(navigation_labels, enabled=True)
     save("navigation-ui.json", navigation)
@@ -292,9 +296,7 @@ def wait_for_followup_prompt(*, task_page=None):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
-            if (
-                busy_started is not None or busy_elapsed
-            ) and last == "Claude process is unavailable":
+            if (busy_started is not None or busy_elapsed) and "is unavailable" in last:
                 save("last-ui.json", busy_snapshot)
                 elapsed = busy_elapsed + (
                     time.monotonic() - busy_started if busy_started is not None else 0
