@@ -438,7 +438,10 @@ def select_folder(desktop, task, recovery=None):
             break
         if matches_labels(selected, permission_labels):
             if not prompt_clicked:
-                desktop.ui("click", "Allow")
+                try:
+                    desktop.ui("click", "Allow")
+                except (RuntimeError, subprocess.TimeoutExpired) as error:
+                    raise RuntimeError("Folder Allow delivery could not be verified") from error
                 prompt_clicked = True
                 confirmed_grant = True
                 if recovery:
@@ -823,6 +826,7 @@ def finish_input_preparation(
     recovered,
     capture,
     snapshot_name,
+    restore_model=False,
     record=lambda boundary: None,
 ):
     if time.monotonic() >= recovery.deadline:
@@ -847,6 +851,8 @@ def finish_input_preparation(
     prepared_pid = desktop.ui("pid").strip() if followup else None
     if recovery.restart_state() != state:
         raise RestartedTaskPage("VM restarted while binding the prepared input process")
+    if restarted and restore_model:
+        raise RestartedTaskPage("VM restart requires restoring the selected task model")
     if restarted:
         # Bind the verified draft and native PID to the same observed restart checkpoint.
         recovery.acknowledge_restart(state)
@@ -880,6 +886,7 @@ def prepare_task_input(desktop, task, report, recovery, record=lambda boundary: 
                     recovered=recovered,
                     capture=task.get("followup", False),
                     snapshot_name="prompt-before-send-ui.json",
+                    restore_model=not task.get("followup") and bool(task.get("modelLabel")),
                 )
             return prepared_pid
         except (RuntimeError, subprocess.TimeoutExpired) as error:

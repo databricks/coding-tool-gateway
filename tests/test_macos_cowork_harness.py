@@ -4541,7 +4541,7 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
             elif args[0] == "Allow":
                 state.update(
                     granted=True,
-                    permission=stage == "stuck-prompt",
+                    permission=stage in {"stuck-prompt", "uncertain-allow"},
                     selected=True,
                     allows=state["allows"] + 1,
                     reprompt_waiting=False,
@@ -4569,6 +4569,8 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
             state.update(menu=False, selected=state["granted"], permission=not state["granted"])
             if stage == "delayed-reprompt" and state["faulted"]:
                 state.update(reprompt_waiting=True, permission=False)
+            elif stage == "uncertain-allow" and state["faulted"]:
+                state["permission"] = True
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native))
@@ -4597,11 +4599,15 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
             tasks.prepare_task_input(desktop, task, {}, recovery)
         assert state["allows"] == 1 and not state["input"] and state["now"] == 0.5
     elif stage in {"wrong-folder", "uncertain-allow"}:
-        with pytest.raises(RuntimeError, match="folder UI"):
+        with pytest.raises(
+            RuntimeError, match="Allow delivery" if stage == "uncertain-allow" else "folder UI"
+        ):
             tasks.prepare_task_input(desktop, task, {}, recovery)
         assert not state["input"] and state["allows"] == (stage == "uncertain-allow")
         if stage == "wrong-folder":
             assert state["picker"] and state["attempted_path"] == folder
+        else:
+            assert state["permission"] and len(state["paths"]) == 1
     else:
         tasks.prepare_task_input(desktop, task, {}, recovery)
         assert state["allows"] == (2 if stage == "delayed-reprompt" else 1)
@@ -5154,7 +5160,7 @@ def test_command_real_composer_readiness_recovers_restart_before_typing(
 def test_pre_start_restart_verified_draft_does_not_poison_original_observation(
     harness, tasks, monkeypatch, operation
 ):
-    state = {"markers": 0, "input": "", "starts": 0}
+    state = {"markers": 0, "input": "", "starts": 0, "model": "expected model", "restored": []}
     prompt = "private inference input"
     page = "Original task - Claude"
     transcript = harness.root / "session.jsonl"
@@ -5173,6 +5179,7 @@ def test_pre_start_restart_verified_draft_does_not_poison_original_observation(
                     "0",
                 ],
                 ["AXTextArea", "", "Write your prompt to Claude", state["input"], "", "1", "0"],
+                ["AXPopUpButton", "", f"Model: {state['model']}", "", "", "1", "0"],
                 ["AXStaticText", "Claude responded: 48213", "", "", "", "1", "0"],
                 ["AXStaticText", "Claude finished the response", "", "", "", "1", "0"],
             ]
@@ -5182,13 +5189,18 @@ def test_pre_start_restart_verified_draft_does_not_poison_original_observation(
         if action == "type":
             state["input"] = args[1]
         elif action == "click":
+            assert state["model"] == "expected model"
             state["starts"] += 1
         return snapshot()
 
     def wait(label, **kwargs):
-        if label == "Start task":
-            state["markers"] = 1
+        if label == "Start task" and not state["markers"]:
+            state.update(markers=1, model="reset model")
         return snapshot()
+
+    def restore_model(snapshot, model):
+        state["restored"].append(model)
+        state["model"] = model
 
     desktop = SimpleNamespace(
         EVIDENCE=harness.probe.EVIDENCE,
@@ -5196,6 +5208,7 @@ def test_pre_start_restart_verified_draft_does_not_poison_original_observation(
         ui=ui,
         wait_for=wait,
         vm_restarts=lambda: state["markers"],
+        select_model=restore_model,
         save=harness.probe.save,
     )
     monkeypatch.setattr(tasks, "runtime_task", lambda task, root: task)
@@ -5206,9 +5219,14 @@ def test_pre_start_restart_verified_draft_does_not_poison_original_observation(
     if operation == "inference":
         tasks.run_inference(desktop, report, "expected model")
     else:
-        tasks.run_task(desktop, {"capability": "skill", "prompt": prompt}, report)
+        tasks.run_task(
+            desktop,
+            {"capability": "skill", "prompt": prompt, "modelLabel": "expected model"},
+            report,
+        )
         assert report["passed"]
     assert state["starts"] == 1 and report["taskPage"] == page
+    assert state["restored"] == ["expected model"]
 
 
 def test_preflight_acknowledges_only_the_checkpoint_actually_verified(harness, tasks, monkeypatch):

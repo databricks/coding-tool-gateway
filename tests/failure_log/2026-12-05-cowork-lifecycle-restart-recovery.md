@@ -55,3 +55,8 @@ Folder selection now waits for a visible permission prompt or a dialog-free enab
 with the selected folder, clicking at most once per actual reselection. Delayed re-prompts
 and a stuck dialog are covered. Unknown task context preserves available original execution
 evidence and fails explicitly before another pending poll, rather than waiting to time out.
+
+An intact draft does not prove the selected model survived a restart. New-task preflight
+uses the existing recovered preparation to restore the expected model before acknowledging
+the event and submitting. An uncertain native Allow result fails closed immediately, even
+if the dialog remains or reappears; permission delivery is never replayed to infer success.
