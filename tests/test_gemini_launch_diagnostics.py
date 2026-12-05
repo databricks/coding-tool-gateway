@@ -93,7 +93,7 @@ def test_diagnostics_disabled_preserves_environment(monkeypatch):
         seen.append((cmd, env, timeout))
         return "result"
 
-    assert run_with_diagnostics(run, ["cmd"], env, 3, CASE, MODEL) == "result"
+    assert run_with_diagnostics(run, ["cmd"], env, 3, CASE, MODEL, attempt=2) == "result"
     assert seen == [(["cmd"], env, 3)]
 
 
@@ -217,6 +217,34 @@ def test_truncation_across_native_batches(tmp_path, monkeypatch, extra):
     artifact = json.loads((tmp_path / f"{CASE}.json").read_text())
     assert len(artifact["native_events"]) == 100
     assert artifact["events_truncated"] is bool(extra)
+
+
+@pytest.mark.parametrize("invalid", ["wrong-token", "oversized-fixed", "oversized-chunked"])
+def test_collector_rejects_untrusted_input(tmp_path, monkeypatch, invalid):
+    monkeypatch.setenv("UG_GEMINI_DIAGNOSTICS_DIR", str(tmp_path))
+
+    def run(cmd, *, env, timeout):
+        endpoint = urlsplit(env["GEMINI_TELEMETRY_OTLP_ENDPOINT"])
+        connection = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=2)
+        path = "/wrong-token/v1/logs" if invalid == "wrong-token" else endpoint.path + "/v1/logs"
+        connection.putrequest("POST", path)
+        if invalid == "oversized-chunked":
+            connection.putheader("Transfer-Encoding", "chunked")
+        else:
+            size = gemini_launch_diagnostics._MAX_BYTES + 1 if invalid == "oversized-fixed" else 0
+            connection.putheader("Content-Length", str(size))
+        connection.endheaders()
+        if invalid == "oversized-chunked":
+            connection.send(f"{gemini_launch_diagnostics._MAX_BYTES + 1:x}\r\n".encode())
+        response = connection.getresponse()
+        assert response.status == (404 if invalid == "wrong-token" else 400)
+        response.read()
+        connection.close()
+        return subprocess.CompletedProcess(cmd, 0)
+
+    run_with_diagnostics(run, ["cmd"], {}, 3, CASE, MODEL, attempt=2)
+    artifact = json.loads((tmp_path / f"{CASE}.json").read_text())
+    assert artifact["native_capture"] == "unavailable" and artifact["native_events"] == []
 
 
 def test_collector_error_does_not_hide_received_events(tmp_path, monkeypatch):
