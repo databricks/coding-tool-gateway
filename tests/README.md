@@ -214,8 +214,13 @@ checks the smoke probe's working-directory isolation with a real child process.
 `test_claude_launch_diagnostics.py` checks that the Claude smoke probe adds a fresh case tag,
 retains valid inherited tags, and ignores malformed values. `test_gemini_auth_diagnostics.py`
 checks that Gemini auth-recovery attempts send fresh case tags on the direct gateway probe
-and include the same tag in timeout and HTTP-failure reports. These component checks do not
-exercise live agent or gateway inference.
+and include the same tag in timeout and HTTP-failure reports. The Gemini launch CI lanes retain
+allowlisted native lifecycle events in `gemini-launch-diagnostics-<OS>` (seven days), correlated
+with each `ug_ci_case`; prompts, bodies, errors and credentials are not archived. Gemini's
+`api_request` event occurs before HTTP dispatch and `api_response` after the stream completes;
+missing events may be buffered or never emitted, and do not prove a request was not sent.
+`test_gemini_launch_diagnostics.py` covers timeout capture, redaction and failure isolation.
+These component checks do not exercise live agent or gateway inference.
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
