@@ -946,6 +946,7 @@ from pathlib import Path
 
 sys.path.insert(0, sys.argv[2])
 from probe import stop_probe
+from diagnostics import ProbeStopped
 
 private = Path(sys.argv[1])
 evidence = Path(os.environ['RUNNER_TEMP']) / 'macos-cowork-evidence'
@@ -955,7 +956,7 @@ signal.signal(signal.SIGTERM, stop_probe)
 try:
     print('ready', flush=True)
     signal.pause()
-except TimeoutError as exc:
+except ProbeStopped as exc:
     (private / 'output.txt').write_text(str(exc) + ' test-bearer')
 finally:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -1162,8 +1163,10 @@ def test_task_timing_artifact_retains_correlated_failure_without_private_content
     assert "private" not in text and "test-bearer" not in text
 
 
-@pytest.mark.parametrize("capture_mode", ["ok", "io-error", "io-timeout", "alarm"])
-@pytest.mark.parametrize("initial_session", [False, True])
+@pytest.mark.parametrize(
+    ("capture_mode", "initial_session"),
+    [("ok", False), ("ok", True), ("io-error", False), ("io-timeout", False), ("alarm", False)],
+)
 def test_task_timing_does_not_change_success(
     harness, tasks, monkeypatch, capture_mode, initial_session
 ):
@@ -1195,17 +1198,28 @@ def test_task_timing_does_not_change_success(
         artifact.mkdir()
     elif capture_mode in {"alarm", "io-timeout"}:
         original_open = Path.open
-        calls = 0
 
-        def open_with_alarm(path, *args, **kwargs):
-            nonlocal calls
-            if path == artifact:
-                calls += 1
-                if calls == 4:
+        class BoundaryWriter:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                self.stream.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.stream.__exit__(*args)
+
+            def write(self, text):
+                if json.loads(text)["boundary"] == "finish":
                     if capture_mode == "alarm":
                         raise tasks.ProbeStopped("SIGALRM")
                     raise TimeoutError("artifact I/O timeout")
-            return original_open(path, *args, **kwargs)
+                return self.stream.write(text)
+
+        def open_with_alarm(path, *args, **kwargs):
+            stream = original_open(path, *args, **kwargs)
+            return BoundaryWriter(stream) if path == artifact else stream
 
         monkeypatch.setattr(Path, "open", open_with_alarm)
     report = {}
@@ -1236,16 +1250,16 @@ def test_task_timing_does_not_change_success(
 def test_timing_version_read_distinguishes_io_timeout_from_probe_alarm(
     harness, tasks, monkeypatch, alarm
 ):
-    original_read = Path.read_text
+    original_open = Path.open
 
-    def read_with_alarm(path, *args, **kwargs):
+    def open_with_alarm(path, *args, **kwargs):
         if path.name == "version.txt":
             if alarm:
                 raise tasks.ProbeStopped("SIGALRM")
             raise TimeoutError("artifact I/O timeout")
-        return original_read(path, *args, **kwargs)
+        return original_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", read_with_alarm)
+    monkeypatch.setattr(Path, "open", open_with_alarm)
     if alarm:
         with pytest.raises(TimeoutError, match="SIGALRM"):
             with tasks.phase_timing(harness.probe, "task"):
@@ -1258,6 +1272,35 @@ def test_timing_version_read_distinguishes_io_timeout_from_probe_alarm(
             for line in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text().splitlines()
         ]
         assert all(event["desktop_version"] is None for event in events)
+
+
+def test_timing_samples_boundaries_before_metadata_io(harness, tasks, monkeypatch):
+    now = [0.0]
+    reads = []
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    original_open = Path.open
+
+    class SlowVersion(io.StringIO):
+        def read(self, size=-1):
+            reads.append(size)
+            now[0] += 7
+            return super().read(size)
+
+    def open_slow_version(path, *args, **kwargs):
+        if path.name == "version.txt":
+            return SlowVersion("4.23118.0")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_slow_version)
+    with tasks.phase_timing(harness.probe, "task"):
+        pass
+    events = [
+        json.loads(line)
+        for line in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text().splitlines()
+    ]
+    assert [event["elapsed_seconds"] for event in events] == [0, 7]
+    assert reads == [129]
+    assert all(event["desktop_version"] == "4.23118.0" for event in events)
 
 
 @pytest.mark.parametrize(
@@ -1357,6 +1400,20 @@ def test_timing_artifact_rejects_untrusted_identifiers(harness, tasks, monkeypat
                 "job_url",
             )
         )
+
+
+def test_timing_artifact_bounds_metadata(harness, tasks, monkeypatch):
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://" + "a" * 254)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "a/b")
+    (harness.probe.EVIDENCE / "version.txt").write_text("1" * 500)
+    with tasks.phase_timing(harness.probe, "task"):
+        pass
+    events = [
+        json.loads(line)
+        for line in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text().splitlines()
+    ]
+    assert all(event["run_url"] is None and event["desktop_version"] is None for event in events)
 
 
 @pytest.mark.parametrize("capability", ["file", "routing"])

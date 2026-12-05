@@ -40,18 +40,63 @@ def session_root():
 @contextmanager
 def phase_timing(desktop, phase, capability=None, session_id=None):
     started = time.monotonic()
+    metadata = None
 
     def record(boundary, observed_session=None):
-        nonlocal session_id
+        nonlocal session_id, metadata
         try:
-            run_id = os.environ.get("GITHUB_RUN_ID", "")
-            attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
-            job = os.environ.get("GITHUB_JOB", "")
-            commit = os.environ.get("GITHUB_SHA", "")
-            run_id = run_id if re.fullmatch(r"[0-9]{1,20}", run_id) else None
-            attempt = attempt if re.fullmatch(r"[0-9]{1,10}", attempt) else None
-            job = job if job == "cowork-inference-macos" else None
-            commit = commit if re.fullmatch(r"[0-9a-fA-F]{40}", commit) else None
+            at = datetime.now(UTC).isoformat()
+            elapsed = round(time.monotonic() - started, 3)
+            if metadata is None:
+                run_id = os.environ.get("GITHUB_RUN_ID", "")
+                attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+                job = os.environ.get("GITHUB_JOB", "")
+                commit = os.environ.get("GITHUB_SHA", "")
+                run_id = run_id if re.fullmatch(r"[0-9]{1,20}", run_id) else None
+                attempt = attempt if re.fullmatch(r"[0-9]{1,10}", attempt) else None
+                job = job if job == "cowork-inference-macos" else None
+                commit = commit if re.fullmatch(r"[0-9a-fA-F]{40}", commit) else None
+                server = os.environ.get("GITHUB_SERVER_URL", "")
+                repo = os.environ.get("GITHUB_REPOSITORY", "")
+                run_url = None
+                if (
+                    run_id
+                    and re.fullmatch(r"https://[A-Za-z0-9.-]{1,253}", server)
+                    and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", repo)
+                ):
+                    run_url = f"{server}/{repo}/actions/runs/{run_id}"
+                    if attempt:
+                        run_url += f"/attempts/{attempt}"
+                try:
+                    base = getattr(desktop, "BASE_EVIDENCE", desktop.EVIDENCE)
+                    with (base / "version.txt").open(encoding="utf-8") as version_file:
+                        desktop_version = version_file.read(129).strip()
+                except ProbeStopped:
+                    raise
+                except (OSError, UnicodeError):
+                    desktop_version = ""
+                desktop_version = (
+                    desktop_version
+                    if re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){1,4}", desktop_version)
+                    else None
+                )
+                metadata = {
+                    "phase": phase,
+                    "capability": capability
+                    if capability in {"file", "skill", "mcp", "routing"}
+                    else None,
+                    "child_id": None,
+                    "request_id": None,
+                    "trace_id": None,
+                    "python_version": ".".join(str(part) for part in sys.version_info[:3]),
+                    "desktop_version": desktop_version,
+                    "run_id": run_id,
+                    "run_attempt": attempt,
+                    "job": job,
+                    "commit": commit,
+                    "run_url": run_url,
+                    "job_url": None,
+                }
             session = Path(observed_session).stem if observed_session else session_id or ""
             session = (
                 session
@@ -60,52 +105,12 @@ def phase_timing(desktop, phase, capability=None, session_id=None):
             )
             if session:
                 session_id = session
-            server = os.environ.get("GITHUB_SERVER_URL", "")
-            repo = os.environ.get("GITHUB_REPOSITORY", "")
-            run_url = None
-            if (
-                run_id
-                and re.fullmatch(r"https://[A-Za-z0-9.-]+", server)
-                and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
-            ):
-                run_url = f"{server}/{repo}/actions/runs/{run_id}"
-                if attempt:
-                    run_url += f"/attempts/{attempt}"
-            try:
-                desktop_version = (
-                    (Path(os.environ["RUNNER_TEMP"]) / "macos-cowork-evidence" / "version.txt")
-                    .read_text(encoding="utf-8")
-                    .strip()
-                )
-            except ProbeStopped:
-                raise
-            except (KeyError, OSError, UnicodeError):
-                desktop_version = ""
-            desktop_version = (
-                desktop_version
-                if re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,4}", desktop_version)
-                else None
-            )
             event = {
-                "phase": phase,
+                **metadata,
                 "boundary": boundary,
-                "at": datetime.now(UTC).isoformat(),
-                "elapsed_seconds": round(time.monotonic() - started, 3),
-                "capability": capability
-                if capability in {"file", "skill", "mcp", "routing"}
-                else None,
+                "at": at,
+                "elapsed_seconds": elapsed,
                 "session_id": session,
-                "child_id": None,
-                "request_id": None,
-                "trace_id": None,
-                "python_version": ".".join(str(part) for part in sys.version_info[:3]),
-                "desktop_version": desktop_version,
-                "run_id": run_id,
-                "run_attempt": attempt,
-                "job": job,
-                "commit": commit,
-                "run_url": run_url,
-                "job_url": None,
             }
             with (desktop.EVIDENCE / "phase-timing.jsonl").open("a", encoding="utf-8") as output:
                 output.write(json.dumps(event) + "\n")

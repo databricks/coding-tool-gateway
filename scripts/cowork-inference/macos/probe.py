@@ -39,7 +39,8 @@ PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
 )
 TEMP = Path(os.environ["RUNNER_TEMP"])
-EVIDENCE = TEMP / "macos-cowork-evidence"
+BASE_EVIDENCE = TEMP / "macos-cowork-evidence"
+EVIDENCE = BASE_EVIDENCE
 
 
 def save(name, text):
