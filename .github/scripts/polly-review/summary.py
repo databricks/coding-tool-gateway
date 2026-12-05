@@ -151,11 +151,20 @@ def compose_review(review: str, stats: dict) -> str:
         if not header_seen:
             raise ValueError("Incomplete Polly review: missing test assessment table header.")
     missing = [path for path in stats["test_files"] if not any(path in row for row in rows)]
+    named_cases = {
+        match.group(1)
+        for row in rows
+        if (match := re.match(r"`(test_[A-Za-z0-9_]+)`", row.strip("* ")))
+    }
+    prose = "\n".join(
+        line for line in sections["Tests"].splitlines() if not line.lstrip().startswith("|")
+    )
+    named_parent = re.search(r"(?<![\w/])test_[A-Za-z0-9_]+(?![\w])", prose)
 
     # A quoted case may have explanatory text; plain labels may group cases.
     def is_case_only(row: str) -> bool:
         label = row.strip("* ")
-        if not label or label.startswith("["):
+        if not label:
             return False
         if label.startswith("`"):
             identifier, separator, _ = label[1:].partition("`")
@@ -167,14 +176,16 @@ def compose_review(review: str, stats: dict) -> str:
             case = re.search(r"`(test_[A-Za-z0-9_]+)`", label)
             paths = re.findall(r"(?<![\w./])(?:[\w.-]+/)+[\w.-]+", label)
             if (
-                case
+                named_cases
                 and paths
-                and any(other.strip("* ").startswith(f"`{case.group(1)}`") for other in rows)
+                and (case is None or case.group(1) in named_cases)
                 and all(
                     not re.search(r"(?:^|/)tests?(?:/|$)|\.[A-Za-z0-9]+$", path) for path in paths
                 )
             ):
-                identifier = case.group(1)
+                identifier = next(iter(named_cases))
+        if re.fullmatch(r"\[[^\[\]]+\]", identifier):
+            return named_parent is not None
         outside_parameters = re.sub(r"\[[^\]]*\]", "", identifier)
         return bool(outside_parameters.strip()) and "/" not in outside_parameters
 
