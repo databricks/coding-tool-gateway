@@ -1578,8 +1578,13 @@ def main() -> int:
                     pp_parts.append(existing_pp)
                 runtime_env["PYTHONPATH"] = os.pathsep.join(pp_parts)
             else:
-                # Plain-HTTP loopback handles Databricks traffic; proxy hard-blocks all external internet hosts.
-                no_proxy = "127.0.0.1,localhost,::1,.cloud.databricks.com,.azuredatabricks.net,.gcp.databricks.com"
+                # Plain-HTTP loopback handles Databricks traffic; allow PyPI for managed venv tests while
+                # hard-blocking all other external hosts (Anthropic/OpenAI/GitHub/ChatGPT/npm) with 403.
+                no_proxy = (
+                    "127.0.0.1,localhost,::1,"
+                    ".cloud.databricks.com,.azuredatabricks.net,.gcp.databricks.com,"
+                    "pypi.org,files.pythonhosted.org,auth.openai.com"
+                )
                 runtime_env["NO_PROXY"] = no_proxy
                 runtime_env["no_proxy"] = no_proxy
         print("Running integration tests against the installed package.", flush=True)
