@@ -516,6 +516,21 @@ jobs:
               provider: ''
               model: system.ai.glm-5-3-flash
               relay: false
+          # These lanes need a native-account bootstrap before the routing plugin can be configured.
+          - check: routing-on
+            source:
+              id: databricks
+              name: Databricks Hosted
+              provider: ''
+              model: system.ai.claude-haiku-4-5
+              relay: false
+          - check: routing-off
+            source:
+              id: databricks
+              name: Databricks Hosted
+              provider: ''
+              model: system.ai.claude-haiku-4-5
+              relay: false
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}
@@ -653,6 +668,7 @@ jobs:
       - *budget-setup-done
       - name: Configure and assert Cowork inference through macOS Accessibility
         id: cowork-inference
+        timeout-minutes: ${{ (matrix.check == 'file' || matrix.check == 'mcp') && 38 || 19 }}
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
@@ -661,21 +677,21 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
+          if [ '${{ matrix.check }}' = file ] || [ '${{ matrix.check }}' = mcp ]; then
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability 'inference-${{ matrix.check }}'
+            exit $?
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
       - name: Assert Cowork file read
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'file' }}
         timeout-minutes: 19
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability file
+          "$UG_COWORK_PYTHON" -c 'import json, pathlib; p = pathlib.Path("${{ runner.temp }}/macos-cowork-evidence/file/result.json"); assert p.exists() and json.loads(p.read_text()).get("responseAsserted") is True, "Cowork file check failed; see evidence"'
       - name: Assert Cowork skill execution
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'skill' }}
         timeout-minutes: 19
@@ -692,18 +708,14 @@ jobs:
       - name: Assert Cowork MCP web search
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'mcp' }}
         timeout-minutes: 19
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp
-      - name: Assert Cowork Smart Routing on then off
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' && matrix.check == 'file' }}
+          "$UG_COWORK_PYTHON" -c 'import json, pathlib; p = pathlib.Path("${{ runner.temp }}/macos-cowork-evidence/mcp/result.json"); assert p.exists() and json.loads(p.read_text()).get("responseAsserted") is True, "Cowork MCP check failed; see evidence"'
+      - name: Assert Cowork global Smart Routing
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' && (matrix.check == 'routing-on' || matrix.check == 'routing-off') }}
         timeout-minutes: 38
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -715,13 +727,36 @@ jobs:
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-on
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-off
+          if [ '${{ matrix.check }}' = routing-off ]; then
+            "$(dirname "$UG_COWORK_PYTHON")/ug" cowork-smart-routing on
+          fi
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability '${{ matrix.check }}'
       - name: Stop desktop processes
+        id: cowork-stop
         if: always()
         run: |
-          pkill -f '/Applications/Claude.app/Contents/' || test "$?" = 1
+          status=0
+          for signal in TERM KILL; do
+            pkill -"$signal" -f '^/Applications/Claude[.]app/Contents/' || test "$?" = 1
+            for _ in $(seq 1 50); do
+              status=0
+              pgrep -f '^/Applications/Claude[.]app/Contents/' >/dev/null || status=$?
+              if [ "$status" = 1 ]; then break 2; fi
+              if [ "$status" != 0 ]; then exit "$status"; fi
+              sleep 0.2
+            done
+          done
+          if [ "$status" != 1 ]; then exit 1; fi
           pkill -x Terminal || test "$?" = 1
+      - name: Restore Cowork MCP policy
+        if: ${{ always() && matrix.check == 'mcp' }}
+        run: |
+          backup="$RUNNER_TEMP/cowork-desktop-policy.backup"
+          if [ -f "$backup" ]; then
+            [ '${{ steps.cowork-stop.outcome }}' = success ] || exit 1
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/desktop-policy.py restore \
+              "$HOME/Library/Application Support/Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json" "$backup"
+          fi
       - name: Revoke the Desktop PAT
         if: always()
         env:

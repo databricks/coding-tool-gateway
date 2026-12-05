@@ -134,9 +134,9 @@ After inference, three fresh Cowork tasks run through the same native UI:
    `--mcp system.ai.web_search` (the service in `task-fixture.json`). The task requires the
    Desktop profile's `web_search` connector to be UG's stdio proxy for that
    service. Ask Cowork to search for Databricks' official website with that connector's
-   `mcp__web_search__web_search` tool. For this task only, Desktop's managed
-   `disabledBuiltinTools` setting removes the competing native `WebSearch`; the original profile
-   is restored after the app stops. Require a
+   `mcp__web_search__web_search` tool. On macOS, the MCP leg applies Desktop's managed
+   `disabledBuiltinTools` setting before inference to remove the competing native `WebSearch`;
+   the original profile is restored after the app stops. Require a
    successful `mcp__web_search__web_search` call with a nonempty query whose result contains a
    `databricks.com` or `www.databricks.com` URL, and a completed answer repeating one of those
    URLs, including its path, ignoring Markdown, trailing slashes, and the `utm_source` attribution
@@ -182,12 +182,13 @@ the skill fixture from `task-fixture.json`. File-path comparisons remain case-se
 
 Each platform runs one Smart Routing journey: enable routing, complete a simple delegated
 inference task, disable routing, and complete another delegated task. Windows uses
-`test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; the macOS file
-leg uses `macos/terminal.py --capability routing-on`, followed by `routing-off`. Both select
+`test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; macOS runs
+`routing-on` and `routing-off` in separate matrix legs. Both select
 Sonnet 4.6 as the parent through the native model picker and toggle routing through
-installed `ug cowork-smart-routing` commands. Each phase restarts Desktop and retains
-its own evidence directory; the macOS routing-on phase additionally checks off/on toggles
-within the same task.
+installed `ug cowork-smart-routing` commands. Each macOS leg first opens Desktop to
+create its native account, then configures routing and reopens Desktop. The off leg
+enables then disables routing before its second launch; the on leg additionally checks
+off/on toggles within the same task. Their evidence is separate.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
