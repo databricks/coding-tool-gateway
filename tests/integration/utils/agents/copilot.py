@@ -37,6 +37,9 @@ def completed_task_models(records: list[dict], answer_value: str | None) -> set[
     """The model ids Copilot sent for the assistant messages that carry ``answer_value``.
 
     ``answer_value=None`` accepts any nonempty assistant message."""
+    assert answer_value is None or (isinstance(answer_value, str) and answer_value), (
+        "Expected a nonempty answer value or None"
+    )
     return {
         _evidence_id(message.get("model"), "model")
         for message in _messages(records)

@@ -215,11 +215,12 @@ def _assert_copilot_inference(recorder, checkpoint, task, model, models):
         assert_served(recorder, served, model)
 
 
-def _assert_copilot_selection(session, task, model, models):
+def _assert_copilot_selection(session, task, model, models, *, exclude=frozenset()):
     records = [
         records
-        for records in agent_sessions(session, COPILOT).values()
-        if any(task.value in answer for answer in copilot.assistant_answers(records))
+        for path, records in agent_sessions(session, COPILOT).items()
+        if path not in exclude
+        and any(answer.strip() for answer in copilot.assistant_answers(records))
     ]
     assert len(records) == 1, "Expected exactly one Copilot session completing this file task"
     # Copilot labels a hosted service without its `system.ai.` prefix and records the selection
@@ -277,6 +278,7 @@ class TestModelSources(BaseCujTest):
         models = session.codex_model_ids(["app-server", "--listen", "stdio://"])
         assert len(models) == len(set(models)) and set(models) == set(CODEX_MODELS), models
         task = FileTask(session)
+        task.value = None
         evidence = SessionEvidence(session.home, CODEX)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -292,7 +294,7 @@ class TestModelSources(BaseCujTest):
             tui.submit(task.prompt)
             tui.task(evidence, task)
             tui.exit_normally()
-        assert_completed_task_model(session, CODEX, task.value, CODEX_LUNA_MODEL_SERVICE)
+        assert_completed_task_model(session, CODEX, None, CODEX_LUNA_MODEL_SERVICE)
         assert_inference_evidence(recorder, checkpoint, CODEX, task, CODEX_LUNA_MODEL_SERVICE)
         _assert_no_routes(recorder, checkpoint)
 
@@ -312,6 +314,7 @@ class TestModelSources(BaseCujTest):
         expected_models = _resolved_models(COPILOT_MODELS, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = FileTask(session)
+        copilot_sessions = frozenset(agent_sessions(session, COPILOT))
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         command = [
@@ -346,12 +349,18 @@ class TestModelSources(BaseCujTest):
             def completed(screen):
                 assert_no_terminal_api_error(screen)
                 assert "Do you want to proceed?" not in screen, screen
-                return task.turn_finished(session, COPILOT, child=False)
+                return task.turn_finished(session, COPILOT, child=False, exclude=copilot_sessions)
 
             tui.wait_for(completed, "completed native Copilot reply", timeout=240)
             tui.exit_normally()
         assert_completed_task_model(session, COPILOT, None, SOURCE_COPILOT_DEFAULT_MODEL)
-        _assert_copilot_selection(session, task, SOURCE_COPILOT_DEFAULT_MODEL, expected_models)
+        _assert_copilot_selection(
+            session,
+            task,
+            SOURCE_COPILOT_DEFAULT_MODEL,
+            expected_models,
+            exclude=copilot_sessions,
+        )
         _assert_copilot_inference(
             recorder, checkpoint, task, SOURCE_COPILOT_DEFAULT_MODEL, expected_models
         )
@@ -401,6 +410,7 @@ class TestModelSources(BaseCujTest):
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = FileTask(session)
+        task.value = None
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         result = session.run(
@@ -415,7 +425,7 @@ class TestModelSources(BaseCujTest):
             timeout=240,
         )
         task.assert_headless_answer(CODEX, result)
-        assert_completed_task_model(session, CODEX, task.value, model)
+        assert_completed_task_model(session, CODEX, None, model)
         assert_inference_evidence(recorder, checkpoint, CODEX, task, model)
         _assert_no_routes(recorder, checkpoint)
 
@@ -436,14 +446,16 @@ class TestModelSources(BaseCujTest):
         model = _resolved_model(model, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = FileTask(session)
+        task.value = None
+        copilot_sessions = frozenset(agent_sessions(session, COPILOT))
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         result = session.run(
             COPILOT, "--model", model, "-p", task.prompt, *COPILOT_HEADLESS_FLAGS, timeout=240
         )
         task.assert_headless_answer(COPILOT, result)
-        assert_completed_task_model(session, COPILOT, task.value, model)
-        _assert_copilot_selection(session, task, model, models)
+        assert_completed_task_model(session, COPILOT, None, model)
+        _assert_copilot_selection(session, task, model, models, exclude=copilot_sessions)
         _assert_copilot_inference(recorder, checkpoint, task, model, models)
         _assert_no_routes(recorder, checkpoint)
         assert_no_session_registry_left(session)

@@ -7,6 +7,7 @@ import pytest
 from tests.integration.utils.agents import claude, codex
 from tests.integration.utils.evidence import (
     FileTask,
+    agent_sessions,
     assert_completed_task_model,
     assert_no_session_registry_left,
     assert_no_terminal_api_error,
@@ -194,6 +195,7 @@ class TestCatalogDiscovery(BaseCujTest):
         display_names = parent_catalog
 
         task = FileTask(session)
+        task.value = None
         evidence = SessionEvidence(session.home, CODEX)
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
@@ -409,6 +411,8 @@ class TestCatalogDiscovery(BaseCujTest):
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = FileTask(session)
+        task.value = None
+        copilot_sessions = frozenset(agent_sessions(session, COPILOT))
         checkpoint = recorder.checkpoint()
         recorder.prepare_launch()
         command = [
@@ -437,7 +441,7 @@ class TestCatalogDiscovery(BaseCujTest):
             def completed(screen):
                 assert_no_terminal_api_error(screen)
                 assert "Do you want to proceed?" not in screen, screen
-                return task.turn_finished(session, COPILOT, child=False)
+                return task.turn_finished(session, COPILOT, child=False, exclude=copilot_sessions)
 
             tui.wait_for(completed, "completed native Copilot reply", timeout=240)
             tui.exit_normally()

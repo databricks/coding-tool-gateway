@@ -217,6 +217,12 @@ def test_cuj4_band_hidden_ignores_the_hint_row_and_toggle_reply(state):
     assert _smart_router_band_hidden(tui)
 
 
+_REFUSAL = (
+    "I can't delegate this task: no subagent-spawning tool is available in this session."
+    " I did not read the file."
+)
+
+
 def records(agent, task, model):
     if agent == CLAUDE:
         return [
@@ -300,7 +306,7 @@ def test_cuj_evidence_completed_native_turn(tmp_path, agent):
 
 
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
-@pytest.mark.parametrize("answer", ["Hello!", "", " \n "])
+@pytest.mark.parametrize("answer", ["Hello!", "", " \n ", _REFUSAL])
 def test_cuj_inference_requires_nonempty_final_answer(agent, answer):
     task = SimpleNamespace(prompt="Reply with a short greeting. Request ID: unique-id.", value=None)
     rows = records(agent, SimpleNamespace(prompt=task.prompt, value=answer), "model")
@@ -319,20 +325,6 @@ def test_cuj_file_task_still_requires_hidden_value(tmp_path, agent):
     assert completed_turn(agent, rows, task) is None
 
 
-_REFUSAL = (
-    "I can't delegate this task: no subagent-spawning tool is available in this session."
-    " I did not read the file."
-)
-
-
-@pytest.mark.parametrize("agent", [CLAUDE, CODEX])
-def test_cuj_relaxed_task_accepts_a_refusal_reply(agent):
-    task = SimpleNamespace(prompt="Read the fixture and return its contents", value=None)
-    rows = records(agent, SimpleNamespace(prompt=task.prompt, value=_REFUSAL), "model")
-    turn = completed_turn(agent, rows, task)
-    assert turn is not None and turn.answer == _REFUSAL
-
-
 @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
 def test_cuj_relaxed_task_fails_without_a_reply(agent):
     task = SimpleNamespace(prompt="Read the fixture and return its contents", value=None)
@@ -344,8 +336,43 @@ def test_cuj_relaxed_task_fails_without_a_reply(agent):
     assert completed_turn(agent, rows, task) is None
 
 
+def _claude_rows(rows):
+    return [
+        {"type": "assistant", "message": {"role": "assistant", "content": [row]}} for row in rows
+    ]
+
+
+@pytest.mark.parametrize(
+    "parts,ended",
+    [
+        ([{"type": "text", "text": "done"}], True),
+        (
+            [
+                {
+                    "type": "tool_use",
+                    "id": "t",
+                    "name": "SubagentHandback",
+                    "input": {"message": "x"},
+                }
+            ],
+            True,
+        ),
+        ([{"type": "tool_use", "id": "t", "name": "Read", "input": {}}], False),
+        ([{"type": "text", "text": "  "}], False),
+    ],
+)
+def test_claude_turn_ended_requires_an_end_signal(parts, ended):
+    from tests.integration.utils.evidence import _claude_turn_ended
+
+    records = _claude_rows([{"type": "text", "text": "prompt placeholder"}])
+    records[-1]["message"]["content"] = parts
+    records[-1]["message"]["stop_reason"] = "end_turn" if ended else None
+    assert _claude_turn_ended(records) is ended
+
+
 def test_headless_answer_accepts_a_refusal_reply(tmp_path):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
+    task.value = None
     claude = SimpleNamespace(
         returncode=0,
         stdout=json.dumps({"type": "result", "is_error": False, "result": _REFUSAL}),
@@ -380,6 +407,7 @@ def test_claude_headless_answer_requires_a_successful_nonempty_reply(tmp_path, s
 
 def test_codex_headless_answer_requires_a_nonempty_reply(tmp_path):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
+    task.value = None
     result = SimpleNamespace(returncode=0, stdout=json.dumps({"type": "turn.completed"}))
     with pytest.raises(AssertionError):
         task.assert_headless_answer("codex", result)
@@ -734,6 +762,7 @@ def test_cuj_uses_shared_file_task_without_exposing_answer(tmp_path):
 @pytest.mark.parametrize("answer", ["I can't read files without a tool grant.", "done"])
 def test_copilot_headless_accepts_any_nonempty_reply(tmp_path, answer):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
+    task.value = None
     result = SimpleNamespace(
         returncode=0,
         stdout="\n".join(
@@ -749,6 +778,7 @@ def test_copilot_headless_accepts_any_nonempty_reply(tmp_path, answer):
 
 def test_copilot_headless_requires_an_assistant_reply(tmp_path):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
+    task.value = None
     result = SimpleNamespace(
         returncode=0,
         stdout="\n".join(

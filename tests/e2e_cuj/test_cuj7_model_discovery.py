@@ -41,6 +41,7 @@ from .helpers.evidence import (
     assert_inference_evidence,
     canonical_model,
     claude_file_task,
+    prompt_reply_completed,
     served_inference_request,
     task_inference_request,
 )
@@ -291,6 +292,8 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         task.prompt = task.delegate_prompt + (
             " Use a fresh general-purpose Agent subagent; do not fork or resume."
         )
+        # The delegation CUJs assert routing and spawn evidence, not reply text.
+        task.value = None
         task_sessions = frozenset(agent_sessions(session, CLAUDE))
         checkpoint = request_recorder.checkpoint()
         with Terminal(
@@ -299,11 +302,14 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             tui.boot(timeout=150)
             tui.submit(task.prompt)
             tui.wait_until(
-                lambda: task.turn_finished(session, CLAUDE, child=True, exclude=task_sessions),
-                "routed child session finished its turn",
+                lambda: (
+                    task.turn_finished(session, CLAUDE, child=True, exclude=task_sessions)
+                    and prompt_reply_completed(session, CLAUDE, task, exclude=task_sessions)
+                ),
+                "routed child turn finished and the parent replied to the delegation",
             )
             _assert_saved_provider_routing(
-                session, request_recorder, checkpoint, CLAUDE, provider, task
+                session, request_recorder, checkpoint, CLAUDE, provider, task, task_sessions
             )
             tui.wait_for_background_tasks()
             tui.exit_normally()
@@ -326,6 +332,8 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         request_recorder.prepare_launch()
         task = FileTask(session)
         task.prompt = task.delegate_prompt
+        # The delegation CUJs assert routing and spawn evidence, not reply text.
+        task.value = None
         task_sessions = frozenset(agent_sessions(session, CODEX))
         checkpoint = request_recorder.checkpoint()
         # TODO: remove once the latest recipe supports codex
@@ -336,11 +344,14 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             tui.boot(timeout=150)
             tui.submit(task.prompt)
             tui.wait_until(
-                lambda: task.turn_finished(session, CODEX, child=True, exclude=task_sessions),
-                "routed child session finished its turn",
+                lambda: (
+                    task.turn_finished(session, CODEX, child=True, exclude=task_sessions)
+                    and prompt_reply_completed(session, CODEX, task, exclude=task_sessions)
+                ),
+                "routed child turn finished and the parent replied to the delegation",
             )
             _assert_saved_provider_routing(
-                session, request_recorder, checkpoint, CODEX, provider, task
+                session, request_recorder, checkpoint, CODEX, provider, task, task_sessions
             )
             tui.exit_normally()
 
@@ -462,7 +473,9 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         session.assert_not_routed()
 
 
-def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provider, task):
+def _assert_saved_provider_routing(
+    session, recorder, checkpoint, agent, provider, task, task_sessions
+):
     requests = recorder.requests_after(checkpoint)
     routes = [
         request
@@ -513,5 +526,7 @@ def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provide
     for request in inference:
         assert request.headers[PROVIDER_HEADER] == provider
         served_inference_request(recorder, inference, request, agent)
-    assert task.spawned(session, agent), "No delegated child session was spawned for the task"
-    assert_subagent_routed(session, agent, task)
+    assert task.spawned(session, agent, exclude=task_sessions), (
+        "No delegated child session was spawned for the task"
+    )
+    assert_subagent_routed(session, agent, task, child_answer=False)

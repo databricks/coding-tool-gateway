@@ -743,7 +743,7 @@ def _codex_refusal_session(tmp_path, *, child_model="routed-model", spawn_child=
 def test_codex_routed_child_refusal_still_proves_spawn_on_routed_model(tmp_path):
     task = FileTask(SimpleNamespace(cwd=tmp_path))
     session = _codex_refusal_session(tmp_path)
-    evidence.assert_subagent_routed(session, "codex", task, child_ids={"child"})
+    evidence.assert_subagent_routed(session, "codex", task, child_ids={"child"}, child_answer=False)
 
 
 def test_codex_routed_delegation_requires_a_spawned_child(tmp_path):
@@ -851,7 +851,22 @@ def test_turn_finished_ignores_excluded_sessions(tmp_path):
     session = _transcript_session(
         tmp_path, "codex", {"old-parent.jsonl": parent, "old-child.jsonl": child}
     )
+    # A new child forked from the excluded parent inherits its completed turn;
+    # inherited IDs are collected before exclusion, so the copy is not its own work.
+    fork = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "new-child",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "old-parent"}}},
+            },
+        },
+        parent[1],
+        parent[2],
+    ]
+    _transcript_session(tmp_path, "codex", {"new-child.jsonl": fork})
     task = FileTask(SimpleNamespace(cwd=tmp_path))
+    assert not task.turn_finished(session, "codex", child=True, exclude={"old-child.jsonl"})
     assert task.turn_finished(session, "codex", child=True)
     assert task.turn_finished(session, "codex", child=False)
     assert not task.turn_finished(session, "codex", child=True, exclude={"old-child.jsonl"})

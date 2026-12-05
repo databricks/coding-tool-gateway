@@ -232,14 +232,25 @@ def fresh_session_id():
 
 
 def _claude_turn_ended(records) -> bool:
-    """Whether Claude's latest turn in this session ended with a nonempty text reply."""
-    last_user = max(
-        (index for index, row in enumerate(records) if row.get("type") == "user"), default=-1
-    )
-    replies = [row for row in records[last_user + 1 :] if row.get("type") == "assistant"]
+    """Whether Claude's latest turn in this session ended.
+
+    A turn ends with a nonempty text reply, or — for a delegated child — with
+    the SubagentHandback call that delivers its final report. `stop_reason` is
+    null per in-flight content block, so only an explicit end reason or a
+    handback counts."""
+    replies = [row for row in records if row.get("type") == "assistant"]
     if not replies:
         return False
     parts = replies[-1].get("message", {}).get("content") or []
+    if not isinstance(parts, list):
+        return False
+    if any(
+        isinstance(part, dict)
+        and part.get("type") == "tool_use"
+        and part.get("name") == "SubagentHandback"
+        for part in parts
+    ):
+        return True
     text = "".join(
         part.get("text", "")
         for part in parts
@@ -248,7 +259,24 @@ def _claude_turn_ended(records) -> bool:
     return (
         bool(text.strip())
         and not any(isinstance(part, dict) and part.get("type") == "tool_use" for part in parts)
-        and replies[-1].get("message", {}).get("stop_reason") in (None, "end_turn", "stop_sequence")
+        and replies[-1].get("message", {}).get("stop_reason") in ("end_turn", "stop_sequence")
+    )
+
+
+def _copilot_turn_ended(records) -> bool:
+    """Whether Copilot finished a turn with a nonempty assistant message."""
+    messages = [
+        row for row in records if row.get("type") in {"assistant.message", "assistant.turn_end"}
+    ]
+    replies = [
+        (row.get("data") or {}).get("content", "")
+        for row in messages
+        if row.get("type") == "assistant.message"
+    ]
+    return (
+        bool(replies)
+        and any(reply.strip() for reply in replies)
+        and any(row.get("type") == "assistant.turn_end" for row in messages)
     )
 
 
@@ -281,11 +309,15 @@ class FileTask:
             return not child and antigravity.answer_contains(session, self.value)
         return assistant_answer_contains(session, agent, self.value, child=child)
 
-    def spawned(self, session, agent: str) -> bool:
-        """A delegated child session exists for this agent, whatever it answered."""
+    def spawned(self, session, agent: str, *, exclude: frozenset[str] = frozenset()) -> bool:
+        """A delegated child session exists for this agent, whatever it answered.
+
+        ``exclude`` names session files from earlier scenarios sharing the
+        session home, whose children must not satisfy this check."""
         return any(
             is_child_session(agent, path, records)
             for path, records in agent_sessions(session, agent).items()
+            if path not in exclude
         )
 
     def turn_finished(
@@ -297,15 +329,13 @@ class FileTask:
         own turn IDs count as its work. ``exclude`` names session files from
         earlier scenarios sharing the session home, whose finished turns must
         not satisfy this wait."""
-        sessions = {
-            path: records
-            for path, records in agent_sessions(session, agent).items()
-            if path not in exclude
-        }
         if agent == "codex" and child:
+            # Inherited turn IDs come from every parent session, including
+            # excluded ones: an excluded scenario's parent rollout still copies
+            # into this scenario's forked child.
             inherited_turn_ids = {
                 row["payload"]["turn_id"]
-                for records in sessions.values()
+                for records in agent_sessions(session, agent).values()
                 if not is_child_session(agent, "", records)
                 for row in records
                 if row.get("type") == "turn_context" and row["payload"].get("turn_id")
@@ -318,17 +348,26 @@ class FileTask:
                     and row["payload"].get("turn_id") not in inherited_turn_ids
                     for row in records
                 )
-                for path, records in sessions.items()
+                for path, records in agent_sessions(session, agent).items()
+                if path not in exclude
             )
         if agent == "claude":
             # Claude streams text mid-turn; only an ending reply proves the turn finished.
             return any(
                 is_child_session(agent, path, records) == child and _claude_turn_ended(records)
-                for path, records in sessions.items()
+                for path, records in agent_sessions(session, agent).items()
+                if path not in exclude
+            )
+        if agent == "copilot":
+            return any(
+                is_child_session(agent, path, records) == child and _copilot_turn_ended(records)
+                for path, records in agent_sessions(session, agent).items()
+                if path not in exclude
             )
         return any(
             is_child_session(agent, path, records) == child and assistant_answers(agent, records)
-            for path, records in sessions.items()
+            for path, records in agent_sessions(session, agent).items()
+            if path not in exclude
         )
 
     def wrong_final_answer(self, session, agent: str) -> str | None:
@@ -364,10 +403,12 @@ class FileTask:
         )
 
     def assert_headless_answer(self, agent: str, result) -> None:
-        """Assert a successful structured reply with nonempty text, never its echoed input.
+        """Assert the real CLI's structured final answer, never its echoed input.
 
-        The reply's content is not asserted: a refusal or partial answer passes,
-        while an API error or a missing reply fails."""
+        By default the answer must carry the file's value, and file-reading
+        agents must have read the fixture. A task with ``value=None`` — the e2e
+        CUJs' reply-only mode — accepts any nonempty reply; an API error, an
+        empty reply, or no reply still fails."""
         payloads = []
         for line in result.stdout.splitlines():
             try:
@@ -376,10 +417,14 @@ class FileTask:
                 continue  # ug may print human-readable launch status before agent JSON.
             if isinstance(value, dict):
                 payloads.append(value)
+        relaxed = self.value is None
         if agent == "claude":
             final = [row for row in payloads if row.get("type") == "result"]
             assert final and not final[-1].get("is_error"), result.stdout
-            assert final[-1].get("result", "").strip(), result.stdout
+            if relaxed:
+                assert final[-1].get("result", "").strip(), result.stdout
+            else:
+                assert self.value in final[-1].get("result", ""), result.stdout
         elif agent == "codex":
             assert any(row.get("type") == "turn.completed" for row in payloads), result.stdout
             answers = [
@@ -388,19 +433,50 @@ class FileTask:
                 if row.get("type") == "item.completed"
                 and row.get("item", {}).get("type") == "agent_message"
             ]
-            assert any(answer.strip() for answer in answers), result.stdout
+            if relaxed:
+                assert any(answer.strip() for answer in answers), result.stdout
+            else:
+                assert any(self.value in answer for answer in answers), result.stdout
         elif agent == "opencode":
             assert result.returncode == 0, result.stdout
+            if not relaxed:
+                reads = [
+                    (row.get("part") or {})
+                    for row in payloads
+                    if row.get("type") == "tool_use"
+                    and (row.get("part") or {}).get("tool") == "read"
+                    and ((row.get("part") or {}).get("state") or {}).get("status") == "completed"
+                ]
+                # The Read must target the fixture file, not some other path.
+                assert any(
+                    self.filename in json.dumps((part.get("state") or {}).get("input", {}))
+                    for part in reads
+                ), result.stdout
+            # Assert the reply in the assistant's text, not tool output echoing the file.
             answer = "".join(
                 (row.get("part") or {}).get("text", "")
                 for row in payloads
                 if row.get("type") == "text"
             )
-            assert answer.strip(), result.stdout
+            if relaxed:
+                assert answer.strip(), result.stdout
+            else:
+                assert self.value in answer, result.stdout
         elif agent == "antigravity":
             assert result.returncode == 0, result.stdout
             events = antigravity.stream_events(result.stdout)
-            assert antigravity.final_response(events).strip(), result.stdout
+            if not relaxed:
+                # The read must target the fixture file, not some other path.
+                reads = antigravity.completed_tools(events, "read_file")
+                assert any(
+                    str((read.get("parameters") or {}).get("Path", "")).endswith(self.filename)
+                    for read in reads
+                ), result.stdout
+            # The final answer, not the tool output that echoes the file.
+            if relaxed:
+                assert antigravity.final_response(events).strip(), result.stdout
+            else:
+                assert self.value in antigravity.final_response(events), result.stdout
         elif agent == "copilot":
             assert result.returncode == 0, result.stdout
             assert any(row.get("type") == "assistant.turn_end" for row in payloads), result.stdout
@@ -409,7 +485,10 @@ class FileTask:
                 for row in payloads
                 if row.get("type") == "assistant.message"
             ]
-            assert any(answer.strip() for answer in answers), result.stdout
+            if relaxed:
+                assert any(answer.strip() for answer in answers), result.stdout
+            else:
+                assert any(self.value in answer for answer in answers), result.stdout
         else:
             raise AssertionError(f"Unknown agent: {agent}")
 
@@ -449,8 +528,14 @@ def assert_subagent_routed(
     decision_ids: set[str] | None = None,
     child_ids: set[str] | None = None,
     file_read_evidence: bool = False,
+    child_answer: bool = True,
 ) -> None:
-    """Require a real gateway decision correlated with an actual child start."""
+    """Require a real gateway decision correlated with an actual child start.
+
+    By default the Codex child must also complete its delegated task (its
+    answer carries the task's value, or its turn read the file with
+    ``file_read_evidence``). CUJs pass ``child_answer=False``: a routed child
+    that refuses or does partial work must not fail them."""
     assert not file_read_evidence or (agent == "codex" and isinstance(task, FileTask)), (
         "file_read_evidence requires a Codex FileTask"
     )
@@ -467,11 +552,10 @@ def assert_subagent_routed(
     for decision in decisions:
         assert decision.get("requested_model") and decision.get("router_model"), decision
     if agent == "codex":
-        # Codex exposes parent linkage and the child's launch model in its native
-        # rollouts. Its ug SubagentStart audit can be empty even when the child
-        # ran. Match native evidence: a child spawned by this parent with a turn
-        # on the routed model. The child's answer and task completion are not
-        # required; refusals and partial work must not fail a CUJ.
+        # Codex exposes parent linkage and the child's launch model in its
+        # native rollouts. Its ug SubagentStart audit can be empty even when the
+        # child ran. Match native evidence: a child spawned by this parent with
+        # a turn on the routed model, completed per ``child_answer``.
         sessions = agent_sessions(session, agent)
         linked = []
         for path, records in sessions.items():
@@ -517,6 +601,14 @@ def assert_subagent_routed(
                 } - parent_turn_ids
                 if file_read_evidence and isinstance(task, FileTask):
                     routed_turn_ids &= file_read_turns
+                elif child_answer:
+                    routed_turn_ids &= {
+                        row["payload"].get("turn_id")
+                        for row in records
+                        if row.get("type") == "event_msg"
+                        and row.get("payload", {}).get("type") == "task_complete"
+                        and task.value in (row["payload"].get("last_agent_message") or "")
+                    }
                 if not routed_turn_ids:
                     continue
                 linked.append(

@@ -35,6 +35,7 @@ from .helpers.evidence import (
     assert_inference_evidence,
     canonical_model,
     claude_file_task,
+    prompt_reply_completed,
     served_inference_request,
     task_inference_request,
 )
@@ -700,6 +701,8 @@ class TestCujSmartRouting(BaseCujTest):
                 ), agent
 
                 child_task = FileTask(session)
+                # The delegation CUJs assert routing and spawn evidence, not reply text.
+                child_task.value = None
                 child_task.prompt = child_task.delegate_prompt
                 decision_count = len(read_jsonl(decisions_path))
                 checkpoint = recorder.checkpoint()
@@ -721,12 +724,16 @@ class TestCujSmartRouting(BaseCujTest):
 
                 tui.submit(child_task.prompt)
                 # Child rollouts are new files, so the pre-submit snapshot scopes the
-                # wait to this scenario; parent turns append to the shared session file.
+                # wait to this scenario; the parent's reply is matched by its unique
+                # delegated prompt, because its turns append to the shared session file.
                 tui.wait_until(
-                    lambda: child_task.turn_finished(
-                        session, agent, child=True, exclude=existing_sessions
+                    lambda: (
+                        child_task.turn_finished(
+                            session, agent, child=True, exclude=existing_sessions
+                        )
+                        and prompt_reply_completed(session, agent, child_task)
                     ),
-                    "routed child session finished its turn",
+                    "routed child turn finished and the parent replied to the delegation",
                     on_screen=check_subagent_screen,
                 )
                 check_subagent_screen("\n".join(tui.screen.display))
@@ -761,6 +768,7 @@ class TestCujSmartRouting(BaseCujTest):
                         agent,
                         child_task,
                         decision_ids={decision["decision_id"] for decision in decisions},
+                        child_answer=False,
                     )
                     route_prompt = routes[0].payload["task"]["prompt"]
                     assert isinstance(route_prompt, str) and route_prompt.strip()
