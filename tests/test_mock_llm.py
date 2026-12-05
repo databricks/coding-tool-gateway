@@ -4,12 +4,23 @@ from __future__ import annotations
 
 import http.server
 import json
+import socket
+import ssl
 import threading
 import urllib.error
 import urllib.request
 
+import httpx
+import pytest
+
+from scripts.mock_llm.client import MockLlmClient, when
 from scripts.mock_llm.engine import MockLlmEngine, classify_inference_endpoint
 from scripts.mock_llm.gateway import MockGateway, classify_endpoint
+from scripts.mock_llm.network_guard import (
+    install_socket_guard,
+    is_guard_installed,
+    uninstall_socket_guard,
+)
 from scripts.mock_llm.redaction import redact_text
 from scripts.mock_llm.server import LoopbackMockLlmServer
 from scripts.mock_llm.snapshots import SNAPSHOT_WHITELIST_GROUPS, SnapshotStore
@@ -19,7 +30,6 @@ from ucode.databricks import (
     build_opencode_base_urls,
     build_pi_base_urls,
     build_tool_base_url,
-    route_mock_gateway_request,
 )
 
 
@@ -350,18 +360,16 @@ def test_loopback_server_intercepts_inference_and_forwards_control_plane(tmp_pat
         upstream.server_close()
 
 
-def test_ug_mock_llm_url_overrides_inference_builders_only(monkeypatch):
+def test_production_url_builders_stay_unchanged_with_proxy_interception(monkeypatch):
+    """Production ug URL builders remain untouched even when UG_MOCK_LLM_URL is set."""
     monkeypatch.setenv("UG_MOCK_LLM_URL", "http://127.0.0.1:41234")
     ws = "https://example.cloud.databricks.com"
-    assert build_tool_base_url("claude", ws) == "http://127.0.0.1:41234/ai-gateway/anthropic"
-    assert build_tool_base_url("codex", ws) == "http://127.0.0.1:41234/ai-gateway/codex/v1"
-    assert build_tool_base_url("gemini", ws) == "http://127.0.0.1:41234/ai-gateway/gemini"
-    assert build_copilot_base_url(ws) == "http://127.0.0.1:41234/ai-gateway/mlflow/v1"
-    assert build_opencode_base_urls(ws)["oss"] == "http://127.0.0.1:41234/ai-gateway/mlflow/v1"
-    assert build_pi_base_urls(ws)["openai"] == "http://127.0.0.1:41234/ai-gateway/codex/v1"
-    # Existing local TuiRequestRecorder URLs remain intact
-    rec = "http://127.0.0.1:55555"
-    assert build_tool_base_url("claude", rec) == "http://127.0.0.1:55555/ai-gateway/anthropic"
+    assert build_tool_base_url("claude", ws) == f"{ws}/ai-gateway/anthropic"
+    assert build_tool_base_url("codex", ws) == f"{ws}/ai-gateway/codex/v1"
+    assert build_tool_base_url("gemini", ws) == f"{ws}/ai-gateway/gemini"
+    assert build_copilot_base_url(ws) == f"{ws}/ai-gateway/mlflow/v1"
+    assert build_opencode_base_urls(ws)["oss"] == f"{ws}/ai-gateway/mlflow/v1"
+    assert build_pi_base_urls(ws)["openai"] == f"{ws}/ai-gateway/codex/v1"
 
 
 def test_multi_turn_isolation_bedrock_and_antigravity_path():
@@ -510,24 +518,6 @@ def test_mock_gateway_whitelist_strict_and_network_call_summary(tmp_path, monkey
     group2, resp2 = gw.handle("GET", "/api/2.1/unity-catalog/model-services?page_size=100", {}, b"")
     assert group2 == "uc_model_services"
     assert resp2 is None
-
-    # route_mock_gateway_request intercepts Databricks workspace hosts but NOT pypi-proxy
-    monkeypatch.setenv("UG_MOCK_LLM_URL", "http://127.0.0.1:49999")
-    db_req = route_mock_gateway_request(
-        urllib.request.Request(
-            "https://demo.cloud.databricks.com/api/2.1/unity-catalog/model-services?page_size=50"
-        )
-    )
-    assert (
-        db_req.full_url
-        == "http://127.0.0.1:49999/api/2.1/unity-catalog/model-services?page_size=50"
-    )
-    assert dict(db_req.header_items())["X-ug-mock-upstream"] == "https://demo.cloud.databricks.com"
-
-    pypi_req = route_mock_gateway_request(
-        urllib.request.Request("https://pypi-proxy.cloud.databricks.com/simple/httpx/")
-    )
-    assert pypi_req.full_url == "https://pypi-proxy.cloud.databricks.com/simple/httpx/"
 
     # Verify strict mode + network-calls.jsonl summarizer
     srv = LoopbackMockLlmServer(
@@ -1520,3 +1510,248 @@ def test_wave7_async_subagent_handback_and_clean_file_output():
         ).encode(),
     )
     assert json.loads(r_hb_done.body)["content"][0]["text"] == "482130"
+
+
+def test_declarative_per_test_script_and_rules_api(tmp_path):
+    """Tests can drive turns declaratively via MockLlmClient without touching engine heuristics."""
+    srv = LoopbackMockLlmServer(
+        ("127.0.0.1", 0),
+        default_upstream="https://dbc-declarative.cloud.databricks.com",
+        state_dir=tmp_path / "decl",
+        mode="mock",
+        offline=True,
+    )
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        client = MockLlmClient(srv.url)
+        # Strict declarative mode: disable default heuristics completely!
+        client.reset(use_defaults=False)
+
+        # Register an ordered 2-turn script (tool call -> reply from tool result)
+        client.script(
+            when(name="read_secret", user_regex=r"inspect\s+(\S+)").call_tool(
+                "Read", {"file_path": "{group_1}"}
+            ),
+            when(name="return_secret", tool_result_from="Read").reply_from_tool_result(),
+        )
+        # Also register a reusable predicate rule for a greeting
+        client.when(name="custom_ping", user_contains="ping-custom").reply("PONG-CUSTOM")
+
+        with httpx.Client(trust_env=False) as http:
+            # Turn 1: matches script step 1 with regex capture interpolation!
+            r1 = http.post(
+                f"{srv.url}/ai-gateway/anthropic/v1/messages",
+                json={
+                    "model": "system.ai.claude-sonnet-5-5",
+                    "stream": False,
+                    "tools": [{"name": "Read", "input_schema": {"type": "object"}}],
+                    "messages": [{"role": "user", "content": "Please inspect notes-42.txt now"}],
+                },
+            )
+            assert r1.status_code == 200
+            c1 = r1.json()["content"][0]
+            assert c1["type"] == "tool_use"
+            assert c1["name"] == "Read"
+            assert c1["input"] == {"file_path": "notes-42.txt"}
+
+            # Turn 2: matches script step 2 -> returns cleaned tool result!
+            r2 = http.post(
+                f"{srv.url}/ai-gateway/anthropic/v1/messages",
+                json={
+                    "model": "system.ai.claude-sonnet-5-5",
+                    "stream": False,
+                    "messages": [
+                        {"role": "user", "content": "Please inspect notes-42.txt now"},
+                        {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "t1",
+                                    "name": "Read",
+                                    "input": {"file_path": "notes-42.txt"},
+                                }
+                            ],
+                        },
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "tool_result",
+                                    "tool_use_id": "t1",
+                                    "content": "     1\tSECRET_VAL_42\n     2\t",
+                                }
+                            ],
+                        },
+                    ],
+                },
+            )
+            assert r2.status_code == 200
+            assert r2.json()["content"][0]["text"] == "SECRET_VAL_42"
+
+            # Turn 3: matches reusable declarative rule
+            r3 = http.post(
+                f"{srv.url}/ai-gateway/anthropic/v1/messages",
+                json={
+                    "model": "system.ai.claude-haiku-5-5",
+                    "stream": False,
+                    "messages": [{"role": "user", "content": "Say ping-custom"}],
+                },
+            )
+            assert r3.json()["content"][0]["text"] == "PONG-CUSTOM"
+
+            # Turn 4: unmatched turn in use_defaults=False mode returns explicit strict marker
+            r4 = http.post(
+                f"{srv.url}/ai-gateway/anthropic/v1/messages",
+                json={
+                    "model": "system.ai.claude-haiku-5-5",
+                    "stream": False,
+                    "messages": [{"role": "user", "content": "Unscripted turn"}],
+                },
+            )
+            assert "no mock rule or script matched" in r4.json()["content"][0]["text"]
+
+        # Reset clears per-test rules cleanly
+        client.reset(use_defaults=True)
+        assert client.state()["rules_count"] == 0
+        assert client.state()["script_queue_len"] == 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_100_percent_offline_https_proxy_catalog_mcp_pat_and_outbound_blocking(tmp_path):
+    """Verify transparent HTTPS_PROXY interception, 100% offline catalog/MCP/PAT, and hard outbound blocking."""
+    srv = LoopbackMockLlmServer(
+        ("127.0.0.1", 0),
+        default_upstream="https://dbc-offline-test.cloud.databricks.com",
+        state_dir=tmp_path / "offline",
+        mode="mock",
+        offline=True,
+    )
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert srv.tls is not None
+        ca_bundle = str(srv.tls.ca_bundle_path)
+        client = MockLlmClient(srv.url)
+        ws = "https://dbc-offline-test.cloud.databricks.com"
+
+        # Install the process-level Python socket guard for the entire assertion block!
+        was_installed = is_guard_installed()
+        install_socket_guard()
+        try:
+            # 1. Raw non-loopback Python socket is immediately blocked!
+            with pytest.raises(ConnectionRefusedError, match="Outbound network blocked"):
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                try:
+                    s.connect(("93.184.216.34", 443))
+                finally:
+                    s.close()
+
+            # 2. HTTPS_PROXY blocks external non-Databricks hosts with HTTP 403!
+            with httpx.Client(proxy=srv.url, verify=ca_bundle, trust_env=False) as http:
+                with pytest.raises(httpx.ProxyError):
+                    http.get("https://example.com/")
+                r_http_ext = http.get("http://example.com/test")
+                assert r_http_ext.status_code == 403
+                assert r_http_ext.json()["error"] == "outbound_network_blocked_in_offline_mode"
+
+                blocked = client.blocked_outbound_calls()
+                assert any(b["host"] == "example.com" for b in blocked)
+
+                # 3. Real Databricks HTTPS URLs are transparently intercepted over ephemeral TLS (zero src/ucode edits!)
+                r_models = http.get(
+                    f"{ws}/api/2.1/unity-catalog/model-services?parent=schemas/system.ai"
+                )
+                assert r_models.status_code == 200
+                assert any(
+                    "claude-sonnet-5-5" in m["name"] for m in r_models.json()["model_services"]
+                )
+
+                r_anth = http.get(f"{ws}/ai-gateway/anthropic/v1/models")
+                assert r_anth.status_code == 200
+                assert len(r_anth.json()["data"]) >= 3
+
+                r_codex = http.get(f"{ws}/ai-gateway/codex/v1/models")
+                assert r_codex.status_code == 200
+                assert any(m["multi_agent_tools_in_code_mode"] for m in r_codex.json()["models"])
+
+                # 4. In-memory per-workspace CodingAgentConfig CRUD works 100% offline
+                client.set_coding_agent_config(
+                    "dbc-offline-test.cloud.databricks.com",
+                    {"default_agent": "CODING_AGENT_CLAUDE_CODE", "spec_version": 1},
+                )
+                r_cac = http.get(f"{ws}/api/ai-gateway/v2/coding-agent-configs")
+                assert r_cac.status_code == 200
+                assert (
+                    r_cac.json()["coding_agent_configs"][0]["default_agent"]
+                    == "CODING_AGENT_CLAUDE_CODE"
+                )
+
+                # 5. Offline JSON-RPC 2.0 Streamable HTTP MCP server works 100% offline
+                client.set_mcp_tool_response(
+                    "system.ai.web_search", "web_search", "MOCK_SEARCH_RESULT_OK"
+                )
+                r_mcp_init = http.post(
+                    f"{ws}/ai-gateway/mcp-services/system.ai.web_search",
+                    json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                )
+                assert r_mcp_init.status_code == 200
+                r_mcp_call = http.post(
+                    f"{ws}/ai-gateway/mcp-services/system.ai.web_search",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "web_search", "arguments": {"query": "databricks"}},
+                    },
+                )
+                assert r_mcp_call.status_code == 200
+                assert r_mcp_call.json()["result"]["content"][0]["text"] == "MOCK_SEARCH_RESULT_OK"
+
+                # 6. Offline OIDC M2M JWT minting + local PAT create -> SCIM 200 -> delete -> inference 401!
+                r_oidc = http.post(
+                    f"{ws}/oidc/v1/token",
+                    data="grant_type=client_credentials&scope=all-apis",
+                )
+                assert r_oidc.status_code == 200
+                assert r_oidc.json()["access_token"].count(".") == 2
+
+                r_pat = http.post(f"{ws}/api/2.0/token/create", json={"comment": "test"})
+                pat_val = r_pat.json()["token_value"]
+                pat_id = r_pat.json()["token_info"]["token_id"]
+                assert (
+                    http.get(
+                        f"{ws}/api/2.0/preview/scim/v2/Me",
+                        headers={"Authorization": f"Bearer {pat_val}"},
+                    ).status_code
+                    == 200
+                )
+                http.post(f"{ws}/api/2.0/token/delete", json={"token_id": pat_id})
+                assert (
+                    http.post(
+                        f"{ws}/ai-gateway/anthropic/v1/messages",
+                        headers={"Authorization": f"Bearer {pat_val}"},
+                        json={
+                            "model": "system.ai.claude-haiku-5-5",
+                            "messages": [{"role": "user", "content": "hi"}],
+                        },
+                    ).status_code
+                    == 401
+                )
+
+                # 7. Standard Python urllib also works transparently through HTTPS_PROXY + SSL_CERT_FILE
+                ssl_ctx = ssl.create_default_context(cafile=ca_bundle)
+                opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({"https": srv.url}),
+                    urllib.request.HTTPSHandler(context=ssl_ctx),
+                )
+                with opener.open(f"{ws}/api/2.1/unity-catalog/mcp-services", timeout=5) as ur:
+                    assert ur.status == 200
+                    assert any("web_search" in m["name"] for m in json.load(ur)["mcp_services"])
+        finally:
+            if not was_installed:
+                uninstall_socket_guard()
+    finally:
+        srv.shutdown()
+        srv.server_close()

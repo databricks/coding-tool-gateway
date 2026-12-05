@@ -19,6 +19,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=("mock", "passthrough"), default="mock")
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--export-proxy-env", action="store_true")
     args = parser.parse_args(argv)
 
     upstream = (
@@ -49,6 +51,8 @@ def main(argv: list[str] | None = None) -> int:
         "--state-dir",
         str(state_dir),
     ]
+    if args.offline:
+        cmd.append("--offline")
     env = dict(os.environ)
     env["PYTHONPATH"] = str(repo_root) + (
         os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
@@ -84,7 +88,11 @@ def main(argv: list[str] | None = None) -> int:
 
     ready = json.loads(ready_path.read_text(encoding="utf-8"))
     url = str(ready["url"])
-    with urllib.request.urlopen(f"{url}/__ug_mock_llm_health", timeout=10) as resp:
+    ca_cert = str(ready.get("ca_cert") or "")
+    ca_bundle = str(ready.get("ca_bundle") or "")
+    ca_spki = str(ready.get("ca_spki") or "")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(f"{url}/__ug_mock_llm_health", timeout=10) as resp:
         assert resp.status == 200, f"Unexpected health status {resp.status}"
         health = json.loads(resp.read().decode("utf-8"))
     print(f"[mock-llm] ready: {health}", flush=True)
@@ -95,6 +103,37 @@ def main(argv: list[str] | None = None) -> int:
             fh.write(f"UG_MOCK_LLM_URL={url}\n")
             fh.write(f"UG_MOCK_LLM_MODE={args.mode}\n")
             fh.write(f"UG_MOCK_LLM_STATE_DIR={state_dir}\n")
+            if ca_cert:
+                fh.write(f"UG_MOCK_CA_CERT={ca_cert}\n")
+            if ca_bundle:
+                fh.write(f"UG_MOCK_CA_BUNDLE={ca_bundle}\n")
+            if ca_spki:
+                fh.write(f"UG_MOCK_CA_SPKI={ca_spki}\n")
+            if args.offline:
+                fh.write("UG_MOCK_OFFLINE=1\n")
+                fh.write("UG_MOCK_STRICT=1\n")
+            if args.export_proxy_env:
+                fh.write(f"HTTP_PROXY={url}\n")
+                fh.write(f"HTTPS_PROXY={url}\n")
+                fh.write(f"ALL_PROXY={url}\n")
+                fh.write(f"http_proxy={url}\n")
+                fh.write(f"https_proxy={url}\n")
+                fh.write("NO_PROXY=127.0.0.1,localhost,::1\n")
+                fh.write("no_proxy=127.0.0.1,localhost,::1\n")
+                fh.write("UG_TLS_TRUST_STORE=python\n")
+                if ca_bundle:
+                    fh.write(f"SSL_CERT_FILE={ca_bundle}\n")
+                    fh.write(f"REQUESTS_CA_BUNDLE={ca_bundle}\n")
+                if ca_cert:
+                    fh.write(f"NODE_EXTRA_CA_CERTS={ca_cert}\n")
+                if args.offline:
+                    fh.write("UG_MOCK_BLOCK_OUTBOUND=1\n")
+                    site_dir = repo_root / "scripts/mock_llm/offline_site"
+                    existing_pp = os.environ.get("PYTHONPATH", "")
+                    pp_parts = [str(site_dir), str(repo_root)]
+                    if existing_pp:
+                        pp_parts.append(existing_pp)
+                    fh.write(f"PYTHONPATH={os.pathsep.join(pp_parts)}\n")
     return 0
 
 

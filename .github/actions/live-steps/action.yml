@@ -83,6 +83,7 @@ runs:
       uses: ./.ug-ci-trusted/.github/actions/start-mock-llm
       with:
         upstream: ${{ env.UCODE_TEST_WORKSPACE }}
+        offline: 'true'
     - name: Mark setup done
       if: ${{ github.event_name == 'pull_request' }}
       shell: bash

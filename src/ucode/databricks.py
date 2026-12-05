@@ -507,49 +507,7 @@ def _os_error_reason(exc: BaseException) -> BaseException:
     return reason
 
 
-def _is_databricks_workspace_host(hostname: str) -> bool:
-    host = hostname.strip().lower()
-    if not host or host in ("localhost", "127.0.0.1", "::1"):
-        return False
-    if host in ("pypi-proxy.cloud.databricks.com", "npm-proxy.cloud.databricks.com"):
-        return False
-    if host.endswith(
-        (".databricks.com", ".azuredatabricks.net", ".databricks.us", ".databricks.mil")
-    ):
-        return True
-    for env_key in ("UCODE_TEST_WORKSPACE", "UCODE_TEST_SECOND_WORKSPACE", "E2E_ADMIN_WORKSPACE"):
-        raw = os.environ.get(env_key, "").strip()
-        if raw and (urlparse(raw).hostname or "").lower() == host:
-            return True
-    return False
-
-
-def route_mock_gateway_request(request: urllib_request.Request) -> urllib_request.Request:
-    """When UG_MOCK_LLM_URL is set, route Databricks/Unity Gateway HTTP calls through the
-    loopback mock gateway & network call recorder, preserving the real upstream in a header."""
-    mock_url = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/")
-    if not mock_url:
-        return request
-    parsed = urlparse(request.full_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return request
-    if not _is_databricks_workspace_host(parsed.hostname):
-        return request
-    path_and_query = parsed.path or "/"
-    if parsed.query:
-        path_and_query = f"{path_and_query}?{parsed.query}"
-    headers = dict(request.header_items())
-    headers["X-UG-Mock-Upstream"] = f"{parsed.scheme}://{parsed.netloc}"
-    return urllib_request.Request(
-        f"{mock_url}{path_and_query}",
-        data=request.data,
-        headers=headers,
-        method=request.get_method(),
-    )
-
-
 def _http_open(request: urllib_request.Request, *, timeout: float):
-    request = route_mock_gateway_request(request)
     trace = _HTTP_TRACE.get()
     if not _use_pooled_client():
         # Not the default setup (python trust store, or an http/https proxy configured): keep
@@ -5215,22 +5173,13 @@ def build_otel_traces_endpoint(workspace: str) -> str:
     return f"{workspace.rstrip('/')}/ai-gateway/otel/v1/traces"
 
 
-def _inference_workspace(workspace: str) -> str:
-    """Redirect agent inference base URLs to the loopback mock LLM server when enabled in CI."""
-    mock_url = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/")
-    if mock_url and not workspace.startswith(("http://127.0.0.1:", "http://localhost:")):
-        return mock_url
-    return workspace.rstrip("/")
-
-
 def build_tool_base_url(tool: str, workspace: str) -> str:
-    base = _inference_workspace(workspace)
     if tool == "codex":
-        return f"{base}/ai-gateway/codex/v1"
+        return f"{workspace}/ai-gateway/codex/v1"
     if tool == "claude":
-        return f"{base}/ai-gateway/anthropic"
+        return f"{workspace}/ai-gateway/anthropic"
     if tool in ("gemini", "antigravity"):
-        return f"{base}/ai-gateway/gemini"
+        return f"{workspace}/ai-gateway/gemini"
     if tool == "opencode":
         raise RuntimeError(
             "OpenCode has multiple base URLs — use build_opencode_base_urls() instead."
@@ -5253,7 +5202,7 @@ def _fetch_codex_model_catalog(
 ) -> dict:
     header_name, kind = source.value
     payload, reason = _http_get_json(
-        f"{workspace.rstrip('/')}/ai-gateway/codex/v1/models",
+        f"{build_tool_base_url('codex', workspace)}/models",
         token,
         max_retries=2,
         headers={header_name: identifier},
@@ -5333,11 +5282,10 @@ def list_provider_service_models(
 
 
 def build_opencode_base_urls(workspace: str) -> dict[str, str]:
-    base = _inference_workspace(workspace)
     return {
         "anthropic": build_tool_base_url("claude", workspace) + "/v1",
         "gemini": build_tool_base_url("gemini", workspace) + "/v1beta",
-        "oss": f"{base}/ai-gateway/mlflow/v1",
+        "oss": f"{workspace}/ai-gateway/mlflow/v1",
     }
 
 
@@ -5362,7 +5310,7 @@ def build_pi_base_urls(workspace: str) -> dict[str, str]:
 
 def build_copilot_base_url(workspace: str) -> str:
     # Copilot appends `/responses` or `/chat/completions`; both use this gateway base.
-    return f"{_inference_workspace(workspace)}/ai-gateway/mlflow/v1"
+    return f"{workspace}/ai-gateway/mlflow/v1"
 
 
 def build_shared_base_urls(workspace: str) -> dict[str, str | dict[str, str]]:

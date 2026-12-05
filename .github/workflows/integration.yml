@@ -317,6 +317,7 @@ jobs:
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - name: Configure Desktop with existing CI credentials
         shell: pwsh
@@ -638,6 +639,7 @@ jobs:
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - name: Configure and assert Cowork inference through macOS Accessibility
         id: cowork-inference
@@ -932,6 +934,7 @@ jobs:
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ env.UCODE_TEST_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - name: Inspect staging provider rate limits
         if: ${{ !cancelled() }}
@@ -1250,6 +1253,7 @@ jobs:
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       - name: Configure and complete a real headless gateway task
@@ -1637,6 +1641,7 @@ jobs:
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       - name: Run the managed cases against the managed e2e workspace
@@ -1763,6 +1768,7 @@ jobs:
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       - name: Run the self-managed OpenCode journey against the managed workspace
@@ -1895,15 +1901,28 @@ jobs:
         run: |
           uv lock
           uv tool install .
+          uv run --with pexpect==4.9.0 --with pyte==0.8.2 python -c "import pexpect, pyte"
           npm install -g \
             "@anthropic-ai/claude-code@$CLAUDE_VERSION" \
             "@openai/codex@$CODEX_VERSION" \
             "@github/copilot@$COPILOT_VERSION"
+      - name: Start loopback Mock LLM server
+        uses: ./.github/actions/start-mock-llm
+        with:
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       - name: Run ${{ matrix.test }}
         run: |
-          uv run --with pexpect==4.9.0 --with pyte==0.8.2 \
+          export HTTP_PROXY="$UG_MOCK_LLM_URL" HTTPS_PROXY="$UG_MOCK_LLM_URL" ALL_PROXY="$UG_MOCK_LLM_URL"
+          export http_proxy="$UG_MOCK_LLM_URL" https_proxy="$UG_MOCK_LLM_URL"
+          export NO_PROXY="127.0.0.1,localhost,::1" no_proxy="127.0.0.1,localhost,::1"
+          export UG_TLS_TRUST_STORE="python"
+          export SSL_CERT_FILE="$UG_MOCK_CA_BUNDLE" REQUESTS_CA_BUNDLE="$UG_MOCK_CA_BUNDLE"
+          export NODE_EXTRA_CA_CERTS="$UG_MOCK_CA_CERT"
+          export UG_MOCK_BLOCK_OUTBOUND="1"
+          export PYTHONPATH="$PWD/scripts/mock_llm/offline_site:$PWD${PYTHONPATH:+:$PYTHONPATH}"
+          uv run --offline --with pexpect==4.9.0 --with pyte==0.8.2 \
             pytest --confcutdir=tests/e2e_cuj "tests/e2e_cuj/${{ matrix.test }}" -v \
             --basetemp "$RUNNER_TEMP/cuj" --junitxml="$RUNNER_TEMP/cuj-junit.xml"
         env:
@@ -2105,6 +2124,7 @@ jobs:
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       - name: Complete a Codex turn in the desktop app against the managed e2e workspace
@@ -2220,6 +2240,7 @@ jobs:
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          offline: 'true'
       - *budget-setup-done
       - *quarantine-download
       - name: Complete a Codex turn in the desktop app against the managed e2e workspace

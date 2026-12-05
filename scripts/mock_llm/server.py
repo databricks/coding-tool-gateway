@@ -31,8 +31,11 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from scripts.mock_llm.gateway import MockGateway, normalize_path_for_report
+from scripts.mock_llm.network_guard import is_loopback_host, should_intercept_host
 from scripts.mock_llm.redaction import redact_json, redact_text
+from scripts.mock_llm.rules import DeclarativeRule
 from scripts.mock_llm.snapshots import SNAPSHOT_WHITELIST_GROUPS, SnapshotStore
+from scripts.mock_llm.tls_ephemeral import EphemeralLoopbackTls
 
 _HOP_BY_HOP_REQUEST = frozenset(
     {
@@ -161,6 +164,8 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
         mode: str = "mock",
         whitelist: set[str] | None = None,
         strict: bool | None = None,
+        offline: bool | None = None,
+        enable_https_proxy: bool = True,
     ) -> None:
         self.default_upstream = default_upstream.rstrip("/")
         self.state_dir = state_dir
@@ -168,22 +173,71 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
         self.index_path = self.state_dir / "traffic-index.jsonl"
         self.network_calls_path = self.state_dir / "network-calls.jsonl"
         self.mode = mode
+        self.offline = (
+            offline if offline is not None else os.environ.get("UG_MOCK_OFFLINE", "").strip() == "1"
+        )
         self.strict = (
-            strict if strict is not None else os.environ.get("UG_MOCK_STRICT", "").strip() == "1"
+            strict
+            if strict is not None
+            else (self.offline or os.environ.get("UG_MOCK_STRICT", "").strip() == "1")
         )
         static_snapshots_dir = Path(__file__).resolve().parent / "snapshots"
         self.snapshots = SnapshotStore(
             static_dir=static_snapshots_dir if static_snapshots_dir.is_dir() else None,
             capture_path=self.state_dir / "captured-snapshots.json",
         )
-        self.gateway = MockGateway(whitelist=whitelist, snapshots=self.snapshots)
+        self.gateway = MockGateway(
+            whitelist=whitelist,
+            snapshots=self.snapshots,
+            offline=self.offline,
+        )
+        self.tls = EphemeralLoopbackTls(self.state_dir) if enable_https_proxy else None
         self.upstream_ssl_ctx = ssl.create_default_context()
         self._lock = threading.Lock()
         self._seq = 0
         self._seen_sample_signatures: set[tuple[str, str, int]] = set()
         self._pat_valid_until: dict[tuple[str, str], float] = {}
         self._seen_upstreams: list[str] = [self.default_upstream] if self.default_upstream else []
+        self.intercept_hosts: set[str] = set()
+        if self.default_upstream:
+            dh = urlsplit(self.default_upstream).hostname
+            if dh:
+                self.intercept_hosts.add(dh.lower())
+        self._recorded_calls: list[dict[str, Any]] = []
+        self._blocked_outbound: list[dict[str, Any]] = []
         super().__init__(server_address, _LoopbackHandler)
+
+    def record_blocked_outbound(self, host: str, port: int, *, method: str) -> None:
+        entry = {
+            "ts": datetime.now(UTC).isoformat(),
+            "method": method,
+            "host": host,
+            "port": port,
+            "endpoint_group": "blocked_outbound",
+            "handled_by": "blocked_outbound",
+            "status": 403,
+        }
+        with self._lock:
+            self._blocked_outbound.append(entry)
+        self.record_network_call(entry)
+
+    def get_recorded_calls(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._recorded_calls)
+
+    def get_blocked_outbound(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._blocked_outbound)
+
+    def reset_test_state(
+        self, *, use_defaults: bool | None = None, reset_catalog: bool = False
+    ) -> None:
+        self.gateway.llm_engine.rules.reset(use_defaults=use_defaults)
+        if reset_catalog:
+            self.gateway.catalog.reset()
+        with self._lock:
+            self._recorded_calls.clear()
+            self._blocked_outbound.clear()
 
     def remember_upstream(self, upstream_url: str) -> None:
         cleaned = upstream_url.rstrip("/")
@@ -234,6 +288,8 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
 
     def verify_pat_if_needed(self, upstream_url: str, headers: dict[str, str]) -> int | None:
         """For short-lived `dapi...` PATs on inference calls, verify not revoked (5s cache)."""
+        if self.offline:
+            return 401 if self.gateway.catalog.is_token_revoked(headers) else None
         auth = headers.get("authorization", "")
         token = ""
         if auth.lower().startswith("bearer "):
@@ -283,6 +339,7 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
         safe = redact_json(entry)
         line = json.dumps(safe, separators=(",", ":")) + "\n"
         with self._lock:
+            self._recorded_calls.append(safe)
             with self.network_calls_path.open("a", encoding="utf-8") as fh:
                 fh.write(line)
             with self.index_path.open("a", encoding="utf-8") as fh:
@@ -292,9 +349,149 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
 class _LoopbackHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: LoopbackMockLlmServer
+    _tunneled_host: str = ""
 
     def log_message(self, format: str, *args: Any) -> None:
         return
+
+    def _send_json_and_close(self, status_code: int, obj: Any) -> None:
+        payload = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command.upper() != "HEAD":
+            self.wfile.write(payload)
+        self.wfile.flush()
+        self.close_connection = True
+
+    def do_CONNECT(self) -> None:
+        """Transparent HTTPS proxy handler: intercept Databricks hosts via ephemeral TLS, block everything else."""
+        target = self.path.strip()
+        if ":" in target:
+            host, port_s = target.rsplit(":", 1)
+            try:
+                port = int(port_s)
+            except ValueError:
+                port = 443
+        else:
+            host, port = target, 443
+        host = host.strip("[]").lower()
+
+        if self.server.tls is None or not should_intercept_host(host, self.server.intercept_hosts):
+            self.server.record_blocked_outbound(host, port, method="CONNECT")
+            self._send_json_and_close(
+                403,
+                {
+                    "error": "outbound_network_blocked_in_offline_mode",
+                    "host": host,
+                    "port": port,
+                },
+            )
+            return
+
+        self.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        self.wfile.flush()
+        try:
+            tls_ctx = self.server.tls.ssl_context_for_host(host)
+            wrapped = tls_ctx.wrap_socket(self.connection, server_side=True)
+        except Exception:
+            self.close_connection = True
+            return
+        self.connection = wrapped
+        self.rfile = wrapped.makefile("rb", self.rbufsize)
+        self.wfile = wrapped.makefile("wb", self.wbufsize)
+        self._tunneled_host = host
+        self.close_connection = False
+
+    def _handle_control_api(self, method: str, path: str) -> bool:
+        """Handle `/__ug_mock/*` declarative test control endpoints."""
+        if method == "GET" and path == "/__ug_mock_llm_health":
+            self._send_json_and_close(
+                200,
+                {
+                    "status": "ok",
+                    "mode": self.server.mode,
+                    "url": self.server.url,
+                    "upstream": self.server.default_upstream,
+                    "whitelist": sorted(self.server.gateway.whitelist),
+                    "strict": self.server.strict,
+                    "offline": self.server.offline,
+                    "ca_cert": str(self.server.tls.ca_cert_path) if self.server.tls else "",
+                    "ca_bundle": str(self.server.tls.ca_bundle_path) if self.server.tls else "",
+                    "ca_spki": self.server.tls.ca_spki_sha256 if self.server.tls else "",
+                },
+            )
+            return True
+
+        if not path.startswith("/__ug_mock/"):
+            return False
+
+        raw_body = self._read_request_body()
+        body_obj = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+
+        if method == "POST" and path == "/__ug_mock/reset":
+            self.server.reset_test_state(
+                use_defaults=body_obj.get("use_defaults"),
+                reset_catalog=bool(body_obj.get("reset_catalog", False)),
+            )
+            self._send_json_and_close(200, {"status": "reset"})
+            return True
+
+        if method == "POST" and path == "/__ug_mock/rules":
+            rule = DeclarativeRule.from_dict(body_obj)
+            count = self.server.gateway.llm_engine.rules.add_rule(rule)
+            self._send_json_and_close(200, {"status": "ok", "rules_count": count})
+            return True
+
+        if method == "POST" and path == "/__ug_mock/script":
+            steps = [DeclarativeRule.from_dict(s) for s in (body_obj.get("steps") or [])]
+            qlen = self.server.gateway.llm_engine.rules.enqueue_script(steps)
+            self._send_json_and_close(200, {"status": "ok", "script_queue_len": qlen})
+            return True
+
+        if method == "GET" and path == "/__ug_mock/state":
+            self._send_json_and_close(200, self.server.gateway.llm_engine.rules.snapshot_state())
+            return True
+
+        if method == "GET" and path == "/__ug_mock/calls":
+            self._send_json_and_close(200, {"calls": self.server.get_recorded_calls()})
+            return True
+
+        if method == "GET" and path == "/__ug_mock/blocked":
+            self._send_json_and_close(200, {"blocked": self.server.get_blocked_outbound()})
+            return True
+
+        if method == "POST" and path == "/__ug_mock/catalog/coding-agent-config":
+            self.server.gateway.catalog.set_coding_agent_config(
+                str(body_obj.get("workspace_host") or ""),
+                body_obj.get("config"),
+            )
+            self._send_json_and_close(200, {"status": "ok"})
+            return True
+
+        if method == "POST" and path == "/__ug_mock/catalog/mcp-tool":
+            self.server.gateway.catalog.set_mcp_tool_response(
+                str(body_obj.get("server_name") or ""),
+                str(body_obj.get("tool_name") or ""),
+                body_obj.get("response"),
+            )
+            self._send_json_and_close(200, {"status": "ok"})
+            return True
+
+        if method == "POST" and path == "/__ug_mock/tokens/revoke":
+            self.server.gateway.catalog.revoke_token(str(body_obj.get("token") or ""))
+            self._send_json_and_close(200, {"status": "ok"})
+            return True
+
+        if method == "POST" and path == "/__ug_mock/tokens/allow":
+            self.server.gateway.catalog.allow_token(str(body_obj.get("token") or ""))
+            self._send_json_and_close(200, {"status": "ok"})
+            return True
+
+        self._send_json_and_close(404, {"error": "unknown_control_endpoint", "path": path})
+        return True
 
     def _read_request_body(self) -> bytes:
         te = self.headers.get("Transfer-Encoding", "").lower()
@@ -314,25 +511,31 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
         method = self.command.upper()
         path = self.path
 
-        if method == "GET" and path == "/__ug_mock_llm_health":
-            payload = json.dumps(
-                {
-                    "status": "ok",
-                    "mode": self.server.mode,
-                    "url": self.server.url,
-                    "upstream": self.server.default_upstream,
-                    "whitelist": sorted(self.server.gateway.whitelist),
-                    "strict": self.server.strict,
-                }
-            ).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(payload)
-            self.wfile.flush()
-            self.close_connection = True
+        # Plain-HTTP forward proxy request (e.g. GET http://example.com/foo via HTTP_PROXY)
+        proxy_target_host = ""
+        if path.startswith(("http://", "https://")):
+            parsed_abs = urlsplit(path)
+            target_host = (parsed_abs.hostname or "").lower()
+            target_port = parsed_abs.port or (443 if parsed_abs.scheme == "https" else 80)
+            if not is_loopback_host(target_host) and not should_intercept_host(
+                target_host, self.server.intercept_hosts
+            ):
+                self.server.record_blocked_outbound(target_host, target_port, method=method)
+                self._send_json_and_close(
+                    403,
+                    {
+                        "error": "outbound_network_blocked_in_offline_mode",
+                        "host": target_host,
+                        "port": target_port,
+                    },
+                )
+                return
+            proxy_target_host = target_host
+            path = parsed_abs.path or "/"
+            if parsed_abs.query:
+                path = f"{path}?{parsed_abs.query}"
+
+        if self._handle_control_api(method, path):
             return
 
         if self.headers.get("Expect", "").lower() == "100-continue":
@@ -347,10 +550,15 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
             (v.strip() for k, v in req_headers if k.lower() == "x-ug-mock-upstream" and v.strip()),
             "",
         )
-        upstream_url = (override or self.server.default_upstream).rstrip("/")
+        if self._tunneled_host:
+            upstream_url = f"https://{self._tunneled_host}"
+        elif proxy_target_host and not is_loopback_host(proxy_target_host):
+            upstream_url = f"https://{proxy_target_host}"
+        else:
+            upstream_url = (override or self.server.default_upstream).rstrip("/")
         if override:
             self.server.remember_upstream(override)
-        upstream_host = urlsplit(upstream_url).hostname or ""
+        upstream_host = urlsplit(upstream_url).hostname or self._tunneled_host or ""
 
         req_encoding = next((v for k, v in req_headers if k.lower() == "content-encoding"), None)
         decoded_req = _decompress_body(req_body, req_encoding)
@@ -409,7 +617,7 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
                     mock_resp,
                 )
                 return
-            if self.server.strict:
+            if self.server.strict or self.server.offline:
                 self._write_strict_error(seq, started, group, upstream_host, method, path)
                 return
         else:
@@ -710,6 +918,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--upstream", default="")
     parser.add_argument("--mode", choices=("mock", "passthrough"), default="mock")
     parser.add_argument("--state-dir", type=Path, required=True)
+    parser.add_argument("--offline", action="store_true", help="100% offline strict mode")
     args = parser.parse_args(argv)
 
     srv = LoopbackMockLlmServer(
@@ -717,6 +926,7 @@ def main(argv: list[str] | None = None) -> int:
         default_upstream=args.upstream,
         state_dir=args.state_dir,
         mode=args.mode,
+        offline=True if args.offline else None,
     )
 
     def _shutdown(signum: int, _frame: Any) -> None:
@@ -736,6 +946,10 @@ def main(argv: list[str] | None = None) -> int:
                 "upstream": srv.default_upstream,
                 "whitelist": sorted(srv.gateway.whitelist),
                 "strict": srv.strict,
+                "offline": srv.offline,
+                "ca_cert": str(srv.tls.ca_cert_path) if srv.tls else "",
+                "ca_bundle": str(srv.tls.ca_bundle_path) if srv.tls else "",
+                "ca_spki": srv.tls.ca_spki_sha256 if srv.tls else "",
             },
             indent=2,
         )

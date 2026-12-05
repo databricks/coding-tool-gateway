@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from scripts.mock_llm.engine import MockLlmEngine, MockResponse, classify_inference_endpoint
+from scripts.mock_llm.offline_catalog import OfflineCatalog, _json_resp
 from scripts.mock_llm.snapshots import SNAPSHOT_WHITELIST_GROUPS, SnapshotStore
 
 # Wave 2 default whitelist: deterministic Unity Gateway endpoints + snapshot-cached
@@ -33,6 +34,23 @@ DEFAULT_WHITELIST: frozenset[str] = frozenset(
         "otel_metrics",
         "tokens_oidc",
         *SNAPSHOT_WHITELIST_GROUPS,
+    }
+)
+
+# Full offline whitelist: serves 100% of Unity Gateway, Unity Catalog, MCP, OTel, SCIM, and token APIs locally.
+OFFLINE_WHITELIST: frozenset[str] = frozenset(
+    {
+        *DEFAULT_WHITELIST,
+        "mcp_runtime",
+        "otel_traces",
+        "scim_me",
+        "tokens_api",
+        "budgets",
+        "recommend_model",
+        "tracing_config",
+        "uc_catalogs_permissions",
+        "serving_foundation_models",
+        "copilot_relay_meta",
     }
 )
 
@@ -230,15 +248,23 @@ class MockGateway:
         *,
         whitelist: set[str] | None = None,
         snapshots: SnapshotStore | None = None,
+        catalog: OfflineCatalog | None = None,
+        offline: bool | None = None,
     ) -> None:
         self.llm_engine = MockLlmEngine()
         self._explicit_whitelist = whitelist
         self.snapshots = snapshots
+        self.catalog = catalog if catalog is not None else OfflineCatalog()
+        self.offline = (
+            offline if offline is not None else os.environ.get("UG_MOCK_OFFLINE", "").strip() == "1"
+        )
 
     @property
     def whitelist(self) -> set[str]:
         if self._explicit_whitelist is not None:
             return self._explicit_whitelist
+        if self.offline:
+            return set(OFFLINE_WHITELIST)
         return active_whitelist()
 
     def handle(
@@ -260,6 +286,12 @@ class MockGateway:
             return group, None
 
         if group == "llm_inference":
+            if self.offline and self.catalog.is_token_revoked(headers):
+                return group, _json_response(
+                    {"error_code": 401, "message": "Invalid access token."},
+                    status_code=401,
+                    summary={"rule": "offline_pat_revoked"},
+                )
             protocol = classify_inference_endpoint(method, path)
             assert protocol is not None
             return group, self.llm_engine.handle(protocol, path, headers, body)
@@ -268,12 +300,84 @@ class MockGateway:
             cached = self.snapshots.get(upstream_host, method, path, headers)
             if cached is not None:
                 return group, cached
-            return group, None
+            if not self.offline:
+                return group, None
+
+        if self.offline:
+            offline_resp = self._handle_offline_group(
+                group, method, path, headers, body, upstream_host
+            )
+            if offline_resp is not None:
+                return group, offline_resp
 
         handler = getattr(self, f"_mock_{group}", None)
         if handler is None:
             return group, None
         return group, handler(method, path, headers, body)
+
+    def _handle_offline_group(
+        self,
+        group: str,
+        method: str,
+        path: str,
+        headers: dict[str, str],
+        body: bytes,
+        upstream_host: str,
+    ) -> MockResponse | None:
+        if group == "uc_model_services":
+            return self.catalog.handle_uc_model_services(method, path)
+        if group == "anthropic_models":
+            return self.catalog.handle_anthropic_models()
+        if group == "codex_models":
+            return self.catalog.handle_codex_models()
+        if group == "uc_model_provider_services":
+            return self.catalog.handle_uc_model_provider_services(method, path)
+        if group == "coding_agent_configs":
+            return self.catalog.handle_coding_agent_configs(method, path, body, upstream_host)
+        if group == "uc_mcp_services":
+            return self.catalog.handle_uc_mcp_services(path)
+        if group == "uc_skills":
+            if method.upper() in ("POST", "DELETE") and urlsplit(path).path.rstrip("/").endswith(
+                "/ai-gateway/skills"
+            ):
+                return self.catalog.handle_mcp_runtime(method, path, body)
+            return self.catalog.handle_uc_skills(path)
+        if group == "mcp_runtime":
+            return self.catalog.handle_mcp_runtime(method, path, body)
+        if group in ("otel_traces", "otel_metrics"):
+            return self.catalog.handle_otel(path, body)
+        if group == "scim_me":
+            return self.catalog.handle_scim_me(headers)
+        if group == "tokens_api":
+            return self.catalog.handle_tokens_api(method, path, body)
+        if group == "tokens_oidc":
+            low_p = urlsplit(path).path.lower()
+            if "/api/2.0/token/" in low_p:
+                return self.catalog.handle_tokens_api(method, path, body)
+            if "/oidc/v1/token" in low_p:
+                return self.catalog.handle_oidc_token(body)
+        if group == "budgets":
+            return _json_resp(
+                {"budgets": [], "budget_spend_statuses": []},
+                summary={"rule": "offline_budgets"},
+            )
+        if group == "recommend_model":
+            return _json_resp(
+                {"recommended_model": "system.ai.claude-sonnet-5-5"},
+                summary={"rule": "offline_recommend_model"},
+            )
+        if group == "tracing_config":
+            return _json_resp({"enabled": False}, summary={"rule": "offline_tracing_config"})
+        if group == "uc_catalogs_permissions":
+            return _json_resp(
+                {"catalogs": [], "schemas": [], "privilege_assignments": []},
+                summary={"rule": "offline_uc_catalogs"},
+            )
+        if group == "serving_foundation_models":
+            return _json_resp({"endpoints": []}, summary={"rule": "offline_serving_fm"})
+        if group == "copilot_relay_meta":
+            return _json_resp({"data": []}, summary={"rule": "offline_copilot_relay_meta"})
+        return None
 
     # ------------------------------------------------------------------
     # Wave 1 handlers (enabled by default in DEFAULT_WHITELIST)
