@@ -729,6 +729,62 @@ main
     assert ug_bin.is_symlink() and ug_bin.exists()
     assert (root / "usr/local/unity-gateway/tools").exists()
 
+    # Also verify under --purge-agent-settings: a merged policy NOT listed in agents-state.json
+    # that still references UG retains the runtime and exits 1 instead of breaking agents.
+    purge_snippet = f"""
+source {shlex.quote(str(test_script))}
+PATH={shlex.quote(str(mocks))}:$PATH
+trusted_binary() {{ [ "$1" = {shlex.quote(str(ug_target))} ]; }}
+main --purge-agent-settings
+"""
+    purge_res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", purge_snippet], capture_output=True, text=True
+    )
+    assert purge_res.returncode == 1
+    assert ug_bin.is_symlink() and ug_bin.exists()
+    assert (shared_claude / "managed-settings.json").exists()
+
+
+def test_sandboxed_sidecar_only_user_failure_retains_runtime(sandbox: dict[str, Path]) -> None:
+    """A user with UG sidecars (no ~/.ucode) whose revert fails retains the runtime."""
+    root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
+    alice_home = root / "Users/alice"
+    (alice_home / ".codex").mkdir(parents=True)
+    (alice_home / ".codex/ucode.config.toml").write_text("ug = true\n")
+    ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
+    ug_target.parent.mkdir(parents=True)
+    _executable(ug_target, "exit 0\n")
+    (root / "usr/local/bin").mkdir(parents=True)
+    ug_bin = root / "usr/local/bin/ug"
+    ug_bin.symlink_to(ug_target)
+
+    _executable(
+        mocks / "id", 'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; else echo 502; fi\n'
+    )
+    _executable(mocks / "dscacheutil", f"printf 'name: alice\\ndir: {alice_home}\\n'\n")
+
+    snippet = f"""
+source {shlex.quote(str(test_script))}
+PATH={shlex.quote(str(mocks))}:$PATH
+trusted_binary() {{ [ "$1" = {shlex.quote(str(ug_target))} ]; }}
+user_command() {{
+  local u=$1 h=$2; shift 2
+  case "$*" in
+    *"ug revert"*) return 1 ;;
+    *"uv tool"*) return 0 ;;
+    *) HOME="$h" "$@" ;;
+  esac
+}}
+main --user alice
+"""
+    res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
+    )
+    assert res.returncode == 1
+    assert (alice_home / ".codex/ucode.config.toml").exists()
+    assert ug_bin.is_symlink() and ug_bin.exists()
+    assert (root / "usr/local/unity-gateway/tools").exists()
+
 
 def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     """Verify key UG-owned paths and Desktop POLICY_NAMES in both uninstall scripts match src/ucode."""

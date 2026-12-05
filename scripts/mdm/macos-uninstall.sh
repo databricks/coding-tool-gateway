@@ -360,9 +360,13 @@ main() {
             if policy_file_has_ug_ref "$check_path"; then residual_policy=1; break; fi
           done
         fi
-        if [ "$residual_policy" -eq 1 ] && [ "$purge" -eq 0 ]; then
+        if [ "$residual_policy" -eq 1 ]; then
           machine_fallback=1
-          fail 'Machine ug revert exited 0 but UG policy references or agents-state.json still remain; retaining recovery state and runtime.'
+          if [ "$purge" -eq 1 ]; then
+            warn 'Machine ug revert exited 0 but UG policy references or agents-state.json still remain; running purge sweep.'
+          else
+            fail 'Machine ug revert exited 0 but UG policy references or agents-state.json still remain; retaining recovery state and runtime.'
+          fi
         else
           machine_revert_ok=1
         fi
@@ -409,8 +413,8 @@ main() {
     if [ "${user_revert_ok[$i]}" -eq 1 ] || [ "$purge" -eq 1 ]; then
       remove_user_ucode=1
     else
-      if [ -e "$home/.ucode" ]; then
-        warn "Keeping $home/.ucode for $user because ug revert did not succeed."
+      if user_has_ug_state "$home"; then
+        warn "Keeping UG state in $home for $user because ug revert did not succeed."
         retained_user_state=1
       fi
     fi
@@ -496,6 +500,7 @@ main() {
       retained_machine_state=1
     fi
   fi
+  local retained_active_policy_ref=0
   if [ "$purge" -eq 1 ] && [ "$machine_revert_ok" -eq 0 ]; then
     # Only delete shared machine policy files when UG owns the whole file (generated header or agents-state.json).
     local shared
@@ -506,8 +511,11 @@ main() {
       if [ "$shared" = /etc/codex/ug-model-catalog.json ] || \
         policy_file_fully_owned_by_ug "$shared" "$agents_state_snapshot"; then
         remove "$shared"
+      elif policy_file_has_ug_ref "$shared"; then
+        fail "Leaving shared policy file $shared (contains UG references alongside non-UG admin policy); retaining ug runtime so agents keep working until UG fields are removed."
+        retained_active_policy_ref=1
       else
-        warn "Leaving shared policy file $shared (may contain non-UG admin policy; remove UG fields manually)."
+        warn "Leaving shared policy file $shared (no Unity Gateway markers found)."
       fi
     done
   elif [ "$machine_fallback" -eq 1 ] || [ "$skip" -eq 1 ]; then
@@ -552,7 +560,7 @@ main() {
 
   # Keep the ug runtime if shared policy, Desktop policy, or recovery state still depends on it.
   local retain_runtime=0
-  if [ "$desktop_policy_ok" -eq 0 ]; then
+  if [ "$desktop_policy_ok" -eq 0 ] || [ "$retained_active_policy_ref" -eq 1 ]; then
     retain_runtime=1
   elif [ "$purge" -eq 0 ] && { [ "$retained_machine_state" -eq 1 ] || [ "$retained_user_state" -eq 1 ]; }; then
     retain_runtime=1
@@ -560,7 +568,7 @@ main() {
 
   local installed package bin link target pkg
   if [ "$retain_runtime" -eq 1 ]; then
-    if [ "$skip" -eq 1 ] && [ "$desktop_policy_ok" -eq 1 ]; then
+    if [ "$skip" -eq 1 ] && [ "$desktop_policy_ok" -eq 1 ] && [ "$retained_active_policy_ref" -eq 0 ]; then
       warn 'Keeping ug runtime (/usr/local/bin/ug and /usr/local/unity-gateway) because revert was skipped and policy or recovery state was retained; retry ug revert or re-run with --purge-agent-settings.'
     else
       fail 'Keeping ug runtime (/usr/local/bin/ug and /usr/local/unity-gateway) because Desktop policy, shared policy, or user UG state was retained; resolve the warnings above and retry.'

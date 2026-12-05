@@ -384,8 +384,26 @@ function Remove-DesktopMdmPolicy($DesktopMdmRoot, $OrgPluginPath) {
 function New-UserCleanupScriptBody(
   [string]$UgPath,
   [switch]$Purge,
-  [switch]$SkipUserRevert
+  [switch]$SkipUserRevert,
+  [switch]$UserUvOnly
 ) {
+  if ($UserUvOnly) {
+    return @"
+`$ErrorActionPreference = 'Continue'
+`$uv = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (`$uv) {
+  `$env:UV_TOOL_DIR = `$null; `$env:UV_TOOL_BIN_DIR = `$null; `$env:UV_PYTHON_INSTALL_DIR = `$null
+  `$installed = @(& `$uv.Source tool list 2>`$null)
+  foreach (`$pkg in @('unity-gateway', 'ucode')) {
+    if (`$installed | Where-Object { `$_ -match "^`$([regex]::Escape(`$pkg))\s" }) {
+      & `$uv.Source tool uninstall `$pkg 2>`$null | Out-Null
+      if (`$LASTEXITCODE -ne 0) { exit 1 }
+    }
+  }
+}
+exit 0
+"@
+  }
   $escapedUg = if ($UgPath) { $UgPath.Replace("'", "''") } else { '' }
   $purgeFlag = if ($Purge) { '$true' } else { '$false' }
   $skipFlag = if ($SkipUserRevert) { '$true' } else { '$false' }
@@ -497,7 +515,8 @@ function Invoke-UserContextCleanup(
   [string]$UgPath,
   [ValidateSet('Interactive', 'S4U')][string]$LogonType = 'Interactive',
   [switch]$Purge,
-  [switch]$SkipUserRevert
+  [switch]$SkipUserRevert,
+  [switch]$UserUvOnly
 ) {
   if ($DryRun) {
     Write-Output "[dry run] Run per-user revert and cleanup under limited user token ($LogonType) for $UserHome ($Sid)"
@@ -505,13 +524,17 @@ function Invoke-UserContextCleanup(
   }
   $taskName = "UnityGateway-UserCleanup-$([guid]::NewGuid().ToString('N'))"
   $scriptPath = Join-Path $env:SystemRoot "Temp\$taskName.ps1"
-  $body = New-UserCleanupScriptBody -UgPath $UgPath -Purge:$Purge -SkipUserRevert:$SkipUserRevert
+  $body = New-UserCleanupScriptBody -UgPath $UgPath -Purge:$Purge -SkipUserRevert:$SkipUserRevert -UserUvOnly:$UserUvOnly
   try {
     [IO.File]::WriteAllText($scriptPath, $body, (New-Object Text.UTF8Encoding($false)))
     $oldAction = $ErrorActionPreference
     try {
       $ErrorActionPreference = 'Continue'
       & icacls.exe $scriptPath /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' '*S-1-5-32-545:RX' 2>$null | Out-Null
+      if ($LASTEXITCODE -ne 0) {
+        Warn "Could not secure temporary cleanup script $scriptPath (icacls exited $LASTEXITCODE); aborting user-context cleanup."
+        return $false
+      }
     } finally { $ErrorActionPreference = $oldAction }
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`""
     $principal = New-ScheduledTaskPrincipal -UserId $Sid -LogonType $LogonType -RunLevel Limited
@@ -655,6 +678,7 @@ foreach ($userProfile in $selected) {
 }
 
 $fallback = $false
+$useLimitedSelfCleanup = $false
 $ug = Join-Path $bin 'ug.exe'
 if (-not (Test-TrustedElevatedBinary $ug)) {
   $ug = $null
@@ -662,7 +686,10 @@ if (-not (Test-TrustedElevatedBinary $ug)) {
     $cmd = Get-Command ug.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cmd) {
       if (Test-TrustedElevatedBinary $cmd.Source) { $ug = $cmd.Source }
-      else { Warn "Skipping user-writable ug binary at $($cmd.Source) while elevated; run 'ug revert' unelevated first or pass -PurgeAgentSettings." }
+      else {
+        # User-owned local uv install: delegate user revert and uv uninstall to a Limited-token task as the invoking user.
+        $useLimitedSelfCleanup = $true
+      }
     }
   }
 }
@@ -670,6 +697,8 @@ if ($SkipRevert) { Warn 'Revert skipped; shared agent settings may still referen
 elseif ($DryRun) {
   if ($ug) {
     Write-Output "[dry run] Run ug revert elevated ($ug)"
+  } elseif ($useLimitedSelfCleanup -and -not $hasMachineState) {
+    Write-Output '[dry run] Delegate user-owned local ug revert and uv uninstall to a Limited-token user task.'
   } elseif (-not $hasMachineState -and -not $hasElevatedUserState) {
     Write-Output '[dry run] No trusted ug or remaining UG state found; already uninstalled.'
   } else {
@@ -677,7 +706,9 @@ elseif ($DryRun) {
     $fallback = $true
   }
 } elseif (-not $ug) {
-  if (-not $hasMachineState -and -not $hasElevatedUserState) {
+  if ($useLimitedSelfCleanup -and -not $hasMachineState) {
+    Write-Output 'Using Limited-token user task for local user-owned ug installation.'
+  } elseif (-not $hasMachineState -and -not $hasElevatedUserState) {
     Write-Output 'Unity Gateway is not installed and no remaining UG state was found.'
   } else {
     if ($PurgeAgentSettings) { Warn 'Trusted ug not found; continuing with -PurgeAgentSettings.' }
@@ -693,7 +724,7 @@ elseif ($DryRun) {
       if ($PurgeAgentSettings) { Warn "ug revert failed ($LASTEXITCODE); continuing with -PurgeAgentSettings." }
       else { Failed "ug revert failed ($LASTEXITCODE); using ownership-aware fallback." }
       $fallback = $true
-    } elseif (-not $PurgeAgentSettings) {
+    } else {
       $residualPolicy = Test-Path -LiteralPath (Join-Path $ugProgramData 'agents-state.json')
       if (-not $residualPolicy) {
         foreach ($sharedPath in $sharedManagedFiles) {
@@ -701,7 +732,8 @@ elseif ($DryRun) {
         }
       }
       if ($residualPolicy) {
-        Failed "ug revert exited 0 but UG policy references or $ugProgramData\agents-state.json still remain; retaining recovery state and runtime."
+        if ($PurgeAgentSettings) { Warn "ug revert exited 0 but UG policy references or $ugProgramData\agents-state.json still remain; running purge sweep." }
+        else { Failed "ug revert exited 0 but UG policy references or $ugProgramData\agents-state.json still remain; retaining recovery state and runtime." }
         $fallback = $true
       }
     }
@@ -762,14 +794,26 @@ foreach ($userProfile in $selected) {
     continue
   }
   Write-Output "Cleaning profile $userHome"
+  if ($useLimitedSelfCleanup) {
+    $selfOk = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userHome -UgPath '' -LogonType 'Interactive' -Purge:$PurgeAgentSettings -SkipUserRevert:$SkipRevert
+    if (-not $selfOk) {
+      Failed "Per-user cleanup for local installation in $userHome did not complete."
+      $retainedUserState = $true
+    }
+    continue
+  }
+  $elevatedHasAnyState = $false
+  foreach ($name in $script:UserStatePaths) {
+    if (Test-Path -LiteralPath (Join-Path $userHome $name)) { $elevatedHasAnyState = $true; break }
+  }
   if ($elevatedRevertOk -or $PurgeAgentSettings) {
     Remove-Owned (Join-Path $userHome '.ucode')
     foreach ($name in $script:UserSidecarFiles) {
       Remove-Owned (Join-Path $userHome $name)
     }
     Remove-Pattern (Join-Path $userHome '.copilot') 'ug-providers-*.json'
-  } elseif (Test-Path -LiteralPath (Join-Path $userHome '.ucode')) {
-    Warn "Keeping $userHome\.ucode and UG sidecar files because ug revert did not succeed."
+  } elseif ($elevatedHasAnyState) {
+    Warn "Keeping UG state in $userHome because ug revert did not succeed."
     $retainedUserState = $true
   }
   if ($PurgeAgentSettings) {
@@ -827,12 +871,18 @@ if ($elevatedRevertOk -or $PurgeAgentSettings) {
   }
 }
 
+$retainedActivePolicyRef = $false
 if ($PurgeAgentSettings -and -not $elevatedRevertOk) {
   # Only delete shared machine policy files when UG owns the whole file (generated header or agents-state.json).
   foreach ($path in $sharedManagedFiles) {
     if (-not (Test-Path -LiteralPath $path)) { continue }
     if (Test-PolicyFileFullyOwnedByUg $path $publishedManagedPaths) { Remove-Owned $path }
-    else { Warn "Leaving shared policy file $path (may contain non-UG admin policy; remove UG fields manually)." }
+    elseif (Test-PolicyFileHasUgMarker $path) {
+      Failed "Leaving shared policy file $path (contains UG references alongside non-UG admin policy); retaining ug runtime so agents keep working until UG fields are removed."
+      $retainedActivePolicyRef = $true
+    } else {
+      Warn "Leaving shared policy file $path (no Unity Gateway markers found)."
+    }
   }
 } elseif (-not $elevatedRevertOk) {
   foreach ($path in $sharedManagedFiles) {
@@ -862,20 +912,25 @@ if (-not $PurgeAgentSettings) {
 }
 
 # Keep the ug runtime if Desktop policy, shared policy, or any user recovery state still depends on it.
-$retainRuntime = Test-ShouldRetainRuntime $desktopPolicyCleaned ([bool]$PurgeAgentSettings) $retainedMachineState $retainedUserState $skippedOtherProfile
+$retainRuntime = Test-ShouldRetainRuntime $desktopPolicyCleaned ([bool]$PurgeAgentSettings) $retainedMachineState $retainedUserState ($skippedOtherProfile -or $retainedActivePolicyRef)
 $removeFullPrefix = $false
 if ($retainRuntime) {
-  if ($SkipRevert -and $desktopPolicyCleaned) {
+  if ($SkipRevert -and $desktopPolicyCleaned -and -not $skippedOtherProfile -and -not $retainedActivePolicyRef) {
     Warn "Keeping ug runtime in $Prefix because revert was skipped and policy or recovery state was retained; retry ug revert or re-run with -PurgeAgentSettings."
   } else {
     Failed "Keeping ug runtime in $Prefix because Desktop policy, shared policy, or user UG state was retained; resolve the warnings above and retry."
   }
 } else {
-  foreach ($userProfile in $selected) {
-    if ($userProfile.SID -ne $identity.User.Value) { continue }
-    $userUv = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($userUv -and (Test-TrustedElevatedBinary $userUv.Source)) { Invoke-UserUvUninstall $userUv.Source }
-    elseif ($userUv) { Warn "Skipping user-writable uv at $($userUv.Source) while elevated; run 'uv tool uninstall unity-gateway' unelevated if needed." }
+  if (-not $useLimitedSelfCleanup) {
+    foreach ($userProfile in $selected) {
+      if ($userProfile.SID -ne $identity.User.Value) { continue }
+      $userUv = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($userUv -and (Test-TrustedElevatedBinary $userUv.Source)) { Invoke-UserUvUninstall $userUv.Source }
+      elseif ($userUv) {
+        $okUv = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userProfile.LocalPath -UgPath '' -LogonType 'Interactive' -UserUvOnly
+        if (-not $okUv) { Warn "Could not uninstall user-owned uv tools via Limited-token task; run 'uv tool uninstall unity-gateway' unelevated if needed." }
+      }
+    }
   }
 
   if (Test-Path -LiteralPath $Prefix) {

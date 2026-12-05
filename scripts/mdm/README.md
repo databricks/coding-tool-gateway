@@ -115,7 +115,10 @@ with any tool that passes it as an argument. The service principal setup in
 
 ## Uninstall
 
-The standalone uninstall scripts work for both MDM-provisioned and local installations. If the
+The standalone uninstall scripts work for both MDM-provisioned and local installations (on Windows,
+`windows-provision.ps1 -Uninstall` remains the bundled Win32 package uninstall command, while
+`windows-uninstall.ps1` works standalone even if `ug` or the provisioning package is missing and
+adds `-DryRun`, `-PurgeAgentSettings`, and `-RemoveMdmTools`). If the
 device is managed by an MDM provisioning policy, remove it from that policy's scope first so a later
 check-in does not reinstall `ug`. Run as root on macOS or as Administrator/SYSTEM on Windows.
 Preview the operation first:
