@@ -16,7 +16,7 @@ from tests.test_e2e import _set_gemini_minimum_thinking
         ("system.ai.gemini-4-hydrogen", "LOW"),
         ("system.ai.gemini-3-8-flash", "LOW"),
         ("system.ai.gemini-3-7-flash", "LOW"),
-        ("system.ai.gemini-3-6-flash", "MINIMAL"),
+        ("system.ai.gemini-3-6-flash", "LOW"),
         ("system.ai.gemini-3-5-flash", "MINIMAL"),
         ("system.ai.gemini-3-1-flash-lite", "MINIMAL"),
     ],

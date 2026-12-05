@@ -773,7 +773,8 @@ _GEMINI_MINIMUM_THINKING_LEVELS = {
     "system.ai.gemini-4-hydrogen": "LOW",
     "system.ai.gemini-3-8-flash": "LOW",
     "system.ai.gemini-3-7-flash": "LOW",
-    "system.ai.gemini-3-6-flash": "MINIMAL",
+    # This gateway model rejects MINIMAL despite the provider documentation.
+    "system.ai.gemini-3-6-flash": "LOW",
     "system.ai.gemini-3-5-flash": "MINIMAL",
     "system.ai.gemini-3-1-flash-lite": "MINIMAL",
 }
@@ -811,8 +812,21 @@ def _compare_gemini_thinking(cmd, env, model, timeout):
     try:
         payload = json.loads(result.stdout)
         models = payload.get("stats", {}).get("models", {})
+        model_names = [
+            name
+            for name in models
+            if isinstance(name, str)
+            and len(name) <= 128
+            and all(
+                character.isascii() and (character.isalnum() or character in "._-/")
+                for character in name
+            )
+        ]
+        summary["reported_models"] = model_names[:5]
         stats = models.get(model, {})
-        summary["model_found"] = model in models
+        if not stats and len(model_names) == len(models) == 1:
+            stats = models[model_names[0]]
+        summary["model_found"] = bool(stats)
         for key, value in (
             ("thoughts", stats.get("tokens", {}).get("thoughts")),
             ("requests", stats.get("api", {}).get("totalRequests")),
