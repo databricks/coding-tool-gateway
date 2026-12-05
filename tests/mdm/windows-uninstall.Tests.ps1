@@ -9,9 +9,9 @@ if ($errors.Count) { throw ($errors | Out-String) }
 
 # Load only pure helpers; never run the uninstaller or modify machine settings in this test
 $helpers = @(
-  'Test-AllowedPrefix', 'Test-ShouldRetainRuntime', 'Test-HasProvisionedMarker',
-  'Test-HasDeploymentMarker', 'Test-TrustedWindowsPrincipal', 'Test-HasWriteRights',
-  'Update-MachinePathValue', 'Warn', 'Failed', 'Has-LinkInPath',
+  'Test-AllowedPrefix', 'Test-ShouldRetainRuntime', 'Test-PolicyFileHasUgMarker',
+  'Test-HasProvisionedMarker', 'Test-HasDeploymentMarker', 'Test-TrustedWindowsPrincipal',
+  'Test-HasWriteRights', 'Update-MachinePathValue', 'Warn', 'Failed', 'Has-LinkInPath',
   'Test-TrustedElevatedBinary', 'Remove-ItemSafely', 'Remove-TreeSafely',
   'Strip-Profile', 'Remove-DesktopMdmPolicy', 'New-UserCleanupScriptBody'
 )
@@ -102,6 +102,14 @@ try {
   Assert-False (Test-HasDeploymentMarker $projectDir) 'follow-up marker does not count as active deployment'
   Assert-True (Test-HasProvisionedMarker $projectDir) 'follow-up marker authorizes subsequent RemoveMdmTools'
   Write-Output 'PASS: Test-HasDeploymentMarker and Test-HasProvisionedMarker enforce prefix markers'
+
+  $ugPolicy = Join-Path $dir 'ug-policy.json'
+  $otherPolicy = Join-Path $dir 'other-policy.toml'
+  Set-Content -LiteralPath $ugPolicy -Value '{"apiKeyHelper":"C:\\Program Files\\UnityGateway\\bin\\ug.exe"}'
+  Set-Content -LiteralPath $otherPolicy -Value 'admin_only = true'
+  Assert-True (Test-PolicyFileHasUgMarker $ugPolicy) 'UG policy marker detected'
+  Assert-False (Test-PolicyFileHasUgMarker $otherPolicy) 'non-UG admin policy preserved'
+  Write-Output 'PASS: Test-PolicyFileHasUgMarker distinguishes UG policy from unrelated admin policy'
 
   # UTF-8 without BOM stays UTF-8 without BOM
   $utf8Profile = Join-Path $dir 'profile-utf8.ps1'

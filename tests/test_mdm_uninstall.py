@@ -430,7 +430,10 @@ def test_sandboxed_dry_run_and_purge_vscode_order(sandbox: dict[str, Path], tmp_
     (alice_home / ".codex/config.toml").write_text("user")
     shared_claude = root / "Library/Application Support/ClaudeCode"
     shared_claude.mkdir(parents=True)
-    (shared_claude / "managed-settings.json").write_text('{"admin": true}')
+    (shared_claude / "managed-settings.json").write_text('{"apiKeyHelper": "/usr/local/bin/ug"}')
+    (root / "etc/codex").mkdir(parents=True)
+    non_ug_codex = root / "etc/codex/requirements.toml"
+    non_ug_codex.write_text("admin_only = true\n")
     (root / "usr/local/bin").mkdir(parents=True)
     ug_bin = root / "usr/local/bin/ug"
     _executable(ug_bin, "exit 0\n")
@@ -492,6 +495,7 @@ main --purge-agent-settings --skip-revert --user alice
     assert marker.exists(), "code --uninstall-extension must run before extension dir sweep"
     assert not (alice_home / ".codex/config.toml").exists()
     assert not (shared_claude / "managed-settings.json").exists()
+    assert non_ug_codex.exists()
     assert not ext_dir.exists()
     assert not ug_bin.exists()
     assert foreign_ucode.exists()

@@ -91,6 +91,13 @@ $script:UserPurgeFiles = @(
   '.gemini\config\skills.json', '.gemini\config\mcp_config.json', '.cursor\mcp.json', '.agents\skills'
 )
 
+function Test-PolicyFileHasUgMarker([string]$Path) {
+  if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf) -or (Has-LinkInPath $Path)) { return $false }
+  try {
+    return [bool](Select-String -LiteralPath $Path -Pattern 'unity-gateway|ucode-plugins|ug-model-catalog|UnityGateway\\bin\\ug' -Quiet -ErrorAction Stop)
+  } catch { return $false }
+}
+
 function Test-HasProvisionedMarker([string]$CandidatePrefix) {
   if (-not $CandidatePrefix) { return $false }
   return ((Test-Path -LiteralPath (Join-Path $CandidatePrefix 'provisioned.json')) -or
@@ -585,9 +592,20 @@ if (-not $selected.Count) { Warn 'No target users found; specify -User or -AllUs
 $ugProgramData = Join-Path $env:ProgramData 'UnityGateway'
 $claudePlugins = Join-Path $programFiles 'ClaudeCode\ucode-plugins'
 $systemUcode = Join-Path $env:SystemRoot 'System32\config\systemprofile\.ucode'
+$sharedManagedFiles = @(
+  (Join-Path $programFiles 'ClaudeCode\managed-settings.json'),
+  (Join-Path $env:ProgramData 'OpenAI\Codex\requirements.toml'),
+  (Join-Path $env:ProgramData 'OpenAI\Codex\config.toml'),
+  (Join-Path $env:ProgramData 'OpenAI\Codex\managed_config.toml')
+)
 $hasMachineState = $hasPrefixMarker
 foreach ($checkPath in @($ugProgramData, $claudePlugins, $desktopMdmRoot, $desktopOrgPlugin, $systemUcode)) {
   if (Test-Path -LiteralPath $checkPath) { $hasMachineState = $true; break }
+}
+if (-not $hasMachineState) {
+  foreach ($sharedPath in $sharedManagedFiles) {
+    if (Test-PolicyFileHasUgMarker $sharedPath) { $hasMachineState = $true; break }
+  }
 }
 $hasElevatedUserState = $false
 foreach ($userProfile in $selected) {
@@ -680,7 +698,7 @@ foreach ($userProfile in $selected) {
       $logonType = if ($activeInteractiveSids -contains $userProfile.SID) { 'Interactive' } else { 'S4U' }
       Write-Output "Running user-context cleanup ($logonType) for profile $userHome"
       $ok = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userHome -UgPath $ug -LogonType $logonType -Purge:$PurgeAgentSettings -SkipUserRevert:$SkipRevert
-      if (-not $ok -and ($otherHasState -or $PurgeAgentSettings)) {
+      if (-not $ok) {
         Failed "Per-user cleanup did not complete for $userHome."
       }
       if ((-not $ok -and $otherHasState) -or ($SkipRevert -and -not $PurgeAgentSettings -and (Test-Path -LiteralPath (Join-Path $userHome '.ucode')))) {
@@ -762,15 +780,13 @@ if ($elevatedRevertOk -or $PurgeAgentSettings) {
   }
 }
 
-$sharedManagedFiles = @(
-  (Join-Path $programFiles 'ClaudeCode\managed-settings.json'),
-  (Join-Path $env:ProgramData 'OpenAI\Codex\requirements.toml'),
-  (Join-Path $env:ProgramData 'OpenAI\Codex\config.toml'),
-  (Join-Path $env:ProgramData 'OpenAI\Codex\managed_config.toml')
-)
 if ($PurgeAgentSettings -and -not $elevatedRevertOk) {
-  # Only delete whole shared machine policy files when revert did not restore/remove them.
-  foreach ($path in $sharedManagedFiles) { Remove-Owned $path }
+  # Only delete shared machine policy files that actually reference UG when revert did not run/succeed.
+  foreach ($path in $sharedManagedFiles) {
+    if (-not (Test-Path -LiteralPath $path)) { continue }
+    if (Test-PolicyFileHasUgMarker $path) { Remove-Owned $path }
+    else { Warn "Leaving shared policy file $path (no Unity Gateway markers found)." }
+  }
 } elseif (-not $elevatedRevertOk) {
   foreach ($path in $sharedManagedFiles) {
     if (Test-Path -LiteralPath $path) {

@@ -432,10 +432,19 @@ main() {
     fi
   fi
   if [ "$purge" -eq 1 ] && [ "$machine_revert_ok" -eq 0 ]; then
-    # Only delete whole shared machine policy files when machine revert did not restore/remove them.
-    remove '/Library/Application Support/ClaudeCode/managed-settings.json' \
+    # Only delete shared machine policy files that actually reference UG when machine revert did not run/succeed.
+    local shared
+    for shared in '/Library/Application Support/ClaudeCode/managed-settings.json' \
       /etc/codex/managed_config.toml /etc/codex/ug-model-catalog.json \
-      /etc/codex/requirements.toml /etc/codex/config.toml
+      /etc/codex/requirements.toml /etc/codex/config.toml; do
+      [ -e "$shared" ] || [ -L "$shared" ] || continue
+      if [ "$shared" = /etc/codex/ug-model-catalog.json ] || \
+        grep -qE 'unity-gateway|ucode-plugins|ug-model-catalog|/usr/local/bin/ug' "$shared" 2>/dev/null; then
+        remove "$shared"
+      else
+        warn "Leaving shared policy file $shared (no Unity Gateway markers found)."
+      fi
+    done
   elif [ "$machine_fallback" -eq 1 ] || [ "$skip" -eq 1 ]; then
     local shared
     for shared in '/Library/Application Support/ClaudeCode/managed-settings.json' \
