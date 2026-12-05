@@ -1001,6 +1001,7 @@ def run_session_command(desktop, transcript, action, expected, name="command", *
 def _run_session_command(desktop, transcript, action, expected, name, task_page, record):
     before = session_evidence["read_records"](transcript)
     recovery = VmRestartRecovery(desktop, page=task_page)
+    operation_deadline = recovery.deadline
     prepared_pid = prepare_command_input(desktop, action, name, task_page, recovery, record=record)
     deadline = min(time.monotonic() + 60, recovery.deadline)
     recovery.deadline = deadline
@@ -1032,10 +1033,10 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
         raise RuntimeError(f"Native /smart-router {action} did not complete locally")
     if any(row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows):
         raise RuntimeError("Smart Router command unexpectedly invoked inference")
-    visibility_deadline = time.monotonic() + 15
-    recovery.deadline = min(getattr(desktop, "probe_deadline", float("inf")), visibility_deadline)
+    recovery.deadline = operation_deadline
     snapshot = recovery.snapshot()
     desktop.save(f"{name}-ui.json", snapshot)
+    visibility_deadline = min(operation_deadline, time.monotonic() + 15)
     while True:
         visible = "\n".join(
             field
@@ -1047,7 +1048,7 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
             break
         if time.monotonic() >= visibility_deadline:
             raise RuntimeError(f"Desktop did not display /smart-router {action} output")
-        time.sleep(1)
+        time.sleep(min(1, max(0, visibility_deadline - time.monotonic())))
         snapshot = recovery.snapshot()
         desktop.save(f"{name}-ui.json", snapshot)
 

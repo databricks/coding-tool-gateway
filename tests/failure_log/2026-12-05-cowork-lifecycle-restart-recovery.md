@@ -39,3 +39,8 @@ full path before any permission grant or task input.
 MCP permission polling also preserves its original read-error boundary: generic unmarked
 Accessibility read errors retry on the next bounded task poll, while failures restoring a
 known task after a confirmed restart propagate. No permission action is replayed by recovery.
+
+Command output recovery retains its original fixed probe allowance after the local receipt:
+a 15-second render-poll window cannot cap a recorded roughly one-minute VM relaunch. The
+render window begins after the initial ready snapshot and is not renewed by later recovery.
+Fake-clock cases cover 61-second reopening, fixed outer-budget expiry and no render renewal.

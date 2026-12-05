@@ -4791,7 +4791,17 @@ def test_command_restart_recovery_preserves_failure_checks(harness, tasks, monke
     _exercise_command_window_restart(harness, tasks, monkeypatch, "logs", "initial", defect)
 
 
-def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_window, defect=None):
+def _exercise_command_window_restart(
+    harness,
+    tasks,
+    monkeypatch,
+    action,
+    lost_window,
+    defect=None,
+    reopen_seconds=0,
+    probe_deadline=None,
+    reopen_visible=True,
+):
     transcript = harness.root / "session.jsonl"
     transcript.write_text("")
     page = "Invoice - Claude"
@@ -4809,7 +4819,7 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
     ]
     if defect == "inference":
         completed.append({"message": {"model": "real-model"}})
-    state = {"submitted": False, "restarts": 0, "reads": 0}
+    state = {"submitted": False, "restarts": 0, "reads": 0, "now": 0.0, "reopen_waited": False}
     sends = []
     recoveries = []
     visible = json.dumps(
@@ -4836,11 +4846,14 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
     def wait_for(labels, **kwargs):
         if state["submitted"]:
             recoveries.append(labels)
+            if reopen_seconds and not state["reopen_waited"]:
+                state["reopen_waited"] = True
+                state["now"] += min(reopen_seconds, desktop.ui_deadline - state["now"])
         if defect == "wrong-page" and state["submitted"]:
             raise RuntimeError("Timed out waiting for original page")
         return (
             json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
-            if defect == "second-loss"
+            if defect == "second-loss" or not reopen_visible
             else visible
         )
 
@@ -4850,7 +4863,14 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
     monkeypatch.setitem(
         tasks.session_evidence, "read_records", lambda _: completed if state["submitted"] else []
     )
-    monkeypatch.setattr(tasks.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        tasks,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: state["now"],
+            sleep=lambda seconds: state.__setitem__("now", state["now"] + seconds),
+        ),
+    )
     desktop = SimpleNamespace(
         EVIDENCE=harness.probe.EVIDENCE,
         ui=snapshot,
@@ -4858,8 +4878,15 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
         vm_restarts=lambda: state["restarts"],
         save=harness.probe.save,
     )
-    if defect:
-        with pytest.raises(RuntimeError):
+    if probe_deadline is not None:
+        desktop.probe_deadline = probe_deadline
+    if (
+        defect
+        or not reopen_visible
+        or probe_deadline is not None
+        and probe_deadline < reopen_seconds
+    ):
+        with pytest.raises(RuntimeError, match="did not display" if not reopen_visible else None):
             tasks.run_session_command(
                 desktop,
                 transcript,
@@ -4880,6 +4907,13 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
     else:
         assert recoveries and all(page in labels for labels in recoveries)
         assert len(recoveries) <= 2
+    if reopen_seconds:
+        assert state["reopen_waited"]
+        assert state["now"] == (
+            probe_deadline
+            if probe_deadline is not None
+            else reopen_seconds + (lost_window == "visibility-poll")
+        )
 
 
 @pytest.mark.parametrize("restart_before_continue", [False, True])
@@ -5217,3 +5251,31 @@ def test_mcp_permission_restart_navigation_failure_is_not_swallowed(harness, tas
     recovery = tasks.VmRestartRecovery(desktop, page="Original task - Claude")
     with recovery.budget(), pytest.raises(RuntimeError, match="Original task is ambiguous"):
         tasks.approve_tool_permission(desktop, {}, recovery)
+
+
+@pytest.mark.parametrize("lost_window", ["initial", "visibility-poll"])
+@pytest.mark.parametrize("probe_deadline", [None, 30])
+def test_completed_command_reopen_can_outlast_render_window_with_fixed_outer_budget(
+    harness, tasks, monkeypatch, lost_window, probe_deadline
+):
+    _exercise_command_window_restart(
+        harness,
+        tasks,
+        monkeypatch,
+        "logs",
+        lost_window,
+        reopen_seconds=61,
+        probe_deadline=probe_deadline,
+    )
+
+
+def test_command_recovery_does_not_renew_a_started_render_window(harness, tasks, monkeypatch):
+    _exercise_command_window_restart(
+        harness,
+        tasks,
+        monkeypatch,
+        "logs",
+        "visibility-poll",
+        reopen_seconds=61,
+        reopen_visible=False,
+    )
