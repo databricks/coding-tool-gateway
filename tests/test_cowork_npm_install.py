@@ -11,21 +11,23 @@ RETRY_SCRIPT = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/n
 
 
 @pytest.mark.parametrize(
-    ("failures", "error", "expected_status", "attempts"),
+    ("failures", "error", "expected_status", "attempts", "prefix"),
     [
-        (1, "ENOTFOUND", 0, 2),
-        (3, "ENOTFOUND", 7, 3),
-        (1, "EAI_AGAIN", 0, 2),
-        (3, "EAI_AGAIN", 7, 3),
-        (3, "E404", 7, 1),
-        (0, "ENOTFOUND", 0, 1),
+        (1, "ENOTFOUND", 0, 2, "npm error"),
+        (3, "ENOTFOUND", 7, 3, "npm error"),
+        (3, "ENOTFOUND", 7, 3, "npm ERR!"),
+        (1, "EAI_AGAIN", 0, 2, "npm error"),
+        (3, "EAI_AGAIN", 7, 3, "npm error"),
+        (3, "E404", 7, 1, "npm error"),
+        (0, "ENOTFOUND", 0, 1, "npm error"),
     ],
 )
 def test_cowork_npm_install_retries_only_dns_failure(
-    monkeypatch, tmp_path, capsys, failures, error, expected_status, attempts
+    monkeypatch, tmp_path, capsys, failures, error, expected_status, attempts, prefix
 ):
     retry = runpy.run_path(str(RETRY_SCRIPT))
-    monkeypatch.setattr(retry["time"], "sleep", lambda _: None)
+    sleeps = []
+    monkeypatch.setattr(retry["time"], "sleep", sleeps.append)
     state = tmp_path / "attempts"
     installer = tmp_path / "installer.py"
     installer.write_text(
@@ -34,17 +36,21 @@ def test_cowork_npm_install_retries_only_dns_failure(
         "count = int(path.read_text()) + 1 if path.exists() else 1\n"
         "path.write_text(str(count))\n"
         "if count <= int(sys.argv[2]):\n"
-        "    print('npm error code ' + sys.argv[3])\n"
-        "    print('npm error network previous ENOTFOUND')\n"
+        "    print(sys.argv[4] + ' code ' + sys.argv[3], file=sys.stderr)\n"
+        "    print(f'npm error network attempt {count} previous ENOTFOUND', file=sys.stderr)\n"
         "    sys.exit(7)\n"
         "print('installed')\n"
     )
-    status = retry["install"]([sys.executable, str(installer), str(state), str(failures), error])
+    status = retry["install"](
+        [sys.executable, str(installer), str(state), str(failures), error, prefix]
+    )
     assert status == expected_status
     assert int(state.read_text()) == attempts
+    assert sleeps == [2 * attempt for attempt in range(1, attempts)]
     output = capsys.readouterr().out
     if failures:
-        assert f"npm error code {error}" in output
+        assert f"{prefix} code {error}" in output
+        assert f"network attempt {min(failures, attempts)} previous ENOTFOUND" in output
     if status == 0:
         assert "installed" in output
 
