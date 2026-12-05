@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from controls import NEW_TASK_PAGE, first_label_with_prefix, matches_labels, model_option_label
-from diagnostics import redact
+from diagnostics import ProbeStopped, redact
 from terminal import PROBE_TIMEOUT_SECONDS
 
 from ucode.os_compatibility import subprocess_cross_os as process
@@ -39,7 +39,8 @@ PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
 )
 TEMP = Path(os.environ["RUNNER_TEMP"])
-EVIDENCE = TEMP / "macos-cowork-evidence"
+BASE_EVIDENCE = TEMP / "macos-cowork-evidence"
+EVIDENCE = BASE_EVIDENCE
 
 
 def save(name, text):
@@ -402,7 +403,7 @@ def configure():
 
 
 def stop_probe(signum, _frame):
-    raise TimeoutError(f"Cowork probe stopped by {signal.Signals(signum).name}")
+    raise ProbeStopped(f"Cowork probe stopped by {signal.Signals(signum).name}")
 
 
 def main(private, capability="inference"):

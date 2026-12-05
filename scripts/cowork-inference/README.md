@@ -193,7 +193,15 @@ Disabled evidence requires the same completed file task with no routing decision
 UG routing roles in either the call or native receipt. Native recovery can create additional children; no exact call count
 is assumed. Artifacts retain parent/child transcripts and routing history.
 Pending results retain child transcript paths and routing history so timeouts still
-capture useful evidence. Before routing-on, CI installs a separate `cowork-ci-observer`
+capture useful evidence. macOS activity capture tolerates partial transcript lines
+and preserves the original task error if diagnostic collection fails. For macOS file, skill, MCP,
+and routing checks, `phase-timing.jsonl` records task, local-command and evidence-capture boundaries in that
+capability's artifact directory; follow-up phases have their own files. Use the elapsed
+values to distinguish UI submission, native completion observation and evidence collection.
+Submission does not prove a network request was dispatched. Windows checks model-label
+ambiguity using the same matching rule as the picker.
+
+Before routing-on, CI installs a separate `cowork-ci-observer`
 test plugin through the native plugin commands already used by the skill fixture.
 Its child-only hooks write bounded entry/first-chunk/completion/error/closure and
 spawn-return metadata directly into `routing-on/observer/events/<native-session-id>/`.
@@ -206,9 +214,7 @@ not replace task assertions. No prompts, output, headers or exception text are c
 The observer lives only under the test harness, has no shipped configuration or
 persistent product storage, and expires with the disposable runner/artifact.
 Native step entry does not prove HTTP dispatch, and first chunk does not prove an
-HTTP response. Provider/transport attribution still needs native request traces. macOS activity capture tolerates partial transcript lines
-and preserves the original task error if diagnostic collection fails. Windows checks
-model-label ambiguity using the same matching rule as the picker.
+HTTP response. Provider/transport attribution still needs native request traces.
 
 The macOS driver chooses an exact matching recent-folder path through the visible
 UI when available; otherwise it uses the native picker. Both paths retain the
