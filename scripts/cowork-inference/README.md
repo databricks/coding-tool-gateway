@@ -329,7 +329,7 @@ macOS restart handling follows the operation's delivery boundary:
 | Stage | Recovery contract |
 | --- | --- |
 | Onboarding, navigation, model selection | Re-read visible state and repeat only these pre-task UI operations after a new VM reinstall marker. |
-| Input preparation and Send readiness | Reopen the exact page, replace input using the existing native input path, and require its full value on that page before dispatch. New-task model/folder preparation is restored too; exact folder paths are reselected and only a previously confirmed native Allow receipt permits skipping a missing permission prompt. |
+| Input preparation and Send readiness | Reopen the exact page, replace input using the existing native input path, and require its full value on that page before dispatch. New-task model/folder preparation is restored too; exact folder paths are reselected and skipping a missing permission prompt requires a confirmed Allow receipt plus a dialog-free enabled composer and selected folder in the same snapshot. |
 | Start/Send dispatch | Attempt once. A native transport error after a new restart marker leads to observation of the original nonce/session/checkpoint or local-command receipt, never a second click. |
 | Pending/completed task and command output | Continue observing the original execution and reopen only an already-identified task page. Completion, model, routing, output and context assertions remain mandatory. |
 | Routing activity and model cards | Restart only read-only activity navigation from the original page, preserve already-visible groups, then recheck the required cards. |

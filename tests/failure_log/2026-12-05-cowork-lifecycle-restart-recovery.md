@@ -49,3 +49,9 @@ First task-page adoption also requires a stable restart checkpoint across the sn
 marker arriving during an early or final first-identity read leaves the page unidentified;
 original nonce-backed task evidence can still be inspected, but the UI assertion fails.
 Successful Start cannot accept an older matching inference response after this identity race.
+
+A retained Allow receipt does not make a stale folder popup sufficient readiness proof.
+Folder selection now waits for a visible permission prompt or a dialog-free enabled composer
+with the selected folder, clicking at most once per actual reselection. Delayed re-prompts
+and a stuck dialog are covered. Unknown task context preserves available original execution
+evidence and fails explicitly before another pending poll, rather than waiting to time out.

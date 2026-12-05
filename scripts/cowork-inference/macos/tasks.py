@@ -424,16 +424,32 @@ def select_folder(desktop, task, recovery=None):
         "Allow Claude to work in “CoworkProbe”?",
     )
     confirmed_grant = recovery and recovery.folder_grant == task["folder"]
-    selected = desktop.wait_for(
-        (*permission_labels, folder_name) if confirmed_grant else permission_labels
-    )
-    if matches_labels(selected, permission_labels):
-        desktop.ui("click", "Allow")
-        if recovery:
-            recovery.folder_grant = task["folder"]
-    # The picker above selects the full path; this popup confirms the displayed folder name.
-    selected = desktop.wait_for(folder_name, enabled=True, role="AXPopUpButton")
-    desktop.save("folder-selected.json", selected)
+    prompt_clicked = False
+    deadline = min(time.monotonic() + 60, getattr(desktop, "ui_deadline", float("inf")))
+    while (remaining := deadline - time.monotonic()) > 0:
+        selected = desktop.wait_for(
+            (*permission_labels, "Write your prompt to Claude")
+            if confirmed_grant
+            else permission_labels,
+            enabled=True,
+            timeout=remaining,
+        )
+        if time.monotonic() >= deadline:
+            break
+        if matches_labels(selected, permission_labels):
+            if not prompt_clicked:
+                desktop.ui("click", "Allow")
+                prompt_clicked = True
+                confirmed_grant = True
+                if recovery:
+                    recovery.folder_grant = task["folder"]
+        elif matches_labels(
+            selected, "Write your prompt to Claude", enabled=True, role="AXTextArea"
+        ) and matches_labels(selected, folder_name, enabled=True, role="AXPopUpButton"):
+            desktop.save("folder-selected.json", selected)
+            return
+        time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+    raise RuntimeError("Folder permission did not reach a usable composer before the deadline")
 
 
 def matches_installed_skill(copy, source):
@@ -968,6 +984,16 @@ def _run_task(desktop, task, report, deadline, record):
                     desktop.save(
                         f"routing-live-{len(captured_decisions)}-ui.json", recovery.snapshot()
                     )
+        if context_unidentified:
+            if result.get("transcript"):
+                try:
+                    desktop.save(
+                        "session.jsonl",
+                        Path(result["transcript"]).read_text(encoding="utf-8", errors="replace"),
+                    )
+                except OSError as error:
+                    report["sessionCaptureError"] = str(error)
+            raise RuntimeError("Original task page was not identified before the restart")
         if result["status"] == "pending":
             time.sleep(min(3, max(0, deadline - time.monotonic())))
             continue
@@ -983,8 +1009,6 @@ def _run_task(desktop, task, report, deadline, record):
                 except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
                     desktop.save("agent-activity-error.txt", str(exc))
             raise RuntimeError(result["error"])
-        if context_unidentified:
-            raise RuntimeError("Original task page was not identified before the restart")
         checkpoint = recovery.restart_state()
         snapshot = recovery.snapshot()
         desktop.save("response-ui.json", snapshot)

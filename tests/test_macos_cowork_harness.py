@@ -2220,11 +2220,13 @@ def test_folder_selection_handles_recent_menu_before_native_picker(
         rows = [["AXStaticText", label, "", "", "", "1", "0"] for label in labels]
         if "CoworkProbe selected" in labels:
             rows.append(["AXPopUpButton", "CoworkProbe", "", "", "", "1", "0"])
+            rows.append(["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"])
         return json.dumps(rows)
 
     def wait_for(expected, **kwargs):
         if read_timeout:
             return harness.probe.wait_for(expected, **kwargs)
+        kwargs.pop("timeout", None)
         assert matches_labels(snapshot(), expected, **kwargs)
         return snapshot()
 
@@ -4020,7 +4022,10 @@ def test_task_restart_keeps_original_execution(harness, tasks, monkeypatch, capa
     ):
         with pytest.raises(RuntimeError, match="not identified"):
             tasks.run_task(desktop, task, report, deadline=50)
-        assert state["submitted"] == 1 and state["polls"] == 2
+        assert state["submitted"] == 1
+        assert state["polls"] == (2 if fault == "identity-response" else 1)
+        assert state["now"] == (3 if fault == "identity-response" else 0)
+        assert (harness.probe.EVIDENCE / "session.jsonl").read_text() == transcript.read_text()
         assert "taskPage" not in report and not report.get("passed")
         assert not (harness.probe.EVIDENCE / "task-page-ui.json").exists()
         return
@@ -4406,7 +4411,14 @@ def test_successful_snapshot_after_restart_cannot_change_task_identity(
 
 @pytest.mark.parametrize(
     "stage",
-    ["after-allow", "wrong-folder", "delayed-prompt", "uncertain-allow"],
+    [
+        "after-allow",
+        "wrong-folder",
+        "delayed-prompt",
+        "delayed-reprompt",
+        "uncertain-allow",
+        "stuck-prompt",
+    ],
 )
 def test_file_preparation_handles_persisted_permission_without_regrant(
     harness, tasks, monkeypatch, stage
@@ -4425,6 +4437,8 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
         "picker": False,
         "go_to": False,
         "attempted_path": None,
+        "reprompt_waiting": False,
+        "now": 0.0,
     }
 
     def snapshot():
@@ -4454,7 +4468,10 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
             return json.dumps(rows)
         if stage == "delayed-prompt":
             rows += [["AXPopUpButton", "CoworkProbe", "", "", "", "1", "0"]]
+        if state["reprompt_waiting"]:
+            rows = [row for row in rows if row[0] != "AXTextArea"]
         if state["permission"]:
+            rows = [row for row in rows if row[0] != "AXTextArea"]
             rows += [
                 ["AXHeading", "Allow Claude to access “CoworkProbe”?", "", "", "", "1", "0"],
                 ["AXButton", "Allow", "", "", "", "1", "0"],
@@ -4482,8 +4499,14 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
         raise RuntimeError("Claude window is unavailable")
 
     def wait(labels, **kwargs):
-        if stage == "delayed-prompt" and state["permission"]:
-            stale = json.dumps([["AXPopUpButton", "CoworkProbe", "", "", "", "1", "0"]])
+        kwargs.pop("timeout", None)
+        if stage == "delayed-prompt" and state["permission"] or state["reprompt_waiting"]:
+            stale = (
+                snapshot()
+                if state["reprompt_waiting"]
+                else json.dumps([["AXPopUpButton", "CoworkProbe", "", "", "", "1", "0"]])
+            )
+            state["permission"] = True
             observations = iter([stale, snapshot()])
             clock = [0.0]
             monkeypatch.setattr(harness.probe, "ui", lambda *args, **kwargs: next(observations))
@@ -4499,10 +4522,10 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
             assert clock[0] > 0 and matches_labels(selected, "Allow", role="AXButton")
             return selected
         if (
-            stage == "after-allow"
+            stage in {"after-allow", "delayed-reprompt"}
             and state["granted"]
             and not state["faulted"]
-            and kwargs.get("role") == "AXPopUpButton"
+            and "Write your prompt to Claude" in labels
         ):
             fault()
         if not matches_labels(snapshot(), labels, **kwargs):
@@ -4517,11 +4540,16 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
                 state["menu"] = True
             elif args[0] == "Allow":
                 state.update(
-                    granted=True, permission=False, selected=True, allows=state["allows"] + 1
+                    granted=True,
+                    permission=stage == "stuck-prompt",
+                    selected=True,
+                    allows=state["allows"] + 1,
+                    reprompt_waiting=False,
                 )
                 if stage == "uncertain-allow" and not state["faulted"]:
                     fault()
         elif operation == "type":
+            assert not state["permission"] and not state["reprompt_waiting"]
             state["input"] = args[1]
         return snapshot()
 
@@ -4539,6 +4567,8 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
             assert args[4] == folder
             state["paths"].append(folder)
             state.update(menu=False, selected=state["granted"], permission=not state["granted"])
+            if stage == "delayed-reprompt" and state["faulted"]:
+                state.update(reprompt_waiting=True, permission=False)
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native))
@@ -4551,8 +4581,22 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
         save=harness.probe.save,
     )
     task = {"capability": "file", "folder": folder, "prompt": "private file task"}
+    if stage == "stuck-prompt":
+        desktop.probe_deadline = 0.5
+        monkeypatch.setattr(
+            tasks,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: state["now"],
+                sleep=lambda seconds: state.__setitem__("now", state["now"] + seconds),
+            ),
+        )
     recovery = tasks.VmRestartRecovery(desktop, page="New task - Claude")
-    if stage in {"wrong-folder", "uncertain-allow"}:
+    if stage == "stuck-prompt":
+        with pytest.raises(RuntimeError, match="usable composer before the deadline"):
+            tasks.prepare_task_input(desktop, task, {}, recovery)
+        assert state["allows"] == 1 and not state["input"] and state["now"] == 0.5
+    elif stage in {"wrong-folder", "uncertain-allow"}:
         with pytest.raises(RuntimeError, match="folder UI"):
             tasks.prepare_task_input(desktop, task, {}, recovery)
         assert not state["input"] and state["allows"] == (stage == "uncertain-allow")
@@ -4560,7 +4604,7 @@ def test_file_preparation_handles_persisted_permission_without_regrant(
             assert state["picker"] and state["attempted_path"] == folder
     else:
         tasks.prepare_task_input(desktop, task, {}, recovery)
-        assert state["allows"] == 1
+        assert state["allows"] == (2 if stage == "delayed-reprompt" else 1)
         assert len(state["paths"]) == (1 if stage == "delayed-prompt" else 2)
         assert state["input"] == task["prompt"]
 
