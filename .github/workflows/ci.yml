@@ -82,7 +82,9 @@ jobs:
           key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
       - &setup-uv
         if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+        uses: ./.github/actions/setup-test-tools
+        with:
+          uv: 'true'
       - &install
         name: Install dependencies
         if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
@@ -172,9 +174,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      - uses: ./.github/actions/setup-test-tools
         with:
-          version: 0.13.5
+          uv: 'true'
+          uv-version: 0.13.5
       - *budget-setup-done
       - name: Inspect limits and run the bounded probe
         shell: bash
@@ -444,10 +447,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: ./.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+          uv: 'true'
       - name: Install Claude and prepare native tests
         env:
           MANAGED_POLICY: ${{ matrix.managed-policy }}
@@ -493,11 +497,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: ./.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22
-          cache: npm
-          cache-dependency-path: vscode-extension/package-lock.json
+          node-cache: npm
+          node-cache-dependency-path: vscode-extension/package-lock.json
       - run: npm ci --no-audit --no-fund
       - *budget-setup-done
       - run: |
@@ -650,14 +655,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-      - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
-      - name: Expose the Databricks CLI on Windows
-        if: ${{ runner.os == 'Windows' }}
-        run: |
-          test -f "$RUNNER_TEMP/.bin/databricks.exe"
-          cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          uv: 'true'
+          databricks-cli-version: 1.17.0
       - name: Install the shard's agent CLI
         id: agent-cli
         # The Gemini lane installs its pinned release below, once ucode can resolve it.
