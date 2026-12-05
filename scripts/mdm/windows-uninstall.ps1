@@ -49,8 +49,7 @@ function Test-ShouldRetainRuntime(
   [bool]$RetainedUserState
 ) {
   if (-not $DesktopPolicyCleaned) { return $true }
-  if ($RetainedUserState) { return $true }
-  if (-not $Purge -and $RetainedMachineState) { return $true }
+  if (-not $Purge -and ($RetainedMachineState -or $RetainedUserState)) { return $true }
   return $false
 }
 
@@ -427,18 +426,21 @@ exit 1
     $principal = New-ScheduledTaskPrincipal -UserId $Sid -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
     Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+    $startedAt = (Get-Date).AddSeconds(-2)
     Start-ScheduledTask -TaskName $taskName
     $deadline = (Get-Date).AddSeconds(120)
     do {
       Start-Sleep -Milliseconds 500
       $state = (Get-ScheduledTask -TaskName $taskName).State
-    } while ($state -eq 'Running' -and (Get-Date) -lt $deadline)
-    if ($state -eq 'Running') {
+      $info = Get-ScheduledTaskInfo -TaskName $taskName
+      $hasCompleted = ($info.LastRunTime -ge $startedAt) -and ($info.LastTaskResult -ne 267011) -and ($info.LastTaskResult -ne 267009)
+    } while (($state -in 'Running', 'Queued' -or -not $hasCompleted) -and (Get-Date) -lt $deadline)
+    if ($state -in 'Running', 'Queued' -or -not $hasCompleted) {
       Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-      Warn "Timed out waiting for per-user cleanup in $UserHome."
+      Warn "Timed out waiting for per-user cleanup in $UserHome (state=$state, lastResult=$($info.LastTaskResult))."
       return $false
     }
-    $result = (Get-ScheduledTaskInfo -TaskName $taskName).LastTaskResult
+    $result = $info.LastTaskResult
     if ($result -ne 0) {
       Warn "Per-user cleanup task for $UserHome exited with code $result."
       return $false

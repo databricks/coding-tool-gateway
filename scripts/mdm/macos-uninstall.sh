@@ -366,8 +366,6 @@ main() {
           for package in unity-gateway ucode; do
             printf "%s\n" "$installed" | grep -qE "^${package} " && uv tool uninstall "$package" || :
           done
-        else
-          exit 1
         fi
       ' || warn "Could not run user uv cleanup for $user; check their uv tool installs."
     fi

@@ -329,9 +329,12 @@ def test_sandboxed_user_failure_keeps_recovery_state_and_runtime(sandbox: dict[s
     (root / "var/root/.ucode").mkdir(parents=True)
     (root / "etc/codex").mkdir(parents=True)
     (root / "etc/codex/requirements.toml").write_text("admin = true\n")
+    ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
+    ug_target.parent.mkdir(parents=True)
+    _executable(ug_target, f"rm -f {shlex.quote(str(etc_ug / 'agents-state.json'))}\nexit 0\n")
     (root / "usr/local/bin").mkdir(parents=True)
     ug_bin = root / "usr/local/bin/ug"
-    _executable(ug_bin, f"rm -f {shlex.quote(str(etc_ug / 'agents-state.json'))}\nexit 0\n")
+    ug_bin.symlink_to(ug_target)
 
     _executable(
         mocks / "id", 'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; else echo 502; fi\n'
@@ -341,7 +344,7 @@ def test_sandboxed_user_failure_keeps_recovery_state_and_runtime(sandbox: dict[s
     snippet = f"""
 source {shlex.quote(str(test_script))}
 PATH={shlex.quote(str(mocks))}:$PATH
-trusted_binary() {{ [ "$1" = {shlex.quote(str(ug_bin))} ]; }}
+trusted_binary() {{ [ "$1" = {shlex.quote(str(ug_target))} ]; }}
 user_command() {{
   local u=$1 h=$2; shift 2
   case "$*" in
@@ -356,9 +359,10 @@ main --user alice
         ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
     )
     assert res.returncode == 1
-    # Alice's ~/.ucode and the ug binary are kept so she can retry ug revert.
+    # Alice's ~/.ucode and the ug symlink + tools runtime are kept so she can retry ug revert.
     assert (alice_home / ".ucode/state.json").exists()
-    assert ug_bin.exists()
+    assert ug_bin.is_symlink() and ug_bin.exists()
+    assert (root / "usr/local/unity-gateway/tools").exists()
     assert not (alice_home / ".codex/ucode.config.toml").exists()
     assert (alice_home / ".codex/config.toml").exists()
     # Machine revert succeeded, so shared admin policy was NOT touched and /var/root/.ucode was cleaned.

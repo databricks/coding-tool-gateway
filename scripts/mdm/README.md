@@ -136,7 +136,8 @@ also runs a separate root revert. Windows reverts and cleans the machine plus th
 user's own profile; when running as `SYSTEM` (for example via Intune), it delegates per-user revert
 and cleanup for active interactive users to a one-shot Limited-token scheduled task running as that
 user. Offline user profiles are never modified under an elevated token — if an offline profile still
-holds UG state, the `ug` runtime is retained so that user can revert under their own session.
+holds UG state, the `ug` runtime is retained (unless `-PurgeAgentSettings` is set) so that user
+can revert under their own session.
 
 If `ug` is missing, revert fails, or `--skip-revert` / `-SkipRevert` is passed, the scripts fall
 back to ownership-aware direct cleanup:

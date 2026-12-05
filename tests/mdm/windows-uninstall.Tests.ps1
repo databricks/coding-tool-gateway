@@ -48,8 +48,9 @@ Write-Output 'PASS: Test-AllowedPrefix rejects unsafe system and user-profile ro
 Assert-False (Test-ShouldRetainRuntime $true $false $false $false) 'clean uninstall removes runtime'
 Assert-True (Test-ShouldRetainRuntime $false $true $false $false) 'failed Desktop policy retains runtime even on purge'
 Assert-True (Test-ShouldRetainRuntime $true $false $true $false) 'retained machine state retains runtime'
+Assert-True (Test-ShouldRetainRuntime $true $false $false $true) 'uncleaned user profile retains runtime in default mode'
 Assert-False (Test-ShouldRetainRuntime $true $true $true $false) 'purge overrides retained machine state'
-Assert-True (Test-ShouldRetainRuntime $true $true $false $true) 'uncleaned user profile retains runtime even on purge'
+Assert-False (Test-ShouldRetainRuntime $true $true $false $true) 'purge overrides retained user state like macOS'
 Write-Output 'PASS: Test-ShouldRetainRuntime covers Desktop, machine, purge, and user retention'
 
 Assert-True (Test-TrustedWindowsPrincipal 'S-1-5-18') 'SYSTEM trusted'
