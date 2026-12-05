@@ -67,13 +67,13 @@ def test_unknown_model_launch_uses_low_default(tmp_path, monkeypatch):
 
     monkeypatch.setattr(test_e2e, "_run_agent", run)
     test_e2e.TestGeminiLaunch().test_launch_gemini_per_model(
-        model,
-        tmp_path,
-        monkeypatch,
-        {"workspace": workspace},
-        workspace,
-        "synthetic-token",
-        "1234567890abcdef12345678",
+        model_case=model,
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        e2e_state={"workspace": workspace},
+        e2e_workspace=workspace,
+        e2e_token="synthetic-token",
+        _launch_case_tag="1234567890abcdef12345678",
     )
     assert len(calls) == 1
 
