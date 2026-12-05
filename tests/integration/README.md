@@ -100,8 +100,10 @@ routing-on leg additionally verifies off/on within the same task without a resta
 Wait conditions, elapsed time and redacted observations appear in CI logs and
 `wait-state.json`; pending session details and failed toggle-phase results remain in evidence.
 Recent Desktop logs are captured for routing failures too; unreadable logs do not fail a task.
-Upload remains `if: always()`; these diagnostics do not retry tasks, extend deadlines or
-establish a new live pass.
+Window lookup errors also retain bounded operation, timestamp and AX status metadata, with no UI
+text. A native empty-window event was captured in [CI](https://github.com/databricks/unity-gateway/actions/runs/47527098577);
+native AX-error capture remains unverified. Upload remains `if: always()`; these diagnostics do
+not retry tasks or extend deadlines.
 Folder selection handles the recent-folder menu with the existing macOS pointer driver,
 selecting an exact matching path or opening the native dialog for another folder.
 Native on/off verification passed

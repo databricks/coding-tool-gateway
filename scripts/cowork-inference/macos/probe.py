@@ -1,10 +1,12 @@
 import json
 import os
+import re
 import runpy
 import signal
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from controls import NEW_TASK_PAGE, first_label_with_prefix, matches_labels, model_option_label
@@ -65,7 +67,26 @@ def ui(*args, wait_until_enabled=True, timeout=45):
         timeout=timeout,
     )
     if result.returncode:
-        raise RuntimeError(result.stderr.strip())
+        error = result.stderr.strip()
+        match = re.fullmatch(r"Claude window is unavailable(?: \(AX error (-?\d{1,11})\))?", error)
+        if match:
+            path = EVIDENCE / "accessibility-failures.jsonl"
+            try:
+                if not path.exists() or path.stat().st_size < 16_384:
+                    event = {
+                        "at": datetime.now(UTC).isoformat(),
+                        "operation": args[0]
+                        if args[0] in {"pid", "snapshot", "click", "click-last", "type"}
+                        else "other",
+                        "ax_status": int(match.group(1)) if match.group(1) else 0,
+                    }
+                    with path.open("a", encoding="utf-8") as output:
+                        output.write(json.dumps(event) + "\n")
+            except ProbeStopped:
+                raise
+            except OSError:
+                pass
+        raise RuntimeError(error)
     return result.stdout
 
 

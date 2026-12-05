@@ -189,6 +189,91 @@ def harness(monkeypatch, tmp_path):
     return SimpleNamespace(**modules, root=tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("operation", "error", "ax_status", "recorded_operation"),
+    [
+        ("pid", "Claude window is unavailable (AX error -25204)", -25204, "pid"),
+        ("snapshot", "Claude window is unavailable", 0, "snapshot"),
+        ("private-operation", "Claude window is unavailable", 0, "other"),
+    ],
+)
+def test_accessibility_window_failure_retains_bounded_metadata(
+    harness, monkeypatch, operation, error, ax_status, recorded_operation
+):
+    # Native Accessibility is unavailable; keep the real failure-to-artifact path.
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(args, 1, stderr=error)
+        ),
+    )
+    with pytest.raises(RuntimeError, match="Claude window is unavailable"):
+        harness.probe.ui(operation, "private-label", "private-prompt", wait_until_enabled=False)
+    path = harness.probe.EVIDENCE / "accessibility-failures.jsonl"
+    text = path.read_text()
+    event = json.loads(text)
+    assert event["operation"] == recorded_operation
+    assert event["ax_status"] == ax_status
+    assert event["at"]
+    assert "private" not in text
+
+
+def test_accessibility_capture_failure_preserves_original_error(harness, monkeypatch):
+    monkeypatch.setattr(harness.probe, "EVIDENCE", harness.root / "missing")
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(
+                args, 1, stderr="Claude window is unavailable (AX error -25204)"
+            )
+        ),
+    )
+    with pytest.raises(RuntimeError) as failure:
+        harness.probe.ui("pid")
+    assert str(failure.value) == "Claude window is unavailable (AX error -25204)"
+
+
+def test_accessibility_capture_stays_bounded(harness, monkeypatch):
+    path = harness.probe.EVIDENCE / "accessibility-failures.jsonl"
+    path.write_text("x" * 16_384)
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(
+                args, 1, stderr="Claude window is unavailable"
+            )
+        ),
+    )
+    with pytest.raises(RuntimeError, match="Claude window is unavailable"):
+        harness.probe.ui("snapshot")
+    assert path.stat().st_size == 16_384
+
+
+def test_accessibility_capture_does_not_swallow_probe_stop(harness, monkeypatch):
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(
+                args, 1, stderr="Claude window is unavailable"
+            )
+        ),
+    )
+    original_open = Path.open
+
+    def open_with_stop(path, *args, **kwargs):
+        if path.name == "accessibility-failures.jsonl":
+            raise harness.probe.ProbeStopped("probe stopped")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_with_stop)
+    with pytest.raises(harness.probe.ProbeStopped, match="probe stopped"):
+        harness.probe.ui("snapshot")
+
+
 def test_configure_reads_profile_from_current_home(harness, monkeypatch):
     monkeypatch.setattr(harness.probe.Path, "home", lambda: harness.root)
     monkeypatch.setattr(harness.probe, "MCP_SERVICE", "")
