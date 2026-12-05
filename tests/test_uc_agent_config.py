@@ -15,7 +15,7 @@ import ucode.published_agent_config as pac_mod
 def _uc_response(
     resolved: dict,
     *,
-    name: str = "system.ai.productivity_agents",
+    name: str = "system.ai.ug_client_config",
     schema_version: str = "1.0",
     update_time: str = "2026-11-26T12:00:00Z",
 ) -> dict:
@@ -28,7 +28,7 @@ def _uc_response(
 
 
 class TestUcAgentConfigFetchAndGate:
-    def test_default_fetches_system_ai_productivity_agents(self, monkeypatch):
+    def test_default_fetches_system_ai_ug_client_config(self, monkeypatch):
         seen: list[str] = []
         uc_payload = _uc_response(
             {
@@ -64,10 +64,10 @@ class TestUcAgentConfigFetchAndGate:
         raw, reason = mc_mod.get_managed_config("https://ws.cloud.databricks.com", "tok")
         assert reason is None
         assert raw == uc_payload
-        assert seen == ["system.ai.productivity_agents"]
+        assert seen == ["system.ai.ug_client_config"]
 
         manifest = mc_mod.normalize_managed_config(raw)
-        assert manifest["name"] == "system.ai.productivity_agents"
+        assert manifest["name"] == "system.ai.ug_client_config"
         assert manifest["default_agent"] == "claude"
         assert manifest["enabled_agents"]["claude"]["model_config"]["default_model"] == (
             "databricks-claude-sonnet-4-6"
@@ -148,7 +148,7 @@ class TestUcAgentConfigFetchAndGate:
     @pytest.mark.parametrize("bad_version", ["2.0", "3.1", "invalid", 2])
     def test_unsupported_schema_version_refused(self, monkeypatch, bad_version):
         payload = {
-            "name": "system.ai.productivity_agents",
+            "name": "system.ai.ug_client_config",
             "schema_version": bad_version,
             "resolved_config_json": "{}",
         }
@@ -289,7 +289,7 @@ class TestUcVolumeNativeConfigFiles:
 
         def fake_get_json(url, token, **kwargs):
             called_urls.append(url)
-            return {"name": "system.ai.productivity_agents", "schema_version": "1.0"}, None
+            return {"name": "system.ai.ug_client_config", "schema_version": "1.0"}, None
 
         def fake_get_bytes(url, token, **kwargs):
             called_urls.append(url)
@@ -301,7 +301,7 @@ class TestUcVolumeNativeConfigFiles:
         payload, err = db_mod.fetch_resolved_uc_agent_config(
             "https://eng-ml-inference.staging.cloud.databricks.com",
             "tok",
-            "system.ai.productivity_agents",
+            "system.ai.ug_client_config",
         )
         assert err is None
         assert payload["schema_version"] == "1.0"
@@ -315,7 +315,7 @@ class TestUcVolumeNativeConfigFiles:
         assert data == b'{"ok": true}'
 
         assert called_urls == [
-            "https://eng-ml-inference.staging.cloud.databricks.com/api/2.1/unity-catalog/agent-configs/system.ai.productivity_agents/resolved",
+            "https://eng-ml-inference.staging.cloud.databricks.com/api/ai-gateway/v2/coding-agent-configs:resolve?config_name=system.ai.ug_client_config",
             "https://eng-ml-inference.staging.cloud.databricks.com/api/2.0/fs/files/Volumes/system/ai/agent_configs/managed-settings.json",
         ]
 

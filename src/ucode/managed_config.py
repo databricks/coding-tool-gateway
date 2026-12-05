@@ -695,7 +695,7 @@ def get_managed_config(
     """Fetch and normalize the workspace's managed config.
 
     Reads Unity Catalog ``AGENT_CONFIG`` via ``ResolveAgentConfig`` first (defaulting to
-    ``system.ai.productivity_agents``, or ``config_fqn`` / ``--config`` when explicitly provided).
+    ``system.ai.ug_client_config``, or ``config_fqn`` / ``--config`` when explicitly provided).
     When no explicit ``config_fqn`` is set and UC returns not-found, feature-disabled, or an empty
     default placeholder, falls back to the legacy workspace ``coding-agent-configs`` endpoint.
     """
@@ -714,7 +714,7 @@ def get_managed_config(
             return gated
         if explicit_fqn is not None or not _is_empty_uc_resolved_config(uc_payload):
             return gated
-        # Default system.ai.productivity_agents is an empty placeholder; check legacy workspace config.
+        # Default system.ai.ug_client_config is an empty placeholder; check legacy workspace config.
     elif uc_reason is not None:
         if explicit_fqn is not None:
             if _is_not_found(uc_reason):

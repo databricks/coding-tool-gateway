@@ -3073,9 +3073,9 @@ def discover_model_services(
 # The workspace-admin authors a CodingAgentConfig via the Unity Gateway; developers read it
 # (non-admin) through the List endpoint and apply it locally.
 _CODING_AGENT_CONFIGS_API_PATH = "/api/ai-gateway/v2/coding-agent-configs"
-_UC_AGENT_CONFIGS_API_PATH = "/api/2.1/unity-catalog/agent-configs"
+_CODING_AGENT_CONFIG_RESOLVE_API_PATH = "/api/ai-gateway/v2/coding-agent-configs:resolve"
 _UC_FILES_API_PATH = "/api/2.0/fs/files"
-DEFAULT_UC_AGENT_CONFIG_FQN = "system.ai.productivity_agents"
+DEFAULT_UC_AGENT_CONFIG_FQN = "system.ai.ug_client_config"
 
 
 def fetch_resolved_uc_agent_config(
@@ -3083,16 +3083,19 @@ def fetch_resolved_uc_agent_config(
     token: str,
     config_fqn: str = DEFAULT_UC_AGENT_CONFIG_FQN,
 ) -> tuple[dict | None, str | None]:
-    """Fetch the caller-resolved Unity Catalog ``AGENT_CONFIG`` via ``ResolveAgentConfig``."""
+    """Fetch the caller-resolved Unity Catalog ``UG_CLIENT_CONFIG`` via AI Gateway."""
     encoded_fqn = quote(config_fqn, safe="")
-    url = f"{workspace_origin(workspace)}{_UC_AGENT_CONFIGS_API_PATH}/{encoded_fqn}/resolved"
+    url = (
+        f"{workspace_origin(workspace)}{_CODING_AGENT_CONFIG_RESOLVE_API_PATH}"
+        f"?config_name={encoded_fqn}"
+    )
     payload, reason = _http_get_json(
         url, token, timeout=30, headers={"User-Agent": _managed_config_user_agent()}
     )
     if reason is not None:
         return None, reason
     if not isinstance(payload, dict):
-        return None, "unity-catalog agent-configs resolved endpoint returned an unexpected shape"
+        return None, "coding-agent-configs:resolve endpoint returned an unexpected shape"
     return payload, None
 
 

@@ -5846,7 +5846,7 @@ def configure(
         typer.Option(
             "--config",
             help="Unity Catalog agent configuration to apply (`<catalog>.<schema>.<name>`). "
-            "Defaults to `system.ai.productivity_agents`.",
+            "Defaults to `system.ai.ug_client_config`.",
         ),
     ] = None,
 ) -> None:
@@ -5857,7 +5857,7 @@ def configure(
         print_err("--verbose must be one of: normal, low.")
         raise typer.Exit(2)
     if config is not None and not is_valid_catalog_schema_name(config):
-        print_err("--config must be <catalog>.<schema>.<name>, e.g. system.ai.productivity_agents.")
+        print_err("--config must be <catalog>.<schema>.<name>, e.g. system.ai.ug_client_config.")
         raise typer.Exit(2)
     set_dry_run(dry_run)
     set_verbosity(verbose)
