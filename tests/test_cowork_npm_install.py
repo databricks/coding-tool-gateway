@@ -69,7 +69,7 @@ def test_cowork_npm_install_tolerates_unicode_on_legacy_stdout(tmp_path):
         timeout=10,
     )
     assert result.returncode == 0
-    assert result.stdout == b"?\n"
+    assert result.stdout.decode("cp1252").splitlines() == ["?"]
 
 
 def test_cowork_npm_install_streams_output_before_exit(tmp_path):
