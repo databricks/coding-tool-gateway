@@ -193,28 +193,17 @@ Disabled evidence requires the same completed file task with no routing decision
 UG routing roles in either the call or native receipt. Native recovery can create additional children; no exact call count
 is assumed. Artifacts retain parent/child transcripts and routing history.
 Pending results retain child transcript paths and routing history so timeouts still
-capture useful evidence. macOS activity capture tolerates partial transcript lines
+capture useful evidence. Windows failures also retain up to 32 existing Claude process
+records (PID, responding state, CPU time and working-set bytes) before cleanup in
+`result.json`; a zero count is recorded as `not-found`, without inferring why the
+process is absent. This external snapshot cannot establish native request dispatch.
+macOS activity capture tolerates partial transcript lines
 and preserves the original task error if diagnostic collection fails. For macOS file, skill, MCP,
 and routing checks, `phase-timing.jsonl` records task, local-command and evidence-capture boundaries in that
 capability's artifact directory; follow-up phases have their own files. Use the elapsed
 values to distinguish UI submission, native completion observation and evidence collection.
 Submission does not prove a network request was dispatched. Windows checks model-label
 ambiguity using the same matching rule as the picker.
-
-Before routing-on, CI installs a separate `cowork-ci-observer`
-test plugin through the native plugin commands already used by the skill fixture.
-Its child-only hooks write bounded entry/first-chunk/completion/error/closure and
-spawn-return metadata directly into `routing-on/observer/events/<native-session-id>/`.
-It remains installed for routing-off and same-session toggles: correlate files with
-the existing native transcript and routing receipt IDs, rather than treating directory
-placement or timestamps as task ownership. `observer/installation.json` records safe
-setup status and workflow context; its GITHUB_SHA can describe the calling workflow,
-so use the checkout log to establish the tested commit. Setup/capture failures do
-not replace task assertions. No prompts, output, headers or exception text are captured.
-The observer lives only under the test harness, has no shipped configuration or
-persistent product storage, and expires with the disposable runner/artifact.
-Native step entry does not prove HTTP dispatch, and first chunk does not prove an
-HTTP response. Provider/transport attribution still needs native request traces.
 
 The macOS driver chooses an exact matching recent-folder path through the visible
 UI when available; otherwise it uses the native picker. Both paths retain the
