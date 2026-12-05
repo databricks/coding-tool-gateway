@@ -59,10 +59,12 @@ protocol checks, not live workspace or Desktop UI proof. The macOS routing-on jo
 exercises local off/on commands in the same Desktop task, with checkpointed delegated
 inference and transcript/decision assertions; live results must be checked per run.
 
-The shared Cowork evidence reader requires a matching user prompt timestamp at or after task
-preparation, not just a recently modified transcript. Component regressions reject old, missing,
-malformed and timezone-less timestamps even when metadata rewrites an older session; a fresh
-pending task remains eligible. This applies to macOS and Windows file/skill/MCP/routing tasks.
+Prepared macOS and Windows file/skill/MCP/routing prompts carry a fresh task nonce.
+The shared Cowork evidence reader matches the full native user prompt, with transcript mtime
+only filtering candidates; it does not depend on native timestamp formats. Component checks
+reject recently rewritten sessions with the same base prompt but a different nonce and accept
+fresh pending or completed tasks without prompt timestamps. Preparation checks cover distinct
+nonces for every macOS capability; the Windows preparation check exercises its nonce prefix.
 Native retesting is separate from these component checks.
 
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's

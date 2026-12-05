@@ -10,10 +10,10 @@ routing-off task. Artifact `cowork-inference-macos-databricks-file` shows that
 `ca0d215a-e661-451c-9116-c166cbc6f163`. Both tasks used the same prompt and the
 older transcript had been modified after the fresh task started.
 
-The selected transcript's matching user turns are at 14:24:40, 14:26:12 and
-14:28:26, before the fresh task's 14:31:26 start. A separately captured native
-session records the new prompt at 14:31:55. Check the matching user prompt's
-timezone-aware native timestamp against task preparation, not just file mtime.
-Missing or invalid timestamps cannot establish correlation. Shared component
-regressions cover stale-session rejection and preservation of a fresh pending
-task; existing native-record fixtures now include their timestamps.
+Every prepared initial macOS and Windows file, skill, MCP and routing prompt now
+has a fresh nonce prefix stored in `task.json` and typed into Desktop. Same-task
+follow-ups retain their existing fresh nonce and embed the initial task prompt.
+The shared reader matches the full native user prompt; file mtime remains only a
+candidate filter. Native prompt timestamps and their formats are not required.
+Component regressions reject an older different-nonce session despite its newer
+mtime and retain fresh pending or completed sessions without prompt timestamps.

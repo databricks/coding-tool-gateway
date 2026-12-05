@@ -155,11 +155,13 @@ After inference, three fresh Cowork tasks run through the same native UI:
    and any `dapi…` token.
 
 `session-evidence.py` reads the native Desktop transcript belonging to the submitted
-prompt and requires an assistant `end_turn`. A matching user prompt must have a valid,
-timezone-aware timestamp at or after task preparation; a recent metadata write cannot
-make an older task's repeated prompt eligible. File and skill checks also require a successful
-Read of the expected file and matching answer; unrelated sessions and echoed prompts cannot
-satisfy these assertions.
+prompt and requires an assistant `end_turn`. Every prepared macOS and Windows file, skill,
+MCP and routing task prefixes its fixture prompt with a fresh `Task <nonce>. ` identifier,
+recorded in `task.json`. Matching the full prompt in a native user message prevents a recent
+metadata write from selecting an older task with the same base prompt. Transcript mtime
+remains a candidate filter; native prompt timestamps are not required. File and skill checks
+also require a successful Read of the expected file and matching answer; unrelated sessions
+and echoed prompts cannot satisfy these assertions.
 Follow-up checkpoints use the latest nonempty string `uuid`, ignoring trailing native
 metadata such as `last-prompt` and `atis-latch`; a transcript without a valid UUID fails.
 `tests/test_cowork_session_evidence.py` exercises these rejection cases offline.

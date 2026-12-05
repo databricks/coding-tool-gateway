@@ -149,24 +149,13 @@ def evaluate_mcp(answer, calls, results, task, blocks, records):
 
 
 def matches_task_prompt(records, task):
-    started = datetime.fromisoformat(task["startedAfter"]) if task.get("startedAfter") else None
-    for record in records:
-        if (
-            not isinstance(record, dict)
-            or not isinstance(message := record.get("message"), dict)
-            or message.get("role") != "user"
-            or task["prompt"] not in content_text(message.get("content", []))
-        ):
-            continue
-        if started is not None:
-            # Metadata writes can make an older task's transcript look recent.
-            try:
-                if datetime.fromisoformat(record.get("timestamp", "")) < started:
-                    continue
-            except (TypeError, ValueError):
-                continue
-        return True
-    return False
+    return any(
+        isinstance(record, dict)
+        and isinstance(message := record.get("message"), dict)
+        and message.get("role") == "user"
+        and task["prompt"] in content_text(message.get("content", []))
+        for record in records
+    )
 
 
 def response_model_identity(model):
