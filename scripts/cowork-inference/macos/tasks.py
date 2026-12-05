@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from controls import NEW_TASK_PAGE, matches_labels
+from controls import NEW_TASK_PAGE, matches_labels, window_unavailable_ax_status
 from diagnostics import ProbeStopped
 
 from ucode.os_compatibility import subprocess_cross_os as process
@@ -547,7 +547,10 @@ def _run_task(desktop, task, report, deadline, record):
             task_page = task.get("taskPage") or report.get("taskPage")
             error = str(exc)
             if (
-                "is unavailable" not in error
+                (
+                    error != "Claude process is unavailable"
+                    and window_unavailable_ax_status(error) is None
+                )
                 or result["status"] != "passed"
                 or not task_page
                 or recovered_window

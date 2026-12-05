@@ -8,5 +8,5 @@ but the VM-restart snapshot recovery accepted only the bare message. A controlle
 confirmed that the annotated error failed despite otherwise satisfying the recovery guards;
 a live occurrence of this exact combination has not been observed.
 
-Recovery now recognizes the phrase `is unavailable` anywhere in the error message, as requested.
+Recovery now recognizes the exact missing-window error, with or without a numeric AX suffix.
 Session completion, task identity, fresh VM-reinstall evidence and the one-recovery limit remain required.

@@ -1,6 +1,15 @@
 import json
+import re
 
 NEW_TASK_PAGE = "New task - Claude"
+WINDOW_UNAVAILABLE = re.compile(r"Claude window is unavailable(?: \(AX error (-?\d{1,11})\))?")
+
+
+def window_unavailable_ax_status(error: str) -> int | None:
+    match = WINDOW_UNAVAILABLE.fullmatch(error)
+    if match is None:
+        return None
+    return int(match.group(1) or 0)
 
 
 def matches_labels(snapshot, labels, *, require_all=False, enabled=False, role=None):

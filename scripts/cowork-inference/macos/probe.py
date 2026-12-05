@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import runpy
 import signal
 import subprocess
@@ -9,7 +8,13 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from controls import NEW_TASK_PAGE, first_label_with_prefix, matches_labels, model_option_label
+from controls import (
+    NEW_TASK_PAGE,
+    first_label_with_prefix,
+    matches_labels,
+    model_option_label,
+    window_unavailable_ax_status,
+)
 from diagnostics import ProbeStopped, redact
 from terminal import PROBE_TIMEOUT_SECONDS
 
@@ -68,12 +73,8 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     )
     if result.returncode:
         error = result.stderr.strip()
-        if "is unavailable" in error:
-            match = re.search(r"AX error (-?\d+)", error)
-            try:
-                ax_status = int(match.group(1)) if match else 0
-            except ValueError:
-                ax_status = 0
+        ax_status = window_unavailable_ax_status(error)
+        if ax_status is not None:
             path = EVIDENCE / "accessibility-failures.jsonl"
             try:
                 if not path.exists() or path.stat().st_size < 16_384:
