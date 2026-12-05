@@ -486,6 +486,7 @@ exit 1
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
     Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
     $startedAt = (Get-Date).AddSeconds(-2)
+    $startDeadline = (Get-Date).AddSeconds(15)
     Start-ScheduledTask -TaskName $taskName
     $deadline = (Get-Date).AddSeconds(310)
     do {
@@ -493,6 +494,10 @@ exit 1
       $state = (Get-ScheduledTask -TaskName $taskName).State
       $info = Get-ScheduledTaskInfo -TaskName $taskName
       $hasCompleted = ($info.LastRunTime -ge $startedAt) -and ($info.LastTaskResult -ne 267011) -and ($info.LastTaskResult -ne 267009)
+      if ($state -eq 'Ready' -and $info.LastTaskResult -eq 267011 -and $info.LastRunTime -lt $startedAt -and (Get-Date) -ge $startDeadline) {
+        Warn "Per-user cleanup task ($LogonType) for $UserHome did not start within 15s (lastResult=267011)."
+        return $false
+      }
     } while (($state -in 'Running', 'Queued' -or -not $hasCompleted) -and (Get-Date) -lt $deadline)
     if ($state -in 'Running', 'Queued' -or -not $hasCompleted) {
       Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
@@ -780,6 +785,21 @@ if ($PurgeAgentSettings -and -not $elevatedRevertOk) {
 
 foreach ($path in @((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\profile.ps1'),
     (Join-Path $programFiles 'PowerShell\7\profile.ps1'))) { Strip-Profile $path }
+
+# Also check unselected local profiles so removing ug does not strand another user's .ucode.
+if (-not $PurgeAgentSettings) {
+  $selectedSids = @($selected | ForEach-Object { $_.SID })
+  foreach ($rec in $profileRecords) {
+    if ($selectedSids -contains $rec.SID) { continue }
+    foreach ($name in $script:UserStatePaths) {
+      if (Test-Path -LiteralPath (Join-Path $rec.LocalPath $name)) {
+        Warn "Unselected user profile $($rec.LocalPath) still has UG state; keeping ug runtime (re-run with -AllUsers to clean all profiles)."
+        $retainedUserState = $true
+        break
+      }
+    }
+  }
+}
 
 # Keep the ug runtime if Desktop policy, shared policy, or any user recovery state still depends on it.
 $retainRuntime = Test-ShouldRetainRuntime $desktopPolicyCleaned ([bool]$PurgeAgentSettings) $retainedMachineState $retainedUserState

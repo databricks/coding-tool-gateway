@@ -213,13 +213,19 @@ main() {
   if [ "$user_count" -eq 0 ]; then warn 'No target users found; use --user or --all-users to clean user profiles.'; fi
 
   # Resolve homes using the account directory rather than the caller's HOME.
+  local explicit_users=0
+  [ "$all_users" -eq 0 ] && [ "$user_count" -gt 0 ] && explicit_users=1
   local homes=() uids=() valid_users=() user_revert_ok=() valid_count=0
   for user in "${users[@]+"${users[@]}"}"; do
-    case "$user" in ''|root|*[!a-zA-Z0-9_.-]*) warn "Skipping invalid user: $user"; continue ;; esac
+    case "$user" in ''|root|*[!a-zA-Z0-9_.-]*)
+      if [ "$explicit_users" -eq 1 ]; then fail "Invalid user: $user"; else warn "Skipping invalid user: $user"; fi
+      continue
+      ;;
+    esac
     uid=$(id -u "$user" 2>/dev/null || true)
     home=$(resolve_user_home "$user")
     if [ -z "$uid" ] || [ "$uid" -lt 500 ] || [ -z "$home" ] || [ "$home" = / ] || [ ! -d "$home" ] || [ -L "$home" ]; then
-      warn "Cannot resolve a real home for $user; skipped."
+      if [ "$explicit_users" -eq 1 ]; then fail "Cannot resolve a real home for $user."; else warn "Cannot resolve a real home for $user; skipped."; fi
       continue
     fi
     if [ "$all_users" -eq 1 ] && [ "$home" != "/Users/$user" ]; then
@@ -432,6 +438,25 @@ main() {
   local rc
   for rc in /etc/zshrc /etc/bashrc; do strip_rc_block "$rc"; done
 
+  # Also check unselected local homes so removing ug does not strand another user's ~/.ucode.
+  if [ "$purge" -eq 0 ]; then
+    local other_home other_user is_selected j
+    for other_home in /Users/*; do
+      [ -d "$other_home" ] && [ ! -L "$other_home" ] || continue
+      other_user=${other_home##*/}
+      [ "$other_user" != Shared ] || continue
+      is_selected=0
+      for ((j=0; j<valid_count; j++)); do
+        if [ "${homes[$j]}" = "$other_home" ]; then is_selected=1; break; fi
+      done
+      [ "$is_selected" -eq 0 ] || continue
+      if [ -e "$other_home/.ucode" ]; then
+        warn "Unselected user profile $other_home still has .ucode; keeping ug runtime (re-run with --all-users to clean all profiles)."
+        retained_user_state=1
+      fi
+    done
+  fi
+
   # Keep the ug runtime if shared policy, Desktop policy, or recovery state still depends on it.
   local retain_runtime=0
   if [ "$desktop_policy_ok" -eq 0 ]; then
@@ -475,17 +500,25 @@ main() {
           case "$target" in
             "$prefix"/*) remove "$link" ;;
             ../lib/node_modules/@anthropic-ai/claude-code/*|*/lib/node_modules/@anthropic-ai/claude-code/*)
-              if trusted_binary /usr/local/bin/npm && trusted_binary /usr/local/bin/node; then
-                run /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin npm_config_prefix=/usr/local /usr/local/bin/npm uninstall -g @anthropic-ai/claude-code || fail 'Could not uninstall global npm @anthropic-ai/claude-code.'
+              if trusted_binary "$link"; then
+                if trusted_binary /usr/local/bin/npm && trusted_binary /usr/local/bin/node; then
+                  run /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin npm_config_prefix=/usr/local /usr/local/bin/npm uninstall -g @anthropic-ai/claude-code || fail 'Could not uninstall global npm @anthropic-ai/claude-code.'
+                else
+                  remove "$link" /usr/local/lib/node_modules/@anthropic-ai/claude-code
+                fi
               else
-                remove "$link" /usr/local/lib/node_modules/@anthropic-ai/claude-code
+                warn "Leaving $link (not root-owned; may be user/Homebrew-installed)."
               fi
               ;;
             ../lib/node_modules/@openai/codex/*|*/lib/node_modules/@openai/codex/*)
-              if trusted_binary /usr/local/bin/npm && trusted_binary /usr/local/bin/node; then
-                run /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin npm_config_prefix=/usr/local /usr/local/bin/npm uninstall -g @openai/codex || fail 'Could not uninstall global npm @openai/codex.'
+              if trusted_binary "$link"; then
+                if trusted_binary /usr/local/bin/npm && trusted_binary /usr/local/bin/node; then
+                  run /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin npm_config_prefix=/usr/local /usr/local/bin/npm uninstall -g @openai/codex || fail 'Could not uninstall global npm @openai/codex.'
+                else
+                  remove "$link" /usr/local/lib/node_modules/@openai/codex
+                fi
               else
-                remove "$link" /usr/local/lib/node_modules/@openai/codex
+                warn "Leaving $link (not root-owned; may be user/Homebrew-installed)."
               fi
               ;;
             *) warn "Leaving $link (not linked into $prefix or MDM npm packages)." ;;

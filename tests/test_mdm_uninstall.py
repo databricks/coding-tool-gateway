@@ -601,3 +601,55 @@ main
     # Known UG Desktop helper was removed, but unowned admin file in UnityGateway dir survived.
     assert not (desktop_dir / "ug").exists()
     assert admin_file.exists()
+
+
+def test_sandboxed_unselected_user_with_ucode_retains_runtime(
+    sandbox: dict[str, Path],
+) -> None:
+    """When no console user is logged in (or another user is unselected), a remaining ~/.ucode keeps the ug runtime."""
+    root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
+    other_home = root / "Users/otheruser"
+    (other_home / ".ucode").mkdir(parents=True)
+    (other_home / ".ucode/state.json").write_text("{}")
+    ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
+    ug_target.parent.mkdir(parents=True)
+    _executable(ug_target, "exit 0\n")
+    (root / "usr/local/bin").mkdir(parents=True)
+    ug_bin = root / "usr/local/bin/ug"
+    ug_bin.symlink_to(ug_target)
+
+    _executable(mocks / "id", "echo 0\n")
+    _executable(mocks / "stat", "echo root\n")
+
+    snippet = f"""
+source {shlex.quote(str(test_script))}
+PATH={shlex.quote(str(mocks))}:$PATH
+trusted_binary() {{ [ "$1" = {shlex.quote(str(ug_target))} ]; }}
+main
+"""
+    res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
+    )
+    assert res.returncode == 0, res.stderr
+    assert ug_bin.is_symlink() and ug_bin.exists()
+    assert (root / "usr/local/unity-gateway/tools").exists()
+    assert "Unselected user profile" in res.stderr
+
+
+def test_sandboxed_explicit_unknown_user_fails(sandbox: dict[str, Path]) -> None:
+    """Explicitly passing an unresolvable --user exits nonzero."""
+    mocks, test_script = sandbox["mocks"], sandbox["script"]
+    _executable(mocks / "id", 'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; else exit 1; fi\n')
+    _executable(mocks / "dscacheutil", "exit 0\n")
+
+    snippet = f"""
+source {shlex.quote(str(test_script))}
+PATH={shlex.quote(str(mocks))}:$PATH
+trusted_binary() {{ return 1; }}
+main --user nonexistent
+"""
+    res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
+    )
+    assert res.returncode == 1
+    assert "Cannot resolve a real home for nonexistent" in res.stderr
