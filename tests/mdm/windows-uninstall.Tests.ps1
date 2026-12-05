@@ -9,8 +9,9 @@ if ($errors.Count) { throw ($errors | Out-String) }
 
 # Load only pure helpers; never run the uninstaller or modify machine settings in this test
 $helpers = @(
-  'Test-AllowedPrefix', 'Update-MachinePathValue', 'Warn', 'Failed',
-  'Has-LinkInPath', 'Test-TrustedElevatedBinary', 'Grant-AdminOwnership',
+  'Test-AllowedPrefix', 'Test-HasDeploymentMarker', 'Test-TrustedWindowsPrincipal',
+  'Update-MachinePathValue', 'Warn', 'Failed', 'Has-LinkInPath',
+  'Test-TrustedElevatedBinary', 'Grant-AdminOwnership',
   'Remove-ItemWithAclFallback', 'Remove-TreeSafely', 'Strip-Profile',
   'Remove-DesktopMdmPolicy'
 )
@@ -43,6 +44,13 @@ Assert-False (Test-AllowedPrefix 'C:\Windows\System32' 'C:\Program Files' 'C:\Pr
 Assert-False (Test-AllowedPrefix 'C:\Users\alice' 'C:\Program Files' 'C:\Program Files (x86)' 'C:\Windows' 'C:\ProgramData' 'C:\Users' 'C:\Users\alice') 'direct user profile'
 Write-Output 'PASS: Test-AllowedPrefix rejects unsafe system and profile roots'
 
+Assert-True (Test-TrustedWindowsPrincipal 'S-1-5-18') 'SYSTEM trusted'
+Assert-True (Test-TrustedWindowsPrincipal 'S-1-5-32-544') 'Administrators trusted'
+Assert-True (Test-TrustedWindowsPrincipal 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464') 'exact TrustedInstaller trusted'
+Assert-False (Test-TrustedWindowsPrincipal 'S-1-5-80-123456789-123456789-123456789-123456789-123456789') 'other service SID rejected'
+Assert-False (Test-TrustedWindowsPrincipal 'S-1-5-32-545') 'Users rejected'
+Write-Output 'PASS: Test-TrustedWindowsPrincipal trusts only SYSTEM, Administrators and exact TrustedInstaller'
+
 $rawPath = '%SystemRoot%\system32;%SystemRoot%;C:\Program Files\UnityGateway\bin\;c:\program files\unitygateway\npm;C:\Tools'
 $updated = Update-MachinePathValue $rawPath @(
   'C:\Program Files\UnityGateway\bin',
@@ -55,6 +63,14 @@ Write-Output 'PASS: Update-MachinePathValue preserves unexpanded %SystemRoot% en
 $dir = Join-Path ([IO.Path]::GetTempPath()) "ug-uninstall-test-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $dir | Out-Null
 try {
+  # Unmarked project directory with tools/python must not be treated as a UG deployment prefix
+  $projectDir = Join-Path $dir 'my-project'
+  New-Item -ItemType Directory -Path (Join-Path $projectDir 'tools'), (Join-Path $projectDir 'python') | Out-Null
+  Assert-False (Test-HasDeploymentMarker $projectDir) 'unmarked prefix rejected'
+  Set-Content -LiteralPath (Join-Path $projectDir 'provisioned.json') -Value '{}'
+  Assert-True (Test-HasDeploymentMarker $projectDir) 'marked prefix accepted'
+  Write-Output 'PASS: Test-HasDeploymentMarker requires a UG deployment marker'
+
   # UTF-8 without BOM stays UTF-8 without BOM
   $utf8Profile = Join-Path $dir 'profile-utf8.ps1'
   $utf8Text = "# keep`r`n# BEGIN unity-gateway`r`nfunction claude {}`r`n# END unity-gateway`r`n# tail`r`n"
@@ -72,6 +88,20 @@ try {
   Assert-True ($bomBytes.Length -ge 3 -and $bomBytes[0] -eq 0xEF -and $bomBytes[1] -eq 0xBB -and $bomBytes[2] -eq 0xBF) 'BOM preserved'
   Assert-Equal ([Text.Encoding]::UTF8.GetString($bomBytes, 3, $bomBytes.Length - 3)) "# keep`r`n# tail`r`n"
 
+  # ANSI non-ASCII bytes (e.g. 0xE9 in cp1252) survive Strip-Profile without U+FFFD mangling on PS 5.1 & 7
+  $ansiProfile = Join-Path $dir 'profile-ansi.ps1'
+  try { [Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance) } catch {}
+  $ansiEnc = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage)
+  $ansiHeader = [byte[]](0x23, 0x20, 0x63, 0x61, 0x66, 0xE9, 0x0D, 0x0A)
+  $ansiRest = $ansiEnc.GetBytes("# BEGIN unity-gateway`r`nfunction claude {}`r`n# END unity-gateway`r`n# tail`r`n")
+  $ansiAll = New-Object byte[] ($ansiHeader.Length + $ansiRest.Length)
+  [Array]::Copy($ansiHeader, 0, $ansiAll, 0, $ansiHeader.Length)
+  [Array]::Copy($ansiRest, 0, $ansiAll, $ansiHeader.Length, $ansiRest.Length)
+  [IO.File]::WriteAllBytes($ansiProfile, $ansiAll)
+  Strip-Profile $ansiProfile
+  $ansiAfter = [IO.File]::ReadAllBytes($ansiProfile)
+  Assert-True ($ansiAfter.Length -gt 6 -and $ansiAfter[5] -eq 0xE9) 'ANSI 0xE9 byte preserved'
+
   # Malformed markers warn and leave profile untouched
   $badProfile = Join-Path $dir 'profile-bad.ps1'
   $badText = "# BEGIN unity-gateway`r`nfunction claude {}`r`n"
@@ -80,7 +110,7 @@ try {
   Strip-Profile $badProfile
   Assert-True ($failures -eq ($beforeFailures + 1)) 'malformed marker increments failure'
   Assert-Equal ([IO.File]::ReadAllText($badProfile)) $badText
-  Write-Output 'PASS: Strip-Profile preserves BOM/no-BOM UTF-8 and rejects malformed markers'
+  Write-Output 'PASS: Strip-Profile preserves BOM, no-BOM UTF-8, and ANSI bytes and rejects malformed markers'
 
   # Remove-DesktopMdmPolicy preserves foreign Desktop files without ownership.json
   $absentRoot = Join-Path $dir 'absent-desktop-mdm'
@@ -117,14 +147,17 @@ try {
   New-Item -ItemType Directory -Path $external | Out-Null
   Set-Content -LiteralPath (Join-Path $external 'keep.txt') -Value 'keep'
   if ($env:OS -eq 'Windows_NT') {
-    & cmd.exe /c mklink /J "`"$tree\link`"" "`"$external`"" | Out-Null
+    $linkPath = Join-Path $tree 'link'
+    & cmd.exe /c mklink /J "`"$linkPath`"" "`"$external`"" | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) 'mklink /J exited 0'
+    Assert-True ([bool]((Get-Item -LiteralPath $linkPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'junction created as ReparsePoint'
   }
   Remove-TreeSafely $tree
   Assert-False (Test-Path -LiteralPath $tree) 'tree removed'
   Assert-True (Test-Path -LiteralPath (Join-Path $external 'keep.txt')) 'external junction target untouched'
-  Write-Output 'PASS: Remove-TreeSafely removes tree and junctions without touching target'
+  Write-Output 'PASS: Remove-TreeSafely removes tree and verified junction without touching target'
 
-  # Test-TrustedElevatedBinary accepts admin-only-writable binaries with Users:RX and rejects user-writable paths
+  # Test-TrustedElevatedBinary accepts admin-only-writable binaries with Users:RX / InheritOnly CREATOR OWNER and rejects user-writable paths
   $userExe = Join-Path $dir 'fake.exe'
   Set-Content -LiteralPath $userExe -Value 'stub'
   Assert-False (Test-TrustedElevatedBinary (Join-Path $dir 'missing.exe')) 'missing binary rejected'

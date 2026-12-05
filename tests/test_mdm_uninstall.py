@@ -433,6 +433,7 @@ def test_sandboxed_dry_run_and_purge_vscode_order(sandbox: dict[str, Path], tmp_
 source {shlex.quote(str(test_script))}
 PATH={shlex.quote(str(mocks))}:$PATH
 trusted_binary() {{ [ "$1" = {shlex.quote(str(ug_bin))} ]; }}
+user_has_ug_command() {{ return 0; }}
 main --dry-run --purge-agent-settings --user alice
 """
     dry = subprocess.run(
@@ -443,6 +444,16 @@ main --dry-run --purge-agent-settings --user alice
     assert (shared_claude / "managed-settings.json").exists()
     assert ext_dir.exists()
     assert not marker.exists()
+
+    # Replace ug with a symlink into the MDM prefix so purge verifies ownership and removes it.
+    ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
+    ug_target.parent.mkdir(parents=True)
+    _executable(ug_target, "exit 0\n")
+    ug_bin.unlink()
+    ug_bin.symlink_to(ug_target)
+    # Also place a non-MDM ucode binary to verify non-prefix files in /usr/local/bin are preserved.
+    foreign_ucode = root / "usr/local/bin/ucode"
+    _executable(foreign_ucode, "exit 0\n")
 
     purge_snippet = f"""
 source {shlex.quote(str(test_script))}
@@ -467,3 +478,28 @@ main --purge-agent-settings --skip-revert --user alice
     assert not (shared_claude / "managed-settings.json").exists()
     assert not ext_dir.exists()
     assert not ug_bin.exists()
+    assert foreign_ucode.exists()
+
+
+def test_sandboxed_clean_machine_rerun_exits_zero_and_preserves_foreign_catalog(
+    sandbox: dict[str, Path],
+) -> None:
+    """Repeated default run with no ug binary and no ug state exits 0 and preserves foreign catalog."""
+    root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
+    (root / "etc/codex").mkdir(parents=True)
+    foreign_catalog = root / "etc/codex/ug-model-catalog.json"
+    foreign_catalog.write_text('{"other": true}')
+    _executable(mocks / "id", "echo 0\n")
+    _executable(mocks / "stat", "echo root\n")
+
+    snippet = f"""
+source {shlex.quote(str(test_script))}
+PATH={shlex.quote(str(mocks))}:$PATH
+trusted_binary() {{ return 1; }}
+main
+"""
+    res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
+    )
+    assert res.returncode == 0, res.stderr
+    assert foreign_catalog.exists()

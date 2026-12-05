@@ -132,9 +132,10 @@ sudo ./macos-uninstall.sh --all-users
 
 By default the scripts run `ug revert`, sweep ug-owned files and the Codex telemetry service, remove
 `ug` and legacy `ucode`, and leave companion tools installed. macOS reverts each selected user and
-also runs a separate root revert. Windows reverts the elevated account and the machine; other
-selected profiles are not impersonated, so their `.ucode` backups and shared agent settings are left
-in place (with a warning) unless `-PurgeAgentSettings` is passed.
+also runs a separate root revert. Windows reverts and cleans the machine plus the invoking elevated
+user's own profile; to avoid cross-user symlink/junction attacks, elevated Windows runs (including
+`SYSTEM`) do not delete files inside other users' writable profiles — clean those profiles under
+each user's own session.
 
 If `ug` is missing, revert fails, or `--skip-revert` / `-SkipRevert` is passed, the scripts fall
 back to ownership-aware direct cleanup:

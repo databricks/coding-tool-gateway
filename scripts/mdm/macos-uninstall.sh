@@ -104,6 +104,13 @@ user_command() {
     "PATH=$home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@"
 }
 
+user_has_ug_command() {
+  local user=$1 home=$2
+  /usr/bin/sudo -H -u "$user" /usr/bin/env -i "HOME=$home" "USER=$user" "LOGNAME=$user" \
+    "PATH=$home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+    /bin/sh -c 'command -v ug >/dev/null 2>&1'
+}
+
 # Do not execute a user-writable ug, uv, or npm executable as root.
 trusted_binary() {
   local path=$1 dir info owner mode target count=0
@@ -216,16 +223,32 @@ main() {
     if trusted_binary "$candidate"; then root_ug=$candidate; break; fi
   done
 
-  local machine_revert_ok=0 machine_fallback=0 any_user_revert_failed=0
+  local has_machine_state=0 check_path
+  for check_path in /var/root/.ucode /etc/unitygateway/managed-settings.json /etc/unitygateway/agents-state.json \
+    '/Library/Application Support/UnityGateway' '/Library/Application Support/ClaudeCode/ucode-plugins' \
+    '/Library/Application Support/Claude/org-plugins/ug' /usr/local/unity-gateway/tools; do
+    if [ -e "$check_path" ] || [ -L "$check_path" ]; then has_machine_state=1; break; fi
+  done
+
+  local machine_revert_ok=0 machine_fallback=0 user_has_ug user_has_state
   if [ "$skip" -eq 1 ]; then
     warn 'Revert skipped; shared agent settings may still reference ug.'
   elif [ "$dry_run" -eq 1 ]; then
     for ((i=0; i<valid_count; i++)); do
-      user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'
-      user_revert_ok[$i]=1
+      if user_has_ug_command "${valid_users[$i]}" "${homes[$i]}"; then
+        user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'
+        user_revert_ok[$i]=1
+      elif [ ! -e "${homes[$i]}/.ucode" ]; then
+        user_revert_ok[$i]=1
+      else
+        printf '[dry run] ug not found for %s; ~/.ucode and ug runtime would be retained unless --purge-agent-settings is set.\n' "${valid_users[$i]}"
+      fi
     done
     if [ -n "$root_ug" ]; then
       run /usr/bin/env -i HOME=/var/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "$root_ug" revert
+      machine_revert_ok=1
+    elif [ "$has_machine_state" -eq 0 ]; then
+      printf '[dry run] No trusted machine ug or remaining machine UG state found; already uninstalled.\n'
       machine_revert_ok=1
     else
       printf '[dry run] No trusted machine ug found; fallback preserves unrelated shared managed settings and retains recovery state.\n'
@@ -233,10 +256,17 @@ main() {
     fi
   else
     for ((i=0; i<valid_count; i++)); do
+      user_has_state=0
+      for check_path in "${homes[$i]}/.ucode" "${homes[$i]}/.claude/ucode-settings.json" \
+        "${homes[$i]}/.codex/ucode.config.toml" "${homes[$i]}/.copilot/ucode.env" \
+        "${homes[$i]}/.gemini/ucode.env" "${homes[$i]}/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
+        if [ -e "$check_path" ] || [ -L "$check_path" ]; then user_has_state=1; break; fi
+      done
       if user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'; then
         user_revert_ok[$i]=1
+      elif [ "$user_has_state" -eq 0 ] && [ -z "$root_ug" ]; then
+        user_revert_ok[$i]=1
       else
-        any_user_revert_failed=1
         if [ "$purge" -eq 1 ]; then
           warn "ug revert failed or ug is missing for ${valid_users[$i]}; continuing with --purge-agent-settings."
         else
@@ -244,14 +274,25 @@ main() {
         fi
       fi
     done
-    if [ -n "$root_ug" ] && run /usr/bin/env -i HOME=/var/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "$root_ug" revert </dev/null; then
+    if [ -n "$root_ug" ]; then
+      if run /usr/bin/env -i HOME=/var/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "$root_ug" revert </dev/null; then
+        machine_revert_ok=1
+      else
+        machine_fallback=1
+        if [ "$purge" -eq 1 ]; then
+          warn 'Machine ug revert failed; continuing with --purge-agent-settings.'
+        else
+          fail 'Machine ug revert failed; using ownership-aware fallback.'
+        fi
+      fi
+    elif [ "$has_machine_state" -eq 0 ]; then
       machine_revert_ok=1
     else
       machine_fallback=1
       if [ "$purge" -eq 1 ]; then
-        warn 'Machine ug revert failed or no trusted ug was found; continuing with --purge-agent-settings.'
+        warn 'No trusted machine ug found; continuing with --purge-agent-settings.'
       else
-        fail 'Machine ug revert failed or no trusted ug was found; using ownership-aware fallback.'
+        fail 'No trusted machine ug found; using ownership-aware fallback.'
       fi
     fi
   fi
@@ -321,10 +362,11 @@ main() {
   fi
   local retained_machine_state=0
   if [ "$machine_revert_ok" -eq 1 ] || [ "$purge" -eq 1 ]; then
+    # Leave /etc/codex/ug-model-catalog.json cleanup to ownership-aware ug revert unless purging.
     remove /var/root/.ucode /etc/unitygateway/managed-settings.json /etc/unitygateway/agents-state.json \
-      /etc/codex/ug-model-catalog.json '/Library/Application Support/ClaudeCode/ucode-plugins'
+      '/Library/Application Support/ClaudeCode/ucode-plugins'
   else
-    # Keep ug-model-catalog.json, ucode-plugins, and managed-settings.json alongside preserved shared policies.
+    # Keep ucode-plugins and managed-settings.json alongside preserved shared policies.
     if [ -e /var/root/.ucode ]; then
       warn 'Keeping /var/root/.ucode because machine ug revert did not succeed.'
       retained_machine_state=1
@@ -337,10 +379,6 @@ main() {
       warn 'Keeping /etc/unitygateway/managed-settings.json because machine ug revert did not succeed.'
       retained_machine_state=1
     fi
-    if [ -e /etc/codex/ug-model-catalog.json ]; then
-      warn 'Keeping /etc/codex/ug-model-catalog.json because shared Codex policy may still reference it.'
-      retained_machine_state=1
-    fi
     if [ -e '/Library/Application Support/ClaudeCode/ucode-plugins' ]; then
       warn 'Keeping /Library/Application Support/ClaudeCode/ucode-plugins because shared Claude policy may still reference it.'
       retained_machine_state=1
@@ -348,7 +386,8 @@ main() {
   fi
   if [ "$purge" -eq 1 ]; then
     remove '/Library/Application Support/ClaudeCode/managed-settings.json' \
-      /etc/codex/managed_config.toml /etc/codex/requirements.toml /etc/codex/config.toml
+      /etc/codex/managed_config.toml /etc/codex/ug-model-catalog.json \
+      /etc/codex/requirements.toml /etc/codex/config.toml
   elif [ "$machine_fallback" -eq 1 ] || [ "$skip" -eq 1 ]; then
     local shared
     for shared in '/Library/Application Support/ClaudeCode/managed-settings.json' \
@@ -386,7 +425,19 @@ main() {
     elif [ -e "$prefix/tools" ]; then
       warn 'No trusted MDM uv found; removing the MDM tool directory directly.'
     fi
-    remove /usr/local/bin/ug /usr/local/bin/ucode "$prefix/tools" "$prefix/python" "$prefix"/.tmp-*
+    for bin in ug ucode; do
+      link=/usr/local/bin/$bin
+      if [ -L "$link" ]; then
+        target=$(readlink "$link")
+        case "$target" in
+          "$prefix"/*) remove "$link" ;;
+          *) warn "Leaving $link (not linked into $prefix)." ;;
+        esac
+      elif [ -e "$link" ]; then
+        warn "Leaving $link (not linked into $prefix)."
+      fi
+    done
+    remove "$prefix/tools" "$prefix/python" "$prefix"/.tmp-*
     if [ "$remove_tools" -eq 1 ]; then
       for bin in codex codex-code-mode-host claude databricks uv; do
         link=/usr/local/bin/$bin
