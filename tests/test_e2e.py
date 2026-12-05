@@ -20,7 +20,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from pathlib import Path
 from urllib import error as urllib_error
 from urllib import request as urllib_request
@@ -773,7 +772,7 @@ _GEMINI_MINIMUM_THINKING_LEVELS = {
     "system.ai.gemini-4-hydrogen": "LOW",
     "system.ai.gemini-3-8-flash": "LOW",
     "system.ai.gemini-3-7-flash": "LOW",
-    # This gateway model rejects MINIMAL despite the provider documentation.
+    # The 3.6 endpoint routes to 3.8, which rejects MINIMAL.
     "system.ai.gemini-3-6-flash": "LOW",
     "system.ai.gemini-3-5-flash": "MINIMAL",
     "system.ai.gemini-3-1-flash-lite": "MINIMAL",
@@ -793,53 +792,6 @@ def _set_gemini_minimum_thinking(settings_path: Path, model: str) -> None:
         }
     )
     settings_path.write_text(json.dumps(settings), encoding="utf-8")
-
-
-def _compare_gemini_thinking(cmd, env, model, timeout):
-    started = time.monotonic()
-    try:
-        result = _run_agent([*cmd, "--output-format", "json"], env=env, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return {
-            "outcome": "timeout",
-            "elapsed_ms": round((time.monotonic() - started) * 1000),
-        }, None
-    summary = {
-        "outcome": "error" if result.returncode else "success",
-        "returncode": result.returncode,
-        "elapsed_ms": round((time.monotonic() - started) * 1000),
-    }
-    try:
-        payload = json.loads(result.stdout)
-        models = payload.get("stats", {}).get("models", {})
-        model_names = [
-            name
-            for name in models
-            if isinstance(name, str)
-            and len(name) <= 128
-            and all(
-                character.isascii() and (character.isalnum() or character in "._-/")
-                for character in name
-            )
-        ]
-        summary["reported_models"] = model_names[:5]
-        stats = models.get(model, {})
-        if not stats and len(model_names) == len(models) == 1:
-            stats = models[model_names[0]]
-        summary["model_found"] = bool(stats)
-        for key, value in (
-            ("thoughts", stats.get("tokens", {}).get("thoughts")),
-            ("prompt_tokens", stats.get("tokens", {}).get("prompt")),
-            ("candidate_tokens", stats.get("tokens", {}).get("candidates")),
-            ("total_tokens", stats.get("tokens", {}).get("total")),
-            ("requests", stats.get("api", {}).get("totalRequests")),
-            ("api_latency_ms", stats.get("api", {}).get("totalLatencyMs")),
-        ):
-            summary[key] = value if isinstance(value, int) and value >= 0 else None
-        response = payload.get("response", "")
-    except (ValueError, AttributeError, TypeError):
-        response = ""
-    return summary, response
 
 
 class TestGeminiLaunch:
@@ -898,46 +850,11 @@ class TestGeminiLaunch:
         # against the just-written config, to keep actual CLI smoke coverage
         # without bringing a validation probe back into `ucode configure`.
         env = gemini.build_runtime_env(e2e_workspace, model, e2e_token)
-        case_id = _launch_case_tag
-        comparison_dir = os.environ.get("UG_GEMINI_THINKING_COMPARISON_DIR")
-        baseline = None
-        if comparison_dir and model == "system.ai.gemini-4-carbon":
-            baseline_case = secrets.token_hex(12)
-            baseline_env = dict(env)
-            baseline_tags = json.dumps({"ug_ci_case": baseline_case})
-            baseline_env["GEMINI_CLI_CUSTOM_HEADERS"] += (
-                f",{AI_GATEWAY_REQUEST_TAGS_HEADER}:{baseline_tags}"
-            )
-            baseline, _ = _compare_gemini_thinking(
-                gemini.validate_cmd("gemini"), baseline_env, model, timeout_seconds
-            )
-            baseline["case_id"] = baseline_case
         _set_gemini_minimum_thinking(gemini.GEMINI_SETTINGS_PATH, model)
+        case_id = _launch_case_tag
         # Gemini splits custom headers at commas, so send a single JSON tag.
         tags = json.dumps({"ug_ci_case": case_id})
         env["GEMINI_CLI_CUSTOM_HEADERS"] += f",{AI_GATEWAY_REQUEST_TAGS_HEADER}:{tags}"
-        if baseline is not None:
-            minimum, response = _compare_gemini_thinking(
-                gemini.validate_cmd("gemini"), env, model, timeout_seconds
-            )
-            minimum["case_id"] = case_id
-            directory = Path(comparison_dir)
-            directory.mkdir(parents=True, exist_ok=True)
-            (directory / f"{case_id}.json").write_text(
-                json.dumps({"model": model, "baseline": baseline, "minimum": minimum}),
-                encoding="utf-8",
-            )
-            if minimum["outcome"] == "timeout":
-                pytest.fail(
-                    f"model={model} timed out after {timeout_seconds}s (ug_ci_case={case_id})"
-                )
-            if (
-                minimum["outcome"] != "success"
-                or not isinstance(response, str)
-                or not response.strip()
-            ):
-                pytest.fail(f"Gemini launch failure: model={model} ug_ci_case={case_id}")
-            return
         try:
             result = _run_agent(gemini.validate_cmd("gemini"), env=env, timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
