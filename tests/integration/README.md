@@ -1,10 +1,12 @@
 # Integration tests
 
-The shared live-lane action makes a best-effort, cacheless warm-up of the pinned uv toolcache
-before its required setup step. A transient manifest fetch therefore gets one additional
-bootstrap opportunity; the final setup failure remains fatal. No test, checksum, pin, cache
-trust rule or deadline changes. Workflow-contract checks cover the attempt bound and enforced
-final step; native manifest-fetch recovery has not been injected locally.
+Live lanes load the shared `.github/actions/setup-uv` action from the workflow revision
+(`.ug-ci-trusted`), never from the tested fork ref. It makes a best-effort, cacheless warm-up
+of the uv toolcache before its required setup step, so a transient manifest fetch gets one
+additional bootstrap opportunity; the final setup failure remains fatal. No test, checksum,
+pin, cache trust rule or deadline changes. Workflow-contract checks cover the attempt bound,
+the enforced final step and that every workflow routes through the shared action; native
+manifest-fetch recovery has not been injected locally.
 
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 

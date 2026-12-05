@@ -176,6 +176,15 @@ jobs:
           DATABRICKS_CLIENT_SECRET: ${{ secrets.UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET }}
         run: python3 .ug-review-trusted/.github/scripts/ug-review/auth.py
 
+      # This job checks out no repository at the workspace root (only the trusted
+      # default-branch copy and Omnigent at sub-paths), so the shared local action
+      # is unavailable; the warm-up below mirrors .github/actions/setup-uv.
+      - name: Warm pinned uv toolcache
+        if: steps.gate.outputs.review == 'true'
+        continue-on-error: true
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+        with:
+          enable-cache: false
       - name: Set up uv
         if: steps.gate.outputs.review == 'true'
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0

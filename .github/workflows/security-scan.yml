@@ -126,7 +126,7 @@ jobs:
           # Plain git, so no action pin supplied by the PR runs before the scan.
           git init -q .
           git remote add origin "$GITHUB_SERVER_URL/$REPO.git"
-          git sparse-checkout set --no-cone .github/scripts/security-scan .github/security
+          git sparse-checkout set --no-cone .github/scripts/security-scan .github/security .github/actions/setup-uv
           git fetch -q --depth=1 origin "$POLICY_SHA"
           git checkout -q --detach FETCH_HEAD
 
@@ -185,9 +185,11 @@ jobs:
           CHANGED_FILES: ${{ github.workspace }}/changed.txt
         run: bash .github/scripts/security-scan/sensitive-paths.sh
 
+      # The shared setup-uv action comes from the same main-revision sparse
+      # checkout as the scanner scripts, never from the PR head under pr/.
       - name: Install uv
         if: ${{ steps.gate.outputs.scan == 'true' }}
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+        uses: ./.github/actions/setup-uv
 
       - name: Advisory scan (uv.lock pins the PR adds or changes)
         # Only new pins, so open advisories already on main don't block the PR.

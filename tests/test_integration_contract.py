@@ -2604,8 +2604,11 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
         checkouts += re.findall(
             rf"(?m)^{step_indent}- uses: actions/checkout@.*\n((?:{field_indent}.*\n)*)", source
         )
+        # Every uv setup goes through the shared action, either inline in a
+        # step (`- uses:`) or via the anchored integration definition; the
+        # with-block handed to it must stay fork-gated (or cacheless).
         caches += re.findall(
-            rf"(?m)^{step_indent}- uses: astral-sh/setup-uv@.*\n((?:{field_indent}.*\n)*)",
+            rf"(?m)^ *(?:- )?uses: .*setup-uv\n((?:{field_indent}.*\n)*)",
             source,
         )
 
@@ -2619,18 +2622,62 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
         assert "enable-cache: ${{ inputs.ref == '' }}" in block or "enable-cache: false" in block, (
             block
         )
+    # The shared action itself is loaded from the workflow revision, never the
+    # tested (possibly fork) ref, with credentials kept out of PR hands.
+    trusted = re.search(
+        r"(?ms)^      - &setup-uv-checkout\n(.*?)(?=^      - )", WORKFLOW.read_text()
+    ).group(1)
+    assert "ref: ${{ github.sha }}" in trusted
+    assert "sparse-checkout: .github/actions" in trusted
+    assert "persist-credentials: false" in trusted
 
 
-def test_live_uv_bootstrap_has_one_cacheless_warm_attempt_and_a_required_setup():
-    steps = re.findall(r"(?ms)^    - (.*?)(?=^    - |\Z)", LIVE_STEPS.read_text())
+def test_shared_setup_uv_action_makes_one_cacheless_warm_attempt_and_a_required_setup():
+    shared = (Path(__file__).parent.parent / ".github/actions/setup-uv/action.yml").read_text()
+    steps = re.findall(r"(?ms)^    - (.*?)(?=^    - |\Z)", shared)
     setup = [step for step in steps if "uses: astral-sh/setup-uv@" in step]
     assert len(setup) == 2
     warm, required = setup
     assert "continue-on-error: true" in warm and "enable-cache: false" in warm
     assert "continue-on-error:" not in required
-    assert "enable-cache: ${{ inputs.ref == '' }}" in required
-    for field in (r"uses: (astral-sh/setup-uv@[a-f0-9]{40})", r"version: ([0-9.]+)"):
+    assert "version: ${{ inputs.version }}" in warm
+    assert "version: ${{ inputs.version }}" in required
+    assert "enable-cache: ${{ inputs.enable-cache }}" in required
+    for field in (r"uses: (astral-sh/setup-uv@[a-f0-9]{40})",):
         assert re.search(field, warm).group(1) == re.search(field, required).group(1)
+    # setup-uv's own defaults must survive the pass-through untouched.
+    inputs_section = shared.split("runs:", 1)[0]
+    assert 'default: ""' in inputs_section
+    assert 'default: "auto"' in inputs_section
+
+
+def test_every_setup_uv_use_goes_through_the_shared_action():
+    # polly-review keeps an inline warm-up + required pair: that job checks out
+    # no repository at the workspace root, so the shared local action is not
+    # available there without coupling the review to the default-branch tree.
+    inline_allowed = {"polly-review.yml"}
+    for path in sorted((Path(__file__).parent.parent / ".github/workflows").glob("*.yml")):
+        text = path.read_text()
+        setup = re.findall(r"(?m)^\s*uses: astral-sh/setup-uv@", text)
+        if path.name in inline_allowed:
+            assert len(setup) == 2, path.name
+            steps = re.findall(r"(?ms)^      - (.*?)(?=^      - |\Z)", text)
+            pair = [step for step in steps if "uses: astral-sh/setup-uv@" in step]
+            warm, required = pair
+            assert "continue-on-error: true" in warm and "enable-cache: false" in warm
+            assert "continue-on-error:" not in required
+        else:
+            assert not setup, f"{path.name} must use the shared setup-uv action"
+    # Live steps delegate to the shared action from the trusted checkout.
+    live = LIVE_STEPS.read_text()
+    assert "astral-sh/setup-uv" not in live
+    assert "uses: ./.ug-ci-trusted/.github/actions/setup-uv" in live
+    # Every fork-ref-gated integration job converts its uv setup through the
+    # trusted anchors; the anchor block carries the pin and the cache gate.
+    workflow = WORKFLOW.read_text()
+    assert workflow.count("      - *pinned-uv") == 8
+    assert workflow.count("      - *setup-uv-checkout") == 7
+    assert "uses: astral-sh/setup-uv@" not in workflow
 
 
 def test_windows_integration_ci_uses_shared_claude_version():

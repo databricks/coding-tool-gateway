@@ -1,0 +1,34 @@
+# Shared uv bootstrap for every setup-uv call site in the repo: one best-effort
+# cacheless warm-up, then the required pinned setup. CI run 47538208956 (job
+# 145730460341) lost a live lane to a transient uv.ndjson manifest fetch inside
+# setup-uv; the warm-up absorbs one such failure before the enforced attempt.
+# Live lanes load this action from the workflow revision (.ug-ci-trusted), never
+# from a tested fork ref; ci-style jobs load it from their root checkout.
+name: Set up uv
+description: Best-effort cacheless warm-up, then the required pinned setup-uv
+
+inputs:
+  version:
+    description: Passed through to setup-uv; empty uses its pyproject/latest default
+    default: ""
+    required: false
+  enable-cache:
+    description: Passed through to setup-uv; auto is setup-uv's own default
+    default: "auto"
+    required: false
+
+runs:
+  using: composite
+  steps:
+    # A manifest-fetch failure must not exhaust setup before the enforced attempt.
+    - name: Warm pinned uv toolcache
+      continue-on-error: true
+      uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      with:
+        version: ${{ inputs.version }}
+        enable-cache: false
+    - name: Set up pinned uv
+      uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      with:
+        version: ${{ inputs.version }}
+        enable-cache: ${{ inputs.enable-cache }}

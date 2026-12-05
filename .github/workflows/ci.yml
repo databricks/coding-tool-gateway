@@ -82,7 +82,7 @@ jobs:
           key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
       - &setup-uv
         if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+        uses: ./.github/actions/setup-uv
       - &install
         name: Install dependencies
         if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
@@ -172,7 +172,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      - uses: ./.github/actions/setup-uv
         with:
           version: 0.13.5
       - *budget-setup-done
@@ -447,7 +447,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
           node-version: 22
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      - uses: ./.github/actions/setup-uv
       - name: Install Claude and prepare native tests
         env:
           MANAGED_POLICY: ${{ matrix.managed-policy }}
@@ -651,7 +651,7 @@ jobs:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      - uses: ./.github/actions/setup-uv
       - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
       - name: Expose the Databricks CLI on Windows
         if: ${{ runner.os == 'Windows' }}
