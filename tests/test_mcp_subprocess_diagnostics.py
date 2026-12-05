@@ -2,10 +2,13 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from tests import mcp_subprocess_diagnostics as diagnostics
 from tests.mcp_subprocess_diagnostics import run_mcp
 
 
@@ -83,6 +86,62 @@ def test_timeout_retains_partial_phase_and_reaps_real_process(environment):
     assert any(row["event"] == "initialize" for row in rows)
     assert any(row["event"] == "timeout" for row in rows)
     assert rows[-1]["event"] == "exit" and rows[-1]["process_alive"] is False
+
+
+def test_successful_child_near_deadline_can_finish_observer_drain(environment, monkeypatch):
+    clock = [0]
+    entered, exited, release = threading.Event(), threading.Event(), threading.Event()
+    real_popen, real_record = diagnostics.subprocess_cross_os.popen, diagnostics._record
+
+    def spawn(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        real_wait = process.wait
+
+        def wait(*args, **kwargs):
+            status = real_wait(*args, **kwargs)
+            clock[0] = 11
+            exited.set()
+            return status
+
+        process.wait = wait
+        return process
+
+    def slow_sink(env, event, *args, **kwargs):
+        if event == "initialize":
+            entered.set()
+            release.wait(timeout=10)
+        real_record(env, event, *args, **kwargs)
+
+    # Model a delayed diagnostic sink after a real child has already met its deadline.
+    monkeypatch.setattr(diagnostics.subprocess_cross_os, "popen", spawn)
+    monkeypatch.setattr(diagnostics, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(diagnostics, "_record", slow_sink)
+    results, errors = [], []
+
+    def run():
+        try:
+            results.append(
+                run_mcp(
+                    [sys.executable, "-c", "import sys; sys.stdin.read(); print('{\"id\":1}')"],
+                    input="",
+                    env=environment,
+                    timeout=10,
+                )
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert entered.wait(timeout=10) and exited.wait(timeout=10)
+        release.set()
+        worker.join(timeout=10)
+        assert not worker.is_alive() and not errors
+        assert results[0].returncode == 0
+    finally:
+        release.set()
+        worker.join(timeout=10)
 
 
 def test_spawn_failure_preserves_the_original_error(environment):

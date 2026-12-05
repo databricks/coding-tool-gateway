@@ -62,6 +62,7 @@ def _record(env, event, started, process=None, request_id=None):
 
 
 def run_mcp(command, *, input, env, timeout):
+    """Run the legacy Gateway web-search case with its scoped phase metadata."""
     started = time.monotonic()
     _record(env, "start", started)
     with tempfile.TemporaryFile() as errors:
@@ -108,9 +109,10 @@ def run_mcp(command, *, input, env, timeout):
                     raise
                 _record(env, "stdin_closed_early", started, process)
             process.wait(timeout=max(0, timeout - (time.monotonic() - started)))
-            reader.join(timeout=max(0, timeout - (time.monotonic() - started)))
+            # The child met its deadline; observer drain must not create a model timeout.
+            reader.join(timeout=5)
             if reader.is_alive():
-                raise subprocess.TimeoutExpired(command, timeout)
+                raise RuntimeError("MCP stdout did not close after the child exited")
         except BaseException as error:
             _record(
                 env,

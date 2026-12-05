@@ -9,13 +9,14 @@ A running process does not prove network dispatch, and request/response IDs rema
 `test_pi_timeout_diagnostics.py` exercises process and failure-artifact capture locally;
 native Windows timeout behavior still needs CI verification.
 
-Every Gateway API CI run uploads `web-search-mcp-phases-<runner OS>` for the
-[legacy MCP subprocess check](test_e2e.py). Bounded events mark process start/spawn,
-observed initialize/list/call replies and exit/timeout, correlated by PID/MCP ID without payloads
-or credentials. These separate initialization, tool-call and exit delay, not HTTP dispatch.
-`test_mcp_subprocess_diagnostics.py` covers exchanges, cleanup, early child exit and privacy.
-Native Windows phase capture passed in [run 47543352253](https://github.com/databricks/unity-gateway/actions/runs/47543352253);
-this does not establish the original slow-call cause. Protocol assertions, timeout and budgets are unchanged.
+When the [legacy MCP subprocess check](test_e2e.py) runs, Gateway API CI uploads
+`web-search-mcp-phases-<matrix.os>` (for example, `web-search-mcp-phases-windows-latest`),
+including after failure. Setup failures or skips can leave no phase file. Bounded events mark
+start/spawn, observed initialize/list/call replies and exit/timeout, without payloads or credentials.
+These separate initialization, tool-call and exit delay, not HTTP dispatch.
+`test_mcp_subprocess_diagnostics.py` covers exchanges, bounded observer drain, child exits and privacy.
+Protocol assertions, the process deadline and job budgets are unchanged; native evidence is recorded
+in the diagnostics PR rather than treating a healthy capture as a fix for the original delay.
 
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable
 command. The component journey in `test_cowork_routing.py` checks real plugin generation,
