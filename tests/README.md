@@ -43,7 +43,7 @@ Codex and Cowork verifies that history stores only the preview, digest and lengt
 without the full assignment.
 
 CI-only Cowork diagnostics install a test-created observer plugin through native
-plugin commands before routing-on. `native_claude/test_cowork_observer.py` checks
+plugin commands before routing-on. `native_claude/test_cowork_display.py::test_ci_observer_preserves_streams_in_native_host` checks
 stream/error preservation and privacy in the native host; `test_cowork_observer.py`
 checks account-scoped installation and safe setup failure. Real Desktop CI must
 verify the resulting artifact files; these component checks do not prove HTTP dispatch.

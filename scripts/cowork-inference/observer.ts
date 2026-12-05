@@ -38,7 +38,7 @@ export function register(on: On): void {
   });
   on('agent.spawn', async ($, event, next) => {
     const result = await next(event);
-    await record($, 'spawn-returned', {...event, agentId: result.agentId});
+    await record($, 'spawn-returned', {...event, agentId: result?.agentId});
     return result;
   });
 }

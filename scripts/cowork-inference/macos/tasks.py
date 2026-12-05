@@ -183,7 +183,7 @@ def prepare_task(capability, desktop):
                 raise RuntimeError("Could not configure Cowork Smart Routing")
             if enabled:
                 try:
-                    process.run(
+                    observer = process.run(
                         [
                             sys.executable,
                             str(Path(__file__).parents[1] / "install-observer.py"),
@@ -195,6 +195,10 @@ def prepare_task(capability, desktop):
                         stdin=subprocess.DEVNULL,
                         timeout=300,
                     )
+                    if observer.returncode:
+                        desktop.save(
+                            "observer-error.json", json.dumps({"exitCode": observer.returncode})
+                        )
                 except (OSError, subprocess.TimeoutExpired) as error:
                     desktop.save(
                         "observer-error.json", json.dumps({"errorType": type(error).__name__})

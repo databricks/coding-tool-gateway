@@ -1011,9 +1011,17 @@ def tasks(monkeypatch, tmp_path):
     return module
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-@pytest.mark.parametrize("returncode", [0, 1])
-@pytest.mark.parametrize("observer_error", [False, True])
+@pytest.mark.parametrize(
+    "enabled,returncode,observer_error",
+    [
+        (True, 0, None),
+        (False, 0, None),
+        (True, 1, None),
+        (False, 1, None),
+        (True, 0, "timeout"),
+        (True, 0, "exit"),
+    ],
+)
 def test_routing_task_uses_cli_controls_and_a_hidden_file(
     harness, tasks, monkeypatch, enabled, returncode, observer_error
 ):
@@ -1035,9 +1043,9 @@ def test_routing_task_uses_cli_controls_and_a_hidden_file(
                 str(harness.probe.EVIDENCE / "observer"),
             ]
             observer_calls.append(args)
-            if observer_error:
+            if observer_error == "timeout":
                 raise subprocess.TimeoutExpired(args, 300)
-            return SimpleNamespace(returncode=0)
+            return SimpleNamespace(returncode=7 if observer_error == "exit" else 0)
         assert args == [str(Path(sys.executable).parent / "ug"), "cowork-smart-routing", mode]
         return subprocess.run(
             [sys.executable, "-c", f"print('test-bearer', end=''); raise SystemExit({returncode})"],
@@ -1058,10 +1066,13 @@ def test_routing_task_uses_cli_controls_and_a_hidden_file(
     assert task["expected"] not in task["prompt"]
     assert (harness.probe.EVIDENCE / "routing-configure.txt").read_text() == "[REDACTED]"
     assert bool(observer_calls) is enabled
-    if enabled and observer_error:
-        assert json.loads((harness.probe.EVIDENCE / "observer-error.json").read_text()) == {
-            "errorType": "TimeoutExpired"
-        }
+    error_file = harness.probe.EVIDENCE / "observer-error.json"
+    if observer_error:
+        assert json.loads(error_file.read_text()) == (
+            {"errorType": "TimeoutExpired"} if observer_error == "timeout" else {"exitCode": 7}
+        )
+    else:
+        assert not error_file.exists()
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])

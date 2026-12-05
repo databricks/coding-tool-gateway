@@ -21,11 +21,21 @@ for (const outcome of ['complete', 'error-before-chunk', 'error-after-chunk', 'c
       ...(outcome === 'parent' ? {} : {agentId: 'child-one'}), model: 'parent-model', messageCount: 1});
     const chunks: any[] = [];
     let caught: unknown;
+    let finished: any;
     try {
       if (outcome === 'early-return') {chunks.push((await source.next()).value); await source.return(undefined);}
-      else for await (const chunk of source) chunks.push(chunk);
+      else while (true) {
+        const item = await source.next();
+        if (item.done) {finished = item.value; break;}
+        chunks.push(item.value);
+      }
     } catch (error) {caught = error;}
     expect(Boolean(caught)).toBe(outcome.startsWith('error-'));
+    if (caught) expect(`${caught}`).toContain('HooksError');
+    if (!caught && outcome !== 'early-return') expect(finished).toEqual({
+      turnId: outcome === 'invalid-id' ? 'private id' : 'turn-one', index: 2,
+      answer: 'private answer', toolUses: [], stopReason: 'end_turn', usage: null,
+    });
     expect(events.map(e => e.phase)).toEqual(['parent', 'invalid-id'].includes(outcome) ? [] : [
       'step-entered', ...(outcome === 'error-before-chunk' ? [] : ['step-first-chunk']),
       ...(outcome === 'early-return' ? [] : [outcome.startsWith('error-') ? 'step-error' : 'step-completed']), 'step-closed',
@@ -33,5 +43,24 @@ for (const outcome of ['complete', 'error-before-chunk', 'error-after-chunk', 'c
     expect(events.every(e => e.session_id === 'session-one' && e.agent_id === 'child-one' && e.turn_id === 'turn-one' && e.step === 2)).toBe(true);
     expect(JSON.stringify(events)).not.toContain('private');
     expect(chunks.map(c => c.text)).toEqual(outcome === 'error-before-chunk' ? [] : ['private output']);
+  });
+}
+
+for (const mode of ['launched', 'denied', 'missing-tool', 'invalid-tool']) {
+  test(`CI observer preserves native spawn results: ${mode}`, async ($, on) => {
+    const records: any[] = [];
+    const native = mode === 'denied' ? {deny: 'private denial'} : {agentId: 'child-one', model: 'child-model'};
+    on('session.id', () => ({value: 'session-one'}));
+    on('fs.read', () => ({value: '{"outputDirectory":"/evidence/events"}'}));
+    on('fs.write', ($, e) => {records.push(JSON.parse(e.text)); return {value: undefined};});
+    on('agent.spawn', () => native);
+    const result = await $.agent.spawn({tool_use_id: mode === 'missing-tool' ? '' : mode === 'invalid-tool' ? 'private id' : 'tool-one',
+      prompt: 'private assignment', description: 'private description', subagentType: 'general-purpose',
+      parentModel: 'parent-model', provider: {plugin: 'engine', tier: 'core'}, background: false,
+      fork: false, name: 'child', permissionMode: 'default', cwd: '/workspace'});
+    expect(result).toEqual(native);
+    expect(records.length).toBe(mode === 'launched' ? 1 : 0);
+    if (records.length) expect(records[0].tool_use_id).toBe('tool-one');
+    expect(JSON.stringify(records)).not.toContain('private');
   });
 }

@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from ucode.agents.desktop.cowork import discover_cowork_root
 from ucode.os_compatibility import subprocess_cross_os as process
 
 PLUGIN_ID = "cowork-ci-observer@cowork-ci-observer-marketplace"
@@ -42,16 +43,16 @@ def write_plugin(root, evidence):
 
 
 def install(sessions, evidence):
-    accounts = list(sessions.glob("*/*/cowork_account_settings.json"))
+    account = discover_cowork_root(desktop_root=sessions.parent)
     claude = shutil.which("claude")
-    if len(accounts) != 1 or not claude:
+    if not claude:
         raise RuntimeError("Native Cowork account or pinned CLI unavailable")
     root = Path(tempfile.mkdtemp(prefix="cowork-ci-observer-"))
     write_plugin(root, evidence)
     for args in (["marketplace", "add", str(root)], ["install", PLUGIN_ID]):
         result = process.run(
             [claude, "plugin", *args, "--cowork", "--json"],
-            env={**os.environ, "CLAUDE_CONFIG_DIR": str(accounts[0].parent)},
+            env={**os.environ, "CLAUDE_CONFIG_DIR": str(account)},
             capture_output=True,
             text=True,
             timeout=120,
