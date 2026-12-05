@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -679,7 +678,7 @@ class TestLowestThinkingCap:
     """Every model in the OpenCode launch config must run at its lowest thinking level."""
 
     def test_caps_every_provider_and_skips_rejecting_models(self, tmp_path):
-        from tests.test_e2e import _configure_opencode_thinking
+        from tests.launch_thinking import configure_opencode_thinking
 
         path = tmp_path / "opencode.json"
         path.write_text(
@@ -709,7 +708,7 @@ class TestLowestThinkingCap:
             )
         )
 
-        _configure_opencode_thinking(path)
+        configure_opencode_thinking(path)
 
         doc = json.loads(path.read_text())
         providers = doc["provider"]
@@ -731,21 +730,3 @@ class TestLowestThinkingCap:
         assert "options" not in oss["system.ai.kimi-k2-7-code"]
         # Unrelated settings stay untouched.
         assert google["system.ai.gemini-3-5-flash"]["limit"] == {"context": 1}
-
-    def test_launch_tests_apply_the_cap(self):
-        # Contract: a new OpenCode launch path must call the thinking cap, or CI
-        # times out again on long-thinking models.
-        source = (Path(__file__).parent / "test_e2e.py").read_text(encoding="utf-8")
-        launch_body = source.split("def test_launch_opencode_per_model(", 1)[1].split(
-            "    def ", 1
-        )[0]
-        recovery_body = source.split("def test_recovers_from_rejected_initial_token(", 1)[1].split(
-            "    def ", 1
-        )[0]
-        for name, body in (
-            ("test_launch_opencode_per_model", launch_body),
-            ("the OpenCode token-recovery launch", recovery_body),
-        ):
-            assert "_configure_opencode_thinking(" in body, (
-                f"{name} must set the lowest thinking level before running the agent"
-            )

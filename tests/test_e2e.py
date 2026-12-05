@@ -14,7 +14,6 @@ import atexit
 import dataclasses
 import json
 import os
-import re
 import secrets
 import shutil
 import subprocess
@@ -29,6 +28,7 @@ import pytest
 
 from tests.conftest import e2e_state_for
 from tests.e2e_diagnostics import sanitize
+from tests.launch_thinking import configure_gemini_test_thinking, configure_opencode_thinking
 from tests.pi_timeout_diagnostics import run_pi
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
@@ -765,63 +765,6 @@ class TestClaudeLaunch:
             )
 
 
-def _configure_gemini_test_thinking(settings_path: Path) -> None:
-    settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    overrides = settings.setdefault("modelConfigs", {}).setdefault("customOverrides", [])
-    for match, level in (
-        ({"overrideScope": "core"}, "LOW"),
-        ({"model": "system.ai.gemini-3-5-flash"}, "MINIMAL"),
-        ({"model": "system.ai.gemini-3-1-flash-lite"}, "MINIMAL"),
-    ):
-        overrides.append(
-            {
-                "match": match,
-                "modelConfig": {
-                    "generateContentConfig": {"thinkingConfig": {"thinkingLevel": level}}
-                },
-            }
-        )
-    settings_path.write_text(json.dumps(settings), encoding="utf-8")
-
-
-# OpenCode hardcodes long thinking for reasoning models: `thinkingLevel: "high"` for
-# gemini-3+ on @ai-sdk/google, `reasoningEffort: "medium"` for gpt-5 ids. That pushed
-# gemini-4-argon past the launch timeout. Per-model `options` are per-call providerOptions
-# and override those defaults (verified against the pinned binary with a capturing
-# endpoint). Each managed provider gets the lowest level its wire format supports.
-_GEMINI_MINIMAL_MODELS = frozenset(
-    {"system.ai.gemini-3-5-flash", "system.ai.gemini-3-1-flash-lite"}
-)
-# OSS models OpenCode treats as reasoning-capable (its own gpt-5 default) plus the same
-# reasoning families; other OSS models get no reasoning field, matching OpenCode's default.
-_OSS_REASONING_PATTERN = re.compile(r"(gpt-[56]|o[34]|codex)", re.IGNORECASE)
-
-
-def _configure_opencode_thinking(config_path: Path) -> None:
-    """Set the lowest thinking level for every managed OpenCode model in its config.
-
-    Gemini gets `thinkingLevel` (MINIMAL only where the gateway accepts it, see
-    `_configure_gemini_test_thinking`), Claude gets Anthropic's minimum thinking budget,
-    and reasoning-capable OSS models get `reasoningEffort: minimal`. Image-only Gemini
-    endpoints and non-reasoning OSS models reject these fields, so they are skipped.
-    """
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    providers = config.get("provider", {})
-    for model_id, entry in providers.get("databricks-google", {}).get("models", {}).items():
-        if model_id.lower().endswith("-image"):
-            continue
-        thinking = entry.setdefault("options", {}).setdefault("thinkingConfig", {})
-        thinking["thinkingLevel"] = "minimal" if model_id in _GEMINI_MINIMAL_MODELS else "low"
-    for entry in providers.get("databricks-anthropic", {}).get("models", {}).values():
-        thinking = entry.setdefault("options", {}).setdefault("thinking", {})
-        thinking.update({"type": "enabled", "budgetTokens": 1024})
-    for model_id, entry in providers.get("databricks-oss", {}).get("models", {}).items():
-        if not _OSS_REASONING_PATTERN.search(model_id):
-            continue
-        entry.setdefault("options", {})["reasoningEffort"] = "minimal"
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-
-
 class TestGeminiLaunch:
     """Run the real Gemini CLI against every available gemini model."""
 
@@ -878,7 +821,7 @@ class TestGeminiLaunch:
         # against the just-written config, to keep actual CLI smoke coverage
         # without bringing a validation probe back into `ucode configure`.
         env = gemini.build_runtime_env(e2e_workspace, model, e2e_token)
-        _configure_gemini_test_thinking(gemini.GEMINI_SETTINGS_PATH)
+        configure_gemini_test_thinking(gemini.GEMINI_SETTINGS_PATH)
         case_id = _launch_case_tag
         # Gemini splits custom headers at commas, so send a single JSON tag.
         tags = json.dumps({"ug_ci_case": case_id})
@@ -967,7 +910,7 @@ class TestOpencodeLaunch:
                 token=e2e_token,
             )
 
-        _configure_opencode_thinking(config_path)
+        configure_opencode_thinking(config_path)
         cmd = opencode.validate_cmd("opencode")
         print(f"[opencode-per-model] -> {provider}/{model}", flush=True)
         t0 = time.monotonic()
@@ -1076,7 +1019,7 @@ class TestOpencodeLaunch:
             model,
             token=rejected_token,
         )
-        _configure_opencode_thinking(opencode.OPENCODE_CONFIG_PATH)
+        configure_opencode_thinking(opencode.OPENCODE_CONFIG_PATH)
 
         env = opencode.build_runtime_env(rejected_token)
         # CI authenticates this way; the helper subprocess inherits it and
