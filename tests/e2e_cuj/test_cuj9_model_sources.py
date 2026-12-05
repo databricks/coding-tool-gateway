@@ -466,7 +466,8 @@ class TestModelSources(BaseCujTest):
         """Scenario: configure the Claude-only managed router and delegate a real TUI file task.
 
         Expected: at least one routing request occurs, every routes:select response is HTTP 200
-        and selects an offered source model, and the native child and parent both finish.
+        and selects an offered source model. The routed child finishes its turn on a
+        new session file; replies are not asserted (see tests/e2e_cuj/AGENTS.md).
         """
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
