@@ -93,7 +93,8 @@ $script:UserPurgeFiles = @(
 
 function Test-HasProvisionedMarker([string]$CandidatePrefix) {
   if (-not $CandidatePrefix) { return $false }
-  return (Test-Path -LiteralPath (Join-Path $CandidatePrefix 'provisioned.json'))
+  return ((Test-Path -LiteralPath (Join-Path $CandidatePrefix 'provisioned.json')) -or
+          (Test-Path -LiteralPath (Join-Path $CandidatePrefix 'uninstalled-mdm-tools.json')))
 }
 
 function Test-HasDeploymentMarker([string]$CandidatePrefix) {
@@ -819,10 +820,10 @@ if ($retainRuntime) {
   }
 
   if (Test-Path -LiteralPath $Prefix) {
-    if (-not $hasPrefixMarker) {
+    if (-not $hasPrefixMarker -and -not ($RemoveMdmTools -and $hasProvisionedMarker)) {
       if ($RemoveMdmTools) {
         Failed "Refusing -RemoveMdmTools on ${Prefix}: no Unity Gateway deployment marker found."
-      } else {
+      } elseif (-not $hasProvisionedMarker) {
         Warn "Leaving ${Prefix} untouched: no Unity Gateway deployment marker found."
       }
     } else {
@@ -844,7 +845,16 @@ if ($retainRuntime) {
         }
         $remaining = @(Get-ChildItem -LiteralPath $Prefix -Force)
         if (-not $remaining.Count) { Remove-Owned $Prefix }
-        else { Write-Output "Keeping remaining files in $Prefix (empty directories are removed after cleanup)." }
+        else {
+          # Keep an ownership marker when MDM companion tools stay so a later -RemoveMdmTools run succeeds,
+          # while provisioned.json stays deleted for Intune uninstall detection.
+          if ($hasProvisionedMarker -and -not (Test-Path -LiteralPath (Join-Path $Prefix 'uninstalled-mdm-tools.json'))) {
+            $markerPath = Join-Path $Prefix 'uninstalled-mdm-tools.json'
+            if ($DryRun) { Write-Output "[dry run] Record $markerPath for follow-up -RemoveMdmTools" }
+            else { [IO.File]::WriteAllText($markerPath, "{`"uninstalled`":true}`r`n", (New-Object Text.UTF8Encoding($false))) }
+          }
+          Write-Output "Keeping remaining files in $Prefix (empty directories are removed after cleanup)."
+        }
         if ($DryRun) { Write-Output '[dry run] Remove the prefix and its Machine PATH entries if empty after cleanup.' }
       }
     }

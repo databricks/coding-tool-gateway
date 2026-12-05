@@ -111,6 +111,17 @@ user_has_ug_command() {
     /bin/sh -c 'command -v ug >/dev/null 2>&1'
 }
 
+user_has_ug_state() {
+  local home=$1 check_path
+  for check_path in "$home/.ucode" "$home/.claude/ucode-settings.json" \
+    "$home/.codex/ucode.config.toml" "$home/.copilot/ucode.env" \
+    "$home/.copilot/ucode-mcp-config.json" "$home/.gemini/ucode.env" \
+    "$home/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
+    if [ -e "$check_path" ] || [ -L "$check_path" ]; then return 0; fi
+  done
+  return 1
+}
+
 # Do not execute a user-writable ug, uv, or npm executable as root.
 trusted_binary() {
   local path=$1 raw_dir dir info owner mode target count=0
@@ -270,7 +281,7 @@ main() {
       if user_has_ug_command "${valid_users[$i]}" "${homes[$i]}"; then
         user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'
         user_revert_ok[$i]=1
-      elif [ ! -e "${homes[$i]}/.ucode" ]; then
+      elif ! user_has_ug_state "${homes[$i]}"; then
         user_revert_ok[$i]=1
       else
         printf '[dry run] ug not found for %s; ~/.ucode and ug runtime would be retained unless --purge-agent-settings is set.\n' "${valid_users[$i]}"
@@ -305,15 +316,9 @@ main() {
       fi
     fi
     for ((i=0; i<valid_count; i++)); do
-      user_has_state=0
-      for check_path in "${homes[$i]}/.ucode" "${homes[$i]}/.claude/ucode-settings.json" \
-        "${homes[$i]}/.codex/ucode.config.toml" "${homes[$i]}/.copilot/ucode.env" \
-        "${homes[$i]}/.gemini/ucode.env" "${homes[$i]}/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
-        if [ -e "$check_path" ] || [ -L "$check_path" ]; then user_has_state=1; break; fi
-      done
       if user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'; then
         user_revert_ok[$i]=1
-      elif [ "$user_has_state" -eq 0 ]; then
+      elif ! user_has_ug_state "${homes[$i]}"; then
         user_revert_ok[$i]=1
       else
         if [ "$purge" -eq 1 ]; then
@@ -450,8 +455,8 @@ main() {
         if [ "${homes[$j]}" = "$other_home" ]; then is_selected=1; break; fi
       done
       [ "$is_selected" -eq 0 ] || continue
-      if [ -e "$other_home/.ucode" ]; then
-        warn "Unselected user profile $other_home still has .ucode; keeping ug runtime (re-run with --all-users to clean all profiles)."
+      if user_has_ug_state "$other_home"; then
+        warn "Unselected user profile $other_home still has UG state; keeping ug runtime (re-run with --all-users to clean all profiles)."
         retained_user_state=1
       fi
     done

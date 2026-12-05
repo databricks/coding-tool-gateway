@@ -89,6 +89,9 @@ try {
   Assert-False (Test-HasProvisionedMarker $projectDir) 'tools dir alone does not authorize RemoveMdmTools'
   Set-Content -LiteralPath (Join-Path $projectDir 'provisioned.json') -Value '{}'
   Assert-True (Test-HasProvisionedMarker $projectDir) 'provisioned.json authorizes RemoveMdmTools'
+  Remove-Item -LiteralPath (Join-Path $projectDir 'provisioned.json')
+  Set-Content -LiteralPath (Join-Path $projectDir 'uninstalled-mdm-tools.json') -Value '{"uninstalled":true}'
+  Assert-True (Test-HasProvisionedMarker $projectDir) 'follow-up marker authorizes subsequent RemoveMdmTools'
   Write-Output 'PASS: Test-HasDeploymentMarker and Test-HasProvisionedMarker enforce prefix markers'
 
   # UTF-8 without BOM stays UTF-8 without BOM
