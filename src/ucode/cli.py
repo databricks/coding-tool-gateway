@@ -1572,6 +1572,16 @@ PUBLISHED_AGENT_CONFIG_NOTE = (
 )
 
 
+def _partition_selected_tools(
+    selected_tools: list[str], available_tools: list[str]
+) -> tuple[list[str], list[str]]:
+    available = set(available_tools)
+    return (
+        [tool for tool in selected_tools if tool in available],
+        [tool for tool in selected_tools if tool not in available],
+    )
+
+
 def configure_workspace_command(
     tool: str | None = None,
     selected_tools: list[str] | None = None,
@@ -1666,22 +1676,25 @@ def _configure_workspace_command(
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
         summary_managed = managed
+        no_overlap = False
         if selected_tools is not None:
-            unavailable_tools = [tool for tool in selected_tools if tool not in managed_tools]
+            managed_tools, unavailable_tools = _partition_selected_tools(
+                selected_tools, managed_tools
+            )
             if unavailable_tools:
                 displays = ", ".join(TOOL_SPECS[tool]["display"] for tool in unavailable_tools)
-                print_warning(f"Skipping agent(s) not available on this workspace: {displays}.")
-            managed_tools = [tool for tool in selected_tools if tool in managed_tools]
-            if not managed_tools:
-                print_note("No coding agents selected — nothing to configure.")
-                return 0
+                print_warning(
+                    f"Skipping agent(s) not enabled by the workspace's published configuration: "
+                    f"{displays}."
+                )
+            no_overlap = not managed_tools
             summary_managed = {
                 **managed,
                 "enabled_agents": {tool: managed["enabled_agents"][tool] for tool in managed_tools},
             }
         refuse_user_scope_over_managed_files(managed_tools)
         managed_tools = _machine_wide_tools(managed_tools)
-        if not managed_tools:
+        if not managed_tools and not no_overlap:
             # The workspace enables only agents with per-user settings: nothing to write.
             return 0
         configured_tools: list[str] = []
@@ -1744,7 +1757,7 @@ def _configure_workspace_command(
                     failure_reasons[tool_name] = "agent configuration failed"
             else:
                 failure_reasons[tool_name] = "gateway endpoint unavailable"
-        if not configured_tools:
+        if not configured_tools and not no_overlap:
             details = "; ".join(
                 f"{TOOL_SPECS[name]['display']}: {reason}"
                 for name, reason in failure_reasons.items()
@@ -1756,16 +1769,16 @@ def _configure_workspace_command(
             )
         # The latest configured copy also contains agent-written state absent from `state`.
         # Save it once with the successful tools' accumulated expansions.
-        assert latest_configured is not None
-        persisted = dict(latest_configured)
-        persisted.pop("last_configured_tools", None)
-        if MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY in state:
-            persisted[MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY] = state[
-                MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY
-            ]
-        else:
-            persisted.pop(MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY, None)
-        save_state(persisted)
+        if latest_configured is not None:
+            persisted = dict(latest_configured)
+            persisted.pop("last_configured_tools", None)
+            if MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY in state:
+                persisted[MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY] = state[
+                    MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY
+                ]
+            else:
+                persisted.pop(MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY, None)
+            save_state(persisted)
         registered_mcps: list[str] = []
         if not is_dry_run():
             resolved_mcps = _configure_managed_mcp_servers(managed)
@@ -1778,6 +1791,8 @@ def _configure_workspace_command(
                 _sync_claude_cowork_plugin(
                     state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
                 )
+        if no_overlap:
+            raise RuntimeError("No coding agents are available on this workspace.")
         _summarize_managed_config(summary_managed, configured_tools, registered_mcps)
         _fail_machine_wide_run(failed_tools)
         return 0
@@ -1804,16 +1819,15 @@ def _configure_workspace_command(
     if selected_tools is None:
         picked = prompt_for_tools([(t, _agent_label(t)) for t in available_on_workspace])
     else:
-        unavailable_tools = [
-            tool_name for tool_name in selected_tools if tool_name not in available_on_workspace
-        ]
+        picked, unavailable_tools = _partition_selected_tools(
+            selected_tools, available_on_workspace
+        )
         if unavailable_tools:
             _print_discovery_diagnostics(state)
             displays = ", ".join(
                 TOOL_SPECS[tool_name]["display"] for tool_name in unavailable_tools
             )
             print_warning(f"Skipping agent(s) not available on this workspace: {displays}.")
-        picked = [tool_name for tool_name in selected_tools if tool_name in available_on_workspace]
 
     if not picked:
         print_note("No coding agents selected — nothing to configure.")

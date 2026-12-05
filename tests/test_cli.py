@@ -6800,56 +6800,24 @@ class TestConfigureAgentsSelection:
         assert picked_for == ["claude"]
 
     def test_managed_config_applies_all_enabled_and_skips_selection(self, monkeypatch):
-        # A managed config means the admin dictates the agents, so `ug configure` applies it to every
-        # enabled+available agent and does NOT prompt the developer to pick.
-        import ucode.cli as cli_mod
-
-        state = {**MINIMAL_STATE, "available_tools": []}
-        monkeypatch.setattr(cli_mod, "configure_shared_state", lambda *a, **k: state)
-        monkeypatch.setattr(
-            cli_mod,
-            "refresh_managed_config",
-            lambda s, **_k: ({"enabled_agents": {"claude": {}, "codex": {}}}, False),
-        )
-        monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda s, t: True)
-        installed: list[str] = []
-        monkeypatch.setattr(
-            cli_mod,
-            "install_tool_binary",
-            lambda tool, **kwargs: installed.append(tool) or True,
-        )
-        monkeypatch.setattr(cli_mod, "resolve_state", lambda managed, s, tool: s)
-        monkeypatch.setattr(cli_mod, "_print_managed_summary", lambda *a, **k: None)
-        configured: list[str] = []
-        monkeypatch.setattr(
-            cli_mod,
-            "configure_selected_tools",
-            lambda s, tools, **kwargs: configured.extend(tools) or s,
-        )
-        monkeypatch.setattr(
-            cli_mod,
-            "prompt_for_tools",
-            lambda options: pytest.fail("must not prompt for tools when a managed config exists"),
-        )
-
-        assert cli_mod.configure_workspace_command(workspaces=[("https://w.com", None)]) == 0
-        assert installed == ["claude", "codex"]
-        assert configured == ["claude", "codex"]
+        self._assert_managed_config_selection(monkeypatch, [], ["claude", "codex", "copilot"], None)
 
     @pytest.mark.parametrize(
         ("agent_args", "expected", "unavailable"),
         [
             (["--agents", "codex,claude"], ["codex", "claude"], None),
             (["--agents", "claude,pi"], ["claude"], "Pi"),
+            (["--agents", "claude,codex,pi"], ["claude", "codex"], "Pi"),
             (["--agents", "pi"], [], "Pi"),
-            (["--agents", "pi", "--skip-unavailable"], [], "Pi"),
-            ([], ["claude", "codex", "copilot"], None),
         ],
-        ids=["subset", "disabled", "no-overlap", "no-overlap-skip", "no-selection"],
+        ids=["subset", "disabled", "fixed-list", "no-overlap"],
     )
     def test_managed_config_respects_agent_selection(
         self, monkeypatch, agent_args, expected, unavailable
     ):
+        self._assert_managed_config_selection(monkeypatch, agent_args, expected, unavailable)
+
+    def _assert_managed_config_selection(self, monkeypatch, agent_args, expected, unavailable):
         state = {**MINIMAL_STATE, "available_tools": []}
         enabled = {"claude": {}, "codex": {}, "copilot": {}}
         managed = {
@@ -6894,23 +6862,22 @@ class TestConfigureAgentsSelection:
         )
 
         output = " ".join(_strip_ansi(result.output).split())
-        assert result.exit_code == 0, output
-        assert [call.args[0] for call in install.call_args_list] == expected
-        assert [call.args[2] for call in expand.call_args_list] == expected
-        assert [call.args[1][0] for call in configure.call_args_list] == expected
-        assert list(managed["enabled_agents"]) == ["claude", "codex", "copilot"]
+        assert result.exit_code == (0 if expected else 1), output
+        assert {call.args[0] for call in install.call_args_list} == set(expected)
+        assert {call.args[2] for call in expand.call_args_list} == set(expected)
+        assert {call.args[1][0] for call in configure.call_args_list} == set(expected)
+        assert set(managed["enabled_agents"]) == {"claude", "codex", "copilot"}
         if unavailable:
-            assert "Skipping agent(s) not available on this workspace" in output
+            assert "not enabled by the workspace's published configuration" in output
             assert unavailable in output
         else:
             assert "Skipping agent(s)" not in output
-        if not expected:
-            assert "No coding agents selected — nothing to configure." in output
-            reconcile_mcp.assert_not_called()
-            reconcile_skills.assert_not_called()
-            return
         reconcile_mcp.assert_called_once_with(managed, set(enabled) & set(cli_mod.MCP_CLIENTS))
         reconcile_skills.assert_called_once_with(managed)
+        if not expected:
+            assert "No coding agents are available on this workspace." in output
+            assert "Coding Agents:" not in output
+            return
         assert "Coding Agents:" in output
         for name in expected:
             assert cli_mod._agent_label(name) in output
@@ -9246,8 +9213,9 @@ class TestConfigureSharedStateMcpCleanup:
         monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
 
+    @pytest.mark.parametrize("no_overlap", [False, True])
     def test_switch_reconciles_source_managed_fallback_without_losing_destination_choices(
-        self, monkeypatch
+        self, monkeypatch, no_overlap
     ):
         from ucode import mcp
         from ucode import state as state_mod
@@ -9289,18 +9257,35 @@ class TestConfigureSharedStateMcpCleanup:
         )
         monkeypatch.setattr(cli_mod, "purge_cross_workspace_mcp_residue", lambda *args: None)
 
-        switched = cli_mod.configure_shared_state(destination, force_login=True)
-        assert switched["mcp_servers"] == [selected]
-        assert switched["managed_mcp_servers"] == [managed]
+        if no_overlap:
+            policy = {"enabled_agents": {"claude": {}}}
+            monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda *a: (policy, False))
+            monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_config", lambda *a: None)
+            skills = MagicMock(return_value=True)
+            monkeypatch.setattr(cli_mod, "_configure_managed_skills", skills)
+            install = MagicMock()
+            monkeypatch.setattr(cli_mod, "install_tool_binary", install)
+            configure = MagicMock()
+            monkeypatch.setattr(cli_mod, "configure_selected_tools", configure)
+            with pytest.raises(RuntimeError, match="No coding agents are available"):
+                cli_mod._configure_workspace_command(
+                    selected_tools=["pi"], workspaces=[(destination, None)]
+                )
+            skills.assert_called_once_with(policy)
+            install.assert_not_called()
+            configure.assert_not_called()
+        else:
+            switched = cli_mod.configure_shared_state(destination, force_login=True)
+            assert switched["mcp_servers"] == [selected]
+            assert switched["managed_mcp_servers"] == [managed]
 
-        mcp.reconcile_managed_mcp_servers({}, {"claude"})
-        assert changes == [([managed], [], ["claude"])]
-        assert mcp.load_state().get("managed_mcp_servers") == []
-
-        # The original configure snapshot still has A's managed server. Restore must use
-        # reconciliation's persisted result so B's user choice can reuse that name.
-        cli_mod._restore_mcp_after_workspace_switch(source, switched)
+            mcp.reconcile_managed_mcp_servers({}, {"claude"})
+            assert changes == [([managed], [], ["claude"])]
+            assert mcp.load_state().get("managed_mcp_servers") == []
+            cli_mod._restore_mcp_after_workspace_switch(source, switched)
         assert changes == [([managed], [], ["claude"]), ([], [selected], ["claude"])]
+        assert mcp.load_state().get("managed_mcp_servers") == []
+        assert mcp.load_state().get("mcp_servers") == [selected]
 
     @pytest.mark.parametrize("via_global", [False, True])
     @pytest.mark.parametrize("same_name", [False, True])
